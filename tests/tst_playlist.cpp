@@ -1,12 +1,48 @@
+#include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFont>
+#include <QMimeData>
+#include <QRandomGenerator>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QUrl>
+
+#include <algorithm>
+#include <memory>
+
+namespace {
+
+/// Creates an empty file (and its folders) under `root`.
+void touch(const QString &root, const QString &relative)
+{
+    const QString path = root + QLatin1Char('/') + relative;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    QVERIFY2(f.open(QIODevice::WriteOnly), qPrintable(path));
+}
+
+/// Paths relative to `root`, with '/' separators, for readable comparisons.
+QStringList relative(const QString &root, const QStringList &paths)
+{
+    QStringList out;
+    const QDir dir(root);
+    for (const QString &p : paths)
+        out.append(dir.relativeFilePath(p));
+    return out;
+}
+
+} // namespace
 
 class TestPlaylist : public QObject
 {
     Q_OBJECT
 private slots:
+    // --- the list and its current entry ------------------------------------
+
     void emptyByDefault()
     {
         Playlist p;
@@ -15,6 +51,7 @@ private slots:
         QVERIFY(p.current().isEmpty());
         QVERIFY(!p.next());
         QVERIFY(!p.previous());
+        QCOMPARE(p.rowCount(), 0);
     }
 
     void setFilesSelectsFirst()
@@ -40,6 +77,19 @@ private slots:
         QCOMPARE(p.currentIndex(), 0);
     }
 
+    void advanceThroughWholeList()
+    {
+        // What auto-advance does at each end of file: next() until false.
+        Playlist p;
+        p.setFiles({"1", "2", "3", "4"});
+        QStringList played{p.current()};
+        while (p.next())
+            played.append(p.current());
+        QCOMPARE(played, QStringList({"1", "2", "3", "4"}));
+        QVERIFY(!p.hasNext());
+        QVERIFY(p.hasPrevious());
+    }
+
     void appendKeepsCurrent()
     {
         Playlist p;
@@ -49,8 +99,340 @@ private slots:
         p.append({"b", "c"});
         QCOMPARE(p.currentIndex(), 0);
         QCOMPARE(p.count(), 3);
+        // ... and makes a "next" appear at the end of the list.
+        QVERIFY(p.hasNext());
+    }
+
+    void insertBeforeCurrentShiftsIt()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c"});
+        p.setCurrentIndex(1);
+        QSignalSpy current(&p, &Playlist::currentIndexChanged);
+        QCOMPARE(p.insert(0, {"x", "y"}), 0);
+        QCOMPARE(p.files(), QStringList({"x", "y", "a", "b", "c"}));
+        QCOMPARE(p.currentIndex(), 3);
+        QCOMPARE(p.current(), QStringLiteral("b"));
+        QCOMPARE(current.count(), 1);
+
+        // After the current entry: it stays where it is.
+        QCOMPARE(p.insert(4, {"z"}), 4);
+        QCOMPARE(p.files(), QStringList({"x", "y", "a", "b", "z", "c"}));
+        QCOMPARE(p.current(), QStringLiteral("b"));
+        // Out of range means at the end.
+        QCOMPARE(p.insert(-1, {"end"}), 6);
+        QCOMPARE(p.files().last(), QStringLiteral("end"));
+    }
+
+    void insertIntoEmptyListSelectsFirst()
+    {
+        Playlist p;
+        p.insert(0, {"a", "b"});
+        QCOMPARE(p.currentIndex(), 0);
+    }
+
+    void removeOthersKeepsCurrent()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c", "d", "e"});
+        p.setCurrentIndex(2);   // c
+        QSignalSpy removed(&p, &Playlist::currentRemoved);
+        p.remove({0, 4, 4, 99, -1});   // duplicates and bad rows are ignored
+        QCOMPARE(p.files(), QStringList({"b", "c", "d"}));
+        QCOMPARE(p.current(), QStringLiteral("c"));
+        QCOMPARE(p.currentIndex(), 1);
+        QCOMPARE(removed.count(), 0);
+    }
+
+    void removeCurrentMovesToTheNextOne()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c", "d"});
+        p.setCurrentIndex(1);   // b
+        QSignalSpy removed(&p, &Playlist::currentRemoved);
+        p.remove({1, 2});   // b (current) and c
+        QCOMPARE(p.files(), QStringList({"a", "d"}));
+        QCOMPARE(p.current(), QStringLiteral("d"));
+        QCOMPARE(removed.count(), 1);
+    }
+
+    void removeCurrentAtTheEndLeavesNone()
+    {
+        Playlist p;
+        p.setFiles({"a", "b"});
+        p.setCurrentIndex(1);
+        QSignalSpy removed(&p, &Playlist::currentRemoved);
+        p.remove({1});
+        QCOMPARE(p.files(), QStringList({"a"}));
+        QCOMPARE(p.currentIndex(), -1);
+        QVERIFY(p.current().isEmpty());
+        QCOMPARE(removed.count(), 1);
+        QVERIFY(!p.next());
+    }
+
+    void removeEverything()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c"});
+        p.remove({2, 1, 0});
+        QVERIFY(p.isEmpty());
+        QCOMPARE(p.currentIndex(), -1);
+    }
+
+    void moveRowsDown()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c", "d", "e"});
+        p.setCurrentIndex(3);   // d
+        // Drag a and b to just before e.
+        QCOMPARE(p.move({0, 1}, 4), 2);
+        QCOMPARE(p.files(), QStringList({"c", "d", "a", "b", "e"}));
+        QCOMPARE(p.current(), QStringLiteral("d"));
+        QCOMPARE(p.currentIndex(), 1);
+    }
+
+    void moveRowsUpAndToTheEnd()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c", "d", "e"});
+        p.setCurrentIndex(0);
+        QCOMPARE(p.move({4, 2}, 1), 1);   // c and e, in list order, before b
+        QCOMPARE(p.files(), QStringList({"a", "c", "e", "b", "d"}));
+        QCOMPARE(p.current(), QStringLiteral("a"));
+        QCOMPARE(p.move({0}, 5), 4);      // a to the end
+        QCOMPARE(p.files(), QStringList({"c", "e", "b", "d", "a"}));
+        QCOMPARE(p.currentIndex(), 4);
+    }
+
+    void moveTheCurrentEntry()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c"});
+        p.setCurrentIndex(2);
+        QSignalSpy removed(&p, &Playlist::currentRemoved);
+        p.move({2}, 0);
+        QCOMPARE(p.files(), QStringList({"c", "a", "b"}));
+        QCOMPARE(p.currentIndex(), 0);
+        QCOMPARE(removed.count(), 0);
+        // Next now follows the new order.
+        QVERIFY(p.next());
+        QCOMPARE(p.current(), QStringLiteral("a"));
+    }
+
+    void moveOntoItselfChangesNothing()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c"});
+        QSignalSpy changed(&p, &Playlist::filesChanged);
+        p.move({1}, 1);
+        p.move({1}, 2);
+        QCOMPARE(p.files(), QStringList({"a", "b", "c"}));
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(p.move({}, 0), -1);
+    }
+
+    void sameFileTwiceIsTrackedByPosition()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "a"});
+        p.setCurrentIndex(2);
+        p.remove({0});
+        QCOMPARE(p.currentIndex(), 1);
+        QCOMPARE(p.current(), QStringLiteral("a"));
+    }
+
+    void modelShowsNamesAndMarksCurrent()
+    {
+        Playlist p;
+        const QString a = QDir::fromNativeSeparators(QDir::tempPath() + "/movies/First.mkv");
+        p.setFiles({a, "https://example.com/stream/live.m3u8", "song.mp3"});
+        QCOMPARE(p.data(p.index(0)).toString(), QStringLiteral("First.mkv"));
+        QCOMPARE(p.data(p.index(1)).toString(), QStringLiteral("live.m3u8"));
+        QCOMPARE(p.data(p.index(0), Playlist::PathRole).toString(), a);
+        QCOMPARE(p.data(p.index(0), Qt::ToolTipRole).toString(), QDir::toNativeSeparators(a));
+        QVERIFY(p.data(p.index(0), Playlist::IsCurrentRole).toBool());
+        QVERIFY(p.data(p.index(0), Qt::FontRole).value<QFont>().bold());
+        QVERIFY(!p.data(p.index(1), Qt::FontRole).isValid());
+
+        p.setCurrentStyle(QIcon(), QColor(0xFF, 0x8A, 0x3D));
+        QCOMPARE(p.data(p.index(0), Qt::ForegroundRole).value<QColor>(), QColor(0xFF, 0x8A, 0x3D));
+
+        QSignalSpy data(&p, &Playlist::dataChanged);
+        p.setCurrentIndex(2);
+        QVERIFY(data.count() >= 2);   // the old and the new current row repaint
+        QVERIFY(!p.data(p.index(0), Playlist::IsCurrentRole).toBool());
+        QVERIFY(p.data(p.index(2), Playlist::IsCurrentRole).toBool());
+    }
+
+    void dragDataNamesRows()
+    {
+        Playlist p;
+        p.setFiles({"a", "b", "c"});
+        std::unique_ptr<QMimeData> mime(p.mimeData({p.index(2), p.index(0)}));
+        QCOMPARE(mime->data(Playlist::rowsMimeType()), QByteArray("0,2"));
+        QVERIFY(p.flags(p.index(0)) & Qt::ItemIsDragEnabled);
+        QVERIFY(!(p.flags(p.index(0)) & Qt::ItemIsDropEnabled));   // drops land between rows
+        QVERIFY(p.flags(QModelIndex()) & Qt::ItemIsDropEnabled);
+    }
+
+    // --- natural order ------------------------------------------------------
+
+    void naturalOrder()
+    {
+        const QStringList expected = {
+            "1.mp4",           "2.mp4",          "10.mp4",
+            "clip 2.mp4",      "Clip 9.mp4",     "clip 10.mp4",    "Clip 100.mp4",   "Clip.mp4",
+            "ep1.mkv",         "Ep2.mkv",        "ep10.mkv",       "Ep11.mkv",
+            "show s1e2.mkv",   "show s1e10.mkv", "show s2e1.mkv",
+        };
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+    }
+
+    void naturalOrderDetails()
+    {
+        QVERIFY(media::naturalLess("a2", "a10"));
+        QVERIFY(!media::naturalLess("a10", "a2"));
+        QVERIFY(media::naturalLess("file", "file1"));
+        QVERIFY(media::naturalLess("b", "C"));          // case doesn't decide order...
+        QVERIFY(media::naturalCompare("ep01", "ep1") != 0);   // ...but ties are broken
+        QCOMPARE(media::naturalCompare("x", "x"), 0);
+        QVERIFY(media::naturalLess("track 007", "track 8"));
+        QVERIFY(media::naturalLess("99999999999999999998", "99999999999999999999"));   // no overflow
+    }
+
+    // --- what counts as media -----------------------------------------------
+
+    void mediaExtensions()
+    {
+        for (const char *name : {"a.mp4", "b.MKV", "c.webm", "d.avi", "e.mov", "f.mp3", "g.flac",
+                                 "h.opus", "i.m4a", "j.ts", "k.wmv", "l.ogg", "m.wav", "dir/n.m2ts"})
+            QVERIFY2(media::hasMediaExtension(name), name);
+        for (const char *name : {"a.txt", "b.jpg", "c.srt", "noext", ".mp4", "._clip.mp4", "d.mp4.part"})
+            QVERIFY2(!media::hasMediaExtension(name), name);
+    }
+
+    void knownNonMedia()
+    {
+        for (const char *name : {"a.txt", "b.JPG", "c.srt", "d.nfo", "e.zip", "f.exe", "._clip.mp4", ".DS_Store"})
+            QVERIFY2(media::isKnownNonMedia(name), name);
+        for (const char *name : {"a.mp4", "b.xyz", "noext"})
+            QVERIFY2(!media::isKnownNonMedia(name), name);
+    }
+
+    // --- opening folders ----------------------------------------------------
+
+    void folderScanOrderAndFilter()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/Show";
+        for (const char *f : {"Episode 10.mkv", "Episode 2.mp4", "Episode 1.avi", "song.FLAC",
+                              "cover.jpg", "notes.txt", "Episode 1.srt", ".hidden.mp4", "._Episode 1.avi",
+                              "Extras/b.webm", "Extras/a.mov", "Extras/readme.txt",
+                              "Season 10/x.mkv", "Season 2/s2e1.mkv", "Season 2/Deeper/z.mp3",
+                              ".git/objects/x.mp4", "Empty/.keep"})
+            touch(root, f);
+
+        const QStringList files = media::expandPaths({root});
+        QCOMPARE(relative(root, files), QStringList({
+                                            "Episode 1.avi",
+                                            "Episode 2.mp4",
+                                            "Episode 10.mkv",
+                                            "song.FLAC",
+                                            "Extras/a.mov",
+                                            "Extras/b.webm",
+                                            "Season 2/s2e1.mkv",
+                                            "Season 2/Deeper/z.mp3",
+                                            "Season 10/x.mkv",
+                                        }));
+        for (const QString &f : files)
+            QVERIFY2(QFileInfo(f).isAbsolute(), qPrintable(f));
+    }
+
+    void namedFilesAndFoldersKeepTheirOrder()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        touch(root, "z.mp4");
+        touch(root, "odd.xyz");      // unknown extension: kept when named directly
+        touch(root, "notes.txt");    // known not to be media: dropped
+        touch(root, "dir/b.mp3");
+        touch(root, "dir/a.mp3");
+
+        const QStringList files = media::expandPaths({
+            root + "/z.mp4",
+            root + "/notes.txt",
+            QUrl::fromLocalFile(root + "/dir").toString(),   // file:// URLs work too
+            root + "/odd.xyz",
+            "https://example.com/video.mp4",                 // kept as it is
+        });
+        QCOMPARE(files.size(), 5);
+        QCOMPARE(relative(root, files.mid(0, 4)), QStringList({"z.mp4", "dir/a.mp3", "dir/b.mp3", "odd.xyz"}));
+        QCOMPARE(files.at(4), QStringLiteral("https://example.com/video.mp4"));
+    }
+
+    void emptyOrMediaFreeFolder()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        touch(tmp.path(), "photos/a.jpg");
+        touch(tmp.path(), "photos/b.png");
+        QVERIFY(media::expandPaths({tmp.path() + "/photos"}).isEmpty());
+        QVERIFY(media::expandPaths({}).isEmpty());
+    }
+
+    void folderScanStopsAtLimit()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        for (int i = 1; i <= 10; ++i)
+            touch(tmp.path(), QStringLiteral("c%1.mp4").arg(i));
+        const QStringList files = media::expandPaths({tmp.path()}, 3);
+        QCOMPARE(relative(tmp.path(), files), QStringList({"c1.mp4", "c2.mp4", "c3.mp4"}));
+    }
+
+    void folderScanStopsAtFolderLimit()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        touch(tmp.path(), "a.mp4");
+        for (int i = 1; i <= 5; ++i)
+            touch(tmp.path(), QStringLiteral("d%1/x.mp4").arg(i));
+        // The top folder and two subfolders are read; the rest are not.
+        const QStringList files = media::expandPaths({tmp.path()}, 1000, 3);
+        QCOMPARE(relative(tmp.path(), files), QStringList({"a.mp4", "d1/x.mp4", "d2/x.mp4"}));
+    }
+
+    void folderLinkLoopIsReadOnce()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("Folder links need extra rights on Windows");
+#else
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/root";
+        touch(root, "a.mp4");
+        touch(root, "sub/b.mp4");
+        QVERIFY(QFile::link(root, root + "/sub/loop"));   // sub/loop -> root
+        const QStringList files = media::expandPaths({root});
+        QCOMPARE(relative(root, files), QStringList({"a.mp4", "sub/b.mp4"}));
+#endif
+    }
+
+    void sameFolderTwiceIsReadOnce()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        touch(tmp.path(), "a.mp4");
+        QCOMPARE(media::expandPaths({tmp.path(), tmp.path()}).size(), 1);
     }
 };
 
-QTEST_GUILESS_MAIN(TestPlaylist)
+QTEST_MAIN(TestPlaylist)   // a GUI app: the model returns fonts
 #include "tst_playlist.moc"
