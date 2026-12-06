@@ -275,7 +275,9 @@ installer() {
     sed 's|^\(SetupIconFile=\)/|\1Z:/|' "$BUILD/packaging/VideoPlayer.iss" > "$BUILD/packaging/VideoPlayer-wine.iss"
     ( cd "$BUILD" && wine "$WINEPREFIX/drive_c/InnoSetup/ISCC.exe" /Q "/DStageDir=$(winpath "$STAGE")" \
           "/O$(winpath "$DIST")" "$(winpath "$BUILD/packaging/VideoPlayer-wine.iss")" )
-    SETUP=$(ls "$DIST"/*-setup.exe)
+    local made=("$DIST"/*-setup.exe)
+    [ -f "${made[0]}" ] || { echo "Inno Setup made no installer in $DIST" >&2; exit 1; }
+    SETUP="${made[0]}"
     ls -la "$SETUP"
     sha256sum "$SETUP"
 }

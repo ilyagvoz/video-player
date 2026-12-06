@@ -37,7 +37,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 
 from PIL import Image, ImageStat
@@ -470,8 +469,8 @@ def start_app(a, files, logname):
     args = ["wine", exe, "--mpv-option=ao=null", "--mpv-option=loop-file=inf"]
     args += [f"--mpv-option={o}" for o in a.mpv_option]
     args += [winpath(f) for f in files]
-    lf = open(os.path.join(a.out, logname), "w")
-    p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
+    with open(os.path.join(a.out, logname), "w") as lf:   # the app keeps its own copy
+        p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
     time.sleep(3.0)
     return p
 
@@ -631,6 +630,10 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     timings = {}
+    unknown = [ph for ph in a.phases.split(",") if ph not in PHASES]
+    if unknown:
+        print(f"unknown phase {', '.join(unknown)}; the phases are {','.join(PHASES)}", file=sys.stderr)
+        return 2
     for ph in a.phases.split(","):
         print(f"== {ph}", flush=True)
         t0 = time.monotonic()
