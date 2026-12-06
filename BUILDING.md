@@ -96,7 +96,10 @@ Linux is built for quick checks; Windows and macOS are the targets.
   remove, drag to reorder, the current entry through all of these) and
   opening folders (media files only, natural order "2" before "10",
   subfolders, hidden files, folder links that loop).
-- `tst_sizing`: placeholder for the window-size rules.
+- `tst_sizing`: the window-size rules (docs/sizing.md) as pure functions:
+  the picture inside a kept window size, mpv's exact picture rectangle
+  (checked against the real mpv), the Fit button's bar-free size on many
+  screens and scalings, and the remembered placement after monitors change.
 
 With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
 itself plays a short clip with `--exit-on-end` and must exit with code 0. It
@@ -104,12 +107,23 @@ opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
 teardown fault into a failure. CI runs it that way in the "Linux debug" job.
 
-A fourth, `tst_window`, drives the real window: opening a folder, dropping
-files on the window and on the playlist panel, the keyboard shortcuts, the
-seek bar, the controls fading, deleting the playing item, the remembered
-volume, and that loading files never resizes the window. It needs a display
-and OpenGL, so it is built only with `-DVP_UI_TESTS=ON`; on Linux run it
-under a virtual display:
+Two more drive the real window. They need a display and OpenGL, so they are
+built only with `-DVP_UI_TESTS=ON`:
+
+- `tst_window`: opening a folder, dropping files on the window and on the
+  playlist panel, the keyboard shortcuts, the seek bar, the controls fading,
+  deleting the playing item, the remembered volume, and that loading files
+  never resizes the window.
+- `tst_window_size`: the window-size rules in the real window. Videos of
+  other sizes and shapes (4K, tiny, portrait, 2.39:1, rotated, tall-pixel
+  DVD, audio) never change the window, and mpv draws each picture exactly
+  where the rules say; the size and place the user gave the window, or the
+  one Fit gave it, come back after a restart; the Fit button (and F, and from
+  full screen) gives a window as large as the screen allows, and in the
+  pixels mpv drew there is no black row or column at any edge (solid-colour
+  clips, so a bar would show).
+
+On Linux run them under a virtual display:
 
 ```sh
 sudo apt install xvfb libgl1-mesa-dri    # Linux only
@@ -144,8 +158,14 @@ on pushes to `main`:
 | macOS | macos-latest (Apple Silicon) | install-qt-action 6.10.1, cached | Homebrew |
 | Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
 
-The Linux job also builds and runs the window test (`tst_window`) under
-`xvfb-run`, with Mesa's software OpenGL.
+The Linux job also builds and runs the window tests (`tst_window`,
+`tst_window_size`) under `xvfb-run`, with Mesa's software OpenGL, and then
+`tst_window_size` again with a window manager (openbox), so the window has a
+real title bar and full screen really covers the screen, at 100 % and at
+150 % scaling. The macOS and Windows jobs build the window tests too and run
+`tst_window_size` on the real desktop of GitHub's machines, with the real
+title bar, taskbar or Dock; `tst_window`, which depends on keyboard focus,
+runs on Linux only.
 
 There is no Intel macOS job: in a private repository GitHub bills macOS
 minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job

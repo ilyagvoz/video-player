@@ -159,7 +159,45 @@ After Fit is applied, `placementAfterFit()` gives the placement to save, so
 the fitted size survives a restart; keep-size then keeps it for every file
 opened afterwards. Fit that did nothing (audio) changes nothing.
 
-## For the window code
+## In the app
+
+`src/ui/WindowSizer` applies these rules to the player window; `MainWindow`
+only creates it and calls it. It never resizes the window when a file loads
+(rule 1): only at start-up and when the user presses Fit.
+
+- **Start-up:** `restore()` sets the remembered geometry before the window is
+  shown; `showRestored()` then shows it, maximised if it was.
+- **Remembering:** it watches the window's moves, resizes and state changes
+  and saves the placement 0.4 s after they stop, on close, and when the
+  window is destroyed. A minimised window is not saved. In full screen it
+  saves the size the window had before, and whether it was maximised. The
+  frame margins are measured only while the window is normal.
+- **Fit** (the control bar's button, **F**, the right-click and macOS menus):
+  - Only the title bar counts as chrome: the controls and the playlist float
+    over the video. Chrome is measured as whatever the window holds around
+    the video area, so a menu bar or a docked panel would be counted.
+  - `sourceHeight` comes from mpv's `video-out-params` (`h`, or `w` when the
+    video is turned by 90 or 270 degrees): what the video output uses.
+  - The minimum size passed is the window's own minimum, at least a
+    160 x 90 video area (`WindowSizer::kMinimumVideoArea`), and on Windows
+    the smallest window the system allows. So a very thin strip of video
+    gets a usable window that Windows accepts, with bars at its sides.
+  - From maximised or full screen the window goes back to normal first. Fit
+    waits until the window system reports it normal (on macOS, leaving full
+    screen is an animation), at most 2 s, then fits.
+  - The fitted placement is saved at once (rule 4). If the system changes
+    the size within 0.4 s afterwards (an animation finishing), Fit is
+    applied once more.
+  - Each Fit logs the video size, the window chosen, the screen and whether
+    there is a bar, and warns if the video area's physical size differs from
+    the one Fit computed.
+
+`tests/tst_window_size.cpp` tests all this in the real window, on Windows,
+macOS and Linux (BUILDING.md, "Tests").
+
+## Calling the rules directly
+
+This is what `WindowSizer` does, in short:
 
 ```cpp
 #include "sizing/WindowMemory.h"   // includes WindowSizing.h
