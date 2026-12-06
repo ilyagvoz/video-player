@@ -1,7 +1,9 @@
 #include "MpvVideoWidget.h"
 
 #include "player/MpvPlayer.h"
+#include "player/PlaybackPolicy.h"
 
+#include <mpv/client.h>
 #include <mpv/render_gl.h>
 
 #include <QMetaObject>
@@ -52,6 +54,18 @@ void MpvVideoWidget::initializeGL()
     // initializeGL runs again if Qt recreates the GL context (e.g. after the
     // widget moves to another top-level window); free the old one first.
     destroyRenderContext();
+
+    // On an OpenGL that draws on the CPU (no GPU driver, a virtual machine,
+    // Xvfb), mpv's full renderer showed some formats black or misshapen;
+    // its simple mode draws them correctly (PlaybackPolicy.h). Set before
+    // the render context exists, so its first frame already uses it.
+    const QByteArray renderer = reinterpret_cast<const char *>(
+        context()->functions()->glGetString(GL_RENDERER));
+    if (playback::isSoftwareGlRenderer(renderer)) {
+        qInfo("OpenGL renderer \"%s\" draws in software: using mpv's gpu-dumb-mode",
+              renderer.constData());
+        mpv_set_property_string(m_player->handle(), "gpu-dumb-mode", "yes");
+    }
 
     mpv_opengl_init_params glInit{};
     glInit.get_proc_address = &getProcAddress;

@@ -2,9 +2,12 @@
 
 #include <QHash>
 #include <QObject>
+#include <QStringList>
 #include <QSize>
 #include <QString>
 #include <QVariant>
+
+#include "player/PlaybackPolicy.h"
 
 struct mpv_handle;
 struct mpv_event;
@@ -53,6 +56,9 @@ public:
     /// the way it is shown. Invalid (QSize()) for audio-only files or before a
     /// video frame is decoded.
     QSize videoSize() const { return m_videoSize; }
+    /// Render mode: codecs whose hardware decoder failed on this computer and
+    /// that are decoded in software for now (PlaybackPolicy.h). Sorted.
+    QStringList hwdecFailedCodecs() const;
 
     /// Generic escape hatch for mpv properties and commands not wrapped here
     /// (see https://mpv.io/manual/stable/#properties). getMpvProperty() blocks
@@ -101,6 +107,8 @@ private:
     void handlePropertyChange(const mpv_event &event);
     void updateVideoSize(const QSize &size);
     void failLoad(const QString &path, int error);
+    void onHwdecCurrent(const QString &hwdec);
+    void applyHwdecCodecs();
 
     mpv_handle *m_mpv = nullptr;
     Mode m_mode;
@@ -123,4 +131,10 @@ private:
     double m_volume = 100.0;
     bool m_muted = false;
     QSize m_videoSize;
+
+    // Hardware decoders that fail (Render mode only).
+    playback::HwdecFailureDetector m_hwdecDetector;
+    QString m_defaultHwdecCodecs;      // mpv's hwdec-codecs before any change
+    QStringList m_hwdecFailedCodecs;   // removed from it
+    bool m_hwdecCodecsChanged = false; // apply before the next load()
 };
