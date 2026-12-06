@@ -342,7 +342,8 @@ private slots:
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         drop(m_window.get(), {m_show + QStringLiteral("/Extras"), data("tone.opus"), data("not_media.txt")});
-        QTRY_COMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "theme.opus", "tone.opus"}));
+        // Loose files of the drop first, then the folder's.
+        QTRY_COMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "tone.opus", "theme.opus"}));
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY(m_window->controls()->message().contains(QStringLiteral("2 files")));
         QTest::qWait(300);
@@ -426,6 +427,30 @@ private slots:
         QTRY_COMPARE(names(m_window->playlist()),
                      QStringList({"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4", "theme.opus"}));
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"), 10000);
+    }
+
+    void dropOfFilesAndAFolderIsTheSameInAnyOrder()
+    {
+        // However the file manager orders the drag, the folder comes after
+        // the loose files: never between two episodes.
+        const QString ep1 = m_show + QStringLiteral("/Ep 1.mp4");
+        const QString ep2 = m_show + QStringLiteral("/Ep 2.mp4");
+        const QString ep10 = m_show + QStringLiteral("/Ep 10.mp4");
+        const QString extras = m_show + QStringLiteral("/Extras");
+        const QStringList expected = {"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4", "theme.opus"};
+        const QList<QStringList> orders = {
+            {extras, ep2, ep10, ep1},
+            {ep2, extras, ep1, ep10},
+            {ep10, ep1, extras, ep2},
+            {ep1, ep2, ep10, extras},
+        };
+        for (const QStringList &order : orders) {
+            // Shift replaces the list, so each drop starts from scratch.
+            drop(m_window.get(), order, Qt::ShiftModifier);
+            QTRY_COMPARE(names(m_window->playlist()), expected);
+            QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(),
+                                      QStringLiteral("Ep 1.mp4"), 10000);
+        }
     }
 
     void filesDroppedOnPanelGoInNameOrder()
