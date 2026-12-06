@@ -126,12 +126,15 @@ private slots:
             player.load(path);
             return failed.wait(kTimeoutMs) ? failed.first().at(1).toString() : QString();
         };
-        QVERIFY2(reasonFor(empty).contains(QLatin1String("empty")), qPrintable(reasonFor(empty)));
-        QVERIFY2(reasonFor(midi).contains(QLatin1String("MIDI")), qPrintable(reasonFor(midi)));
-        QVERIFY2(reasonFor(media("not_media.txt")).contains(QLatin1String("not a video or audio file")),
-                 qPrintable(reasonFor(media("not_media.txt"))));
-        QVERIFY2(reasonFor(dir.filePath(QStringLiteral("gone.mp4"))).contains(QLatin1String("no longer there")),
-                 qPrintable(reasonFor(dir.filePath(QStringLiteral("gone.mp4")))));
+        // Each reason is asked for once: every call starts a player.
+        const QString emptyReason = reasonFor(empty);
+        QVERIFY2(emptyReason.contains(QLatin1String("empty")), qPrintable(emptyReason));
+        const QString midiReason = reasonFor(midi);
+        QVERIFY2(midiReason.contains(QLatin1String("MIDI")), qPrintable(midiReason));
+        const QString textReason = reasonFor(media("not_media.txt"));
+        QVERIFY2(textReason.contains(QLatin1String("not a video or audio file")), qPrintable(textReason));
+        const QString goneReason = reasonFor(dir.filePath(QStringLiteral("gone.mp4")));
+        QVERIFY2(goneReason.contains(QLatin1String("no longer there")), qPrintable(goneReason));
     }
 
     void rotatedVideoReportsDisplaySize()

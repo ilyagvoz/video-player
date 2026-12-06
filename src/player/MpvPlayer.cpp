@@ -394,9 +394,12 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
         if (info.isFile() && info.size() == 0)
             return tr("the file is empty (0 bytes)");
     }
+    // Only when mpv didn't recognise it: a MIDI link that failed to load
+    // (a network error) keeps that reason.
     const QString suffix = info.suffix().toLower();
-    if (suffix == QLatin1String("mid") || suffix == QLatin1String("midi")
-        || suffix == QLatin1String("kar") || suffix == QLatin1String("rmi")) {
+    if (mpvError == MPV_ERROR_UNKNOWN_FORMAT
+        && (suffix == QLatin1String("mid") || suffix == QLatin1String("midi")
+            || suffix == QLatin1String("kar") || suffix == QLatin1String("rmi"))) {
         return tr("a MIDI file holds notes for a synthesizer, not recorded sound, "
                   "and this player has no synthesizer");
     }
