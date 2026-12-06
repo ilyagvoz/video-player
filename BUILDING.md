@@ -199,6 +199,10 @@ Windows PC or Mac, see
 it needs (Qt through windeployqt or macdeployqt, libmpv, on Windows the MSVC
 runtime). The Windows installer (Inno Setup) and the macOS .dmg are made from
 that folder. How, and what each one does: [packaging/README.md](packaging/README.md).
+That deploy step needs Qt 6.5 or newer; `-DVP_QT_DEPLOY=OFF` skips it, for a
+build that copies Qt itself, like the Windows test build made on Linux
+(`scripts/wine/build-and-test.sh`, which builds the installer and tests it
+under Wine).
 
 ## How the video is drawn, and why
 

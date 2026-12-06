@@ -835,19 +835,28 @@ private slots:
 
     void previousAtTheEndOfTheListPlaysTheFileBefore()
     {
+        // The last file is 30 s and held at its end, well past the 3 s
+        // under which Previous goes to the file before anyway: only the
+        // end-of-list rule makes this press leave the last file.
         MpvPlayer *player = m_window->player();
-        m_window->openFiles({data("clip_160x90.mp4"), data("rotated_90.mp4")});
-        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && m_window->playlist()->currentIndex() == 1, 20000);
-        QVERIFY(player->position() > MainWindow::kRestartThreshold || player->duration() <= MainWindow::kRestartThreshold);
+        m_window->openFiles({data("clip_160x90.mp4"), data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 1 && player->duration() > 25, 20000);
+        player->seek(28.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QVERIFY(player->position() > MainWindow::kRestartThreshold);
         // One press: the file before plays, not a rewind of the last one.
         QTest::keyClick(m_window.get(), Qt::Key_P);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QTRY_VERIFY(!player->isPaused() && !player->isAtEnd());
 
-        // A single file: Previous plays it again from the start.
-        m_window->openFiles({data("clip_160x90.mp4")});
+        // A single file, held at its end past 3 s: Previous plays it again
+        // from the start, not paused.
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25 && !player->isIdle(), 10000);
+        player->seek(28.5);
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QVERIFY(player->position() > MainWindow::kRestartThreshold);
         m_window->playPrevious();
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isAtEnd() && player->position() < 1.5, 5000);
     }
@@ -875,6 +884,24 @@ private slots:
         list->setFocus();
         QTest::keyClick(list, Qt::Key_Return);
         QTRY_COMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
+    void playNearTheEndOfAFileThatIsNotLastPlaysOn()
+    {
+        // Paused a moment before the end of a file that isn't the last one,
+        // Play plays on and the next file follows; it does not start the
+        // file again (that is only for the last file, held at its end).
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25 && !player->isIdle(), 10000);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        player->seek(player->duration() - 0.1);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > player->duration() - 0.25, 5000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        m_window->togglePlayPause();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 1, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
     }
 
     void undoResumesOnlyTheFileItRestored()

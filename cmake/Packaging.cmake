@@ -88,6 +88,17 @@ endif()
 # Qt's deployment step: windeployqt or macdeployqt on the installed app. On
 # macOS, macdeployqt also copies libmpv into the bundle and points the app
 # at that copy.
+#
+# A Windows build made on Linux (scripts/wine/build-and-test.sh) has no
+# windeployqt to run: it turns this off and copies Qt's DLLs itself.
+option(VP_QT_DEPLOY "Run windeployqt/macdeployqt at install time" ON)
+if(NOT VP_QT_DEPLOY)
+    return()
+endif()
+if(Qt6_VERSION VERSION_LESS 6.5)
+    message(FATAL_ERROR "The Windows and macOS install step needs Qt 6.5 or newer "
+                        "(found ${Qt6_VERSION}); configure with -DVP_QT_DEPLOY=OFF to skip it.")
+endif()
 qt_generate_deploy_app_script(
     TARGET VideoPlayer
     OUTPUT_SCRIPT vp_deploy_script

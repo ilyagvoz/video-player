@@ -95,13 +95,24 @@ public slots:
     /// (mpv's keep-open). The seek bar keeps working there. Off by default.
     void setHoldAtEnd(bool hold);
 
+public:
+    /// Why `path` can't be played, in words for the user, from mpv's error
+    /// code and what can be seen of the file: missing, unreadable, empty,
+    /// a MIDI file (notes, not sound; mpv has no synthesizer), not a media
+    /// file or damaged.
+    static QString describeLoadError(const QString &path, int mpvError);
+
 signals:
     void fileLoaded(const QString &path);
     /// Playback of `path` stopped. Only Eof and Error mean the file ended on
     /// its own; Stop means it was replaced or stopped.
     void endOfFile(MpvPlayer::EndReason reason, const QString &path);
-    /// Playback of `path` failed; `message` is mpv's reason.
+    /// Playback of `path` failed; `message` says why in plain words
+    /// (describeLoadError()).
     void loadFailed(const QString &path, const QString &message);
+    /// `path` played to its end, but the end came early: the file is cut
+    /// short (an unfinished download or copy). What was there played.
+    void fileIncomplete(const QString &path);
     void videoSizeChanged(const QSize &size);
     void durationChanged(double seconds);
     void positionChanged(double seconds);
@@ -139,6 +150,7 @@ private:
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
+    bool m_fileCutShort = false;              // mpv's demuxer said "partial/incomplete file"
 
     QString m_currentFile;
     bool m_paused = false;

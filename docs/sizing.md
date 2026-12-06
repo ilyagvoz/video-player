@@ -24,9 +24,11 @@ the title bar and the borders. Fit keeps all of that on screen. Only a part of
 the frame that is drawn with nothing may reach past a screen's edge: on
 Windows 10 and 11 the side and bottom borders Qt reports are 8 px, of which a
 1 px line shows and the rest is an invisible resize area (`WindowSizer` asks
-Windows' desktop window manager for the visible bounds; under Wine, or with no
-such answer, all of the frame counts). Linux window managers draw all of their
-frame, and macOS windows have only a title bar. `visiblePart()` gives this
+Windows' desktop window manager for the visible bounds; with no such answer,
+all of the frame Qt reports counts). Linux window managers draw all of their
+frame, and macOS windows have only a title bar. Under Wine the app sees no
+side borders at all: Wine doesn't tell Windows programs about the frame its
+Linux window manager draws, so Fit can't keep that frame on screen there. `visiblePart()` gives this
 rectangle. (Remembered placements, rule 3, still need only the client area and
 title bar on screen: a window the user snapped half off the edge stays there.)
 
@@ -124,10 +126,12 @@ visible borders (free space for the video 1918 x 1008):
 | 1080 x 1920 (9:16) | 567 x 1008 | portrait |
 | 3840 x 400 | 1910 x 199 | very wide; the first bar-free size 8 px in |
 
-Under Wine or on Linux, with a frame drawn in full (say 1 px borders and a 24
-px title bar), the 1920 x 804 clip gets the same 1917 x 803 and the window
-spans x 0 to 1918; before, it was 1920 wide and its borders sat 1 px past
-each edge of the screen.
+On Linux, with a frame drawn in full (say 1 px borders and a 24 px title
+bar), the 1920 x 804 clip gets the same 1917 x 803 and the window spans x 0 to
+1918; before, it was 1920 wide and its borders sat 1 px past each edge of the
+screen. Under Wine it is still 1920 wide with its borders 1 px past each edge
+(the Wine check shows "spare -2 px across"): the app is never told about the
+frame the Linux window manager draws there.
 
 2560 x 1440 screen at 150 % (1707 x 960 logical, 48 px taskbar): 16:9 gives
 1565 x 880 logical = 2348 x 1320 physical; 4:3 gives 1173 x 880; 21:9 gives

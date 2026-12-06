@@ -52,7 +52,7 @@ Screen macRetina()
 const QMargins kWindowsFrame(8, 31, 8, 8);   // borders + 31 px title bar
 const QMargins kWindowsHidden(7, 0, 7, 7);   // the invisible part of them
 const QMargins kMacFrame(0, 28, 0, 0);       // 28 pt title bar, no borders
-// Wine, and Linux window managers (here openbox's): a frame drawn in full.
+// Linux window managers (here openbox's): a frame drawn in full.
 const QMargins kDrawnFrame(1, 24, 1, 1);
 
 // The invisible part of a frame used here: only Windows 10/11 have one.
@@ -607,9 +607,9 @@ void TestSizing::fitMinimumSizeGivesBars()
 void TestSizing::fitKeepsTheWholeFrameOnScreen()
 {
     // The window as the user sees it, borders included, never sits past the
-    // screen's edge after Fit: under Wine and on Linux, whose frames are
-    // drawn in full, the ultra-wide 1920x804 clip used to give a window
-    // 2 px wider than the screen (one border off each side).
+    // screen's edge after Fit: on Linux, whose frames are drawn in full, the
+    // ultra-wide 1920x804 clip used to give a window 2 px wider than the
+    // screen (one border off each side).
     const Screens screens{windows1080p()};
     const QRect avail = screens.first().available;
     struct Frame
@@ -617,7 +617,7 @@ void TestSizing::fitKeepsTheWholeFrameOnScreen()
         const char *name;
         QMargins frame;
     };
-    const Frame frames[] = {{"Windows 10/11", kWindowsFrame}, {"Wine, Linux", kDrawnFrame}, {"macOS", kMacFrame}};
+    const Frame frames[] = {{"Windows 10/11", kWindowsFrame}, {"Linux", kDrawnFrame}, {"macOS", kMacFrame}};
     const QSize videos[] = {{1920, 804}, {2560, 1080}, {3840, 2160}, {1080, 1920}, {3840, 400}, {400, 2000}};
     for (const Frame &f : frames) {
         for (const QSize &video : videos) {

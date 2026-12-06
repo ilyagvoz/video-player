@@ -284,7 +284,9 @@ QMargins WindowSizer::hiddenFrame() const
     // desktop window manager knows where the visible window ends (its
     // extended frame bounds): everything between that and the client area
     // shows, the rest of Qt's frame doesn't. Without an answer, the last one
-    // stands; with none ever (Wine), all of the frame counts as shown.
+    // stands; with none ever, all of Qt's frame counts as shown. (Wine gives
+    // none, and reports no side borders: the frame its Linux window manager
+    // draws is unknown to the app there.)
     if (!m_window->isVisible() || !isNormal())
         return m_hidden;
     const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());

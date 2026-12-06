@@ -251,6 +251,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         cmd += ["--mpv-option", o]
     for o in extra_opts:
         cmd += ["--mpv-option", o]
+    if clip.get("one_frame"):
+        # A one-frame file is shown for one frame time (40 ms), then ends:
+        # too short to ask the app for a picture. At 1/25 speed the frame
+        # stays up for a second; what is drawn is unchanged.
+        cmd += ["--mpv-option", "speed=0.04"]
     cmd.append(path)
 
     r = {"name": name, "file": clip["file"], "kind": clip["kind"],
@@ -258,14 +263,15 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
          "audio_codec": clip["audio_codec"], "duration": clip["duration"],
          "exit_code": None, "played": 0.0, "decoder_video": None,
          "decoder_audio": None, "frame": None, "problems": []}
-    want_video = clip["kind"] == "video"
-    want_audio = clip["audio_codec"] not in ("", "(none)")
+    refused = clip.get("expect") == "refused"
+    want_video = clip["kind"] == "video" and not refused
+    want_audio = clip["audio_codec"] not in ("", "(none)", "—") and not refused
 
     start = time.monotonic()
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=APP_ENV)
         killed = threading.Event()
 
         def watchdog():
@@ -295,7 +301,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     if txt:
                         r["subtitle_seen"] = txt
                 if want_video and not shot_taken and isinstance(pos, (int, float)) \
-                        and pos >= min(0.3, clip["duration"] * 0.25) and ipc.get("video-params"):
+                        and (pos >= min(0.3, clip["duration"] * 0.25) or clip.get("one_frame")) \
+                        and ipc.get("video-params"):
                     vp = ipc.get("video-params") or {}
                     r["video_params"] = {k: vp.get(k) for k in ("w", "h", "dw", "dh", "rotate", "pixelformat", "hw-pixelformat") if k in vp}
                     # Pause, so the picture stays up while it is captured
@@ -362,6 +369,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             pass
 
     # ---- verdict ----------------------------------------------------------
+    with open(log_path, encoding="utf-8", errors="replace") as f:
+        app_log = f.read()
+    if refused:
+        return refused_verdict(r, clip, path, app_log, killed.is_set())
+    min_played = clip.get("min_played", min_played)
     if killed.is_set():
         r["problems"].append(f"app did not finish within {timeout:.0f} s (killed)")
     elif r["exit_code"] != 0:
@@ -372,10 +384,23 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):
         r["problems"].append(f"playback ended with '{r['end_reason']}' {r.get('end_error', '')}".strip())
+    elif clip.get("one_frame") and r["exit_code"] == 0 and not killed.is_set():
+        # A single frame has no playing time to measure (mpv's position stays
+        # at 0), and the app can quit before mpv's end-of-file report reaches
+        # this script. The app's exit code 0 says it played the file to its
+        # end without a failure; the picture is checked below.
+        pass
     elif not r["reached_end"] and r["played"] < clip["duration"] * min_played:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
+    if clip.get("cut_short"):
+        # Cut off halfway: it must play up to the cut, and the app must say
+        # that the file ended early.
+        if app_says(app_log, "Ended early, the file is cut short: ", path) is not None:
+            r["message"] = "ended early: the file is cut short"
+        else:
+            r["problems"].append("the app did not say that the file ended early")
     if clip.get("subtitle") and (r.get("subtitle_seen") or "").strip() != clip["subtitle"]:
         r["problems"].append(f"subtitle not shown (mpv's current subtitle: {r.get('subtitle_seen')!r})")
     if want_video:
@@ -426,6 +451,58 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     return r
 
 
+# The app's own messages (qInfo/qWarning) must reach the log on every
+# system. A Windows GUI program sends them to the debugger, and on macOS (and
+# on Linux without a terminal) Qt can send them to the system log instead,
+# unless told to write them to stderr.
+APP_ENV = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
+
+
+def app_says(app_log, prefix, path):
+    """The rest of the app's log line `<prefix><path>: <rest>` (or
+    `<prefix><path>` at the end of the line, giving ""), or None. The app
+    writes the path the way Qt does: absolute, with / on every system, and
+    possibly spelled differently from this script's path (a drive letter's
+    case, macOS's /private/tmp), so only the file's own name is compared."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    for line in app_log.splitlines():
+        if prefix not in line:
+            continue
+        rest = line.split(prefix, 1)[1].replace("\\", "/")
+        if rest.rstrip() == name or rest.rstrip().endswith("/" + name):
+            return ""
+        tail = "/" + name + ": "
+        if tail in rest or rest.startswith(name + ": "):
+            return rest.split(name + ": ", 1)[1].strip()
+    return None
+
+
+# A damaged or unplayable file must be refused within this many seconds.
+REFUSE_WITHIN = 10.0
+
+
+def refused_verdict(r, clip, path, app_log, killed):
+    """A file that can't be played: the app must give up quickly, exit with
+    code 1 (--exit-on-end) and tell the user why (the message it shows is
+    also written to its log as "Can't play <path>: <reason>")."""
+    line = app_says(app_log, "Can't play ", path)
+    if line is not None:
+        r["message"] = line
+    if killed:
+        r["problems"].append("the app hung on it (killed)")
+    elif r["seconds"] > REFUSE_WITHIN:
+        r["problems"].append(f"the app took {r['seconds']:.0f} s to give up")
+    if r["exit_code"] in (0, None):
+        r["problems"].append("the app reported success for a file it can't play")
+    if not line:
+        r["problems"].append("the app showed no message saying why it can't play it")
+    elif clip.get("message_has") and clip["message_has"].lower() not in r["message"].lower():
+        r["problems"].append(f"the app's message does not say why (expected it to mention "
+                             f"\"{clip['message_has']}\"): {r['message']}")
+    r["passed"] = not r["problems"]
+    return r
+
+
 def add_warnings(r):
     """Not failures: things worth a look."""
     r["warnings"] = []
@@ -470,6 +547,8 @@ def markdown(results, label, skipped, meta):
             played += ", to the end"
         if r.get("control"):
             verdict = "✅ failed as expected (control)" if r["passed"] else "❌ CONTROL DID NOT FAIL"
+        elif r.get("message"):
+            verdict = ("✅ " if r["passed"] else "❌ ") + "said: " + r["message"]
         else:
             verdict = "✅ pass" if r["passed"] else "❌ FAIL"
         lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
