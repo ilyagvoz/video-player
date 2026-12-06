@@ -7,6 +7,8 @@
 #             (also the playlist panel's model); MediaFiles - folders to
 #             media files, in natural order; FolderScan - the
 #             same, read on a thread of its own for big folders
+#   instance/ SingleInstance - one window for all opens: a later start hands
+#             its files to the running app (local socket / named pipe)
 # ---------------------------------------------------------------------------
 add_library(vp_core STATIC
     player/MpvPlayer.cpp
@@ -23,9 +25,11 @@ add_library(vp_core STATIC
     playlist/MediaFiles.h
     playlist/FolderScan.cpp
     playlist/FolderScan.h
+    instance/SingleInstance.cpp
+    instance/SingleInstance.h
 )
 target_include_directories(vp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
+target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
 
 # ---------------------------------------------------------------------------
 # vp_ui: the video surface, the window and its controls. A library so the
@@ -33,6 +37,8 @@ target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
 #   player/MpvVideoWidget - renders mpv frames into a QOpenGLWidget
 #   ui/                   - MainWindow, ControlBar, PlaylistPanel, EmptyState,
 #                           WindowSizer (the sizing rules applied to the window),
+#                           ExternalOpen (files from the command line, Finder
+#                           and later starts of the app),
 #                           Notices (third-party licences)
 # ---------------------------------------------------------------------------
 add_library(vp_ui STATIC
@@ -46,6 +52,8 @@ add_library(vp_ui STATIC
     ui/DropZone.h
     ui/EmptyState.cpp
     ui/EmptyState.h
+    ui/ExternalOpen.cpp
+    ui/ExternalOpen.h
     ui/Icons.cpp
     ui/Icons.h
     ui/JumpSlider.cpp

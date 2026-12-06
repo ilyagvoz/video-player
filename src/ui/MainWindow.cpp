@@ -494,6 +494,31 @@ void MainWindow::addDropped(const QStringList &paths)
     addPaths(paths, false, -1, false, FolderScan::Order::AsDrop);
 }
 
+void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order order)
+{
+    if (paths.isEmpty())
+        return;
+    const bool empty = m_playlist->count() == 0 && m_pendingPaths.isEmpty() && !isReadingFolders();
+    const int current = m_playlist->currentIndex();
+    if (empty)
+        addPaths(paths, true, -1, false, order);
+    else if (current >= 0)
+        addPaths(paths, false, current + 1, true, order);
+    else
+        addPaths(paths, false, -1, true, order);
+}
+
+void MainWindow::bringToFront()
+{
+    if (!isVisible())
+        return;   // not shown yet: it comes up in front anyway
+    if (isMinimized())
+        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    show();
+    raise();
+    activateWindow();
+}
+
 void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
                           FolderScan::Order order)
 {

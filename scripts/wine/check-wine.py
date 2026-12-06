@@ -10,9 +10,15 @@ Phases (in this order; --phases picks some):
   install    run the installer silently for the current user (for all users
              if Wine can't: it has no per-user Program Files folder), then
              check the files, the third-party notices (and that the app finds
-             them) and the "Open with" registry entries
-  tests      the unit tests (sizing rules, playlist, libmpv player) as
-             Windows programs, from the build folder
+             them) and the "Open with" registry entries (and that no default
+             app changed)
+  tests      the unit tests (sizing rules, playlist, libmpv player, the
+             single-instance hand-off over a named pipe) as Windows
+             programs, from the build folder
+  open       one window for all opens: with the installed app open, a second
+             start with more files hands them over and ends at once, and the
+             open window plays them; the registry's open command, run as
+             Explorer runs it, does the same
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
@@ -171,8 +177,15 @@ def phase_install(a):
     ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
     log(ok and "VideoPlayer.exe" in out and INSTALL_DIR_WIN.lower() in out.lower(),
         "the open command points at the installed app", out.strip().splitlines()[-1].strip() if ok else "")
-    ok, out = reg_query(REG_ROOT + r"\Software\Classes\.mp4", "")
-    log(not (ok and "VideoPlayer.media" in out), "default app for .mp4 left alone")
+    ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open", "MultiSelectModel")
+    log(ok and "Player" in out, "Explorer may open any number of selected files with it (MultiSelectModel=Player)")
+    ok, out = reg_query(REG_ROOT + r"\Software\RegisteredApplications", "Video Player")
+    log(ok and r"Software\VideoPlayer.App\Capabilities" in out, "listed in Default apps (RegisteredApplications)")
+    ok, out = reg_query(REG_ROOT + r"\Software\VideoPlayer.App\Capabilities\FileAssociations", ".mkv")
+    log(ok and "VideoPlayer.media" in out, "Default apps can offer it for .mkv (Capabilities)")
+    for ext in (".mp4", ".mkv", ".mp3"):
+        ok, out = reg_query(REG_ROOT + rf"\Software\Classes\{ext}", "")
+        log(not (ok and "VideoPlayer.media" in out), f"default app for {ext} left alone")
     ok, _ = reg_query(REG_ROOT + rf"\Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1")
     log(ok, f"listed in Apps & features (uninstall entry under {REG_ROOT})")
     return True
@@ -183,7 +196,7 @@ def phase_tests(a):
     bindir = os.path.join(a.build, "bin")
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTEST_FUNCTION_TIMEOUT="60000",
                WINEPATH=winpath(os.path.join(a.qt, "bin")) + ";" + winpath(a.runtime_bin))
-    for name in ("tst_sizing", "tst_playlist", "tst_player"):
+    for name in ("tst_sizing", "tst_playlist", "tst_player", "tst_single_instance"):
         exe = os.path.join(bindir, name + ".exe")
         if not os.path.isfile(exe):
             log(False, f"unit test {name}", "not built")
@@ -582,7 +595,7 @@ def phase_window(a):
         sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
         time.sleep(1.0)
         goto(w, c.split(".")[0])
-        key(w, "w")
+        key(w, "w")   # Fit (F is fullscreen since the first-use fixes)
         time.sleep(2.0)
         g = geom(w)
         ok, d = onscreen(w)
@@ -639,6 +652,76 @@ def phase_restart(a):
 
 
 # -------------------------------------------------------------- uninstall --
+# ------------------------------------------------------------------- open --
+def played_files(path):
+    """The files the app started, in order, from mpv's log (under Wine the
+    app's own console output is lost when it goes to a pipe)."""
+    if not os.path.exists(path):
+        return []
+    text = open(path, errors="replace").read()
+    return re.findall(r'\[cplayer\] Run command: loadfile, .*?args=\[url="([^"]*)"', text)
+
+
+def phase_open(a):
+    exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
+    outdir = os.path.join(a.out, "open")
+    os.makedirs(outdir, exist_ok=True)
+    # A key of this run's own (VP_INSTANCE_KEY): the hand-off is on even
+    # with --mpv-option, which otherwise marks a scripted run.
+    env = app_env({"VP_INSTANCE_KEY": f"vp-wine-{os.getpid()}"})
+    first_clip = os.path.join(REPO, "tests", "data", "clip_30s.mp4")
+    second = [os.path.join(REPO, "tests", "data", "tone.mp3"), os.path.join(REPO, "tests", "data", "clip_160x90.mp4")]
+    mpvlog = os.path.join(outdir, "first.mpv.log")
+    if os.path.exists(mpvlog):
+        os.remove(mpvlog)
+    opts = ["--mpv-option=ao=null", "--mpv-option=loop-file=inf", "--mpv-option=log-file=" + winpath(mpvlog)]
+    opts += [f"--mpv-option={o}" for o in a.mpv_option]
+    with open(os.path.join(outdir, "first.log"), "w") as lf:
+        p = subprocess.Popen(["wine", exe] + opts + [winpath(first_clip)], stdout=lf, stderr=subprocess.STDOUT, env=env)
+    try:
+        for _ in range(60):
+            if played_files(mpvlog):
+                break
+            time.sleep(0.5)
+        log(len(played_files(mpvlog)) == 1, "the first start plays its file")
+
+        rc, out, secs = run(["wine", exe, "--mpv-option=ao=null"] + [winpath(f) for f in second], timeout=60, env=env,
+                            log_to=os.path.join(outdir, "second.log"))
+        log(rc == 0 and secs < 15,
+            "a second start hands its files to the open window and ends", f"exit {rc} in {secs:.1f} s")
+        for _ in range(40):
+            if len(played_files(mpvlog)) >= 2:
+                break
+            time.sleep(0.5)
+        got = played_files(mpvlog)
+        log(len(got) >= 2 and got[1].lower().endswith("tone.mp3") and p.poll() is None,
+            "the open window plays them at once, after the current file", f"played: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
+
+        # As Explorer opens a file: the registry's own open command.
+        ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
+        m = re.search(r'REG_SZ\s+"([^"]+)"\s+"%1"', out) if ok else None
+        if m:
+            third = os.path.join(REPO, "tests", "data", "color_160x90.mp4")
+            rc, out, secs = run(["wine", m.group(1), winpath(third)], timeout=60, env=env,
+                                log_to=os.path.join(outdir, "explorer-open.log"))
+            for _ in range(40):
+                if any(g.lower().endswith("color_160x90.mp4") for g in played_files(mpvlog)):
+                    break
+                time.sleep(0.5)
+            got = played_files(mpvlog)
+            log(rc == 0 and any(g.lower().endswith("color_160x90.mp4") for g in got),
+                "a file opened with the registry's open command plays in the open window", f"exit {rc} in {secs:.1f} s")
+        else:
+            log(False, "a file opened with the registry's open command plays in the open window",
+                "no open command found")
+    finally:
+        p.terminate()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
 def phase_uninstall(a):
     inst_dir = prefix_path(INSTALL_DIR_WIN)
     exe = os.path.join(inst_dir, "VideoPlayer.exe")
@@ -659,12 +742,18 @@ def phase_uninstall(a):
     ok2, _ = reg_query(REG_ROOT + r"\Software\Classes\.mp4\OpenWithProgids", "VideoPlayer.media")
     ok3, _ = reg_query(REG_ROOT + rf"\Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1")
     ok4, _ = reg_query(REG_ROOT + r"\Software\Classes\Applications\VideoPlayer.exe")
-    log(not (ok or ok2 or ok3 or ok4), 'uninstall removes the "Open with" entries and the uninstall entry',
-        f"left: {', '.join(n for n, k in (('ProgID', ok), ('.mp4 entry', ok2), ('uninstall key', ok3), ('Applications key', ok4)) if k) or 'none'}")
+    ok5, _ = reg_query(REG_ROOT + r"\Software\VideoPlayer.App")
+    ok6, _ = reg_query(REG_ROOT + r"\Software\RegisteredApplications", "Video Player")
+    ok7, _ = reg_query(REG_ROOT + r"\Software\Classes\.mkv\OpenWithProgids", "VideoPlayer.media")
+    left = [n for n, k in (('ProgID', ok), ('.mp4 entry', ok2), ('uninstall key', ok3), ('Applications key', ok4),
+                           ('Capabilities', ok5), ('RegisteredApplications value', ok6), ('.mkv entry', ok7)) if k]
+    log(not left, 'uninstall removes the "Open with" and Default apps entries and the uninstall entry',
+        f"left: {', '.join(left) or 'none'}")
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
-          "window": phase_window, "restart": phase_restart, "uninstall": phase_uninstall}
+          "window": phase_window, "restart": phase_restart, "open": phase_open,
+          "uninstall": phase_uninstall}
 
 
 def main():

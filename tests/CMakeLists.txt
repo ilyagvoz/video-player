@@ -21,6 +21,18 @@ vp_add_test(tst_player)     # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
+vp_add_test(tst_single_instance)   # a later start hands its files to the running app
+
+# What the Windows installer and the macOS Info.plist register for opening
+# files ("Open with", no takeover of defaults, uninstall cleanup), checked on
+# any machine: tests/packaging/check_file_types.py.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME installer_file_types
+             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_file_types.py"
+                     --cmake "${CMAKE_COMMAND}" --work "${CMAKE_CURRENT_BINARY_DIR}/file-types")
+    set_tests_properties(installer_file_types PROPERTIES TIMEOUT 60)
+endif()
 
 # The whole app on a short clip: it must play it, quit on its own and exit 0.
 # A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
@@ -40,9 +52,14 @@ endif()
 #   tst_window_size  the window-size rules in the real window: the size is
 #                    kept across files and restarts, and Fit leaves no bar
 #                    (docs/sizing.md)
+#   tst_open_files   files from Finder (open events), from later starts of
+#                    the app and from the launch itself (src/ui/ExternalOpen)
+#   tst_launch       the app program itself: files given at launch play in
+#                    order; a later start hands its files to the open window
+#                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
@@ -61,4 +78,14 @@ if(VP_UI_TESTS)
             TIMEOUT 300)
         vp_copy_mpv_runtime(${name})
     endforeach()
+
+    add_executable(tst_launch tst_launch.cpp)
+    target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)
+    add_dependencies(tst_launch VideoPlayer)
+    target_compile_definitions(tst_launch PRIVATE
+        VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
+    add_test(NAME tst_launch COMMAND tst_launch)
+    set_tests_properties(tst_launch PROPERTIES
+        ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
+        TIMEOUT 300)
 endif()
