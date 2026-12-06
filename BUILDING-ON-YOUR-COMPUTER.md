@@ -135,12 +135,16 @@ installs a test copy in a temporary folder, which it deletes.
 - **SKIPPED** means the code doesn't have that test yet (for example, before
   the window-size or format test is merged), or a tool for it is missing; the
   line says which. It doesn't make the run fail.
-- The Mac summary has a line **ProRes start-up time** with three times for a
-  1-second ProRes video: the first play, a second play, and one with hardware
-  decoding turned off. About 1–2 seconds each is normal. **SLOW** means the
-  second play still took over 6 seconds: please paste the summary.
+- The Mac summary has a line **Decoding** that says whether an ordinary
+  H.264 video was decoded by the Mac's hardware (normal on every Mac that runs
+  macOS 13) and gives three times for a 1-second ProRes video: the first
+  play, a second play, and one with hardware decoding turned off. About 1–2
+  seconds each is normal. **SLOW** means the second play still took over 6
+  seconds: please paste the summary.
 - If the window-size test crashes on the Mac, the script saves the crash
-  report and a second run's backtrace in `dist/`; attach those files too.
+  report and a second run's backtrace in `dist/`; attach those files too. For
+  that second run macOS may ask for your password (to let the debugger
+  attach); type it, or press Cancel, and only the backtrace is missing.
 
 ## Building a branch that isn't merged yet
 

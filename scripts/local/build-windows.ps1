@@ -67,6 +67,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Windows PowerShell 5.1 may offer only TLS 1.0 by default; GitHub, where
+# libmpv comes from, needs TLS 1.2. (Process-wide: the helper scripts get it.)
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 # --- pins (the values the former Windows CI job used) ------------------------
 $QtVersion   = '6.10.1'               # the installers' Qt (BUILDING.md)
@@ -87,6 +90,9 @@ if ($Clean) {
     foreach ($d in $Build, $Stage, $Dist) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
 }
 New-Item -ItemType Directory -Force $Dist, $Deps | Out-Null
+# Results of an earlier run must not show up as this run's.
+Remove-Item -Recurse -Force (Join-Path $Dist 'format-results') -ErrorAction SilentlyContinue
+Get-ChildItem $Dist -Filter 'VideoPlayer-*-windows-x64-setup.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
 $LogFile = Join-Path $Dist 'local-build-log.txt'
 try { Start-Transcript -Path $LogFile -Force | Out-Null } catch { }
 
@@ -143,6 +149,7 @@ function From-Src($rel) {
 # --- 0. the code -----------------------------------------------------------------
 if ($Branch) {
     Step "Get branch $Branch" {
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is missing:  winget install Git.Git  (then open a new window)' }
         Native 'git fetch' { & git -C $Root fetch origin "+refs/heads/${Branch}:refs/remotes/origin/$Branch" }
         if (Test-Path (Join-Path $Src '.git')) {
             Native 'git checkout' { & git -C $Src checkout --quiet --detach "origin/$Branch" }
@@ -280,7 +287,8 @@ Step 'libmpv (pinned package, SHA-256 checked)' {
     if ((Test-Path (Join-Path $MpvDir 'mpv.lib')) -and (Test-Path $stamp) -and ((Get-Content -Raw $stamp).Trim() -eq $pin)) {
         Write-Host "Up to date in $MpvDir"
     } else {
-        & $getter -Dest $MpvDir
+        & $getter -Dest $MpvDir   # throws on any failure
+        if (-not (Test-Path (Join-Path $MpvDir 'mpv.lib'))) { throw "no mpv.lib in $MpvDir after the download" }
         Set-Content -Path $stamp -Value $pin
     }
 }
@@ -306,10 +314,25 @@ Step 'Tests (ctest)' {
 # uninstall step also removes its "Open with" entries; it is reinstalled
 # afterwards, from the new installer, where it was.
 $UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
+$SmokeName = 'Smoke test (install for this user, play 3 files, uninstall)'
 $script:PreviousDir = $null
 if (Test-Path $UninstallKey) {
-    $script:PreviousDir = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
+    $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
+    if ($loc -notmatch 'vp-smoke-') { $script:PreviousDir = $loc }   # not a test copy left by a failed run
 }
+
+# A failed smoke test can leave its temporary install behind; remove it.
+function Remove-SmokeLeftover {
+    if (-not (Test-Path $UninstallKey)) { return }
+    $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
+    if ($loc -notmatch 'vp-smoke-') { return }
+    $unins = Join-Path $loc 'unins000.exe'
+    if (Test-Path $unins) {
+        Write-Host "Removing the test install left in $loc"
+        Start-Process -FilePath $unins -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null
+    }
+}
+Remove-SmokeLeftover
 $script:Setup = $null
 
 if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
@@ -331,7 +354,7 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
         Write-Host "Installer: $script:Setup ($([int]((Get-Item $script:Setup).Length / 1MB)) MB)"
     }
 
-    Step 'Smoke test (install for this user, play 3 files, uninstall)' -Check {
+    Step $SmokeName -Check {
         if ($script:PreviousDir) {
             Write-Host "Note: Video Player is installed for you in $script:PreviousDir; it will be updated to this build afterwards." -ForegroundColor Yellow
         }
@@ -342,13 +365,14 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
             # The smoke test forces Qt's software OpenGL (CI machines have no
             # GPU). This PC has one: the checks below use it, as people will.
             Remove-Item env:QT_OPENGL, env:VP_MPV_LOG, env:QT_FORCE_STDERR_LOGGING -ErrorAction SilentlyContinue
+            Remove-SmokeLeftover
         }
     }
 } else {
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }   # no app from an earlier run may stand in
     Skip 'Install into stage\ (Qt, libmpv, MSVC runtime)' 'this code has no Windows packaging yet'
     Skip 'Make the installer (Inno Setup)' 'no install folder'
-    Skip 'Smoke test (install for this user, play 3 files, uninstall)' 'no installer'
+    Skip $SmokeName 'no installer'
 }
 
 # The app the checks below run: the installed folder's copy when this code
@@ -365,7 +389,7 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
         $env:VP_REQUIRE_PIXELS = '1'
         $env:QTEST_FUNCTION_TIMEOUT = '60000'
         try {
-            Native 'tst_window_size' { & ctest --test-dir $Build -V -R '^tst_window_size$' }
+            Native 'tst_window_size' { & ctest --test-dir $Build -V -R '^tst_window_size$' --no-tests=error }
         } finally {
             Remove-Item env:VP_REQUIRE_PIXELS, env:QTEST_FUNCTION_TIMEOUT -ErrorAction SilentlyContinue
         }
@@ -410,7 +434,11 @@ if ($SkipFormats) {
 }
 
 # --- optional: install for real -------------------------------------------------
-if (($Install -or $script:PreviousDir) -and $script:Setup -and -not $Failed) {
+# Only a build whose smoke test passed is installed. An earlier install is
+# put back even if another check failed, as the smoke test's uninstall took
+# away its shortcut and "Open with" entries.
+$smokeOk = "$($Results[$SmokeName])" -like 'PASS*'
+if (($Install -or $script:PreviousDir) -and $script:Setup -and $smokeOk) {
     Step 'Install this build for you' {
         $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="openwith"')
         if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
@@ -418,8 +446,11 @@ if (($Install -or $script:PreviousDir) -and $script:Setup -and -not $Failed) {
         if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
         Write-Host 'Installed: Start menu > Video Player'
     }
-} elseif ($script:PreviousDir -and $script:Setup) {
-    Write-Host "Note: something failed, so your installed copy in $script:PreviousDir was not updated; its 'Open with' entries may be gone until you reinstall it." -ForegroundColor Yellow
+} elseif ($Install -or $script:PreviousDir) {
+    Skip 'Install this build for you' 'the smoke test did not pass'
+    if ($script:PreviousDir -and $script:Setup) {
+        Write-Host "Note: your installed copy in $script:PreviousDir was not updated; its Start menu entry and 'Open with' entries may be gone until you install Video Player again." -ForegroundColor Yellow
+    }
 }
 
 # --- summary --------------------------------------------------------------------

@@ -26,7 +26,8 @@
 #   7. packaging/macos/smoke-test.sh: mounts the .dmg, copies the app out,
 #      checks its signature and notices, plays three sample files to the end
 #      (and again as Intel code under Rosetta, if Rosetta is installed).
-#   8. Times a 1-second ProRes clip in the app, twice, and once more with
+#   8. Checks that an ordinary H.264 clip uses Apple's hardware decoder, and
+#      times a 1-second ProRes clip in the app, twice, and once more with
 #      hardware decoding off (GitHub's Mac took ~30 s to start one).
 #   9. The window-size test (when the code has it) in real windows on this
 #      Mac's desktop; on a crash, the crash report and an lldb backtrace.
@@ -90,6 +91,8 @@ STAGE="$SRC/stage"
 
 if [[ $CLEAN == 1 ]]; then rm -rf "${BUILD:?}" "${STAGE:?}" "${DIST:?}"; fi
 mkdir -p "$DIST" "$DEPS"
+# Results of an earlier run must not show up as this run's.
+rm -rf "${DIST:?}/format-results" "$DIST"/VideoPlayer-*-macos.dmg "$DIST"/prores-*.log "$DIST"/hwdec-*.log
 LOG="$DIST/local-build-log.txt"
 exec > >(tee "$LOG") 2>&1
 
@@ -144,6 +147,7 @@ mkdir -p "$STATE"
 
 # --- 0. the code -----------------------------------------------------------------
 get_branch() {
+    git -C "$ROOT" worktree prune   # forgets work/ folders deleted by hand
     git -C "$ROOT" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
     if [[ -d "$SRC/.git" || -f "$SRC/.git" ]]; then
         git -C "$SRC" checkout --quiet --detach "origin/$BRANCH"
@@ -305,29 +309,63 @@ app_bin() {
     fi
 }
 
-# --- 8. ProRes start-up time ---------------------------------------------------------
-# A 1-second ProRes clip, timed from launch to the app's exit at the end.
-# On GitHub's Mac it took about 30 s with the app's default hardware
-# decoding: Apple's decoder failed twice before mpv fell back to software.
-# Played twice (a fix may remember a format that failed), then once with
-# hardware decoding off, for comparison. Reported, not failed, unless the
-# app can't play it; SLOW when the second run is still over 6 s.
-prores() {
-    local bin clip py label t0 secs log rc
-    bin="$(app_bin)"; clip="$(from_src "$PRORES_CLIP")"; py="$(cat "$STATE/python")"
-    : > "$STATE/prores"
+# run_app <seconds> <log> <app arguments...>: runs the app with mpv's log on,
+# killed after <seconds>; prints how long it took; returns its exit code
+# (124 when it was killed).
+run_app() {
+    local limit="$1" log="$2" py t0 pid waited=0 rc=0
+    shift 2
+    py="$(cat "$STATE/python")"
+    t0=$("$py" -c 'import time; print(time.time())')
+    QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v "$(app_bin)" --exit-on-end --mpv-option ao=null "$@" >"$log" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( waited >= limit )); then
+            kill -9 "$pid" 2>/dev/null || true
+            echo "error: the app did not finish within $limit s" >> "$log"
+            break
+        fi
+        sleep 1; waited=$((waited + 1))
+    done
+    wait "$pid" || rc=$?
+    (( waited >= limit )) && rc=124
+    "$py" -c "import time; print('%.1f' % (time.time() - $t0))"
+    return "$rc"
+}
+
+# --- 8. hardware decoding and ProRes start-up time ------------------------------------
+# Is Apple's hardware decoder (VideoToolbox) used for an ordinary H.264
+# clip? Then a 1-second ProRes clip, timed from launch to the app's exit at
+# the end. On GitHub's Mac that took about 30 s with the app's default
+# hardware decoding: Apple's decoder failed twice before mpv fell back to
+# software. Played twice (a fix may remember a format that failed), then
+# once with hardware decoding off, for comparison. Reported, not failed,
+# unless the app can't play a clip; SLOW when the second play is over 6 s.
+H264_CLIP=tests/data/h264_640x360.mp4
+decoding() {
+    local secs log label rc
+    : > "$STATE/decoding"
+
+    log="$DIST/hwdec-h264.log"
+    rc=0; secs="$(run_app 120 "$log" "$(from_src "$H264_CLIP")")" || rc=$?
+    grep -iE 'Using (software|hardware) decoding|Trying hardware' "$log" | head -n 4 || true
+    [[ $rc == 0 ]] || { echo "error: the app could not play the H.264 clip (exit code $rc); log: $log" >&2; return 1; }
+    local hw
+    hw="$(grep -oE 'Using hardware decoding \([a-z0-9_-]+\)' "$log" | head -n1 | sed -E 's/.*\((.*)\)/\1/' || true)"
+    echo "H.264: ${hw:-software} decoding, ${secs} s"
+    echo "hw ${hw:-none}" >> "$STATE/decoding"
+
     for label in first again hwdec-off; do
-        local extra=()
-        [[ $label == hwdec-off ]] && extra=(--mpv-option hwdec=no)
         log="$DIST/prores-$label.log"
-        t0=$("$py" -c 'import time; print(time.time())')
         rc=0
-        QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v "$bin" --exit-on-end --mpv-option ao=null "${extra[@]}" \
-            "$clip" >"$log" 2>&1 || rc=$?
-        secs=$("$py" -c "import time; print('%.1f' % (time.time() - $t0))")
-        grep -iE 'Using (software|hardware)|Trying hardware|vt decoder|videotoolbox.*(fail|error)|fall(ing)? ?back' "$log" | head -n 8 || true
+        if [[ $label == hwdec-off ]]; then
+            secs="$(run_app 120 "$log" --mpv-option hwdec=no "$(from_src "$PRORES_CLIP")")" || rc=$?
+        else
+            secs="$(run_app 120 "$log" "$(from_src "$PRORES_CLIP")")" || rc=$?
+        fi
+        grep -iE 'Using (software|hardware) decoding|Trying hardware|vt decoder|videotoolbox.*(fail|error)|fall(ing)? ?back' "$log" | head -n 8 || true
         echo "ProRes 1 s clip, $label: ${secs} s (exit code $rc)"
-        echo "$label $secs" >> "$STATE/prores"
+        echo "$label $secs" >> "$STATE/decoding"
         [[ $rc == 0 ]] || { echo "error: the app could not play the ProRes clip ($label); log: $log" >&2; return 1; }
     done
 }
@@ -354,6 +392,8 @@ window_size() {
         cp "$f" "$DIST/"
     done
     echo "== again under lldb (backtrace of every thread if it crashes)"
+    echo "(If macOS asks for your password to let lldb attach, type it: developer"
+    echo " mode is off on this Mac. Or press Cancel: then only the backtrace is missing.)"
     VP_REQUIRE_PIXELS=1 QTEST_FUNCTION_TIMEOUT=60000 \
         lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$bin" 2>&1 \
         | tee "$DIST/tst_window_size-lldb.txt" || true
@@ -399,14 +439,15 @@ else
     skip "Smoke test (install from the .dmg, play 3 files)" "no .dmg"
 fi
 
-step "ProRes start-up time" prores check
-if [[ ${RESULTS[${#RESULTS[@]} - 1]} == PASS* && -s "$STATE/prores" ]]; then
-    { read -r _ t_first; read -r _ t_again; read -r _ t_nohw; } < "$STATE/prores"
-    times="first $t_first s, again $t_again s; hardware decoding off: $t_nohw s"
+step "Decoding: hardware, ProRes start-up time" decoding check
+if [[ ${RESULTS[${#RESULTS[@]} - 1]} == PASS* && -s "$STATE/decoding" ]]; then
+    { read -r _ hw; read -r _ t_first; read -r _ t_again; read -r _ t_nohw; } < "$STATE/decoding"
+    if [[ $hw == none ]]; then hwtext="H.264 in software (no hardware decoding)"; else hwtext="H.264 in hardware ($hw)"; fi
+    times="ProRes 1 s clip: first $t_first s, again $t_again s, hardware decoding off $t_nohw s"
     if awk -v t="$t_again" 'BEGIN { exit !(t > 6) }'; then
-        set_last "SLOW: 1 s clip took $times"
+        set_last "SLOW: $hwtext; $times"
     else
-        set_last "PASS: 1 s clip took $times"
+        set_last "PASS: $hwtext; $times"
     fi
 fi
 

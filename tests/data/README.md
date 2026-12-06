@@ -26,6 +26,11 @@ ffmpeg -display_rotation 90 -i plain.mp4 -c copy rotated_90.mp4
 ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
        -f lavfi -i "sine=frequency=440:sample_rate=22050:duration=1" \
        -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ac 1 prores_1s.mov
+
+# 1 s H.264 640x360, video only (does the Mac's hardware decoder take it?)
+ffmpeg -f lavfi -i "testsrc2=size=640x360:rate=25:duration=1" \
+       -c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -profile:v high -an \
+       -movflags +faststart h264_640x360.mp4
 ```
 
 | File | Content |
@@ -35,4 +40,5 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
 | tone.opus | Opus audio only, 2 s |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |
+| h264_640x360.mp4 | H.264 High 640x360, no audio, 1 s (about 17 KB) |
 | not_media.txt | plain text, must fail to play |
