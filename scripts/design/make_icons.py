@@ -67,7 +67,10 @@ def macos_svg(master: bytes, small: bool) -> bytes:
     """Place the artwork on Apple's icon grid: an 824 px tile centred in a
     1024 px canvas, with a soft drop shadow, as macOS 11+ icons are drawn."""
     text = master.decode("utf-8")
-    inner = re.search(r"<svg[^>]*>(.*)</svg>", text, re.S).group(1)
+    match = re.search(r"<svg[^>]*>(.*)</svg>", text, re.S)
+    if match is None:
+        raise ValueError("macos_svg: no <svg>...</svg> element in the app icon artwork")
+    inner = match.group(1)
     # The master tile spans 32..992 (960 px); the small one 0..1024.
     src_x, src_w = (0, 1024) if small else (32, 960)
     scale = 824 / src_w

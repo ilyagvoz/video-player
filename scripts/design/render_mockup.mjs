@@ -17,7 +17,8 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 860 }, deviceScaleFactor: 2 });
   await page.goto(page_, { waitUntil: 'load' });
-  await page.evaluate(() => document.fonts.ready);
+  // Wait for web fonts; return a plain value, since a FontFaceSet doesn't serialise.
+  await page.evaluate(() => document.fonts.ready.then(() => true));
   const broken = await page.$$eval('img', imgs => imgs.filter(i => !i.naturalWidth).map(i => i.src));
   if (broken.length) throw new Error('images failed to load: ' + broken.join(', '));
   await page.screenshot({ path: out });
