@@ -187,7 +187,13 @@ private:
     /// Runs the requests that waited, up to the next folder to read.
     void runQueue();
     void onScanFiles(const QStringList &files);
+    /// Files of the folder being read that are dragged away from the rest
+    /// of it no longer mark where the rest goes.
+    void onRowsAboutToMove(const QList<int> &rows);
     void onScanFinished();
+    /// Plays the files held back by runQuick() if what came before them
+    /// turned out to have nothing to play.
+    void playHeldStart();
     /// Stops reading and forgets the requests that wait (the list is
     /// replaced or cleared).
     void stopScans();
@@ -257,7 +263,8 @@ private:
         int added = 0;               // files added so far
         bool playing = false;        // its first file was started
         // The last files it added, newest last: the next go after the
-        // newest that is still in place (see placeAfter()).
+        // newest still there. One dragged away from the others is
+        // forgotten (onRowsAboutToMove()).
         std::deque<QPersistentModelIndex> recent;
     };
     std::optional<ScanJob> m_scan;
@@ -266,6 +273,9 @@ private:
     // The list ran out while folders were still being read: the next file
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
+    // Files added while something opened before them was still to come, and
+    // not started for that reason: they play if that turns out empty.
+    QPersistentModelIndex m_heldStart;
 
     QStringList m_pendingPaths;   // opened before the video surface was ready
     bool m_pendingReplace = true;

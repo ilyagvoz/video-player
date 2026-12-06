@@ -135,10 +135,11 @@ void FolderScan::onFound()
         return;
     // The first files at once, so the first can start playing; then a full
     // batch at once, or whatever waits once 100 ms have passed.
-    if (!m_sentAny || waiting >= kBatchFiles || m_sinceSent.elapsed() >= kBatchMs)
+    const qint64 since = m_sinceSent.elapsed();
+    if (!m_sentAny || waiting >= kBatchFiles || since >= kBatchMs)
         sendFound();
     else if (!m_batchTimer->isActive())
-        m_batchTimer->start(int(kBatchMs - m_sinceSent.elapsed()));
+        m_batchTimer->start(int(std::max<qint64>(1, kBatchMs - since)));
 }
 
 void FolderScan::sendFound()

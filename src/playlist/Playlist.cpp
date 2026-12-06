@@ -145,6 +145,7 @@ int Playlist::move(const QList<int> &rows, int destination)
         same = same && rest[size_t(i)] == i;
     if (same)
         return destInRest;
+    emit rowsAboutToMove(sorted);
 
     // A layout change, not a reset: rows that others keep track of (the
     // panel's selection, where a folder still being read adds its files)
