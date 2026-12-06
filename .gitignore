@@ -13,3 +13,7 @@ compile_commands.json
 *.swp
 .DS_Store
 Thumbs.db
+
+# Tools for scripts/design (npm install playwright)
+node_modules/
+package-lock.json

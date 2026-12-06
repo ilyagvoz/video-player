@@ -18,6 +18,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(VP_BUILD_TESTS "Build unit tests" ON)
+# Runs the real app window on a short clip (needs a display or Xvfb; best in a
+# Debug build, where Qt's asserts catch teardown faults). See BUILDING.md.
+option(VP_APP_QUIT_TEST "Add a test that plays a clip in the app and checks it quits cleanly" OFF)
 
 # Windows installs flat: VideoPlayer.exe and its DLLs side by side. Qt's
 # deploy step reads this when Qt is found, so it is set before that.

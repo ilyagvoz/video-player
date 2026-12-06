@@ -35,6 +35,13 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
 
 MpvVideoWidget::~MpvVideoWidget()
 {
+    // ~QOpenGLWidget destroys the context after this destructor has run, and
+    // the context then emits aboutToBeDestroyed. Drop the connection first, so
+    // the slot never runs on a half-destroyed widget (debug builds abort,
+    // release builds are undefined behaviour). The render context is freed
+    // below anyway.
+    if (QOpenGLContext *ctx = context())
+        disconnect(ctx, nullptr, this, nullptr);
     makeCurrent();
     destroyRenderContext();
     doneCurrent();
