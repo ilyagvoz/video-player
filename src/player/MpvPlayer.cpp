@@ -525,6 +525,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
     }
 
+    case MPV_EVENT_PLAYBACK_RESTART:
+        emit playbackRestarted();
+        break;
+
     case MPV_EVENT_LOG_MESSAGE: {
         const auto *msg = static_cast<const mpv_event_log_message *>(event.data);
         m_hwdecDetector.logLine(QString::fromUtf8(msg->prefix), QString::fromUtf8(msg->text));

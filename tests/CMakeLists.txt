@@ -42,7 +42,7 @@ endif()
 #                    (docs/sizing.md)
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size)
+    foreach(name tst_window tst_window_size tst_seek)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.

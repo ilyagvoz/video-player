@@ -109,6 +109,10 @@ signals:
     void idleChanged(bool idle);
     /// The file reached its end and is held there (see setHoldAtEnd()).
     void reachedEnd();
+    /// mpv finished a seek (or the start of a file): the picture and sound
+    /// at the new place are ready and playback goes on from there (mpv's
+    /// playback-restart).
+    void playbackRestarted();
     void volumeChanged(double volume);
     void mutedChanged(bool muted);
     /// The file played without sound because no audio device could be opened.
