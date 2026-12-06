@@ -1,0 +1,93 @@
+#pragma once
+
+#include "sizing/WindowSizing.h"
+
+#include <QMargins>
+#include <QRect>
+#include <QSize>
+#include <QString>
+
+class QSettings;
+
+/// Rules 3 and 4: the window's size and position are remembered across
+/// restarts, and the Fit button's result becomes the remembered size.
+/// Pure functions plus QSettings helpers; no widgets. See docs/sizing.md.
+namespace sizing {
+
+/// What is remembered about the window.
+struct WindowPlacement
+{
+    /// Client-area geometry (QWidget::geometry()), logical pixels. While the
+    /// window is maximised or full screen, its normal geometry
+    /// (QWidget::normalGeometry()), so it comes back at the size the user set.
+    QRect geometry;
+    /// frameGeometry() minus geometry() when saved. Used to keep the title bar
+    /// on screen at the next start, before the window has a frame to measure.
+    /// Measure it while the window is normal: in full screen it is zero.
+    QMargins frameMargins;
+    /// QScreen::name() of the screen the window was mostly on.
+    QString screenName;
+    /// The window was maximised: restore the geometry, then maximise.
+    /// (Full screen is not restored; the window comes back at its normal size.)
+    bool maximized = false;
+
+    bool isValid() const { return geometry.isValid(); }
+    QRect frameGeometry() const { return geometry.marginsAdded(frameMargins); }
+};
+
+/// Rule 4: what to remember after the Fit button was applied. Not maximised.
+/// Invalid if the fit was (nothing was resized).
+WindowPlacement placementAfterFit(const FitResult &fit);
+
+struct RestoredPlacement
+{
+    /// For QWidget::setGeometry() before the window is shown; then
+    /// showMaximized() if `maximized`.
+    QRect geometry;
+    bool maximized = false;
+    /// Index into the screens given of the screen the window lands on; -1 if
+    /// there were none.
+    int screenIndex = -1;
+    /// The saved placement was changed to fit the screens as they are now
+    /// (moved, shrunk, or the default used).
+    bool adjusted = false;
+};
+
+/// Title bar height assumed when the frame margins are not known (first
+/// start, or saved without them). Windows' is about 31 px, macOS's 28 pt.
+constexpr int kAssumedTitleBarHeight = 40;
+
+/// Rule 3: where the window goes at start-up. Only the client area and title
+/// bar count as the window here (visiblePart()), so side and bottom borders
+/// may reach past a screen's edge, as for a window Windows snapped.
+///
+/// - A placement lying wholly on the screens' available areas (one screen,
+///   or several side by side) comes back exactly as saved.
+/// - Otherwise it goes to the screen it overlaps most; with no overlap (its
+///   monitor was removed or moved), to the screen with the saved name, else
+///   the primary screen.
+/// - If it is larger than that screen's available area it shrinks, keeping
+///   its proportions, but never below `minimumSize`.
+/// - If at least half of it was on that screen, it moves only as far as
+///   needed to lie inside the available area; otherwise it is centred there.
+/// - With no valid saved placement (first start, unreadable settings), a
+///   window of `defaultSize` is centred on the primary screen.
+///
+/// Known limit: on Windows with monitors at different scaling, Qt's logical
+/// coordinates leave a gap between those screens, so a window spanning them
+/// is moved wholly onto one at the next start.
+RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &screens,
+                                   const QSize &defaultSize, const QSize &minimumSize = QSize());
+
+/// Settings keys live under this group ("window/x", "window/width", ...).
+inline constexpr char kSettingsGroup[] = "window";
+
+/// Writes `placement` to `settings` (group kSettingsGroup).
+void savePlacement(QSettings &settings, const WindowPlacement &placement);
+
+/// Reads what savePlacement() wrote. Invalid if the position or size is
+/// missing, not a number or absurd. Unreadable frame margins count as none,
+/// an unreadable maximised flag as not maximised.
+WindowPlacement loadPlacement(const QSettings &settings);
+
+} // namespace sizing

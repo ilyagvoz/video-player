@@ -3,39 +3,188 @@
 #include <QMargins>
 #include <QRect>
 #include <QSize>
+#include <QString>
+#include <QVector>
+
+class QScreen;
 
 /// Window-size rules, kept free of widgets so they can be unit-tested.
+/// docs/sizing.md states the rules in plain words; this header is the API the
+/// window code calls.
 ///
-/// STATUS: placeholder. The interface below is a proposal for the
-/// "window-size lock and fit button" task, which owns this module and may
-/// change it freely. Nothing calls these functions yet.
+/// All rectangles and sizes are in Qt's logical (device-independent) pixels,
+/// the units of QWidget::geometry() and QScreen::availableGeometry(), except
+/// where a name says "framebuffer" or "pixels": those are physical pixels,
+/// logical size times the screen's device pixel ratio.
 ///
-/// The owner's two rules:
-///  1. Lock (default): when a new file loads, the window keeps the size the
-///     user gave it, and the picture is scaled up or down to fill that window
-///     with its aspect ratio kept. MpvVideoWidget already scales mpv's picture
-///     to the widget, and nothing in the app resizes the window on load, so
-///     the core already behaves this way; remembering the size across
-///     launches is still to do.
-///  2. Fit: one button resizes the window so the video fills as much of the
-///     screen's available area as possible, with no black bars.
+/// The owner's rules:
+///  1. Keep-size (default): loading a file never resizes the window. The
+///     picture is the largest aspect-correct rectangle inside the video area,
+///     centred: scaled up for small videos, down for large ones.
+///  2. Fit button: the window becomes the largest one whose video area has
+///     exactly the video's aspect ratio and fits the screen's usable area, so
+///     the picture fills it with no bar on any side.
+///  3. The window's size and position are remembered across restarts, and
+///     clamped back onto the screens if a monitor is gone or smaller
+///     (WindowMemory.h).
+///  4. After the Fit button, the new size is the remembered one
+///     (placementAfterFit() in WindowMemory.h).
 namespace sizing {
 
-/// Where a video of display size `video` is drawn inside `area` when scaled
-/// to fit with its aspect ratio kept, centred. Invalid if `video` is.
+// ---------------------------------------------------------------------------
+// Screens
+// ---------------------------------------------------------------------------
+
+/// One monitor as Qt reports it, in logical pixels.
+struct Screen
+{
+    QString name;                  ///< QScreen::name(): finds it again after a restart
+    QRect geometry;                ///< QScreen::geometry(): the whole monitor
+    QRect available;               ///< QScreen::availableGeometry(): minus taskbar, Dock, menu bar
+    qreal devicePixelRatio = 1.0;  ///< 1.5 at 150 % scaling, 2 on a Retina display
+    bool primary = false;
+};
+using Screens = QVector<Screen>;
+
+/// The screens Qt knows about now, primary one flagged. Needs a
+/// QGuiApplication; empty without one.
+Screens currentScreens();
+Screen screenFromQt(const QScreen &screen, bool primary = false);
+
+/// The part of a window that must stay on a screen's available area: its
+/// client area (`geometry`) plus the title bar. The side and bottom borders
+/// may reach past the edges, as they do when Windows snaps or maximises a
+/// window: on Windows 10 and 11 Qt counts about 8 px of invisible resize
+/// border on those sides as frame. (On macOS there are no side borders.)
+QRect visiblePart(const QRect &geometry, const QMargins &frameMargins);
+
+/// Index into `screens` of the screen a window with frame geometry `frame` is
+/// mostly on: the one with the largest overlap. Ties go to the screen holding
+/// the window's centre. A window that overlaps no screen belongs to the
+/// nearest one. -1 only if `screens` is empty.
+int screenIndexFor(const QRect &frame, const Screens &screens);
+
+// ---------------------------------------------------------------------------
+// Rule 1: keep the window size, scale the picture into it
+// ---------------------------------------------------------------------------
+
+/// The picture of a video of display size `video` inside `area`: the largest
+/// rectangle with the video's aspect ratio that fits, centred. Larger than the
+/// video when the video is small, smaller when it is large. Invalid if either
+/// argument is empty. (mpv itself does this inside the video widget; see
+/// mpvPictureRect() for the exact pixels it draws.)
 QRect fittedVideoRect(const QSize &video, const QRect &area);
 
-/// Frame geometry the window should take for the Fit button.
+/// The scale factor fittedVideoRect() applies: above 1 enlarges, below 1
+/// shrinks. 0 if either argument is empty.
+double fittedScale(const QSize &video, const QSize &area);
+
+// ---------------------------------------------------------------------------
+// What mpv draws, to the pixel
+// ---------------------------------------------------------------------------
+
+/// Physical framebuffer size of a widget of logical size `logical` on a
+/// screen with device pixel ratio `dpr`, rounded the way QOpenGLWidget and
+/// MpvVideoWidget round it (qRound of each side).
+QSize framebufferSize(const QSize &logical, qreal dpr);
+
+/// The rectangle mpv draws the picture into, inside a framebuffer of
+/// `framebuffer` physical pixels, for a video of display size `video`.
 ///
-/// @param video      display size of the video (MpvPlayer::videoSize()).
-/// @param available  QScreen::availableGeometry() of the window's screen.
-/// @param chrome     space the window adds around the video area: window
-///                   frame, menu bar, control bar (frame geometry minus the
-///                   video widget's geometry).
-/// @param current    the window's current frame geometry, so the result can
-///                   stay centred on where the window is now.
-/// @return the new frame geometry, inside `available`; invalid if `video` is.
-QRect fitWindowToVideo(const QSize &video, const QRect &available,
-                       const QMargins &chrome, const QRect &current);
+/// This mirrors mpv's own code (video/out/aspect.c) with the player's
+/// settings (keepaspect on; no panscan, zoom, pan, margins or unscaled mode;
+/// square monitor pixels), including its float arithmetic and truncation.
+/// That is what decides whether a 1-pixel bar appears.
+///
+/// `sourceHeight` is the height of the decoded frames as stored, before any
+/// crop, after rotation: mpv's video-params/h, or /w when rotated by 90 or 270
+/// degrees. mpv compares with it to choose between two ways of scaling. It
+/// differs from video.height() for videos with tall pixels (PAR < 1) and for
+/// cropped videos (an mkv crop, mpv's video-crop); 0 means "same as
+/// video.height()", right for everything else.
+QRect mpvPictureRect(const QSize &video, const QSize &framebuffer, int sourceHeight = 0);
+
+/// True when mpv's picture covers the whole framebuffer, without cropping:
+/// no bar of even one pixel.
+bool mpvFillsFramebuffer(const QSize &video, const QSize &framebuffer, int sourceHeight = 0);
+
+// ---------------------------------------------------------------------------
+// Rule 2: the Fit button
+// ---------------------------------------------------------------------------
+
+/// Where the fitted window goes.
+enum class FitPlacement {
+    CenterOnScreen,  ///< centred in the available area of its screen (default)
+    KeepCenter,      ///< centred where the window's centre is now, moved only to stay on screen
+};
+
+struct FitRequest
+{
+    /// Display size of the video: rotated and aspect-corrected, as
+    /// MpvPlayer::videoSize() reports it. Empty for audio-only files.
+    QSize video;
+    /// Optional; see mpvPictureRect(). 0 = video.height().
+    int sourceHeight = 0;
+    /// The window's current QWidget::frameGeometry(): picks the screen.
+    QRect frameGeometry;
+    /// frameGeometry() minus geometry(): title bar and borders. Only the
+    /// title bar (top) must fit on the screen; see visiblePart().
+    QMargins frameMargins;
+    /// Space inside the window around the video widget that is not video:
+    /// e.g. a menu bar inside the window (Windows) or a control bar docked
+    /// under the video. None when the controls overlay the video.
+    QMargins chrome;
+    /// The window's QWidget::minimumSize() (client area); empty for none.
+    /// If it is larger than the bar-free size allows, the window is made
+    /// that large and the picture gets bars (FitResult::exact is false).
+    QSize minimumSize;
+    FitPlacement placement = FitPlacement::CenterOnScreen;
+};
+
+struct FitResult
+{
+    /// False when there is nothing to fit (audio only, no screens, or a
+    /// screen too small for the window frame): leave the window alone.
+    bool valid = false;
+    /// For QWidget::setGeometry(): client area, logical pixels.
+    QRect geometry;
+    /// geometry plus the frame margins. Its visiblePart() (client area and
+    /// title bar) lies inside the screen's available area, unless
+    /// minimumSize is larger than that area; side and bottom borders may
+    /// reach past it.
+    QRect frameGeometry;
+    /// Logical size of the video widget.
+    QSize videoArea;
+    /// Physical pixels mpv renders into (videoArea times the device pixel ratio).
+    QSize framebuffer;
+    /// True when mpv fills the video area with no bar at all.
+    bool exact = false;
+    /// The screen the window was fitted to (index into the screens given).
+    int screenIndex = -1;
+    QString screenName;
+    /// Copied from the request, so the result can be remembered (rule 4).
+    QMargins frameMargins;
+};
+
+/// How much the Fit window may give up to avoid a 1-pixel bar: the side that
+/// limits it (height for a video relatively wider than the free area, else
+/// width) may end up to this many logical pixels short of the available
+/// area's edge. For common shapes (4:3, 16:9, 1.85:1, 21:9, 2.39:1, 9:16)
+/// a bar-free size lies within 2 px at 100 % scaling and within 8 px at
+/// 125-150 % (tested), and nearly always within this range at any scaling.
+/// For arbitrary shapes from 1:20 to 20:1, 0.1 % have none this close at
+/// 100 %, up to about 6 % at 200-300 %, where only every other physical size
+/// exists: those get the full size and the thinnest bar mpv allows there (at
+/// most 3 physical pixels in all), and FitResult::exact is false.
+constexpr int kFitSearchRange = 16;
+
+/// The window geometry for the Fit button.
+///
+/// The video area gets the largest size, within the available area of the
+/// screen the window is mostly on (minus the title bar and chrome), for which
+/// mpv's picture fills it to the last physical pixel (see kFitSearchRange for
+/// the rare exception). One side of the window then reaches across the
+/// available area, and the window is centred along the other.
+FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens);
 
 } // namespace sizing
