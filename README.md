@@ -17,7 +17,30 @@ Coming next:
   screen as possible with no black bars, and remembering the window size
   between launches.
 - Playlists (whole folders, a visible list), a seek bar, volume.
-- Installers for Windows and macOS.
+
+## Install
+
+CI builds an installer for each system on every pull request (on GitHub:
+Actions > the run > Artifacts):
+
+- **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
+  shortcut, optional desktop shortcut, uninstaller, and the app appears in
+  **Open with** for video and audio files without becoming the default app.
+- **macOS 13 or later, Apple Silicon**: `VideoPlayer-<version>-macos.dmg`.
+  Open it and drag **Video Player** to **Applications**.
+
+The installers are not signed (signing costs money), so the first launch
+needs one extra step:
+
+- **Windows**: on "Windows protected your PC", click **More info**, then
+  **Run anyway**.
+- **macOS 15 and later**: open the app once, click **Done**, then go to
+  **System Settings > Privacy & Security** and click **Open Anyway** next to
+  "Video Player". **macOS 13 and 14**: Control-click the app, choose
+  **Open**, then **Open**.
+
+After that it opens normally. Signing the installers would remove these
+warnings. Details, and how the installers are built: [packaging/README.md](packaging/README.md).
 
 ## Build
 
@@ -39,6 +62,7 @@ ctest --test-dir build --output-on-failure
 | `src/playlist/` | `Playlist`: the ordered list of files and the current one. |
 | `tests/` | Qt Test programs and tiny sample media. |
 | `scripts/ci/` | Build helpers (getting libmpv on Windows). |
+| `packaging/` | Installers: Inno Setup script (Windows), libmpv build for older Macs and .dmg scripts (macOS), smoke tests. |
 
 `src/player`, `src/sizing` and `src/playlist` build into the `vp_core`
 library, which has no widgets, so tests link it without a display.

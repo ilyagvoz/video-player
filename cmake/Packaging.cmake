@@ -1,6 +1,6 @@
 # Install rules and installer inputs for Windows and macOS.
 #
-#   cmake --install build --prefix stage
+#   cmake --install build --prefix <absolute path>/stage
 #
 # leaves a folder that runs on a machine with nothing else installed:
 #   Windows: stage/VideoPlayer.exe, libmpv-2.dll, the Qt DLLs and plugins
@@ -41,8 +41,8 @@ if(APPLE)
         MACOSX_BUNDLE_INFO_PLIST "${PROJECT_BINARY_DIR}/packaging/Info.plist.in"
         MACOSX_BUNDLE_EXECUTABLE_NAME VideoPlayer)
 else()
-    # Everything flat in the install folder, next to VideoPlayer.exe.
-    set(CMAKE_INSTALL_BINDIR ".")
+    # Everything flat in the install folder, next to VideoPlayer.exe
+    # (CMAKE_INSTALL_BINDIR is "." on Windows; see the top-level CMakeLists).
     install(TARGETS VideoPlayer RUNTIME DESTINATION .)
     install(FILES "${MPV_RUNTIME_DLL}" DESTINATION .)
     # The MSVC runtime (msvcp140.dll, vcruntime140*.dll) goes next to the

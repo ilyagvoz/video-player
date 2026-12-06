@@ -19,6 +19,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(VP_BUILD_TESTS "Build unit tests" ON)
 
+# Windows installs flat: VideoPlayer.exe and its DLLs side by side. Qt's
+# deploy step reads this when Qt is found, so it is set before that.
+if(WIN32)
+    set(CMAKE_INSTALL_BINDIR "." CACHE STRING "Where cmake --install puts the .exe")
+endif()
+
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets)
 

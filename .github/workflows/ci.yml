@@ -122,7 +122,7 @@ jobs:
       - name: Make the .dmg
         run: |
           version=$(sed -nE 's/^ +VERSION ([0-9.]+)$/\1/p' CMakeLists.txt | head -n1)
-          cmake --install build --prefix stage
+          cmake --install build --prefix "$PWD/stage"
           mkdir -p dist
           packaging/macos/make-dmg.sh stage "dist/VideoPlayer-$version-macos.dmg" \
             --min-macos "$MIN_MACOS" 2>&1 | tee dist/macos-bundle-report.txt
@@ -226,7 +226,8 @@ jobs:
 
       - name: Install into a folder (Qt, libmpv, MSVC runtime)
         run: |
-          cmake --install build --prefix stage
+          cmake --install build --prefix "$PWD/stage"
+          if ($LASTEXITCODE -ne 0) { throw "cmake --install failed" }
           Get-ChildItem -Recurse stage | ForEach-Object { $_.FullName.Substring((Resolve-Path stage).Path.Length + 1) }
           foreach ($f in 'VideoPlayer.exe', 'libmpv-2.dll', 'Qt6Core.dll', 'Qt6Widgets.dll', 'Qt6OpenGLWidgets.dll',
                          'opengl32sw.dll', 'vcruntime140.dll', 'msvcp140.dll', 'platforms\qwindows.dll') {

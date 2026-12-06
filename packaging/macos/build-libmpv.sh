@@ -43,7 +43,7 @@ mkdir -p "$SRC"
 # Bump a version here and that library (and only it) is rebuilt.
 FFMPEG_VER=8.0
 MPV_VER=0.42.0
-LIBPLACEBO_VER=7.351.0
+LIBPLACEBO_VER=7.387.0   # mpv 0.42 needs 7.387 or newer
 LIBASS_VER=0.17.3
 HARFBUZZ_VER=10.4.0
 FREETYPE_VER=2.13.3
@@ -239,9 +239,13 @@ build_libplacebo() {  # mpv's renderer
     # Release tarballs lack the bundled submodules (glad, jinja, fast_float).
     if [[ ! -d "$SRC/libplacebo-$LIBPLACEBO_VER/.git" ]]; then
         fresh_dir "$SRC/libplacebo-$LIBPLACEBO_VER"
-        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBPLACEBO_VER" \
-            --recurse-submodules --shallow-submodules \
-            https://code.videolan.org/videolan/libplacebo.git "$SRC/libplacebo-$LIBPLACEBO_VER"
+        local repo=https://code.videolan.org/videolan/libplacebo.git
+        if ! git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBPLACEBO_VER" \
+                --recurse-submodules --shallow-submodules "$repo" "$SRC/libplacebo-$LIBPLACEBO_VER"; then
+            echo "error: no tag v$LIBPLACEBO_VER in $repo; its newest tags:" >&2
+            git ls-remote --tags --refs "$repo" | awk -F/ '{ print $NF }' | sort -V | tail -n 8 >&2
+            exit 1
+        fi
     fi
     meson_build "$SRC/libplacebo-$LIBPLACEBO_VER" "$BUILD/libplacebo" \
         -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \

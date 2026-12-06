@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Turns the installed app bundle into a drag-to-install disk image.
 #
-#   cmake --install build --prefix stage     # VideoPlayer.app + Qt + libmpv (macdeployqt)
+#   cmake --install build --prefix "$PWD/stage"   # VideoPlayer.app + Qt + libmpv (macdeployqt)
 #   packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg [--min-macos 13.0]
 #
 # Steps: rename the bundle to "Video Player.app", check that it needs nothing
