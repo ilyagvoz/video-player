@@ -193,7 +193,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Queued: the file manager that started the drag waits for the drop to
     // return, so read the folders afterwards.
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
-        addPaths(media::sortLooseFiles(paths), false, row);
+        addPaths(media::orderDroppedItems(paths), false, row);
     }, Qt::QueuedConnection);
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
@@ -514,7 +514,7 @@ void MainWindow::showOpenDialog()
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
-    openFiles(media::sortLooseFiles(files));   // the dialog gives the order of clicks
+    openFiles(media::orderDroppedItems(files));   // the dialog gives the order of clicks
 }
 
 void MainWindow::showOpenFolderDialog()
@@ -533,7 +533,7 @@ void MainWindow::showAddDialog()
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
-    addFiles(media::sortLooseFiles(files));
+    addFiles(media::orderDroppedItems(files));
 }
 
 void MainWindow::togglePlayPause()
@@ -1113,10 +1113,11 @@ void MainWindow::dropEvent(QDropEvent *event)
     const bool playNow = zone && choice == DropZone::Choice::PlayNow;
     activateWindow();
     // The file manager that started the drag waits for the drop to return
-    // (Windows): read the folders afterwards. Loose files play in name order,
-    // whichever one the drag started from.
+    // (Windows): read the folders afterwards. The drop plays in a fixed order
+    // (loose files, then folders, each by name), whichever item the drag
+    // started from.
     QTimer::singleShot(0, this, [this, paths, replace, playNow] {
-        const QStringList sorted = media::sortLooseFiles(paths);
+        const QStringList sorted = media::orderDroppedItems(paths);
         if (playNow && !replace && m_playlist->currentIndex() >= 0)
             addPaths(sorted, false, m_playlist->currentIndex() + 1, true);
         else
