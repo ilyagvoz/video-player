@@ -154,6 +154,29 @@ def connect_ipc(path, proc, deadline):
     raise IpcError(f"could not connect to the app's player: {last}")
 
 
+# Pixels darker than this count as the black bars around the picture.
+BAR_LEVEL = 24
+# The drawn picture is scaled to the window, so its edges can be a pixel off.
+WINDOW_SHAPE_TOLERANCE = 0.06
+
+
+def window_stats(png):
+    """Brightness of the app's video area, and the box the picture fills
+    inside it (everything brighter than the black bars)."""
+    from PIL import Image, ImageStat
+    with Image.open(png) as im:
+        gray = im.convert("L")
+        w, h = gray.size
+        bbox = gray.point(lambda v: 255 if v > BAR_LEVEL else 0).getbbox()
+        out = {"w": w, "h": h, "bbox": None, "mean": 0.0, "stddev": 0.0}
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            st = ImageStat.Stat(gray.crop(bbox))
+            out.update(bbox=[x0, y0, x1 - x0, y1 - y0],
+                       mean=round(st.mean[0], 1), stddev=round(st.stddev[0], 1))
+        return out
+
+
 def frame_stats(png):
     from PIL import Image, ImageStat  # imported here so --help works without Pillow
     with Image.open(png) as im:
@@ -183,6 +206,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
+    window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
+    if os.path.exists(window_png):
+        os.remove(window_png)
     log_path = os.path.join(out_dir, "logs", name + ".log")
     if IS_WINDOWS:
         ipc_path = rf"\\.\pipe\vp-formats-{os.getpid()}-{name}"
@@ -194,7 +220,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         if os.path.exists(ipc_path):
             os.remove(ipc_path)
 
-    cmd = [app, "--exit-on-end", "--mpv-option", f"input-ipc-server={ipc_path}"]
+    cmd = [app, "--exit-on-end", "--test-hooks", "--mpv-option", f"input-ipc-server={ipc_path}"]
     for o in BASE_OPTIONS:
         cmd += ["--mpv-option", o]
     for o in extra_opts:
@@ -226,6 +252,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
         ipc = None
         shot_taken = False
+        window_asked = None
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
             while True:
@@ -237,10 +264,19 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 if r["decoder_audio"] is None and want_audio:
                     if ipc.get("audio-params"):
                         r["decoder_audio"] = ipc.get("audio-codec-name") or ipc.get("audio-codec")
+                if clip.get("subtitle") and not r.get("subtitle_seen"):
+                    txt = ipc.get("sub-text")
+                    if txt:
+                        r["subtitle_seen"] = txt
                 if want_video and not shot_taken and isinstance(pos, (int, float)) \
                         and pos >= min(0.3, clip["duration"] * 0.25) and ipc.get("video-params"):
                     vp = ipc.get("video-params") or {}
                     r["video_params"] = {k: vp.get(k) for k in ("w", "h", "dw", "dh", "rotate", "pixelformat", "hw-pixelformat") if k in vp}
+                    # First ask the app for a picture of what its video area
+                    # shows (needs --test-hooks); the app saves it from its
+                    # own event loop while we take mpv's decoded frame.
+                    ipc.command("script-message", "vp-test-grab", window_png)
+                    window_asked = time.monotonic()
                     reply = ipc.command("screenshot-to-file", frame, "video")
                     shot_taken = True
                     if reply.get("error") != "success":
@@ -269,6 +305,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             proc.wait()
     r["exit_code"] = proc.returncode
     r["seconds"] = round(time.monotonic() - start, 2)
+    if window_asked is not None:
+        # The app writes the file (atomically, by rename) before it quits.
+        while not os.path.exists(window_png) and time.monotonic() - window_asked < 5:
+            time.sleep(0.05)
     if not IS_WINDOWS and os.path.exists(ipc_path):
         try:
             os.remove(ipc_path)
@@ -290,9 +330,29 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
+    if clip.get("subtitle") and (r.get("subtitle_seen") or "").strip() != clip["subtitle"]:
+        r["problems"].append(f"subtitle not shown (mpv's current subtitle: {r.get('subtitle_seen')!r})")
     if want_video:
         if not r["decoder_video"]:
             r["problems"].append("no video decoder ran")
+        # What the user sees: the app's own video area.
+        if os.path.exists(window_png):
+            try:
+                ws = window_stats(window_png)
+                r["window"] = ws
+                if ws["bbox"] is None or ws["mean"] < 20 or ws["stddev"] < 8:
+                    r["problems"].append("app window shows a black or blank picture "
+                                         f"(brightness {ws['mean']:.0f}, contrast {ws['stddev']:.0f})")
+                else:
+                    bw, bh = ws["bbox"][2], ws["bbox"][3]
+                    ew, eh = clip["display_w"], clip["display_h"]
+                    if ew and eh and abs((bw / bh) / (ew / eh) - 1) > WINDOW_SHAPE_TOLERANCE:
+                        r["problems"].append(f"app window shows a {bw}x{bh} picture, "
+                                             f"expected the shape of {ew}x{eh}")
+            except Exception as e:
+                r["problems"].append(f"app window picture unreadable: {e}")
+        elif window_asked is not None:
+            r["problems"].append("the app saved no picture of its video area (is it built with --test-hooks?)")
         if os.path.exists(frame):
             try:
                 w, h, mean, sd = frame_stats(frame)
@@ -316,7 +376,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["control"] = clip["control"]
         text = " ".join(r["problems"])
         if clip["control"] == "black":
-            r["passed"] = "black" in text
+            # Must be caught by the check of what the app's window shows.
+            r["passed"] = "app window shows a black" in text
         else:
             r["passed"] = "exit code" in text or "playback ended with" in text
         r["problems"] = (["(expected) " + p for p in r["problems"]] if r["passed"]
@@ -325,6 +386,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     else:
         r["passed"] = not r["problems"]
     return r
+
+
+def add_warnings(r):
+    """Not failures: things worth a look."""
+    r["warnings"] = []
+    if r["seconds"] > r["duration"] * 5 + 5:
+        r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
 
 
 def markdown(results, label, skipped, meta):
@@ -338,9 +406,17 @@ def markdown(results, label, skipped, meta):
                   f"{len(controls)} failed as expected.", ""]
     if meta:
         lines += [meta, ""]
-    lines += ["| Clip | Container | Video | Audio | Result | Played | Picture | Decoders | Problem |",
-              "|---|---|---|---|---|---|---|---|---|"]
+    lines += ["| Clip | Container | Video | Audio | Result | Played | Time | On screen (app window) | Decoded frame | Decoders | Problem |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
+        shown = "—"
+        if r.get("window"):
+            ws = r["window"]
+            if ws["bbox"]:
+                shown = f"{ws['bbox'][2]}x{ws['bbox'][3]} picture in {ws['w']}x{ws['h']}, brightness {ws['mean']:.0f}"
+            else:
+                shown = f"black ({ws['w']}x{ws['h']})"
+        took = f"{r['seconds']:.1f} s" + (" ⚠️ slow" if r.get("warnings") else "")
         pic = "—"
         if r.get("frame"):
             f = r["frame"]
@@ -355,9 +431,9 @@ def markdown(results, label, skipped, meta):
             verdict = "✅ failed as expected (control)" if r["passed"] else "❌ CONTROL DID NOT FAIL"
         else:
             verdict = "✅ pass" if r["passed"] else "❌ FAIL"
-        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
             r["file"], r["container"], r["video_codec"] or "—", r["audio_codec"] or "—",
-            verdict, played, pic,
+            verdict, played, took, shown, pic,
             dec.replace("|", "/"), "; ".join(r["problems"]).replace("|", "/") or ""))
     if skipped:
         lines += ["", "Not generated (this FFmpeg could not encode them):", ""]
@@ -385,6 +461,7 @@ def main():
         manifest = json.load(f)
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     os.makedirs(os.path.join(args.out, "frames"), exist_ok=True)
+    os.makedirs(os.path.join(args.out, "window"), exist_ok=True)
     if args.screen_grab:
         os.makedirs(os.path.join(args.out, "screens"), exist_ok=True)
     only = {n for n in args.only.split(",") if n}
@@ -394,6 +471,7 @@ def main():
         if only and clip["name"] not in only:
             continue
         r = play_one(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
+        add_warnings(r)
         results.append(r)
         if clip.get("control"):
             status = ("failed as expected (control)" if r["passed"]
@@ -422,7 +500,8 @@ def main():
     # On CI, show one video clip's app log (renderer and mpv warnings) and
     # the log of every failure, since artifacts are a download away.
     first_video = next((r for r in results if r["kind"] == "video" and not r.get("control")), None)
-    for r in ([first_video] if first_video else []) + [r for r in results if not r["passed"]]:
+    show = ([first_video] if first_video else []) + [r for r in results if not r["passed"] or r.get("warnings")]
+    for r in [r for i, r in enumerate(show) if r not in show[:i]]:
         print(f"\n---- app log: {r['file']} ----")
         with open(os.path.join(args.out, "logs", r["name"] + ".log"), encoding="utf-8", errors="replace") as f:
             print(f.read()[-4000:])

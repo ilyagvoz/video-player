@@ -1,51 +1,73 @@
 # Format playback test
 
 Proves the player plays the files people actually have, on every system it
-ships for. CI runs it on each pull request (`.github/workflows/formats.yml`):
+ships for, and that the picture really appears in its window. CI runs it on
+each pull request (`.github/workflows/formats.yml`):
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make about 40
-   sample files, 1–2 seconds each (about 8 MB in all): video in many
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 48
+   sample files, 1–2 seconds each (about 9 MB in all): video in many
    containers and codecs, and audio-only files. The same files then go to
    every system, so a difference between systems is the player's, not the
-   samples'.
+   samples'. If FFmpeg can't make one of them, the run fails, unless that
+   clip is named in `--allow-skip` (none is today).
 2. **Play them in the real app.** `play_clips.py` starts the built
-   `VideoPlayer` once per file, exactly as a user would open a file, with
+   `VideoPlayer` once per file, as a user would open a file, with
    `--exit-on-end` (the app quits at the end, exit code 1 if it couldn't
-   play) and `--mpv-option ao=null` (no sound card on CI). It also turns on
-   the app's mpv IPC (`--mpv-option input-ipc-server=…`) to watch the app's
-   own player while it plays.
-3. **Check.** A file passes when the app played it to the end by itself
-   (exit code 0, mpv reported end of file), an audio decoder ran (when the
-   file has sound), and for video a decoder ran and a captured frame is not
-   black and has the right shape (so lost rotation or pixel aspect fails).
-   Two **controls** must fail every time: an all-black video (must fail the
-   black check) and a text file named `.mp4` (the app must report it can't
-   play it). If a control passes, the run fails: the checks would not catch
-   a real fault on that machine.
+   play), `--mpv-option ao=null` (no sound card on CI) and `--test-hooks`
+   (below). It also turns on the app's mpv IPC
+   (`--mpv-option input-ipc-server=…`) to watch the app's own player.
+3. **Check.** A file passes when all of these hold:
+   - the app played it to the end by itself (exit code 0, mpv reported end
+     of file) and at least 75% of its length was seen playing;
+   - an audio decoder ran (when the file has sound);
+   - for video, **what the app's window shows**: mid-clip the test asks the
+     app for a picture of its video area, taken from the OpenGL widget's own
+     framebuffer, the pixels the user sees. The picture inside the black
+     bars must not be black or flat, and must have the clip's display shape
+     (so a lost rotation or pixel aspect ratio fails);
+   - for video, mpv's decoded frame (before drawing) must also be non-black
+     with the right shape;
+   - for the subtitle clip, mpv must be showing its subtitle line.
+
+   Two **controls** must fail every time: an all-black video (it must be
+   caught by the window check) and a text file named `.mp4` (the app must
+   report it can't play it). If a control passes, the run fails: the checks
+   would not catch a real fault on that machine.
 4. **Report.** A Markdown table per system goes into the job summary and the
-   `format-results-<os>` artifact (with logs, the captured frames and, as
-   evidence, a picture of the screen during playback). The **Format results
-   table** job combines the three into one table (`format-results-table`
-   artifact). Any failure fails the workflow.
+   `format-results-<os>` artifact (with logs, the window pictures, the
+   decoded frames, and pictures of the whole screen as extra evidence). The
+   **Format results table** job combines the three into one table
+   (`format-results-table` artifact). Any failure fails the workflow. A clip
+   that takes more than 5× its length plus 5 s is flagged "slow" (not a
+   failure; CI machines have no GPU).
+
+## The app's test hook
+
+`--test-hooks` (hidden from `--help`) makes the app answer one mpv
+`script-message`: `vp-test-grab <file.png>` saves
+`QOpenGLWidget::grabFramebuffer()` of the video widget to that file, then the
+app replies `vp-test-grab-done <file> ok|failed`. Without the flag the app
+ignores the message. It only matters when something can talk to mpv, which
+the app allows only when started with `--mpv-option input-ipc-server=…`.
 
 ## What is covered
 
 | Video | Audio-only |
 |---|---|
-| MP4: H.264/AAC, HEVC, HEVC 10-bit, AV1; portrait; rotated by metadata; 4K 60 fps; no sound track | MP3 |
+| MP4: H.264/AAC, H.264 10-bit, HEVC, HEVC 10-bit, AV1; portrait; rotated by metadata; 4K 60 fps; no sound track | MP3 |
 | MOV: H.264/AAC, ProRes 422/PCM | M4A: AAC, Apple Lossless (ALAC) |
-| MKV: VP9/Opus, AV1/Opus, H.264/FLAC, HEVC/AC-3 5.1, HEVC 4K 10-bit | raw AAC (ADTS) |
+| MKV: VP9/Opus, AV1/Opus, H.264/FLAC, HEVC/AC-3 5.1, H.264/E-AC-3 5.1, H.264/DTS 5.1, HEVC 4K 10-bit, HEVC 10-bit HDR10, H.264 with SRT subtitles | raw AAC (ADTS) |
 | WebM: VP8/Vorbis, VP9/Opus at an odd size (333x187) | FLAC, FLAC 24-bit 96 kHz |
 | AVI: MPEG-4 Part 2 (XviD)/MP3, Motion JPEG/PCM | WAV, AIFF |
 | WMV (WMV 8/WMA 2), FLV (Sorenson/MP3, H.264/AAC) | Ogg Vorbis, Opus |
-| MPEG-TS H.264/AAC, Blu-ray .m2ts HEVC/AC-3 | WMA |
-| MPEG-2 program stream (DVD, anamorphic 16:9) | AC-3 5.1 |
+| MPEG-TS H.264/AAC, interlaced MPEG-2 (TV recording), Blu-ray .m2ts HEVC/AC-3 | WMA |
+| MPEG-2 program stream (DVD, anamorphic 16:9) | AC-3 5.1, E-AC-3 5.1, DTS 5.1 |
 | 3GP H.263/AAC, Ogg Theora/Vorbis | Matroska audio (MKA) |
 
-Not covered, because FFmpeg on a stock runner can't encode them or the files
-would be too big for every CI run: Dolby TrueHD/DTS-HD, H.266/VVC, RealMedia,
-DivX 3, HDR10/Dolby Vision metadata, subtitles. libmpv decodes these too; they
-are not tested here.
+Not covered: WMV 9 / VC-1 (FFmpeg has no encoder for it, and no sample file
+is committed), Dolby TrueHD, DTS-HD MA, H.266/VVC, RealMedia, Dolby Vision,
+image subtitles (PGS, VobSub), long files and seeking. libmpv decodes these
+too; they are not tested here.
 
 ## Run it yourself
 
@@ -64,10 +86,11 @@ picture of the whole screen per video clip.
 
 ## Notes on the method
 
-- The frame is mpv's "video" screenshot: the decoded picture the app is about
-  to draw, before rotation. The check turns it by the rotation mpv reports
-  before comparing shapes. The screen pictures show the drawn window itself,
-  but they are evidence only, not a pass/fail input (desktops differ).
+- The window check was proven by breaking the app on purpose: with the
+  video widget changed to draw nothing (it only clears to black), all 33
+  video clips fail with "app window shows a black or blank picture", and the
+  audio-only clips still pass. Ignoring rotation or pixel aspect ratio fails
+  the rotated and DVD clips on shape.
 - With `ao=null` and mpv's default 0.4 s of audio buffering, mpv reports the
   end of an audio file while its last 0.4 s is still queued; the app then
   quits, so the last position seen is short of the end. The script shrinks
@@ -75,7 +98,12 @@ picture of the whole screen per video clip.
   end-of-file report as proof of reaching the end. This is a test-only
   effect: in normal use mpv plays out the buffer.
 - Linux CI has no GPU: Mesa's software OpenGL on Xvfb, with mpv's
-  `gpu-dumb-mode=yes` (otherwise frames render black).
+  `gpu-dumb-mode=yes` (otherwise frames render black). Windows CI has no GPU
+  either: Qt falls back to its Mesa software OpenGL (`opengl32sw.dll`).
 - `QT_QPA_PLATFORM=offscreen` isn't used: with Ubuntu 24.04's Qt 6.4 the app
   crashes there (its OpenGL video widget gets no context, then Qt's repaint
   crashes). The tests use a real or virtual display.
+- On Windows the app is a GUI program and writes nothing to the console, so
+  its per-clip logs there are empty.
+- The macOS job also times the ProRes clip with and without hardware
+  decoding (information only, it never fails the job).

@@ -94,6 +94,8 @@ signals:
     void audioDeviceFailed();
     /// mpv log lines at warning level or worse (VP_MPV_LOG changes the level).
     void logMessage(const QString &level, const QString &text);
+    /// A "script-message" from another mpv client (e.g. a test over IPC).
+    void clientMessage(const QStringList &args);
 
 private:
     void onWakeup();

@@ -19,8 +19,9 @@ Usage:
     python3 tests/formats/generate_clips.py OUT_DIR [--ffmpeg PATH] [--only NAME,...]
 
 A clip that this FFmpeg can't encode (no such encoder) is listed under
-"skipped" with FFmpeg's reason; the script fails only if fewer than
---min-clips (default 20) clips were made.
+"skipped" with FFmpeg's reason, and the script fails, unless that clip is
+named in --allow-skip. It also fails if fewer than --min-clips (default 20)
+clips were made.
 """
 
 import argparse
@@ -107,6 +108,22 @@ CLIPS = [
          size=(3840, 2160), args=vsrc(3840, 2160, rate=24, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
     dict(name="mp4_h264_noaudio", file="mp4_h264_noaudio.mp4", container="MP4", vc="H.264, no sound track", ac="(none)",
          size=(640, 360), args=vsrc(640, 360) + X264 + ["-an"]),
+    dict(name="mp4_h264_10bit", file="mp4_h264_10bit.mp4", container="MP4", vc="H.264 High 10 (10-bit)", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p10le"] + AAC),
+    dict(name="mkv_hevc10_hdr10", file="mkv_hevc10_hdr10.mkv", container="Matroska MKV", vc="HEVC 10-bit HDR10 (PQ, BT.2020)", ac="Opus",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X265[:-2] + [
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+             "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:hdr10=1",
+             "-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mkv_h264_eac3", file="mkv_h264_eac3.mkv", container="Matroska MKV", vc="H.264", ac="Dolby Digital Plus E-AC-3 5.1",
+         size=(640, 360), args=vsrc(640, 360) + asrc(layout="5.1") + X264 + ["-c:a", "eac3", "-b:a", "192k"]),
+    dict(name="mkv_h264_dts", file="mkv_h264_dts.mkv", container="Matroska MKV", vc="H.264", ac="DTS 5.1",
+         size=(640, 360), args=vsrc(640, 360) + asrc(layout="5.1") + X264 + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k"]),
+    dict(name="mkv_h264_aac_srt", file="mkv_h264_aac_srt.mkv", container="Matroska MKV", vc="H.264, with an SRT subtitle track (marked default)", ac="AAC",
+         size=(640, 360), subtitle="Subtitle test line", files={"subs.srt": "1\n00:00:00,000 --> 00:00:02,000\nSubtitle test line\n"},
+         args=vsrc(640, 360) + asrc() + ["-i", "{dir}/subs.srt", "-map", "0:v", "-map", "1:a", "-map", "2:s"] + X264 + AAC + ["-c:s", "srt", "-disposition:s:0", "default"]),
+    dict(name="ts_mpeg2_interlaced", file="ts_mpeg2_interlaced.ts", container="MPEG-TS (DVB TV recording)", vc="MPEG-2, 720x576 interlaced, 4:3", ac="MPEG Layer II",
+         size=(768, 576), args=vsrc(720, 576) + asrc() + ["-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-q:v", "6", "-aspect", "4:3", "-c:a", "mp2", "-b:a", "128k", "-f", "mpegts"]),
     # ---- audio only -------------------------------------------------------
     dict(name="audio_mp3", file="audio_mp3.mp3", container="MP3", ac="MP3", kind="audio",
          args=asrc(rate=44100) + ["-c:a", "libmp3lame", "-b:a", "128k"]),
@@ -132,6 +149,10 @@ CLIPS = [
          args=asrc(rate=44100) + ["-c:a", "wmav2", "-b:a", "96k"]),
     dict(name="audio_ac3", file="audio_ac3.ac3", container="raw AC-3", ac="Dolby Digital AC-3 5.1", kind="audio",
          args=asrc(layout="5.1") + ["-c:a", "ac3", "-b:a", "192k"]),
+    dict(name="audio_eac3", file="audio_eac3.eac3", container="raw E-AC-3", ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
+         args=asrc(layout="5.1") + ["-c:a", "eac3", "-b:a", "192k"]),
+    dict(name="audio_dts", file="audio_dts.dts", container="raw DTS", ac="DTS 5.1", kind="audio",
+         args=asrc(layout="5.1") + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k"]),
     dict(name="audio_mka_opus", file="audio_mka_opus.mka", container="Matroska audio MKA", ac="Opus", kind="audio",
          args=asrc() + ["-c:a", "libopus", "-b:a", "64k"]),
 ]
@@ -168,6 +189,8 @@ def main():
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     ap.add_argument("--only", default="", help="comma-separated clip names")
     ap.add_argument("--min-clips", type=int, default=20)
+    ap.add_argument("--allow-skip", default="",
+                    help="comma-separated clip names that may be skipped; any other skip fails")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -183,6 +206,13 @@ def main():
             kind = c.get("kind", "video")
             out = os.path.join(args.out_dir, c["file"])
             base = [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+            helpers = []
+            for fname, text in c.get("files", {}).items():   # e.g. a subtitle file
+                fpath = os.path.join(args.out_dir, fname)
+                with open(fpath, "w", encoding="utf-8") as f:
+                    f.write(text)
+                helpers.append(fpath)
+            c = dict(c, args=[a.replace("{dir}", args.out_dir) for a in c.get("args", [])])
             if "text" in c:
                 with open(out, "w", encoding="utf-8") as f:
                     f.write(c["text"])
@@ -198,6 +228,8 @@ def main():
                     os.remove(plain)
             else:
                 p = run(base + c["args"] + (["-shortest"] if kind == "video" and "-an" not in c["args"] else []) + [out], log)
+            for fpath in helpers:
+                os.remove(fpath)
             if p.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
                 reason = last_error(p.stdout)
                 skipped.append({"name": c["name"], "reason": reason})
@@ -213,6 +245,8 @@ def main():
                 "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
                 "duration": dur, "bytes": os.path.getsize(out),
             }
+            if "subtitle" in c:
+                entry["subtitle"] = c["subtitle"]
             if "expect" in c:
                 entry["control"] = c["expect"]
                 controls.append(entry)
@@ -225,6 +259,11 @@ def main():
     nv = sum(1 for c in clips if c["kind"] == "video")
     print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), "
           f"{len(controls)} controls, {len(skipped)} skipped")
+    allowed = {n for n in args.allow_skip.split(",") if n}
+    not_allowed = [sk["name"] for sk in skipped if sk["name"] not in allowed]
+    if not_allowed:
+        print(f"error: could not make {', '.join(not_allowed)} (not on --allow-skip)", file=sys.stderr)
+        return 1
     if len(clips) < args.min_clips:
         print(f"error: fewer than {args.min_clips} clips were made", file=sys.stderr)
         return 1

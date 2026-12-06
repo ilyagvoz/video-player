@@ -9,7 +9,9 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -125,6 +127,27 @@ void MainWindow::createMenus()
                                .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion())));
     });
     about->setMenuRole(QAction::AboutRole);
+}
+
+void MainWindow::enableTestHooks()
+{
+    connect(m_player, &MpvPlayer::clientMessage, this, [this](const QStringList &args) {
+        if (args.size() < 2 || args.at(0) != QLatin1String("vp-test-grab"))
+            return;
+        const QString path = args.at(1);
+        const QString tmp = path + QStringLiteral(".part");
+        bool ok = false;
+        if (m_video) {
+            const QImage image = m_video->grabFramebuffer();
+            ok = !image.isNull() && image.save(tmp, "PNG");
+            if (ok) {
+                QFile::remove(path);
+                ok = QFile::rename(tmp, path);
+            }
+        }
+        m_player->mpvCommand({QStringLiteral("script-message"), QStringLiteral("vp-test-grab-done"),
+                              path, ok ? QStringLiteral("ok") : QStringLiteral("failed")});
+    });
 }
 
 void MainWindow::openFiles(const QStringList &paths)
