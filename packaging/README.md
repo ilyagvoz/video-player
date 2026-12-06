@@ -1,7 +1,8 @@
 # Installers
 
-CI builds both installers on every pull request and keeps them as downloads
-on the run's page (Actions > the run > Artifacts):
+CI builds both installers on every pull request into `main` that isn't a
+draft, on `main`, and when run by hand ([docs/ci.md](../docs/ci.md)), and
+keeps them as downloads on the run's page (Actions > the run > Artifacts):
 
 | Download | What it is |
 |---|---|
@@ -112,15 +113,16 @@ machines:
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
   the app out, check its signature and its notices file (as on Windows),
   play sample files with it, natively and (its Intel half) under Rosetta.
-  The same .dmg is then run on two other Macs: macOS 15 on Apple Silicon and
-  macOS 15 on Intel.
+  The same .dmg is then run on two other Macs, macOS 15 on Apple Silicon and
+  macOS 15 on Intel, when a change touches `packaging/macos/` or when CI is
+  run by hand with "wide" ticked.
 
 ## Which macOS versions it runs on
 
 | macOS | How we know |
 |---|---|
 | 26 (Apple Silicon, also Intel half under Rosetta) | CI installs the .dmg and plays the sample files |
-| 15 (Apple Silicon and Intel) | CI installs the .dmg and plays the sample files |
+| 15 (Apple Silicon and Intel) | CI installs the .dmg and plays the sample files (when the Mac packaging changes, or by hand) |
 | 13 and 14 | Not run: GitHub no longer offers a macOS 14 machine (CI tried it), and its macOS 13 machine was retired earlier. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
 | 12 and older | No: Qt 6.10 itself needs 13. |
 

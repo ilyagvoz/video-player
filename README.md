@@ -29,8 +29,9 @@ Coming next:
 
 ## Install
 
-CI builds an installer for each system on every pull request (on GitHub:
-Actions > the run > Artifacts):
+CI builds an installer for each system on every pull request into `main`
+that isn't a draft, and on `main` (on GitHub: Actions > the run >
+Artifacts; [docs/ci.md](docs/ci.md) says which runs):
 
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in
@@ -70,7 +71,7 @@ ctest --test-dir build --output-on-failure
 | `src/sizing/` | Window-size rules as pure functions, so they can be unit-tested (placeholder for now). |
 | `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. |
 | `tests/` | Qt Test programs and tiny sample media. |
-| `scripts/ci/` | Build helpers (getting libmpv on Windows). |
+| `scripts/ci/` | Build helpers (getting libmpv on Windows, deciding which CI jobs a run needs). |
 | `packaging/` | Installers: Inno Setup script (Windows), libmpv build for older Macs and .dmg scripts (macOS), smoke tests. |
 
 `src/player`, `src/sizing` and `src/playlist` build into the `vp_core`

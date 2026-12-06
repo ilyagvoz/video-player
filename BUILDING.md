@@ -138,8 +138,11 @@ console).
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` builds and runs the tests on every pull request and
-on pushes to `main`:
+`.github/workflows/ci.yml` builds and runs the tests. To save Actions
+minutes, not every job runs on every push: Linux always; Windows and the
+first macOS job on pull requests into `main` that aren't drafts, on `main`
+and by hand; the macOS 15 jobs when `packaging/macos/` changes or by hand.
+[docs/ci.md](docs/ci.md) has the rules and how to run more.
 
 | Job | Machine | Qt | libmpv |
 |---|---|---|---|
@@ -152,9 +155,10 @@ on pushes to `main`:
 The Linux job also builds and runs the window test (`tst_window`) under
 `xvfb-run`, with Mesa's software OpenGL.
 
-The installers are kept as artifacts of each run; see
+The installers are kept as artifacts of each run that builds them; see
 [packaging/README.md](packaging/README.md). In a private repository GitHub
-bills macOS minutes at 10 times the Linux rate (Windows at 2 times). The
+bills macOS minutes at 10 times the Linux rate (Windows at 2 times), and
+rounds each job up to a whole minute. The
 macOS jobs take a few minutes each once the libmpv build is cached; a change
 to `build-libmpv.sh` rebuilds only the libraries it touches (about 5 minutes
 per architecture for all of them).

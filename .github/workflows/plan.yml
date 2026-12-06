@@ -1,0 +1,52 @@
+name: Plan checks
+
+# Called by the other workflows first: decides which tiers of checks this run
+# needs (scripts/ci/plan-checks.sh, docs/ci.md). One short Linux job.
+
+on:
+  workflow_call:
+    inputs:
+      wide-paths:
+        description: 'Extended regex: a change to a matching file turns the wide tier on'
+        type: string
+        default: '^packaging/macos/'
+    outputs:
+      desktop:
+        description: "'true' when Windows and one macOS job should run"
+        value: ${{ jobs.plan.outputs.desktop }}
+      wide:
+        description: "'true' when the costly extras should run too (wide-paths changed, or asked for by hand)"
+        value: ${{ jobs.plan.outputs.wide }}
+
+permissions:
+  contents: read
+  checks: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.plan.outputs.desktop }}
+      wide: ${{ steps.plan.outputs.wide }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+      - name: Decide
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BASE_REF: ${{ github.base_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+          WANT_DESKTOP: ${{ github.event.inputs.desktop }}
+          WANT_WIDE: ${{ github.event.inputs.wide }}
+          WIDE_PATHS: ${{ inputs.wide-paths }}
+        run: bash scripts/ci/plan-checks.sh

@@ -1,13 +1,39 @@
 name: CI
 
+# Actions minutes are scarce: Mac minutes count 10x and Windows 2x against
+# the allowance, and each job is rounded up to a whole minute. So Linux runs
+# on every push; Windows and one Mac (installers and their smoke tests) run
+# on pull requests into main that aren't drafts, on main, and by hand; the
+# extra Macs when the Mac packaging changes, or by hand. The plan job decides. docs/ci.md explains it, and
+# how to run more from the Actions tab.
+
 on:
   push:
     branches: [main]
+    paths-ignore:   # keep in step with is_doc in scripts/ci/plan-checks.sh
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
   workflow_dispatch:
+    inputs:
+      desktop:
+        description: 'Windows and one Mac: build, tests, installers, smoke tests'
+        type: boolean
+        default: true
+      wide:
+        description: 'Also try the .dmg on the extra Macs (macOS 15 on Apple Silicon and Intel)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  checks: read   # the plan job reads the previous head's checks
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,10 +45,13 @@ env:
   QT_VERSION: '6.10.1'
 
 jobs:
+  plan:
+    uses: ./.github/workflows/plan.yml
+
   linux:
     name: Linux (Ubuntu, system Qt + libmpv)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -50,7 +79,7 @@ jobs:
   linux-debug:
     name: Linux debug (app quits cleanly)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -70,10 +99,17 @@ jobs:
       - name: Test, with the app run on a clip under Xvfb
         run: xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build --output-on-failure
 
+  # Desktop tier. It starts only once Linux has built and passed, so a broken
+  # change costs no Mac or Windows minutes. Job names start with "macOS" or
+  # "Windows": the plan job looks for those names.
   macos:
     name: macOS (libmpv built for macOS 13+, .dmg)
+    needs: [plan, linux]
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: macos-latest
-    timeout-minutes: 90
+    # About 2 minutes with libmpv from the cache, 10 when it is built from
+    # source. A hang bills ten times its length, so no more than this.
+    timeout-minutes: 40
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -139,7 +175,7 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES="$(echo $MAC_ARCHS | tr ' ' ';')" \
+            -DCMAKE_OSX_ARCHITECTURES="${MAC_ARCHS// /;}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
             -DMPV_DIR="$PWD/deps/macos/universal"
 
@@ -180,9 +216,13 @@ jobs:
 
   # The same .dmg on other Macs than the one that built it: an older macOS
   # (15) on Apple Silicon, and an Intel Mac, which runs the app's Intel half.
+  # Wide tier: when a change touches packaging/macos/, or when started by
+  # hand with "wide" ticked. Each takes under a minute but bills 10, and the
+  # .dmg's minimum macOS is already checked file by file when it is made.
   macos-other:
     name: ${{ matrix.name }} (run the .dmg built above)
-    needs: macos
+    needs: [plan, macos]
+    if: needs.plan.outputs.wide == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -192,7 +232,7 @@ jobs:
           - name: macOS 15, Intel
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -206,8 +246,11 @@ jobs:
 
   windows:
     name: Windows (MSVC, shinchiro libmpv, installer)
+    needs: [plan, linux]
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: windows-latest
-    timeout-minutes: 40
+    # 3-4 minutes in past runs.
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
