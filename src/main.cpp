@@ -102,7 +102,7 @@ int main(int argc, char *argv[])
         window.player()->setMpvProperty(opt.left(eq), opt.mid(eq + 1));
     }
     app.installEventFilter(new FileOpenCollector(&window));
-    window.show();
+    window.showRestored();   // the size and place it had last time
 
     QStringList files;
     for (const QString &arg : parser.positionalArguments()) {

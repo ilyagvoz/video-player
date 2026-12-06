@@ -26,7 +26,8 @@ target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
 # vp_ui: the video surface, the window and its controls. A library so the
 # window test (tests/tst_window, VP_UI_TESTS) can drive the real window.
 #   player/MpvVideoWidget - renders mpv frames into a QOpenGLWidget
-#   ui/                   - MainWindow, ControlBar, PlaylistPanel, EmptyState
+#   ui/                   - MainWindow, ControlBar, PlaylistPanel, EmptyState,
+#                           WindowSizer (the sizing rules applied to the window)
 # ---------------------------------------------------------------------------
 add_library(vp_ui STATIC
     player/MpvVideoWidget.cpp
@@ -43,6 +44,8 @@ add_library(vp_ui STATIC
     ui/PlaylistPanel.h
     ui/SeekSlider.cpp
     ui/SeekSlider.h
+    ui/WindowSizer.cpp
+    ui/WindowSizer.h
 )
 target_link_libraries(vp_ui PUBLIC
     vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)

@@ -16,6 +16,7 @@ class QGraphicsOpacityEffect;
 class QMenu;
 class QPropertyAnimation;
 class QTimer;
+class WindowSizer;
 
 /// The player window (docs/design.md, 3).
 ///
@@ -24,9 +25,11 @@ class QTimer;
 /// the size of the window or of the video. The controls fade out after 2 s
 /// without mouse movement, and the pointer hides with them.
 ///
-/// Window size rule (owner's request): loading a file NEVER resizes the
-/// window. The video is scaled to the window instead. Only an explicit user
-/// action (the Fit button, fullscreen) may resize it.
+/// Window size rules (owner's request, docs/sizing.md): loading a file NEVER
+/// resizes the window; the video is scaled to the window instead. Only an
+/// explicit user action (the Fit button, fullscreen) resizes it. The window
+/// comes back at the size and place it had last time. WindowSizer does all of
+/// this; the window only calls it.
 ///
 /// On macOS the commands also live in the global menu bar. Elsewhere there is
 /// no menu bar (it would be a permanent strip above the video); the same
@@ -42,6 +45,11 @@ public:
     Playlist *playlist() const { return m_playlist; }
     ControlBar *controls() const { return m_controls; }
     PlaylistPanel *playlistPanel() const { return m_panel; }
+    WindowSizer *sizer() const { return m_sizer; }
+
+    /// Shows the window at its remembered size and place, maximised if it
+    /// was (use in place of show()).
+    void showRestored();
 
     /// Quit when the playlist finishes; exit code 1 if any file failed.
     /// For scripted runs (--exit-on-end).
@@ -81,8 +89,8 @@ public slots:
     void leaveFullscreen();
     void setPlaylistVisible(bool visible);
     void togglePlaylist();
-    /// Fit button: resize the window so the video fills it with no bars.
-    /// Placeholder: the window-size work (src/sizing) fills it in.
+    /// Fit button: resizes the window so the video fills it with no bars,
+    /// as large as the screen allows; the new size is remembered.
     void fitWindowToVideo();
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
@@ -126,6 +134,7 @@ private:
     EmptyState *m_empty;
     ControlBar *m_controls;
     PlaylistPanel *m_panel;
+    WindowSizer *m_sizer = nullptr;
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click
