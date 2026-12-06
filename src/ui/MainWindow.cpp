@@ -804,12 +804,29 @@ void MainWindow::reportNothingToPlay(const QStringList &asked)
     }
 }
 
+QString MainWindow::mediaDialogFilters()
+{
+    // Video and audio first, from the folder reader's own list, so the
+    // dialog shows what plays; "All files" second, for a rare format with an
+    // unusual extension. Windows and macOS match the patterns in any case;
+    // elsewhere Qt's own dialog does not, so upper case is added there.
+    QStringList patterns = media::mediaNamePatterns();
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+    const QStringList lower = patterns;
+    for (const QString &pattern : lower)
+        patterns.append(pattern.toUpper());
+#endif
+    return tr("Video and audio files (%1)").arg(patterns.join(QLatin1Char(' ')))
+           + QStringLiteral(";;") + tr("All files (*)");
+}
+
 void MainWindow::showOpenDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, mediaDialogFilters(),
+                                                            nullptr, QFileDialog::HideNameFilterDetails);
     openDropped(files);   // the dialog gives the order of clicks
 }
 
@@ -828,7 +845,8 @@ void MainWindow::showAddDialog()
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, mediaDialogFilters(),
+                                                            nullptr, QFileDialog::HideNameFilterDetails);
     addDropped(files);
 }
 
@@ -1143,6 +1161,7 @@ void MainWindow::advanceOrFinish()
 void MainWindow::onFileLoaded(const QString &path)
 {
     m_loadPending = false;
+    m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
     if (m_resumeAt > 0 && path == m_resumePath)
@@ -1187,7 +1206,8 @@ void MainWindow::updateNowPlaying()
     const QString name = QFileInfo(path).fileName().isEmpty() ? path : QFileInfo(path).fileName();
     m_controls->setNowPlaying(m_playlist->count() > 1
                                   ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
-                                  : name);
+                                  : name,
+                              name);
 }
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
@@ -1211,6 +1231,7 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
     m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
+    m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
 }
 

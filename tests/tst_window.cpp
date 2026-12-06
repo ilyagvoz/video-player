@@ -645,6 +645,56 @@ private slots:
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("clip_30s.mp4"), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+
+        // Too long for the bar (the playlist open in a 960 px window): the
+        // place in the list stays whole and the name is shortened in its
+        // middle, keeping its extension.
+        const QFontMetrics fm = label->fontMetrics();
+        const QString name = QStringLiteral("A rather long episode name - Season 1 Episode 10 (Director's cut).mp4");
+        for (const QString &place : {QStringLiteral("5 of 6 · "), QStringLiteral("6 of 6 · ")}) {
+            const QString text = place + name;
+            const int room = fm.horizontalAdvance(text) / 2;
+            const QString shown = ControlBar::fitText(fm, text, name, room);
+            QVERIFY2(shown.startsWith(place), qPrintable(shown));
+            QVERIFY2(shown.endsWith(QStringLiteral(".mp4")), qPrintable(shown));
+            QVERIFY2(shown.contains(QChar(0x2026)), qPrintable(shown));
+            QVERIFY2(fm.horizontalAdvance(shown) <= room, qPrintable(shown));
+        }
+        // A file named like the count: the name at the end is the one cut.
+        const QString six = QStringLiteral("6 of 6 · 6") + QString(40, QLatin1Char('6')) + QStringLiteral(".mp4");
+        const QString sixName = six.mid(9);
+        QVERIFY(ControlBar::fitText(fm, six, sixName, fm.horizontalAdvance(six) / 2).startsWith(QStringLiteral("6 of 6 · 6")));
+    }
+
+    void unplayableFileIsMarkedInThePlaylist()
+    {
+        // Random bytes named .mp4: the player says it can't play it and goes
+        // on; in the list it stays, dimmed with a warning mark, and its
+        // tooltip says why.
+        const QString broken = m_dir.path() + QStringLiteral("/broken.mp4");
+        {
+            QFile file(broken);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QByteArray(4096, '\x5a'));
+        }
+        m_window->openFiles({broken, data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("2 of 2 · clip_160x90.mp4"), 10000);
+        Playlist *list = m_window->playlist();
+        QCOMPARE(list->count(), 2);
+        QVERIFY(!list->failureOf(broken).isEmpty());
+        const QString tip = list->data(list->index(0), Qt::ToolTipRole).toString();
+        QVERIFY2(tip.contains(QStringLiteral("Can't play: ")), qPrintable(tip));
+        QVERIFY(list->data(list->index(0), Qt::ForegroundRole).value<QColor>().isValid());
+        QVERIFY(!list->data(list->index(0), Qt::DecorationRole).value<QIcon>().isNull());
+        // The file that plays is not marked.
+        QVERIFY(list->failureOf(data("clip_160x90.mp4")).isEmpty());
+        QCOMPARE(list->data(list->index(1), Qt::ToolTipRole).toString(),
+                 QDir::toNativeSeparators(data("clip_160x90.mp4")));
+        if (qEnvironmentVariableIsSet("VP_SHOT_DIR")) {
+            m_window->setPlaylistVisible(true);
+            QTest::qWait(400);
+            m_window->grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/unplayable-marked.png");
+        }
     }
 
     void newFileShowsItsNameInFullscreen()
@@ -1131,8 +1181,26 @@ private slots:
             QApplication::setPalette(palette);
             QFileDialog dialog(m_window.get(), QStringLiteral("Open"), m_show);
             dialog.setOption(QFileDialog::DontUseNativeDialog);
+            // The Open and Add dialogs' filters: video and audio first.
+            dialog.setOption(QFileDialog::HideNameFilterDetails);
+            dialog.setNameFilters(MainWindow::mediaDialogFilters().split(QStringLiteral(";;")));
+            QCOMPARE(dialog.nameFilters().size(), 2);
+            QVERIFY2(dialog.selectedNameFilter().startsWith(QStringLiteral("Video and audio files")), qPrintable(dialog.selectedNameFilter().left(60)));
+            QCOMPARE(dialog.nameFilters().at(1), QStringLiteral("All files (*)"));
             dialog.show();
             QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+            // It lists the episodes and the Extras folder, not notes.txt.
+            auto *files = dialog.findChild<QListView *>(QStringLiteral("listView"));
+            QVERIFY(files);
+            const auto shownNames = [files] {
+                QStringList names;
+                const QModelIndex root = files->rootIndex();
+                for (int row = 0; row < files->model()->rowCount(root); ++row)
+                    names.append(files->model()->index(row, 0, root).data().toString());
+                names.sort();
+                return names;
+            };
+            QTRY_COMPARE(shownNames(), QStringList({"Ep 1.mp4", "Ep 10.mp4", "Ep 2.mp4", "Extras"}));
             const QStringList bad = unreadable(&dialog);
             if (qEnvironmentVariableIsSet("VP_SHOT_DIR"))
                 dialog.grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/filedialog-" + mode + ".png");

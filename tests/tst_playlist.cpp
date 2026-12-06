@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFont>
 #include <QMimeData>
+#include <QPixmap>
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -269,6 +270,36 @@ private slots:
         QVERIFY(p.data(p.index(2), Playlist::IsCurrentRole).toBool());
     }
 
+    void unplayableFileIsMarkedUntilItPlays()
+    {
+        Playlist p;
+        p.setFiles({"/m/a.mp4", "/m/broken.mp4", "/m/c.mp4", "/m/broken.mp4"});
+        const QIcon mark(QPixmap(16, 16));
+        p.setFailedStyle(mark, QColor(0x7A, 0x80, 0x8A));
+        QSignalSpy changed(&p, &Playlist::dataChanged);
+        p.setFailed("/m/broken.mp4", "it is not a video or audio file");
+        QCOMPARE(changed.count(), 2);   // both of its rows repaint
+        for (int row : {1, 3}) {
+            QCOMPARE(p.data(p.index(row), Qt::ForegroundRole).value<QColor>(), QColor(0x7A, 0x80, 0x8A));
+            QCOMPARE(p.data(p.index(row), Qt::DecorationRole).value<QIcon>().cacheKey(), mark.cacheKey());
+            const QString tip = p.data(p.index(row), Qt::ToolTipRole).toString();
+            QVERIFY2(tip.endsWith("\nCan't play: it is not a video or audio file"), qPrintable(tip));
+            QVERIFY2(tip.startsWith(QDir::toNativeSeparators("/m/broken.mp4")), qPrintable(tip));
+        }
+        QVERIFY(!p.data(p.index(2), Qt::ForegroundRole).isValid());
+        QCOMPARE(p.data(p.index(2), Qt::ToolTipRole).toString(), QDir::toNativeSeparators("/m/c.mp4"));
+        // The mark follows the file when it moves...
+        p.move({1}, 0);
+        QCOMPARE(p.fileAt(0), QStringLiteral("/m/broken.mp4"));
+        QVERIFY(p.data(p.index(0), Qt::ToolTipRole).toString().contains("Can't play"));
+        QVERIFY(!p.data(p.index(1), Qt::ToolTipRole).toString().contains("Can't play"));
+        // ...and goes once it plays.
+        p.clearFailed("/m/broken.mp4");
+        QVERIFY(p.failureOf("/m/broken.mp4").isEmpty());
+        QVERIFY(!p.data(p.index(0), Qt::ToolTipRole).toString().contains("Can't play"));
+        QVERIFY(!p.data(p.index(0), Qt::ForegroundRole).isValid());
+    }
+
     void dragDataNamesRows()
     {
         Playlist p;
@@ -319,6 +350,18 @@ private slots:
             QVERIFY2(media::hasMediaExtension(name), name);
         for (const char *name : {"a.txt", "b.jpg", "c.srt", "noext", ".mp4", "._clip.mp4", "d.mp4.part"})
             QVERIFY2(!media::hasMediaExtension(name), name);
+    }
+
+    void dialogPatternsAreTheFolderReadersList()
+    {
+        const QStringList patterns = media::mediaNamePatterns();
+        QVERIFY(patterns.size() > 50);
+        for (const char *p : {"*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm", "*.mp3", "*.flac", "*.m4a"})
+            QVERIFY2(patterns.contains(QLatin1String(p)), p);
+        for (const QString &p : patterns) {
+            QVERIFY2(p.startsWith("*.") && p == p.toLower(), qPrintable(p));
+            QVERIFY2(media::hasMediaExtension("x" + p.mid(1)), qPrintable(p));
+        }
     }
 
     void knownNonMedia()

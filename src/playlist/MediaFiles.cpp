@@ -209,6 +209,16 @@ struct Scan
 
 } // namespace
 
+QStringList mediaNamePatterns()
+{
+    QStringList patterns;
+    patterns.reserve(mediaExtensions().size());
+    for (const QString &ext : mediaExtensions())
+        patterns.append(QStringLiteral("*.") + ext);
+    patterns.sort();
+    return patterns;
+}
+
 bool hasMediaExtension(const QString &fileName)
 {
     if (baseName(fileName).startsWith(QLatin1String("._")))

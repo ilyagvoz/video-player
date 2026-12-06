@@ -15,6 +15,10 @@ namespace media {
 /// plays. Case-insensitive; the path need not exist.
 bool hasMediaExtension(const QString &fileName);
 
+/// The extensions hasMediaExtension() accepts, as name patterns ("*.mp4"),
+/// sorted: the "Video and audio files" filter of the Open dialogs.
+QStringList mediaNamePatterns();
+
 /// True for files that are certainly not something to play: pictures,
 /// subtitles, text, documents, archives, programs, and dot files (such as
 /// macOS's ".DS_Store" and "._name" resource-fork shadows). Case-insensitive.
