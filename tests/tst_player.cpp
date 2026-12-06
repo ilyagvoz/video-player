@@ -209,6 +209,8 @@ private slots:
         const quint32 n = quint32(song.size());
         rmi += QByteArray(reinterpret_cast<const char *>(&n), 4) + song;   // little-endian hosts
         QCOMPARE(midi::renderAll(rmi, font), pcm);
+        // A chunk that claims more bytes than the file has: refused, no crash.
+        QVERIFY(midi::midiData("RIFF" + QByteArray(4, '\0') + "RMIDdata" + QByteArray(4, '\xff') + "MThd").isEmpty());
     }
 
     // Without the instrument sounds, the message says what is missing.

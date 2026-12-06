@@ -436,11 +436,13 @@ QByteArray midiData(const QByteArray &bytes)
         qsizetype at = 12;
         while (at + 8 <= bytes.size()) {
             const quint32 len = le32(bytes.constData() + at + 4);
+            if (qint64(len) > qint64(bytes.size()) - at - 8)
+                break;   // a chunk longer than the file: damaged
             if (bytes.mid(at, 4) == "data") {
                 const QByteArray data = bytes.mid(at + 8, qsizetype(len));
                 return data.startsWith("MThd") ? data : QByteArray();
             }
-            at += 8 + qsizetype(len) + (len & 1);
+            at += 8 + qsizetype(len) + qsizetype(len & 1);
         }
     }
     return QByteArray();
