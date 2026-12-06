@@ -62,8 +62,14 @@ signals:
 protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
+    /// In a narrow window, hides the least needed controls (volume slider,
+    /// time, Fit, previous/next) so the rest, fullscreen and playlist
+    /// included, stay usable.
+    void fitControlsToWidth();
+
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
     void updateTime();
     void updateVolumeIcon();

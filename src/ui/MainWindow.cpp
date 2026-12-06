@@ -389,6 +389,12 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
         const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
         m_controls->showMessage(paths.size() == 1 && one.isDir() ? tr("No video or audio files in %1").arg(name)
                                                                  : tr("Nothing to play: no video or audio files"));
+        // A scripted run (--exit-on-end) with nothing to play must not wait
+        // forever: quit as failed.
+        if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty()) {
+            qWarning("Nothing to play in what was opened");
+            QTimer::singleShot(0, qApp, [] { QApplication::exit(1); });
+        }
         return;
     }
 

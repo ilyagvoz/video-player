@@ -259,6 +259,26 @@ void ControlBar::mouseDoubleClickEvent(QMouseEvent *event)
     event->accept();
 }
 
+void ControlBar::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    fitControlsToWidth();
+}
+
+void ControlBar::fitControlsToWidth()
+{
+    // Least needed first.
+    const QList<QWidget *> optional = {m_volume, m_time, m_fit, m_previous, m_next};
+    for (QWidget *w : optional)
+        w->setVisible(true);
+    for (QWidget *w : optional) {
+        layout()->invalidate();
+        if (layout()->minimumSize().width() <= width())
+            break;
+        w->setVisible(false);
+    }
+}
+
 QString ControlBar::formatTime(double seconds)
 {
     if (!std::isfinite(seconds) || seconds < 0)

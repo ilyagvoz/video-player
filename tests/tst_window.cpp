@@ -364,6 +364,29 @@ private slots:
         QVERIFY(m_window->controls()->isVisible());
     }
 
+    void narrowWindowKeepsTheMainControls()
+    {
+        m_window->openFiles({data("clip_30s.mp4")});
+        m_window->setPlaylistVisible(true);
+        m_window->resize(420, 320);
+        QTRY_COMPARE(m_window->width(), 420);
+        QTest::qWait(100);
+        ControlBar *bar = m_window->controls();
+        for (const char *name : {"PlayPauseButton", "MuteButton", "PlaylistButton", "FullscreenButton"}) {
+            auto *w = bar->findChild<QWidget *>(QLatin1String(name));
+            QVERIFY2(w && w->isVisible(), name);
+            // Inside the bar, so neither clipped nor under the playlist panel.
+            QVERIFY2(bar->rect().contains(w->geometry()), name);
+        }
+        QVERIFY(bar->geometry().right() < m_window->playlistPanel()->geometry().left());
+        // Wide again: everything comes back.
+        m_window->setPlaylistVisible(false);
+        m_window->resize(960, 600);
+        QTRY_COMPARE(m_window->width(), 960);
+        QTRY_VERIFY(bar->findChild<QWidget *>(QStringLiteral("VolumeSlider"))->isVisible());
+        QVERIFY(bar->findChild<QWidget *>(QStringLiteral("TimeLabel"))->isVisible());
+    }
+
     void loadingNeverResizesTheWindow()
     {
         m_window->resize(700, 500);
