@@ -3,7 +3,7 @@ name: CI
 # Linux only, one job, about 2 minutes. The owner's rule for this repository:
 # no macOS or Windows runners (that work is done on the owner's own
 # computers, see packaging/README.md), and no workflow run may take more than
-# 4-5 minutes in total across its jobs. One job, because GitHub bills each
+# 4 minutes in total across its jobs. One job, because GitHub bills each
 # job rounded up to a whole minute. The job's timeout is the hard cap.
 # docs/ci.md explains what runs and how long each step takes.
 
@@ -32,7 +32,7 @@ jobs:
   linux:
     name: Linux (build, tests, window test, app quits cleanly)
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 4
     env:
       APT_PACKAGES: >-
         qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build

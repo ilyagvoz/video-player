@@ -137,7 +137,7 @@ console).
 
 ## Continuous integration
 
-GitHub Actions runs Linux only, and each workflow run stays within 4-5
+GitHub Actions runs Linux only, and each workflow run stays within 4
 minutes: `.github/workflows/ci.yml` is one Linux job that checks the notices,
 makes one Debug build and runs every test, including `app_quit_clean` and the
 window test (`tst_window`) under `xvfb-run` with Mesa's software OpenGL. Qt
