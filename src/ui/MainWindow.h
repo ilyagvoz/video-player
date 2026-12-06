@@ -1,10 +1,15 @@
 #pragma once
 
 #include "player/MpvPlayer.h"
+#include "playlist/FolderScan.h"
 
 #include <QMainWindow>
+#include <QPersistentModelIndex>
 #include <QPoint>
 #include <QStringList>
+
+#include <deque>
+#include <optional>
 
 class ControlBar;
 class DropZone;
@@ -71,6 +76,16 @@ public:
     /// ok|failed`. Lets a test check the picture the user actually sees.
     void enableTestHooks();
 
+    /// As openFiles() and addFiles(), for what one drop, one pick in a file
+    /// dialog or one batch from Finder hands over: played in the fixed order
+    /// of media::orderDroppedItems(), whatever order they came in.
+    void openDropped(const QStringList &paths);
+    void addDropped(const QStringList &paths);
+
+    /// True while folders (or many files) opened or dropped are still being
+    /// read; their files join the playlist as they are found.
+    bool isReadingFolders() const { return m_scan.has_value() || !m_queue.empty(); }
+
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
     /// their media files, recursively) and starts playing the first one.
@@ -126,8 +141,45 @@ private:
     void layoutOverlays();
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
-    /// nothing plays, the first added file starts.
-    void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false);
+    /// nothing plays, the first added file starts. A few files are added at
+    /// once; folders, or many files, are read in the background
+    /// (FolderScan) and join the list as they are found, the first file
+    /// starting as soon as it is known.
+    void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false,
+                  FolderScan::Order order = FolderScan::Order::AsGiven);
+    /// Puts `files` (all of one open or drop, or the first of a folder still
+    /// being read) in place of the list or at `insertRow` (-1: the end),
+    /// and starts the first if asked to or if nothing plays. Returns the row
+    /// of the first; `started` tells whether it started. With `announce`, a
+    /// message says how many were added if none started.
+    int addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
+                 bool *started = nullptr);
+
+    // One open or drop. While a folder is being read, later ones wait their
+    // turn, so they join the list in the order they were made.
+    struct AddRequest {
+        QStringList paths;
+        FolderScan::Order order = FolderScan::Order::AsGiven;
+        bool replace = false;
+        bool playNow = false;
+        QPersistentModelIndex before;   // insert before this entry; none: at the end
+        // Undo of a Clear while a folder was being read: read it again,
+        // leave out the files already back, and go on after this entry.
+        int skip = 0;
+        QPersistentModelIndex after;
+    };
+    /// Adds it now, or starts reading its folders.
+    void runRequest(const AddRequest &request);
+    /// Runs the requests that waited, up to the next folder to read.
+    void runQueue();
+    void onScanFiles(const QStringList &files);
+    void onScanFinished();
+    /// Stops reading and forgets the requests that wait (the list is
+    /// replaced or cleared).
+    void stopScans();
+    void updateBusyCursor();
+    /// Says nothing could be played from `asked`.
+    void reportNothingToPlay(const QStringList &asked);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
@@ -186,6 +238,21 @@ private:
     QAction *m_actAbout = nullptr;
     QAction *m_actNotices = nullptr;   // third-party licences (Notices)
 
+    // The folder being read, and where its files go.
+    struct ScanJob {
+        FolderScan *scan = nullptr;
+        AddRequest request;
+        int added = 0;               // files added so far
+        bool playing = false;        // its first file was started
+        QPersistentModelIndex last;  // the last file it added: the next go after it
+    };
+    std::optional<ScanJob> m_scan;
+    std::deque<AddRequest> m_queue;   // opens and drops waiting for it
+    bool m_busyCursor = false;
+    // The list ran out while folders were still being read: the next file
+    // found after the last one plays (and --exit-on-end waits for it).
+    bool m_waitingForMore = false;
+
     QStringList m_pendingPaths;   // opened before the video surface was ready
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
@@ -201,6 +268,14 @@ private:
         double position = 0.0;
         bool paused = false;
         bool loaded = false;    // a file was playing (not stopped)
+        // A folder that was still being read, and opens waiting for it: read
+        // again on Undo. Rows, as the list comes back the same.
+        struct Resume {
+            AddRequest request;   // its rows in beforeRow and afterRow
+            int beforeRow = -1;
+            int afterRow = -1;
+        };
+        std::vector<Resume> resume;
     };
     ClearedList m_cleared;
     QTimer *m_undoTimer;          // Undo is offered this long

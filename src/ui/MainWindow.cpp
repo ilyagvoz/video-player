@@ -185,7 +185,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Queued: the file manager that started the drag waits for the drop to
     // return, so read the folders afterwards.
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
-        addPaths(media::orderDroppedItems(paths), false, row);
+        addPaths(paths, false, row, false, FolderScan::Order::AsDrop);
     }, Qt::QueuedConnection);
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
@@ -273,6 +273,11 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // A folder being read stops between two entries: let its thread end
+    // before the app's own objects go (a drive that hangs is not waited for
+    // longer than this).
+    stopScans();
+    FolderScan::waitForAllThreads(2000);
     if (m_saveVolumeTimer->isActive())
         saveVolume();
     m_sizer->flush();
@@ -444,49 +449,108 @@ void MainWindow::addFiles(const QStringList &paths)
     addPaths(paths, false);
 }
 
-void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow)
+void MainWindow::openDropped(const QStringList &paths)
+{
+    addPaths(paths, true, -1, false, FolderScan::Order::AsDrop);
+}
+
+void MainWindow::addDropped(const QStringList &paths)
+{
+    addPaths(paths, false, -1, false, FolderScan::Order::AsDrop);
+}
+
+void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
+                          FolderScan::Order order)
 {
     if (paths.isEmpty())
         return;
     if (!m_video->isReady() && !m_video->hasFailed()) {
         // Files loaded before the video surface exists would play without a
-        // picture; keep them until it is ready.
+        // picture; keep them until it is ready (a moment after the start).
+        const QStringList ordered = order == FolderScan::Order::AsDrop ? media::orderDroppedItems(paths) : paths;
         if (replace || m_pendingPaths.isEmpty()) {
             m_pendingReplace = replace;
             m_pendingPaths.clear();
         }
-        m_pendingPaths += paths;
+        m_pendingPaths += ordered;
         return;
     }
+    AddRequest request;
+    request.paths = paths;
+    request.order = order;
+    request.replace = replace;
+    request.playNow = playNow;
+    if (!replace && insertRow >= 0 && insertRow < m_playlist->count())
+        request.before = QPersistentModelIndex(m_playlist->index(insertRow));
+    if (replace)
+        stopScans();   // what they would still add belongs to the old list
+    if (isReadingFolders()) {
+        // Joins the list after what was opened before it, wherever it was
+        // dropped (its place follows that entry if rows move meanwhile).
+        m_queue.push_back(request);
+        return;
+    }
+    runRequest(request);
+}
 
-    const bool slow = containsFolder(paths);
-    if (slow)
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-    const QStringList files = media::expandPaths(paths);
-    if (slow)
-        QApplication::restoreOverrideCursor();
+void MainWindow::runRequest(const AddRequest &request)
+{
+    const int row = request.before.isValid() ? request.before.row() : -1;
+    const FolderScan::Order order = request.order;
 
-    if (files.isEmpty()) {
-        const QFileInfo one(paths.first());
-        const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
-        if (paths.size() == 1 && one.isDir())
-            m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name);
+    // A few files are quick to look at even on a network drive: add them at
+    // once. Folders, and many files (a whole folder selected and dragged),
+    // are read on a thread of their own so the window keeps answering; their
+    // files join the list as they are found and the first plays at once.
+    constexpr qsizetype kQuickItems = 64;
+    if (request.skip == 0 && request.paths.size() <= kQuickItems && !containsFolder(request.paths)) {
+        const QStringList files = media::expandPaths(
+            order == FolderScan::Order::AsDrop ? media::orderDroppedItems(request.paths) : request.paths);
+        if (files.isEmpty())
+            reportNothingToPlay(request.paths);
         else
-            m_controls->showMessage(tr("Nothing to play: no video or audio files"));
-        // A scripted run (--exit-on-end) with nothing to play must not wait
-        // forever: quit as failed.
-        if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty()) {
-            qWarning("Nothing to play in what was opened");
-            QTimer::singleShot(0, qApp, [] { QApplication::exit(1); });
-        }
+            addFound(files, request.replace, row, request.playNow, true);
         return;
     }
 
+    auto *scan = new FolderScan(request.paths, order, request.skip, this);
+    ScanJob job;
+    job.scan = scan;
+    job.request = request;
+    if (request.skip > 0) {
+        // Undo of a Clear: the files read before are back; the rest go
+        // after them, quietly.
+        job.added = request.skip;
+        job.playing = true;
+        job.last = request.after;
+    }
+    m_scan = job;
+    connect(scan, &FolderScan::filesFound, this, &MainWindow::onScanFiles);
+    connect(scan, &FolderScan::finished, this, &MainWindow::onScanFinished);
+    updateBusyCursor();
+    scan->start();
+}
+
+void MainWindow::runQueue()
+{
+    while (!m_scan && !m_queue.empty()) {
+        const AddRequest request = m_queue.front();
+        m_queue.pop_front();
+        runRequest(request);
+    }
+    updateBusyCursor();
+}
+
+int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
+                         bool *started)
+{
     if (replace) {
         m_anyFailed = false;
         m_playlist->setFiles(files);
         playCurrent();
-        return;
+        if (started)
+            *started = true;
+        return 0;
     }
 
     // "Nothing playing" includes the moment between asking for a file and
@@ -494,16 +558,113 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
     // file held on its last frame has finished: what is added plays.
     const bool nothingPlaying = nothingLoaded() || listFinished();
     const int first = m_playlist->insert(insertRow, files);
-    if (nothingPlaying || playNow) {
+    const bool start = nothingPlaying || playNow;
+    if (start) {
         m_anyFailed = false;
         m_playlist->setCurrentIndex(first);
         playCurrent();
-    } else {
+    } else if (announce) {
         const QString name = QFileInfo(files.first()).fileName();
         if (files.size() == 1)
             m_controls->showMessage(tr("Added %1 to the playlist").arg(name), ControlBar::kMessageMs, name);
         else
             m_controls->showMessage(tr("Added %1 files to the playlist").arg(files.size()));
+    }
+    if (started)
+        *started = start;
+    return first;
+}
+
+void MainWindow::onScanFiles(const QStringList &files)
+{
+    if (!m_scan || sender() != m_scan->scan || files.isEmpty())
+        return;
+    ScanJob &job = *m_scan;
+    int firstRow = 0;
+    if (job.added == 0) {
+        // The first files: in place of the list, or where they were
+        // dropped; the first one starts if nothing plays (or "Play now").
+        // How many were added is said once all are read.
+        const int row = job.request.before.isValid() ? job.request.before.row() : -1;
+        firstRow = addFound(files, job.request.replace, row, job.request.playNow, false, &job.playing);
+    } else {
+        // The rest go right after what it added so far (at the end if that
+        // entry was removed meanwhile).
+        firstRow = job.last.isValid() ? job.last.row() + 1 : m_playlist->count();
+        // The list may have run out before these were found (a very short
+        // or broken file): go on with the next one.
+        const bool goOn = m_waitingForMore && m_playlist->currentIndex() == firstRow - 1;
+        m_playlist->insert(firstRow, files);
+        if (goOn && m_playlist->next())
+            playCurrent();
+    }
+    job.added += int(files.size());
+    job.last = QPersistentModelIndex(m_playlist->index(firstRow + int(files.size()) - 1));
+}
+
+void MainWindow::onScanFinished()
+{
+    if (!m_scan || sender() != m_scan->scan)
+        return;
+    const ScanJob job = *m_scan;
+    m_scan.reset();
+    job.scan->deleteLater();
+
+    if (job.added == 0)
+        reportNothingToPlay(job.request.paths);
+    else if (!job.playing)
+        m_controls->showMessage(job.added == 1 ? tr("Added 1 file to the playlist")
+                                               : tr("Added %1 files to the playlist").arg(job.added));
+
+    runQueue();
+    if (m_waitingForMore && !isReadingFolders()) {
+        // Nothing more came after the end: finish as without the reading.
+        m_waitingForMore = false;
+        advanceOrFinish();
+    }
+}
+
+void MainWindow::stopScans()
+{
+    if (m_scan) {
+        m_scan->scan->stop();
+        m_scan->scan->deleteLater();
+        m_scan.reset();
+    }
+    m_queue.clear();
+    m_waitingForMore = false;
+    updateBusyCursor();
+}
+
+void MainWindow::updateBusyCursor()
+{
+    // The pointer with a small hourglass: busy, but the window still works.
+    const bool busy = isReadingFolders();
+    if (busy == m_busyCursor)
+        return;
+    m_busyCursor = busy;
+    if (busy)
+        QApplication::setOverrideCursor(Qt::BusyCursor);
+    else
+        QApplication::restoreOverrideCursor();
+}
+
+void MainWindow::reportNothingToPlay(const QStringList &asked)
+{
+    QString first = asked.first();
+    if (const QUrl url(first); url.isLocalFile())
+        first = url.toLocalFile();
+    const QFileInfo one(first);
+    const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
+    if (asked.size() == 1 && one.isDir())
+        m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name);
+    else
+        m_controls->showMessage(tr("Nothing to play: no video or audio files"));
+    // A scripted run (--exit-on-end) with nothing to play must not wait
+    // forever: quit as failed.
+    if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty() && !isReadingFolders()) {
+        qWarning("Nothing to play in what was opened");
+        QTimer::singleShot(0, qApp, [] { QApplication::exit(1); });
     }
 }
 
@@ -513,7 +674,7 @@ void MainWindow::showOpenDialog()
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
-    openFiles(media::orderDroppedItems(files));   // the dialog gives the order of clicks
+    openDropped(files);   // the dialog gives the order of clicks
 }
 
 void MainWindow::showOpenFolderDialog()
@@ -532,7 +693,7 @@ void MainWindow::showAddDialog()
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
-    addFiles(media::orderDroppedItems(files));
+    addDropped(files);
 }
 
 void MainWindow::togglePlayPause()
@@ -694,9 +855,29 @@ void MainWindow::togglePlaylist()
 
 void MainWindow::clearPlaylist()
 {
+    // A folder still being read adds nothing more; Undo reads it again.
+    std::vector<ClearedList::Resume> resume;
+    if (m_scan) {
+        ClearedList::Resume r;
+        r.request = m_scan->request;
+        r.beforeRow = r.request.before.isValid() ? r.request.before.row() : -1;
+        if (m_scan->added > 0) {
+            r.request.skip = m_scan->added;
+            r.afterRow = m_scan->last.isValid() ? m_scan->last.row() : -1;
+        }
+        resume.push_back(r);
+    }
+    for (const AddRequest &request : m_queue) {
+        ClearedList::Resume r;
+        r.request = request;
+        r.beforeRow = request.before.isValid() ? request.before.row() : -1;
+        resume.push_back(r);
+    }
+    stopScans();
     if (m_playlist->isEmpty())
         return;
     const bool loaded = !nothingLoaded();
+    m_cleared.resume = std::move(resume);
     m_cleared.files = m_playlist->files();
     m_cleared.current = m_playlist->currentIndex();
     m_cleared.loaded = loaded;
@@ -723,6 +904,23 @@ void MainWindow::undoClear()
     const bool sincePlaying = !nothingLoaded();
     const int sinceCurrent = m_playlist->currentIndex();
     m_playlist->setFiles(cleared.files + since);
+    // A folder that was still being read when the list was cleared: read
+    // the rest of it (and what waited for it), before anything opened since.
+    std::deque<AddRequest> resume;
+    for (const ClearedList::Resume &r : cleared.resume) {
+        AddRequest request = r.request;
+        request.replace = false;
+        request.before = r.beforeRow >= 0 ? QPersistentModelIndex(m_playlist->index(r.beforeRow)) : QPersistentModelIndex();
+        request.after = r.afterRow >= 0 ? QPersistentModelIndex(m_playlist->index(r.afterRow)) : QPersistentModelIndex();
+        request.playNow = false;   // Undo brings back what played, below
+        resume.push_back(request);
+    }
+    if (!resume.empty()) {
+        // Next in turn (after a folder opened since, if one is being read).
+        m_queue.insert(m_queue.begin(), resume.begin(), resume.end());
+        QTimer::singleShot(0, this, [this] { runQueue(); });
+        updateBusyCursor();
+    }
     if (sincePlaying && sinceCurrent >= 0) {
         // Something new plays already: leave it playing.
         m_playlist->setCurrentIndex(int(cleared.files.size()) + sinceCurrent);
@@ -762,6 +960,7 @@ void MainWindow::playCurrent()
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    m_waitingForMore = false;
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     m_loadPending = true;
@@ -776,6 +975,10 @@ void MainWindow::advanceOrFinish()
 {
     if (m_playlist->next()) {
         playCurrent();
+        return;
+    }
+    if (isReadingFolders()) {
+        m_waitingForMore = true;   // the next file found plays
         return;
     }
     if (m_exitOnEnd)
@@ -811,6 +1014,10 @@ void MainWindow::onReachedEnd()
     }
     updateNavigation();
     showControls();
+    if (isReadingFolders()) {
+        m_waitingForMore = true;   // the next file found plays
+        return;
+    }
     if (m_exitOnEnd)
         QApplication::exit(m_anyFailed ? 1 : 0);
 }
@@ -1136,10 +1343,10 @@ void MainWindow::dropEvent(QDropEvent *event)
     // (loose files, then folders, each by name), whichever item the drag
     // started from.
     QTimer::singleShot(0, this, [this, paths, replace, playNow] {
-        const QStringList sorted = media::orderDroppedItems(paths);
+        const FolderScan::Order order = FolderScan::Order::AsDrop;
         if (playNow && !replace && m_playlist->currentIndex() >= 0)
-            addPaths(sorted, false, m_playlist->currentIndex() + 1, true);
+            addPaths(paths, false, m_playlist->currentIndex() + 1, true, order);
         else
-            addPaths(sorted, replace);
+            addPaths(paths, replace, -1, false, order);
     });
 }

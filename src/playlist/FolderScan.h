@@ -1,0 +1,73 @@
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+#include <QStringList>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+
+class QThread;
+
+/// Reads what the user opened or dropped (folders, many files) into the
+/// list of things to play, on a thread of its own, so the window keeps
+/// answering while a big folder or a slow network drive is read.
+///
+/// The files arrive in batches, already in their final order (the order of
+/// media::expandPaths()): the first batch as soon as the first folder with
+/// media in it has been read, so its first file can start playing at once,
+/// then at most every 100 ms or 500 files. Appending the batches one after
+/// another gives the whole list.
+class FolderScan : public QObject
+{
+    Q_OBJECT
+public:
+    enum class Order {
+        AsGiven,   ///< `paths` play in the order given
+        AsDrop,    ///< sorted first, as media::orderDroppedItems() does
+    };
+
+    /// `skip`: leave out the first this many files of the list (they were
+    /// added already, before the reading was stopped).
+    explicit FolderScan(const QStringList &paths, Order order = Order::AsGiven, int skip = 0,
+                        QObject *parent = nullptr);
+    /// Stops the reading. Waits a moment at most for the thread to end (it
+    /// stops between two entries of a folder); a drive that hangs can keep
+    /// it longer, and then it ends on its own, without the window waiting.
+    ~FolderScan() override;
+
+    /// Waits up to `ms` for the threads of every scan, stopped ones too, to
+    /// end. For quitting the app. True if none is left.
+    static bool waitForAllThreads(int ms);
+
+    void start();
+    /// No filesFound() or finished() is sent after this returns.
+    void stop();
+    bool isRunning() const { return m_running; }
+
+    /// What was asked for, as given.
+    QStringList paths() const { return m_paths; }
+
+signals:
+    /// The next files of the list (never empty).
+    void filesFound(const QStringList &files);
+    /// All read (sent after the last filesFound()); not sent after stop().
+    void finished();
+
+private:
+    // Between this object and its thread, which may outlive it.
+    struct Shared
+    {
+        std::mutex lock;                   // held while the thread posts to this object
+        bool stop = false;                 // under `lock`: post nothing more
+        std::atomic<bool> stopping{false}; // read nothing more (checked without the lock)
+    };
+
+    QStringList m_paths;
+    Order m_order;
+    int m_skip = 0;
+    std::shared_ptr<Shared> m_shared = std::make_shared<Shared>();
+    QPointer<QThread> m_thread;   // deletes itself once it has ended
+    bool m_running = false;
+};

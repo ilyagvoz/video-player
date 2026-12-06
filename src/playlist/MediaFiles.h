@@ -3,6 +3,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
+
 /// Turning what the user opened or dropped (files and folders) into the list
 /// of things to play. No widgets, so it is unit-tested headless.
 namespace media {
@@ -22,12 +24,17 @@ bool isKnownNonMedia(const QString &fileName);
 bool naturalLess(const QString &a, const QString &b);
 int naturalCompare(const QString &a, const QString &b);
 
+/// How deep below an opened folder files are still looked for. Real media
+/// folders are a few levels deep; this only bounds a pathological tree.
+constexpr int kMaxFolderDepth = 64;
+
 /// Expands `paths` (files, folders, or URLs given as text) into an ordered
 /// list of things to play:
 ///  - a folder becomes its media files, in natural order, followed by each
-///    subfolder's (also in natural order), recursively; files that are not
-///    media, hidden files and hidden folders are skipped, and a folder
-///    reached twice (through a link) is read once;
+///    subfolder's (also in natural order), recursively, down to
+///    kMaxFolderDepth levels; files that are not media, hidden files and
+///    hidden folders are skipped, and a folder reached twice (through a
+///    link, or a link that loops back) is read once;
 ///  - a file named directly is kept unless it is known not to be media (an
 ///    unusual extension may still be a format mpv can play);
 ///  - anything else that is not an existing path (e.g. an http:// URL) is
@@ -36,6 +43,17 @@ int naturalCompare(const QString &a, const QString &b);
 /// Stops after `limit` entries or `maxFolders` folders read, so dropping a
 /// whole disk returns in reasonable time instead of freezing the app.
 QStringList expandPaths(const QStringList &paths, int limit = 20000, int maxFolders = 5000);
+
+/// expandPaths() a piece at a time, for reading big folders in the
+/// background (FolderScan): `deliver` gets the files in playlist order, a
+/// folder's worth (or one named file) per call, never an empty list. Before
+/// each folder `keepGoing` is asked; false stops the walk.
+void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
+               const std::function<bool()> &keepGoing, int limit = 20000, int maxFolders = 5000);
+
+/// Tests only: wait this long before reading each folder, as a slow network
+/// drive does. 0 (the default) turns it off.
+void setFolderDelayForTests(int ms);
 
 /// The order the items of one drop play in (or of one pick in a file dialog,
 /// or one batch opened from Finder), whatever order the file manager handed

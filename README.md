@@ -10,7 +10,9 @@ What it does now:
   included, plays in name order ("Episode 2" before "Episode 10"). Dragging
   in a bunch of files puts them in name order too, and any folders in the
   same drag come after those files, also by name, whatever order the file
-  manager sent them in. Drop more files while
+  manager sent them in. A big folder (thousands of files, or a slow network
+  drive) is read in the background: the first file plays at once and the
+  list fills in as the folder is read. Drop more files while
   something plays and they join the end of the list. The
   playlist panel (**L**) shows what is playing; double-click to jump, drag to
   reorder, **Delete** to remove.
@@ -82,7 +84,7 @@ ctest --test-dir build --output-on-failure
 | `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). |
 | `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only), `WindowSizer` (applies the window-size rules to the window: remembered size and place, the Fit button). |
 | `src/sizing/` | Window-size rules as pure functions, unit-tested: the picture inside a kept window size, the Fit button's bar-free size (modelled on mpv's own arithmetic), remembered placement. |
-| `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. |
+| `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. `FolderScan`: the same, read in the background for big folders. |
 | `tests/` | Qt Test programs and tiny sample media. |
 | `scripts/ci/` | Build helpers (getting libmpv on Windows). |
 | `scripts/local/` | One command to build, install and test the installer on your own Windows PC or Mac ([BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md)). |

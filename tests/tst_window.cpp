@@ -221,9 +221,12 @@ private slots:
 
     void openFolderPlaysMediaInNaturalOrder()
     {
+        // A folder is read in the background: its files join the list as
+        // they are found.
         m_window->openFiles({m_show});
-        QCOMPARE(names(m_window->playlist()),
-                 QStringList({"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4", "theme.opus"}));
+        QTRY_COMPARE(names(m_window->playlist()),
+                     QStringList({"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4", "theme.opus"}));
+        QTRY_VERIFY(!m_window->isReadingFolders());
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"), 10000);

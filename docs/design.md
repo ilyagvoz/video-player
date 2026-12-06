@@ -171,6 +171,27 @@ folder could land between two episodes. Where the drop goes (the end of
 the list, after the current file, or the row it is dropped on) is decided
 as before; only the order within the drop is fixed.
 
+### Big folders
+
+A folder (or more than 64 files at once, such as a whole folder selected
+and dragged) is read on a thread of its own (`FolderScan`), so the window
+keeps answering while a big folder or a slow network drive is read. The
+files join the list in batches, already in their final order: the first
+batch as soon as the first folder with media in it has been read, so its
+first file starts playing at once, then the rest every 100 ms or 500 files.
+The pointer shows a small hourglass meanwhile. What is opened or dropped
+while a folder is being read waits its turn, so everything joins the list
+in the order it was opened; a folder dropped between two rows stays
+together even if rows are dragged around meanwhile. If the list runs out
+before the next files are found, the next one found plays. Opening
+something else in place of the list stops the reading; clearing the list
+stops it too, and Undo brings back the whole folder. Only names are
+judged, so subtitles, pictures and `.nfo` files cost nothing beyond the
+folder listing; hidden files and folders, folders reached twice through a
+link (a loop included) and folders more than 64 levels down are skipped.
+A 2,000-file folder takes about 20 ms on a local disk; `tests/tst_big_folder`
+times it, and the same folder on a simulated slow drive.
+
 ## 5. Empty state
 
 When nothing is loaded the whole window is a drop target:
