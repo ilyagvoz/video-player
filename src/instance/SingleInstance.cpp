@@ -9,6 +9,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QMetaMethod>
 #include <QPointer>
 #include <QThread>
 #include <QTimer>
@@ -156,8 +157,9 @@ private:
         }
     }
 
-    // Each socket->abort() or disconnectFromServer() below can remove the
-    // connection at once (disconnected): nothing touches it afterwards.
+    // Each socket->abort(), disconnectFromServer() or failed write below can
+    // remove the connection at once (disconnected): nothing touches it
+    // afterwards.
     void onReadyRead(quint64 id)
     {
         const auto it = m_connections.find(id);
@@ -226,25 +228,31 @@ private:
         const auto it = m_connections.find(id);
         if (it == m_connections.end())
             return;   // the start gave up meanwhile: it opens its own window
-        Connection &c = *it;
-        if (c.state != State::Reading && c.state != State::WaitingForMain)
+        if (it->state != State::Reading && it->state != State::WaitingForMain)
             return;
-        c.socket->write(kAnswer);
-        c.socket->flush();
+        // A write to a start that has just left fails and aborts the socket,
+        // which removes the connection: look it up again afterwards.
+        QLocalSocket *socket = it->socket;
+        socket->write(kAnswer);
+        socket->flush();
+        const auto after = m_connections.find(id);
+        if (after == m_connections.end())
+            return;   // it left without the answer: it opens its own window
+        Connection &c = *after;
         if (c.confirms) {
             c.state = State::WaitingForConfirm;
             return;
         }
         c.state = State::Done;   // an older start: the answer is enough
         deliver(c.files);
-        c.socket->disconnectFromServer();
+        socket->disconnectFromServer();
     }
 
     // To the main thread, in order; it gets them once its event loop runs.
     void deliver(const QStringList &files)
     {
         SingleInstance *owner = m_owner;
-        QMetaObject::invokeMethod(owner, [owner, files] { emit owner->filesReceived(files); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(owner, [owner, files] { owner->received(files); }, Qt::QueuedConnection);
     }
 
     SingleInstance *m_owner;
@@ -379,6 +387,27 @@ SingleInstance::Role SingleInstance::start(const QStringList &files, int timeout
         }
         QThread::msleep(50);
     }
+}
+
+void SingleInstance::received(const QStringList &files)
+{
+    // Kept until something listens (the window connects filesReceived once
+    // it is built; a dialog or the like could run events before that).
+    m_pending.append(files);
+    if (isSignalConnected(QMetaMethod::fromSignal(&SingleInstance::filesReceived)))
+        emitPending();
+}
+
+void SingleInstance::emitPending()
+{
+    while (!m_pending.isEmpty())
+        emit filesReceived(m_pending.takeFirst());
+}
+
+void SingleInstance::connectNotify(const QMetaMethod &signal)
+{
+    if (signal == QMetaMethod::fromSignal(&SingleInstance::filesReceived) && !m_pending.isEmpty())
+        QMetaObject::invokeMethod(this, &SingleInstance::emitPending, Qt::QueuedConnection);
 }
 
 SingleInstance::Send SingleInstance::sendTo(const QStringList &files)

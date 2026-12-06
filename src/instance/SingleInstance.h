@@ -93,11 +93,18 @@ public:
     static std::optional<QStringList> decode(const QByteArray &data, bool *complete, bool *confirms = nullptr);
 
 signals:
-    /// Primary only: another start sent these files (maybe none).
+    /// Primary only: another start sent these files (maybe none). Files that
+    /// arrive before anything is connected are kept and sent once something
+    /// is.
     void filesReceived(const QStringList &files);
+
+protected:
+    void connectNotify(const QMetaMethod &signal) override;
 
 private:
     friend class SingleInstanceDetail::Server;
+    void received(const QStringList &files);
+    void emitPending();
     enum class Send { NotRunning, Delivered, NoAnswer, OtherAccount };
     Send sendTo(const QStringList &files);
     bool listen();
@@ -109,4 +116,5 @@ private:
     std::unique_ptr<QLockFile> m_lock;
     QThread *m_thread = nullptr;
     SingleInstanceDetail::Server *m_server = nullptr;   // lives on m_thread
+    QList<QStringList> m_pending;   // received before anything listened
 };

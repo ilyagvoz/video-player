@@ -271,7 +271,6 @@ private slots:
         const QString key = freshKey();
         SingleInstance first(key);
         QCOMPARE(first.start({QStringLiteral("/first.mp4")}), Role::Primary);
-        QSignalSpy received(&first, &SingleInstance::filesReceived);
 
         auto later = [key](const QString &file) {
             return std::async(std::launch::async, [key, file] {
@@ -291,7 +290,10 @@ private slots:
         QCOMPARE(third.get(), Role::Sent);
         QVERIFY2(busy.elapsed() < 3000, "the later starts must not wait for the window");
 
-        // Once the window is up, both files arrive, each once.
+        // Events may run before the window connects (a dialog, say): the
+        // files wait for it. Once it is up, both arrive, each once.
+        QTest::qWait(50);
+        QSignalSpy received(&first, &SingleInstance::filesReceived);
         QTRY_COMPARE(received.size(), 2);
         QStringList got{received.at(0).at(0).toStringList().value(0), received.at(1).at(0).toStringList().value(0)};
         got.sort();
