@@ -381,11 +381,13 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("color_1920x804.mp4", {1920, 804}));
+        const bool manager = hasWindowManager();
         m_window->toggleFullscreen();
         QTRY_VERIFY(m_window->isFullScreen());
         // Let a full-screen animation (macOS) finish; without a window
         // manager (Xvfb) the size doesn't change at all.
-        const bool covers = QTest::qWaitFor([&] { return m_window->geometry() == m_window->screen()->geometry(); }, 3000);
+        const bool covers = manager
+                            && QTest::qWaitFor([&] { return m_window->geometry() == m_window->screen()->geometry(); }, 3000);
         qInfo("Full screen covers the screen: %s", covers ? "yes" : "no (no window manager)");
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
@@ -428,12 +430,16 @@ private slots:
         qInfo("Resized %lld ms after the Fit", static_cast<long long>(resizedAfter));
         QVERIFY2(resizedAfter < WindowSizer::kVerifyDelayMs - 50, "the resize came too late to test the check");
 
-        QTest::qWait(WindowSizer::kVerifyDelayMs + 500);
+        // Past the check (it fits again at once, if it does).
+        QTRY_VERIFY_WITH_TIMEOUT(sinceFit.elapsed() > WindowSizer::kVerifyDelayMs
+                                     && !m_window->sizer()->checkAfterFitPending(),
+                                 WindowSizer::kVerifyDelayMs + 2000);
+        QTest::qWait(100);
         const QSize mine = m_window->size();
         QVERIFY2(closeTo(mine, asked), qPrintable(QStringLiteral("%1x%2").arg(mine.width()).arg(mine.height())));
         QCOMPARE(fitted.count(), 1);   // not fitted again
         QVERIFY(!m_window->isFullScreen() && !m_window->isMaximized());
-        QTest::qWait(WindowSizer::kSaveDelayMs + 200);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         QCOMPARE(m_window->size(), mine);
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);   // and remembered
     }
@@ -541,14 +547,24 @@ private slots:
         QElapsedTimer watch;
         watch.start();
         int seeks = 0;
-        while (watch.elapsed() < 4000) {   // the song is 2 s and loops: watch a full loop after the seeks
+        // The song is 2 s and loops: watch it start again after the seeks
+        // (the last one, at 0.9 s, goes to 0.2 s, so it loops at about 2.7 s),
+        // and a moment more.
+        double last = 0;
+        qint64 loopedAt = -1;
+        while (watch.elapsed() < 6000 && (loopedAt < 0 || watch.elapsed() < loopedAt + 300)) {
             if (seeks < 3 && watch.elapsed() > 300 * (seeks + 1)) {
                 m_window->player()->seek(seeks == 1 ? 1.5 : 0.2);
                 ++seeks;
             }
             QTest::qWait(20);
             lost = lost || placeholder->isVisible() || !button->isEnabled();
+            const double position = m_window->player()->position();
+            if (loopedAt < 0 && watch.elapsed() > 1500 && position < last - 1.0)
+                loopedAt = watch.elapsed();
+            last = position;
         }
+        QVERIFY2(loopedAt > 0, "the song did not start again");
         QVERIFY2(!lost, "the audio screen showed, or Fit turned off, during a seek or loop");
         for (const QList<QVariant> &signal : sizes)
             QVERIFY2(signal.at(0).toSize().isValid(), "the cover's size was lost for a moment");
@@ -565,6 +581,8 @@ private slots:
         STEP(play("color_640x360_then_480x360.ts", {640, 360}));
         const QRect before = m_window->geometry();
         QSignalSpy sizes(m_window->player(), &MpvPlayer::videoSizeChanged);
+        // The change comes 2 s in: four times normal speed gets there sooner.
+        m_window->player()->setMpvProperty(QStringLiteral("speed"), 4.0);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->videoSize(), QSize(480, 360), 10000);
         QTest::qWait(300);
         QCOMPARE(m_window->geometry(), before);
@@ -616,7 +634,8 @@ private slots:
         // Resized again while playing: that size is the one remembered.
         STEP(setUserGeometry(QPoint(90, 75), QSize(640, 470)));
         const QRect second = m_window->geometry();
-        QTest::qWait(WindowSizer::kSaveDelayMs + 200);   // saved without quitting
+        // Saved without quitting, once the window has kept still.
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry, second);
         cleanupWindow();
         STEP(openWindow());
@@ -702,15 +721,27 @@ private:
     void enterState(bool fullScreen)
     {
         const QSize before = m_window->size();
+        const bool manager = hasWindowManager();
         if (fullScreen)
             m_window->toggleFullscreen();
         else
             m_window->showMaximized();
         QTRY_VERIFY(fullScreen ? m_window->isFullScreen() : m_window->isMaximized());
-        const bool resized = QTest::qWaitFor([&] { return m_window->size() != before; }, 2000);
-        QTest::qWait(WindowSizer::kStateChangeTimeoutMs + 100);   // the state change confirmed
+        const bool resized = manager && QTest::qWaitFor([&] { return m_window->size() != before; }, 2000);
+        // The state change confirmed: reported by the window system, or
+        // taken as done after WindowSizer::kStateChangeTimeoutMs.
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
         qInfo("%s: %s", fullScreen ? "Full screen" : "Maximised",
               resized ? qPrintable(describe(m_window->geometry())) : "same size (no window manager)");
+    }
+
+    /// False on a bare virtual display (Xvfb on CI): no window manager, so
+    /// nothing draws a frame, and nothing resizes the window for full screen
+    /// or maximised. Ask while the window is normal (full screen has no
+    /// frame anywhere).
+    bool hasWindowManager() const
+    {
+        return m_window->frameGeometry() != m_window->geometry();
     }
 
     /// Moves and resizes the window as a user would, and waits until the

@@ -76,6 +76,14 @@ public:
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
     bool fitPending() const { return m_fitPending; }
+    /// True while a state change the program asked for waits for the window
+    /// system (or for kStateChangeTimeoutMs), while the check after a Fit
+    /// from full screen or maximised waits for kVerifyDelayMs, and while a
+    /// placement change waits for kSaveDelayMs. For tests, which wait for
+    /// these rather than sleep for as long as they could take.
+    bool stateChangePending() const { return m_stateUnconfirmed; }
+    bool checkAfterFitPending() const { return m_verifyTimer.isActive(); }
+    bool savePending() const { return m_saveTimer.isActive(); }
 
     /// Writes a placement change that is still waiting for kSaveDelayMs.
     /// Call before the window is destroyed.

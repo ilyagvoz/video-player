@@ -3,6 +3,7 @@
 #include "ui/Icons.h"
 #include "ui/JumpSlider.h"
 #include "ui/SeekSlider.h"
+#include "ui/UiTiming.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -277,6 +278,7 @@ void ControlBar::showMessage(const QString &text, int ms, const QString &name)
     // A brief message (the volume) over a longer one (a file that can't be
     // played) doesn't cut it short: the longer one comes back for the rest
     // of its time.
+    ms = uitiming::ms(ms);
     const int left = m_messageTimer->isActive() ? m_messageTimer->remainingTime() : 0;
     if (!m_messageText.isEmpty() && m_messageText != text && left > ms) {
         m_heldText = m_messageText;
@@ -302,7 +304,7 @@ void ControlBar::showUndo(const QString &text, int ms)
     m_heldText.clear();
     m_heldName.clear();
     m_undoText = text;
-    m_undoTimer->start(ms);
+    m_undoTimer->start(uitiming::ms(ms));
     updateInfo();
     emit attentionNeeded();
 }

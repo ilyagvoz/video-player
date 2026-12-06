@@ -56,6 +56,7 @@ add_library(vp_ui STATIC
     ui/PlaylistPanel.h
     ui/SeekSlider.cpp
     ui/SeekSlider.h
+    ui/UiTiming.h
     ui/WindowSizer.cpp
     ui/WindowSizer.h
 )

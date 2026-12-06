@@ -100,26 +100,33 @@ void MpvVideoWidget::initializeGL()
 
 void MpvVideoWidget::paintGL()
 {
+    if (m_ctx) {
+        // Always let mpv draw the frame it has ready, even when it is cleared
+        // away below: mpv waits for each frame it hands over to be drawn (up
+        // to 200 ms, "mpv_render_context_render() not being called"), and
+        // holds up playback, pausing and seeking meanwhile. The first frame
+        // of a file often comes before its size is known here.
+        const qreal dpr = devicePixelRatioF();
+        mpv_opengl_fbo fbo{};
+        fbo.fbo = int(defaultFramebufferObject());
+        fbo.w = qRound(width() * dpr);
+        fbo.h = qRound(height() * dpr);
+        int flipY = 1;
+
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+            {MPV_RENDER_PARAM_INVALID, nullptr},
+        };
+        mpv_render_context_render(m_ctx, params);
+    }
     if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
+        // Nothing loaded, or no video (an audio file): black, so the last
+        // picture does not linger.
         QOpenGLFunctions *f = context()->functions();
         f->glClearColor(0.f, 0.f, 0.f, 1.f);
         f->glClear(GL_COLOR_BUFFER_BIT);
-        return;
     }
-
-    const qreal dpr = devicePixelRatioF();
-    mpv_opengl_fbo fbo{};
-    fbo.fbo = int(defaultFramebufferObject());
-    fbo.w = qRound(width() * dpr);
-    fbo.h = qRound(height() * dpr);
-    int flipY = 1;
-
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-        {MPV_RENDER_PARAM_FLIP_Y, &flipY},
-        {MPV_RENDER_PARAM_INVALID, nullptr},
-    };
-    mpv_render_context_render(m_ctx, params);
 }
 
 // Note: freeing the render context while a file plays makes mpv drop that

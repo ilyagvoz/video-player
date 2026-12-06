@@ -8,6 +8,7 @@
 #include "ui/EmptyState.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/UiTiming.h"
 #include "ui/WindowSizer.h"
 
 #include <QAction>
@@ -133,7 +134,6 @@ MainWindow::MainWindow(QWidget *parent)
             m_controls->hide();
     });
     m_hideTimer->setSingleShot(true);
-    m_hideTimer->setInterval(kHideDelayMs);
     connect(m_hideTimer, &QTimer::timeout, this, &MainWindow::hideControlsIfIdle);
 
     m_clickTimer->setSingleShot(true);
@@ -195,7 +195,6 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
     connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
     m_undoTimer->setSingleShot(true);
-    m_undoTimer->setInterval(ControlBar::kUndoMs);
     connect(m_undoTimer, &QTimer::timeout, this, [this] {
         m_cleared = {};
         m_actUndo->setEnabled(false);
@@ -1081,7 +1080,7 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
-    m_undoTimer->start();
+    m_undoTimer->start(uitiming::ms(ControlBar::kUndoMs));
 }
 
 void MainWindow::undoClear()
@@ -1144,9 +1143,11 @@ void MainWindow::undoClear()
     if (!cleared.loaded)
         return;
     m_anyFailed = false;
+    playCurrent();
+    // Set after playCurrent(), which drops any earlier way back: this one is
+    // for the load it has just asked for.
     m_resumeAt = cleared.position;
     m_resumePath = m_playlist->current();
-    playCurrent();
     if (cleared.paused)
         m_player->pause();
 }
@@ -1175,6 +1176,11 @@ void MainWindow::playCurrent()
     if (path.isEmpty())
         return;
     m_waitingForMore = false;
+    // Another file asked for (Next pressed before the file Undo brought back
+    // had loaded): Undo's way back is for that file's own load, so a late
+    // report that it loaded must not seek this one.
+    m_resumeAt = -1;
+    m_resumePath.clear();
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     m_loadPending = true;
@@ -1376,7 +1382,7 @@ void MainWindow::showControls()
     m_area->unsetCursor();
     if (!m_controlsShown)
         fadeControls(true);
-    m_hideTimer->start();
+    m_hideTimer->start(uitiming::ms(kHideDelayMs));
 }
 
 bool MainWindow::controlsMustStay() const
@@ -1398,7 +1404,7 @@ bool MainWindow::controlsMustStay() const
 void MainWindow::hideControlsIfIdle()
 {
     if (controlsMustStay()) {
-        m_hideTimer->start();
+        m_hideTimer->start(uitiming::ms(kHideDelayMs));
         return;
     }
     fadeControls(false);
@@ -1415,7 +1421,7 @@ void MainWindow::fadeControls(bool show)
         m_controls->show();
     m_fadeAnimation->setStartValue(m_fadeEffect->opacity());
     m_fadeAnimation->setEndValue(show ? 1.0 : 0.0);
-    m_fadeAnimation->setDuration(show ? kFadeInMs : kFadeOutMs);
+    m_fadeAnimation->setDuration(uitiming::ms(show ? kFadeInMs : kFadeOutMs));
     m_fadeAnimation->start();
 }
 
