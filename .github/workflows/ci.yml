@@ -31,10 +31,10 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
-            xvfb xauth libgl1-mesa-dri
+            xvfb xauth libgl1-mesa-dri openbox
 
-      # Linux also runs the window test (tst_window) on a virtual display
-      # with software OpenGL.
+      # Linux also runs the window tests (tst_window, tst_window_size) on a
+      # virtual display with software OpenGL.
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_UI_TESTS=ON
 
@@ -43,6 +43,18 @@ jobs:
 
       - name: Test
         run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
+
+      # The window-size rules again with a window manager, so the window has
+      # a real title bar and full screen really covers the screen; also at
+      # 150 % scaling, where Fit has to work in fractional pixels.
+      - name: Window-size test with a window manager, 100 % and 150 %
+        run: |
+          for scale in 1 1.5; do
+            echo "::group::scaling $scale"
+            QT_SCALE_FACTOR=$scale xvfb-run -a -s "-screen 0 1920x1080x24" \
+              sh -c 'openbox --sm-disable & sleep 2; exec ./build/bin/tst_window_size'
+            echo "::endgroup::"
+          done
 
   linux-debug:
     name: Linux debug (app quits cleanly)
@@ -95,13 +107,15 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DVP_UI_TESTS=ON
 
       - name: Build
         run: cmake --build build
 
+      # tst_window_size runs on the machine's real desktop (title bar, menu
+      # bar, Dock). tst_window depends on keyboard focus: Linux only.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -E '^tst_window$'
 
   windows:
     name: Windows (MSVC, shinchiro libmpv)
@@ -148,10 +162,12 @@ jobs:
         run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv" -DVP_UI_TESTS=ON
 
       - name: Build
         run: cmake --build build
 
+      # tst_window_size runs on the machine's real desktop (title bar,
+      # taskbar). tst_window depends on keyboard focus: Linux only.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -E '^tst_window$'
