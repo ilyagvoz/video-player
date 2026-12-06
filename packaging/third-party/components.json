@@ -1,0 +1,1681 @@
+[
+  {
+    "id": "mpv",
+    "name": "mpv",
+    "what": "Media player engine (libmpv)",
+    "version": "0.42.0",
+    "licence": "GPL-2.0-or-later (as built: gpl option on)",
+    "source": "https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "mpv/Copyright"
+    ],
+    "common": [
+      "GPL-2.0",
+      "LGPL-2.1"
+    ],
+    "note": "Built with one change: in video/out/mac/view.swift, the use of MetalLayer is wrapped in \"#if HAVE_VULKAN\" (this build has no Vulkan). The change is made by packaging/macos/build-libmpv.sh in Video Player's source code."
+  },
+  {
+    "id": "ffmpeg",
+    "name": "FFmpeg",
+    "what": "Audio and video decoding",
+    "version": "8.0",
+    "licence": "LGPL-2.1-or-later (built without --enable-gpl)",
+    "source": "https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "ffmpeg/LICENSE.md"
+    ],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "libplacebo",
+    "name": "libplacebo",
+    "what": "Video rendering",
+    "version": "7.387.0 (commit 275f7dea27924cdd34ab2e6c20e448b6bc4fab65)",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://code.videolan.org/videolan/libplacebo (tag v7.387.0)",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "glad",
+    "name": "glad",
+    "what": "OpenGL loader, generated code bundled in libplacebo",
+    "version": "commit 73db193f853e2ee079bf3ca8a64aa2eaf6459043",
+    "licence": "MIT AND Apache-2.0",
+    "source": "https://github.com/Dav1dde/glad",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "glad/LICENSE"
+    ],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "fast_float",
+    "name": "fast_float",
+    "what": "Number parsing, bundled in libplacebo",
+    "version": "commit 97b54ca9e75f5303507699d27c6b4f4efe4641a1",
+    "licence": "MIT (chosen from MIT OR Apache-2.0 OR BSL-1.0)",
+    "source": "https://github.com/fastfloat/fast_float",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "fast_float/LICENSE-MIT"
+    ],
+    "common": []
+  },
+  {
+    "id": "dav1d",
+    "name": "dav1d",
+    "what": "AV1 video decoder",
+    "version": "1.5.1",
+    "licence": "BSD-2-Clause",
+    "source": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "dav1d/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "libass",
+    "name": "libass",
+    "what": "Subtitle rendering",
+    "version": "0.17.3",
+    "licence": "ISC",
+    "source": "https://github.com/libass/libass/releases/download/0.17.3/libass-0.17.3.tar.xz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "libass/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "harfbuzz",
+    "name": "HarfBuzz",
+    "what": "Text shaping for subtitles",
+    "version": "10.4.0",
+    "licence": "MIT (Old MIT)",
+    "source": "https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "harfbuzz/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "freetype",
+    "name": "FreeType",
+    "what": "Font rendering for subtitles",
+    "version": "2.13.3",
+    "licence": "FTL (FreeType License)",
+    "source": "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "freetype/LICENSE.TXT",
+      "freetype/FTL.TXT",
+      "freetype/bdf-README",
+      "freetype/pcf-README"
+    ],
+    "common": [],
+    "note": "Portions of this software are copyright (C) 2024 The FreeType Project (https://freetype.org). All rights reserved."
+  },
+  {
+    "id": "fribidi",
+    "name": "GNU FriBidi",
+    "what": "Right-to-left text for subtitles",
+    "version": "1.0.16",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-mpv",
+    "name": "mpv",
+    "what": "Media player engine (libmpv)",
+    "version": "git 97f1d50712",
+    "licence": "GPL-2.0-or-later (as built: gpl option on)",
+    "source": "https://github.com/mpv-player/mpv",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-mpv/Copyright"
+    ],
+    "common": [
+      "GPL-2.0",
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-ffmpeg",
+    "name": "FFmpeg",
+    "what": "Audio and video decoding",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-3.0-or-later (built with --enable-gpl --enable-version3)",
+    "source": "https://github.com/FFmpeg/FFmpeg",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-ffmpeg/LICENSE.md"
+    ],
+    "common": [
+      "GPL-3.0",
+      "LGPL-3.0",
+      "LGPL-2.1",
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-x264",
+    "name": "x264",
+    "what": "H.264 encoder (inside FFmpeg)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://code.videolan.org/videolan/x264",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-x265",
+    "name": "x265",
+    "what": "HEVC encoder (inside FFmpeg)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://github.com/Multicorewareinc/x265",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-davs2",
+    "name": "davs2",
+    "what": "AVS2 decoder (inside FFmpeg)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://github.com/saindriches/davs2",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-uavs3d",
+    "name": "uavs3d",
+    "what": "AVS3 decoder (inside FFmpeg)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause",
+    "source": "https://github.com/uavs3/uavs3d",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-uavs3d/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-dav1d",
+    "name": "dav1d",
+    "what": "AV1 decoder",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-2-Clause",
+    "source": "https://code.videolan.org/videolan/dav1d",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-dav1d/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-aom",
+    "name": "libaom",
+    "what": "AV1 codec",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-2-Clause, with the AOMedia Patent License 1.0",
+    "source": "https://aomedia.googlesource.com/aom",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-aom/LICENSE",
+      "win-aom/PATENTS"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-svtav1",
+    "name": "SVT-AV1",
+    "what": "AV1 encoder",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause-Clear, with the AOMedia Patent License 1.0",
+    "source": "https://github.com/AOMediaCodec/SVT-AV1",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-svtav1/LICENSE.md",
+      "win-svtav1/PATENTS.md"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libvpx",
+    "name": "libvpx",
+    "what": "VP8/VP9 codec",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause, with a patent grant",
+    "source": "https://chromium.googlesource.com/webm/libvpx",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libvpx/LICENSE",
+      "win-libvpx/PATENTS"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libwebp",
+    "name": "libwebp",
+    "what": "WebP images",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause, with a patent grant",
+    "source": "https://chromium.googlesource.com/webm/libwebp",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libwebp/COPYING",
+      "win-libwebp/PATENTS"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libjxl",
+    "name": "libjxl",
+    "what": "JPEG XL images",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause, with a patent grant",
+    "source": "https://github.com/libjxl/libjxl",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libjxl/LICENSE",
+      "win-libjxl/PATENTS"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-highway",
+    "name": "Highway",
+    "what": "SIMD library used by libjxl",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0 OR BSD-3-Clause (Apache-2.0 chosen)",
+    "source": "https://github.com/google/highway",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-libjpeg-turbo",
+    "name": "libjpeg-turbo",
+    "what": "JPEG images",
+    "version": "as of the 2026-12-04 build",
+    "licence": "IJG AND BSD-3-Clause AND Zlib",
+    "source": "https://github.com/libjpeg-turbo/libjpeg-turbo",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libjpeg-turbo/LICENSE.md",
+      "win-libjpeg-turbo/README.ijg"
+    ],
+    "common": [],
+    "note": "This software is based in part on the work of the Independent JPEG Group."
+  },
+  {
+    "id": "win-libpng",
+    "name": "libpng",
+    "what": "PNG images",
+    "version": "as of the 2026-12-04 build",
+    "licence": "libpng-2.0",
+    "source": "https://github.com/glennrp/libpng",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libpng/LICENSE.md"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-lcms2",
+    "name": "Little CMS",
+    "what": "Colour management",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/mm2/Little-CMS",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-lcms2/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libzimg",
+    "name": "zimg",
+    "what": "Image scaling",
+    "version": "as of the 2026-12-04 build",
+    "licence": "WTFPL",
+    "source": "https://github.com/sekrit-twc/zimg",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libzimg/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-graphengine",
+    "name": "graphengine",
+    "what": "Filter graph engine used by zimg",
+    "version": "as of the 2026-12-04 build",
+    "licence": "WTFPL",
+    "source": "https://github.com/sekrit-twc/graphengine",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-graphengine/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-lame",
+    "name": "LAME",
+    "what": "MP3 encoder",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.0-or-later",
+    "source": "https://gitlab.com/shinchiro/lame (mirror of https://lame.sourceforge.io)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-lame/LICENSE"
+    ],
+    "common": [
+      "LGPL-2.0"
+    ]
+  },
+  {
+    "id": "win-opus",
+    "name": "Opus",
+    "what": "Opus audio codec, with its neural network model data (opus_data, under the same licence)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause",
+    "source": "https://github.com/xiph/opus",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-opus/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-speex",
+    "name": "Speex",
+    "what": "Speex audio codec",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause",
+    "source": "https://github.com/xiph/speex",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-speex/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-vorbis",
+    "name": "Vorbis",
+    "what": "Vorbis audio codec",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause",
+    "source": "https://github.com/xiph/vorbis",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-vorbis/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-ogg",
+    "name": "Ogg",
+    "what": "Ogg container",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause",
+    "source": "https://github.com/xiph/ogg",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-ogg/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libmodplug",
+    "name": "libmodplug",
+    "what": "Tracker music (MOD, S3M, XM, IT)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Public domain",
+    "source": "https://github.com/Konstanty/libmodplug",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libmodplug/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libopenmpt",
+    "name": "libopenmpt",
+    "what": "Tracker music",
+    "version": "0.8.10",
+    "licence": "BSD-3-Clause",
+    "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libopenmpt/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libsoxr",
+    "name": "SoX Resampler (libsoxr)",
+    "what": "Audio resampling",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://gitlab.com/shinchiro/soxr",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libsoxr/LICENCE",
+      "win-libsoxr/pffft-notice.txt"
+    ],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-libbs2b",
+    "name": "libbs2b",
+    "what": "Headphone crossfeed",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/alexmarsev/libbs2b",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libbs2b/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-rubberband",
+    "name": "Rubber Band Library",
+    "what": "Audio time-stretching",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://github.com/breakfastquay/rubberband (branch default)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-libsamplerate",
+    "name": "libsamplerate",
+    "what": "Audio resampling for Rubber Band",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-2-Clause",
+    "source": "https://github.com/libsndfile/libsamplerate",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libsamplerate/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libmysofa",
+    "name": "libmysofa",
+    "what": "HRTF (SOFA) files",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause",
+    "source": "https://github.com/hoene/libmysofa",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libmysofa/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-openal-soft",
+    "name": "OpenAL Soft",
+    "what": "Audio output",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.0-or-later (parts BSD-3-Clause, Apache-2.0 and a PFFFT licence)",
+    "source": "https://github.com/kcat/openal-soft",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-openal-soft/LICENSE-pffft",
+      "win-openal-soft/LICENSE.BSD-3-Clause.txt"
+    ],
+    "common": [
+      "LGPL-2.0",
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-sdl2",
+    "name": "SDL 2",
+    "what": "Game controller input",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Zlib",
+    "source": "https://github.com/libsdl-org/SDL (branch SDL2)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-sdl2/LICENSE.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libass",
+    "name": "libass",
+    "what": "Subtitle rendering",
+    "version": "as of the 2026-12-04 build",
+    "licence": "ISC",
+    "source": "https://github.com/libass/libass",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libass/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-harfbuzz",
+    "name": "HarfBuzz",
+    "what": "Text shaping",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT (Old MIT); Unicode data under Unicode-3.0",
+    "source": "https://github.com/harfbuzz/harfbuzz",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-harfbuzz/COPYING",
+      "win-harfbuzz/COPYING.unicode"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-freetype",
+    "name": "FreeType",
+    "what": "Font rendering",
+    "version": "as of the 2026-12-04 build",
+    "licence": "FTL (FreeType License)",
+    "source": "https://github.com/freetype/freetype",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-freetype/LICENSE.TXT",
+      "win-freetype/FTL.TXT",
+      "win-freetype/bdf-README",
+      "win-freetype/pcf-README"
+    ],
+    "common": [],
+    "note": "Portions of this software are copyright (C) The FreeType Project (https://freetype.org). All rights reserved."
+  },
+  {
+    "id": "win-fribidi",
+    "name": "GNU FriBidi",
+    "what": "Right-to-left text",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://github.com/fribidi/fribidi",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-fontconfig",
+    "name": "Fontconfig",
+    "what": "Font lookup",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT-style (see text)",
+    "source": "https://gitlab.freedesktop.org/fontconfig/fontconfig",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-fontconfig/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libunibreak",
+    "name": "libunibreak",
+    "what": "Line breaking for subtitles",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Zlib",
+    "source": "https://github.com/adah1972/libunibreak",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libunibreak/LICENCE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libaribcaption",
+    "name": "libaribcaption",
+    "what": "ARIB captions",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/xqq/libaribcaption",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libaribcaption/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libzvbi",
+    "name": "ZVBI",
+    "what": "Teletext and closed captions",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later and LGPL-2.0-or-later (per file, see text)",
+    "source": "https://github.com/zapping-vbi/zvbi",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libzvbi/COPYING.md"
+    ],
+    "common": [
+      "GPL-2.0",
+      "LGPL-2.0"
+    ]
+  },
+  {
+    "id": "win-subrandr",
+    "name": "subrandr",
+    "what": "Subtitle rendering (written in Rust)",
+    "version": "commit d73d44a65e318580e60f153fa84be5a90dde72df (last before the build)",
+    "licence": "MPL-2.0",
+    "source": "https://github.com/afishhh/subrandr",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "MPL-2.0"
+    ]
+  },
+  {
+    "id": "win-rust-std",
+    "name": "Rust standard library",
+    "what": "Linked into subrandr by the Rust compiler",
+    "version": "as used by the build",
+    "licence": "MIT OR Apache-2.0 (MIT chosen)",
+    "source": "https://github.com/rust-lang/rust",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-rust-std/rust-std-notice.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-subrandr-crates",
+    "name": "Rust crates used by subrandr",
+    "what": "35 crates (ICU4X, quick-xml, the windows crates and others), each named in part 2",
+    "version": "from subrandr's Cargo.lock",
+    "licence": "MIT, MIT OR Apache-2.0, Unicode-3.0 (per crate, see text)",
+    "source": "https://crates.io",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-subrandr-crates/subrandr-crates.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-uchardet",
+    "name": "uchardet",
+    "what": "Subtitle text encoding detection",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later (MPL-1.1 text included)",
+    "source": "https://gitlab.freedesktop.org/uchardet/uchardet",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-uchardet/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libiconv",
+    "name": "GNU libiconv",
+    "what": "Text encoding conversion",
+    "version": "1.19.1",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-libxml2",
+    "name": "libxml2",
+    "what": "XML parsing",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/GNOME/libxml2",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libxml2/Copyright"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libplacebo",
+    "name": "libplacebo",
+    "what": "Video rendering",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://github.com/haasn/libplacebo",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-glad",
+    "name": "glad",
+    "what": "OpenGL/Vulkan loader generator",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT AND Apache-2.0",
+    "source": "https://github.com/Dav1dde/glad (branch glad2)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-glad/LICENSE"
+    ],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-fast_float",
+    "name": "fast_float",
+    "what": "Number parsing",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT (chosen from MIT OR Apache-2.0 OR BSL-1.0)",
+    "source": "https://github.com/fastfloat/fast_float",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-fast_float/LICENSE-MIT"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-xxhash",
+    "name": "xxHash",
+    "what": "Hashing",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-2-Clause",
+    "source": "https://github.com/Cyan4973/xxHash (branch dev)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-xxhash/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-vulkan-loader",
+    "name": "Vulkan Loader",
+    "what": "Vulkan API loader",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0",
+    "source": "https://github.com/KhronosGroup/Vulkan-Loader",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-vulkan-loader/LICENSE.txt"
+    ],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-vulkan-headers",
+    "name": "Vulkan-Headers",
+    "what": "Vulkan API headers",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0 OR MIT (see text)",
+    "source": "https://github.com/KhronosGroup/Vulkan-Headers",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-vulkan-headers/LICENSE.md"
+    ],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-shaderc",
+    "name": "shaderc",
+    "what": "Shader compiler",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0",
+    "source": "https://github.com/google/shaderc",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-glslang",
+    "name": "glslang",
+    "what": "GLSL/HLSL front end for shaderc",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0 and others (see text)",
+    "source": "https://github.com/KhronosGroup/glslang",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-glslang/LICENSE.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-spirv-tools",
+    "name": "SPIRV-Tools",
+    "what": "SPIR-V tools for shaderc",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0",
+    "source": "https://github.com/KhronosGroup/SPIRV-Tools",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-spirv-headers",
+    "name": "SPIRV-Headers",
+    "what": "SPIR-V headers",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT-style (Khronos, see text)",
+    "source": "https://github.com/KhronosGroup/SPIRV-Headers",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-spirv-headers/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-spirv-cross",
+    "name": "SPIRV-Cross",
+    "what": "Shader cross-compiler",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0",
+    "source": "https://github.com/KhronosGroup/SPIRV-Cross",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-angle-headers",
+    "name": "ANGLE (EGL and KHR headers only)",
+    "what": "OpenGL ES on Direct3D headers",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause; Khronos headers Apache-2.0",
+    "source": "https://github.com/google/angle",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-angle-headers/LICENSE"
+    ],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-libarchive",
+    "name": "libarchive",
+    "what": "Playing media inside archives",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-2-Clause (see text)",
+    "source": "https://github.com/libarchive/libarchive",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libarchive/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-bzip2",
+    "name": "bzip2",
+    "what": "Compression",
+    "version": "as of the 2026-12-04 build",
+    "licence": "bzip2-1.0.6",
+    "source": "https://gitlab.com/bzip2/bzip2",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-bzip2/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-xz",
+    "name": "XZ Utils (liblzma)",
+    "what": "Compression",
+    "version": "as of the 2026-12-04 build",
+    "licence": "0BSD",
+    "source": "https://github.com/tukaani-project/xz",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-xz/COPYING",
+      "win-xz/COPYING.0BSD"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-zstd",
+    "name": "Zstandard",
+    "what": "Compression",
+    "version": "as of the 2026-12-04 build",
+    "licence": "BSD-3-Clause (chosen from BSD-3-Clause OR GPL-2.0)",
+    "source": "https://github.com/facebook/zstd (branch dev)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-zstd/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-zlib-ng",
+    "name": "zlib-ng",
+    "what": "Compression",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Zlib",
+    "source": "https://github.com/zlib-ng/zlib-ng (branch develop)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-zlib-ng/LICENSE.md"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-lzo",
+    "name": "LZO",
+    "what": "Compression",
+    "version": "2.10",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-brotli",
+    "name": "Brotli",
+    "what": "Compression",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/google/brotli",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-brotli/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libbluray",
+    "name": "libbluray",
+    "what": "Blu-ray playback",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://code.videolan.org/videolan/libbluray",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-libudfread",
+    "name": "libudfread",
+    "what": "UDF file system reading (Blu-ray)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://code.videolan.org/videolan/libudfread",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-libdvdnav",
+    "name": "libdvdnav",
+    "what": "DVD navigation",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://code.videolan.org/videolan/libdvdnav",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-libdvdcss",
+    "name": "libdvdcss",
+    "what": "Reading encrypted DVDs (CSS)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://code.videolan.org/videolan/libdvdcss",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-libdvdread",
+    "name": "libdvdread",
+    "what": "DVD reading",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://code.videolan.org/videolan/libdvdread",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-curl",
+    "name": "curl",
+    "what": "Network streams (HTTP and others)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "curl (MIT-style)",
+    "source": "https://github.com/curl/curl",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-curl/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-openssl",
+    "name": "OpenSSL",
+    "what": "Encryption for network streams",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0",
+    "source": "https://github.com/openssl/openssl",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-libssh",
+    "name": "libssh",
+    "what": "SFTP streams",
+    "version": "as of the 2026-12-04 build",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://gitlab.com/libssh/libssh-mirror",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-libsrt",
+    "name": "SRT",
+    "what": "SRT streams",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MPL-2.0",
+    "source": "https://github.com/Haivision/srt",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "MPL-2.0"
+    ]
+  },
+  {
+    "id": "win-c-ares",
+    "name": "c-ares",
+    "what": "DNS lookups for curl",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/c-ares/c-ares",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-c-ares/LICENSE.md"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-nghttp2",
+    "name": "nghttp2",
+    "what": "HTTP/2 for curl",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/nghttp2/nghttp2",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-nghttp2/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-nghttp3",
+    "name": "nghttp3",
+    "what": "HTTP/3 for curl",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/ngtcp2/nghttp3",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-nghttp3/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-ngtcp2",
+    "name": "ngtcp2",
+    "what": "QUIC for curl",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/ngtcp2/ngtcp2",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-ngtcp2/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libpsl",
+    "name": "libpsl",
+    "what": "Public Suffix List for curl, with the list built in",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT; built-in list data MPL-2.0; parts BSD-3-Clause (Chromium)",
+    "source": "https://github.com/rockdaboot/libpsl",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libpsl/LICENSE",
+      "win-libpsl/LICENSE.chromium"
+    ],
+    "common": [
+      "MPL-2.0"
+    ]
+  },
+  {
+    "id": "win-luajit",
+    "name": "LuaJIT (OpenResty branch)",
+    "what": "Lua scripting",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/openresty/luajit2 (branch v2.1-agentzh)",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-luajit/COPYRIGHT"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-mujs",
+    "name": "MuJS",
+    "what": "JavaScript scripting",
+    "version": "as of the 2026-12-04 build",
+    "licence": "ISC",
+    "source": "https://codeberg.org/ccxvii/mujs",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-mujs/mujs-debian-copyright"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libsixel",
+    "name": "libsixel",
+    "what": "Sixel graphics output",
+    "version": "commit af12e5bc6f3f69ad83479da85ddb371420da9b17",
+    "licence": "MIT (with parts under other permissive licences, see text)",
+    "source": "https://github.com/saitoha/libsixel",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libsixel/LICENSE",
+      "win-libsixel/LICENSE.sixel",
+      "win-libsixel/LICENSE.pnmcolormap",
+      "win-libsixel/LICENSE.stb"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libvpl",
+    "name": "oneVPL dispatcher (libvpl)",
+    "what": "Intel Quick Sync hardware decoding",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/intel/libvpl",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libvpl/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-libva",
+    "name": "libva",
+    "what": "VA-API hardware decoding",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/intel/libva",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-libva/va-h-notice.txt",
+      "win-libva/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-amf-headers",
+    "name": "AMD AMF headers",
+    "what": "AMD hardware decoding",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-amf-headers/LICENSE.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-nvcodec-headers",
+    "name": "nv-codec-headers",
+    "what": "NVIDIA hardware decoding",
+    "version": "as of the 2026-12-04 build",
+    "licence": "MIT",
+    "source": "https://github.com/FFmpeg/nv-codec-headers",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-nvcodec-headers/nvcodec-notice.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-avisynth-headers",
+    "name": "AviSynth+ (C interface header)",
+    "what": "AviSynth scripts (loaded at run time if installed)",
+    "version": "commit 21fdc997f9724b994896ba5520ddf64d677976b3",
+    "licence": "GPL-2.0-or-later with a linking exception",
+    "source": "https://github.com/AviSynth/AviSynthPlus",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-avisynth-headers/avisynth-notice.txt"
+    ],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-vapoursynth-headers",
+    "name": "VapourSynth (headers)",
+    "what": "VapourSynth scripts (loaded at run time if installed)",
+    "version": "R72, commit e46204429041e95a881b61eedddd46c08f9a307c",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://github.com/vapoursynth/vapoursynth",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "win-mesa",
+    "name": "Mesa 3D (llvmpipe), as opengl32sw.dll",
+    "what": "Software OpenGL for PCs without OpenGL 2 drivers, built by The Qt Company",
+    "version": "as shipped with Qt 6.10.1",
+    "licence": "MIT; includes LLVM (Apache-2.0 WITH LLVM-exception)",
+    "source": "https://gitlab.freedesktop.org/mesa/mesa and https://github.com/llvm/llvm-project",
+    "platforms": [
+      "windows"
+    ],
+    "group": "windows-files",
+    "texts": [
+      "win-mesa/mesa-notice.txt",
+      "win-mesa/LICENSE.TXT"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-dxc",
+    "name": "DirectX Shader Compiler (dxcompiler.dll)",
+    "what": "Shader compiler used by Qt's Direct3D 12 back end",
+    "version": "as shipped with Qt 6.10.1",
+    "licence": "NCSA AND Apache-2.0 WITH LLVM-exception (see text)",
+    "source": "https://github.com/microsoft/DirectXShaderCompiler",
+    "platforms": [
+      "windows"
+    ],
+    "group": "windows-files",
+    "texts": [
+      "win-dxc/LICENSE.TXT"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-icu",
+    "name": "ICU common library (icuuc.dll)",
+    "what": "Unicode support, deployed by Qt's windeployqt",
+    "version": "as deployed",
+    "licence": "Unicode-3.0 (ICU licence)",
+    "source": "https://github.com/unicode-org/icu",
+    "platforms": [
+      "windows"
+    ],
+    "group": "windows-files",
+    "texts": [
+      "win-icu/LICENSE"
+    ],
+    "common": []
+  }
+]
