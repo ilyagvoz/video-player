@@ -27,6 +27,12 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     Q_ASSERT(player && player->mode() == MpvPlayer::Mode::Render);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
+    // With the default (NoPartialUpdate) Qt 6.10 discards the old picture
+    // before each paint with a GL call that fails (GL_INVALID_ENUM), and mpv's
+    // gpu-next renderer logs that error as its own, once per frame. paintGL()
+    // always draws the whole widget, so nothing needs discarding.
+    setUpdateBehavior(QOpenGLWidget::PartialUpdate);
+
     // mpv stops drawing when there is no video (nothing loaded, or an audio
     // file); repaint then so the last picture does not linger.
     connect(player, &MpvPlayer::videoSizeChanged, this, qOverload<>(&QWidget::update));
