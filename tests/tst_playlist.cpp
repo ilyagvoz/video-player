@@ -275,6 +275,18 @@ private slots:
         p.setFiles({"a", "b", "c"});
         std::unique_ptr<QMimeData> mime(p.mimeData({p.index(2), p.index(0)}));
         QCOMPARE(mime->data(Playlist::rowsMimeType()), QByteArray("0,2"));
+        QCOMPARE(p.draggedRows(mime.get()), QList<int>({0, 2}));
+        // Rows added above them while the drag is under way (a folder still
+        // being read), and one of them removed: the drop moves the same
+        // entries, where they are now.
+        p.insert(1, {"x", "y"});
+        p.remove({0});
+        QCOMPARE(p.files(), QStringList({"x", "y", "b", "c"}));
+        QCOMPARE(p.draggedRows(mime.get()), QList<int>({3}));
+        // A drag from elsewhere: its row numbers.
+        QMimeData plain;
+        plain.setData(Playlist::rowsMimeType(), "1,2");
+        QCOMPARE(p.draggedRows(&plain), QList<int>({1, 2}));
         QVERIFY(p.flags(p.index(0)) & Qt::ItemIsDragEnabled);
         QVERIFY(!(p.flags(p.index(0)) & Qt::ItemIsDropEnabled));   // drops land between rows
         QVERIFY(p.flags(QModelIndex()) & Qt::ItemIsDropEnabled);

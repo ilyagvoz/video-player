@@ -77,6 +77,10 @@ public:
 
     /// MIME type of a drag of rows inside the panel (row numbers as text).
     static QString rowsMimeType();
+    /// The rows a drag of mimeData() carries, as they are now: rows added
+    /// or removed above them during the drag (a folder still being read)
+    /// don't shift them. Sorted; empty if none.
+    QList<int> draggedRows(const QMimeData *mime) const;
 
 signals:
     void filesChanged();
