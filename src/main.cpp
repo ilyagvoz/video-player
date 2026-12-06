@@ -1,4 +1,3 @@
-#include "playlist/MediaFiles.h"
 #include "ui/MainWindow.h"
 #include "ui/Notices.h"
 
@@ -31,7 +30,7 @@ public:
         m_timer.setSingleShot(true);
         m_timer.setInterval(150);
         connect(&m_timer, &QTimer::timeout, this, [this] {
-            m_window->openFiles(media::orderDroppedItems(std::exchange(m_files, {})));
+            m_window->openDropped(std::exchange(m_files, {}));
         });
     }
 
