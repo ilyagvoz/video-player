@@ -50,7 +50,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     createMenus();
 
-    connect(m_controls, &ControlBar::playPauseClicked, m_player, &MpvPlayer::togglePause);
+    connect(m_controls, &ControlBar::playPauseClicked, this, &MainWindow::togglePlayPause);
     connect(m_player, &MpvPlayer::pausedChanged, m_controls, &ControlBar::setPaused);
     connect(m_player, &MpvPlayer::idleChanged, this, [this](bool idle) {
         m_controls->setPaused(idle || m_player->isPaused());
@@ -98,7 +98,7 @@ void MainWindow::createMenus()
     quit->setMenuRole(QAction::QuitRole);
 
     QMenu *playback = menuBar()->addMenu(tr("&Playback"));
-    QAction *playPause = playback->addAction(tr("Play/Pause"), m_player, &MpvPlayer::togglePause);
+    QAction *playPause = playback->addAction(tr("Play/Pause"), this, &MainWindow::togglePlayPause);
     playPause->setShortcut(Qt::Key_Space);
     // Shortcuts only fire for actions that belong to a visible widget;
     // adding it to the window keeps Space working when the menu bar is
@@ -137,6 +137,23 @@ void MainWindow::showOpenDialog()
         this, tr("Open Media Files"), dir,
         tr("All files (*)"));
     openFiles(files);
+}
+
+void MainWindow::togglePlayPause()
+{
+    if (!m_player->isIdle()) {
+        m_player->togglePause();
+        return;
+    }
+    // Nothing loaded: after the last file ended, start the list again;
+    // with no list yet, ask for files.
+    if (m_playlist->isEmpty()) {
+        showOpenDialog();
+        return;
+    }
+    m_anyFailed = false;
+    m_playlist->setCurrentIndex(0);
+    playCurrent();
 }
 
 void MainWindow::playCurrent()

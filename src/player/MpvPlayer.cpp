@@ -342,7 +342,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (event.reply_userdata & kLoadReplyTag) {
             const QString path = m_pendingLoads.take(event.reply_userdata & ~kLoadReplyTag);
             if (event.error < 0) {
-                emit loadFailed(path, QString::fromUtf8(mpv_error_string(event.error)));
+                emit loadFailed(path.isEmpty() ? m_lastRequested : path,
+                                QString::fromUtf8(mpv_error_string(event.error)));
                 break;
             }
             const auto *reply = static_cast<const mpv_event_command *>(event.data);

@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  QT_VERSION: '6.8.3'
+  # 6.9.2+ is needed on macOS 26 / Xcode 26: Qt 6.8.3 links the AGL
+  # framework, which that SDK no longer has (QTBUG-137687).
+  QT_VERSION: '6.10.1'
 
 jobs:
   linux:

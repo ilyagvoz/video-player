@@ -26,6 +26,11 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
 {
     Q_ASSERT(player && player->mode() == MpvPlayer::Mode::Render);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    // mpv stops drawing when there is no video (nothing loaded, or an audio
+    // file); repaint then so the last picture does not linger.
+    connect(player, &MpvPlayer::videoSizeChanged, this, qOverload<>(&QWidget::update));
+    connect(player, &MpvPlayer::idleChanged, this, qOverload<>(&QWidget::update));
 }
 
 MpvVideoWidget::~MpvVideoWidget()
@@ -71,7 +76,7 @@ void MpvVideoWidget::initializeGL()
 
 void MpvVideoWidget::paintGL()
 {
-    if (!m_ctx) {
+    if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
         QOpenGLFunctions *f = context()->functions();
         f->glClearColor(0.f, 0.f, 0.f, 1.f);
         f->glClear(GL_COLOR_BUFFER_BIT);

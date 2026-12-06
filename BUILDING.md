@@ -6,7 +6,7 @@ Video Player is C++17 + Qt 6 (Widgets) + libmpv, built with CMake.
 |---|---|
 | CMake | 3.21 or newer |
 | C++ compiler | MSVC 2022, Apple Clang (Xcode 15+), GCC 11+ or Clang 14+ |
-| Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). CI uses 6.8.3 on Windows and macOS. |
+| Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). CI uses 6.10.1 on Windows and macOS (macOS 26 needs 6.9.2 or newer). |
 | libmpv | mpv 0.33 or newer (client API 1.108) |
 | Ninja | recommended generator on every OS |
 
@@ -18,8 +18,8 @@ open practically any video or audio format.
 | OS | Source | How the build finds it |
 |---|---|---|
 | Windows x64 | `mpv-dev-x86_64-<date>-git-<hash>.7z` from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases), the builds mpv.io links to. One self-contained `libmpv-2.dll` with FFmpeg and all codecs inside. | `scripts/ci/get-libmpv-windows.ps1` downloads it and generates `mpv.lib` for MSVC; pass `-DMPV_DIR=<folder>` to CMake. |
-| macOS | Homebrew: `brew install mpv` | pkg-config (`mpv.pc`) |
-| Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config |
+| macOS | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
+| Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
 The Windows package is not pinned by default: upstream deletes old releases,
 so the script takes the newest one. To pin one, set `MPV_DEV_ASSET` to an asset
@@ -31,15 +31,15 @@ name, so it is downloaded only when upstream publishes a new build.
 From a **Developer PowerShell for VS 2022** (so `cl`, `lib` and `dumpbin` are on PATH):
 
 ```powershell
-# Qt: e.g. the Qt online installer, or: pip install aqtinstall; aqt install-qt windows desktop 6.8.3 win64_msvc2022_64
+# Qt: e.g. the Qt online installer, or: pip install aqtinstall; aqt install-qt windows desktop 6.10.1 win64_msvc2022_64
 pwsh scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-      -DCMAKE_PREFIX_PATH=C:/Qt/6.8.3/msvc2022_64 -DMPV_DIR="$PWD/deps/mpv"
+      -DCMAKE_PREFIX_PATH=C:/Qt/6.10.1/msvc2022_64 -DMPV_DIR="$PWD/deps/mpv"
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The build copies `libmpv-2.dll` next to every executable in `build/bin`. To
+The build copies `libmpv-2.dll` into `build/bin`, next to every executable. To
 run the app from there, Qt's DLLs must be on PATH (or run `windeployqt` on it).
 
 ## macOS (Apple Silicon or Intel)
@@ -52,7 +52,7 @@ ctest --test-dir build --output-on-failure
 open build/bin/VideoPlayer.app --args /path/to/video.mkv
 ```
 
-If Qt is not Homebrew's, add `-DCMAKE_PREFIX_PATH=<Qt>/6.8.3/macos`.
+If Qt is not Homebrew's, add `-DCMAKE_PREFIX_PATH=<Qt>/6.10.1/macos`.
 
 ## Linux (Ubuntu 24.04)
 
@@ -85,8 +85,8 @@ on pushes to `main`:
 | Job | Machine | Qt | libmpv |
 |---|---|---|---|
 | Linux | ubuntu-latest | apt (6.4 on 24.04) | apt |
-| macOS | macos-latest (Apple Silicon) | install-qt-action 6.8.3, cached | Homebrew |
-| Windows | windows-latest, MSVC 2022 | install-qt-action 6.8.3, cached | shinchiro package, cached |
+| macOS | macos-latest (Apple Silicon) | install-qt-action 6.10.1, cached | Homebrew |
+| Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, cached |
 
 There is no Intel macOS job: in a private repository GitHub bills macOS
 minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job

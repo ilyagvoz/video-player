@@ -33,6 +33,9 @@ public slots:
     /// Replaces the playlist with `paths` and starts playing the first one.
     void openFiles(const QStringList &paths);
     void showOpenDialog();
+    /// Pauses or resumes; when nothing is loaded, restarts the playlist (or
+    /// asks for files if there is none).
+    void togglePlayPause();
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
