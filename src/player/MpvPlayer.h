@@ -210,6 +210,8 @@ private:
     bool m_seekPending = false;      // a seek waits for the running one
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
+    quint64 m_seekSerial = 0;        // numbers each seek command sent
+    bool m_seekTaken = true;         // mpv has replied to the newest one
     bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
     bool m_seekForward = true;       // the way the newest seek moves
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes

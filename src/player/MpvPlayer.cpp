@@ -41,7 +41,9 @@ enum PropertyId : quint64 {
 // other commands and property writes use kOtherReply so failures get logged.
 constexpr quint64 kLoadReplyTag = quint64(1) << 62;
 constexpr quint64 kOtherReply = 1;
-constexpr quint64 kSeekReply = 2;
+// Seek commands carry this bit and a number of their own, so the reply to
+// the newest seek can be told from an older one's.
+constexpr quint64 kSeekReplyTag = quint64(1) << 61;
 
 // A keyframe seek that hasn't shown its picture after this long no longer
 // holds back the seeks that wait for it (a picture that never comes).
@@ -557,15 +559,23 @@ void MpvPlayer::sendSeek(double target, bool exact)
     NodeBuilder node(QVariantList{QStringLiteral("seek"), secondsArg(target),
                                   exact ? QStringLiteral("absolute+exact")
                                         : QStringLiteral("absolute+keyframes")});
-    const int err = mpv_command_node_async(m_mpv, kSeekReply, node.node());
-    if (err < 0)
+    // Its playback-restart is the first one after mpv's reply to this very
+    // command: one that comes before the reply belongs to something mpv did
+    // before it took the seek (the file's first picture, or a seek this one
+    // replaced), and must not end it.
+    ++m_seekSerial;
+    m_seekTaken = false;
+    const int err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
+    if (err < 0) {
+        m_seekTaken = true;
         QMetaObject::invokeMethod(this, &MpvPlayer::onSeekDone, Qt::QueuedConnection);
+    }
 }
 
 void MpvPlayer::onSeekDone()
 {
-    if (!m_seeking)
-        return;
+    if (!m_seeking || !m_seekTaken)
+        return;   // no seek, or a restart from before mpv took it (sendSeek())
     // time-pos changes that came during the seek were not passed on; this
     // is where the picture is now (it may not change again while paused).
     double pos = 0.0;
@@ -746,9 +756,13 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_COMMAND_REPLY:
-        if (event.reply_userdata == kSeekReply) {
-            // A seek that mpv refused (nothing to seek in, say) ends here;
-            // one that it took ends with playback-restart.
+        if (event.reply_userdata & kSeekReplyTag) {
+            // Only the newest seek's reply counts. A seek that mpv refused
+            // (nothing to seek in, say) ends here; one that it took ends
+            // with the playback-restart that follows this reply.
+            if ((event.reply_userdata & ~kSeekReplyTag) != m_seekSerial)
+                break;
+            m_seekTaken = true;
             if (event.error < 0)
                 onSeekDone();
         } else if (!(event.reply_userdata & kLoadReplyTag)) {
