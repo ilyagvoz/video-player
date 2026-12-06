@@ -116,12 +116,15 @@ public:
     }
 
     /// Set (from the main thread) once the main thread's event loop runs.
-    /// Before that, a start is answered from here at once; after it, only
-    /// when the main thread is free to take the files.
+    /// Before that, and only within `earlyAnswerMs` of listening, a start is
+    /// answered from here at once; otherwise only when the main thread is
+    /// free to take the files.
     std::atomic<bool> mainLoopRunning{false};
 
-    bool listen(const QString &key, QString *error)
+    bool listen(const QString &key, int earlyAnswerMs, QString *error)
     {
+        m_earlyAnswerMs = earlyAnswerMs;
+        m_sinceListen.start();
         // We hold the lock, so nobody else listens: anything at this name is
         // left over from a crash (a socket file on Linux and macOS).
         QLocalServer::removeServer(key);
@@ -202,12 +205,14 @@ private:
             c.buffer.clear();
             c.files = *files;
             c.confirms = confirms;
-            if (!mainLoopRunning) {
+            if (!mainLoopRunning && m_sinceListen.elapsed() < m_earlyAnswerMs) {
                 answer(id);   // still starting: the files wait for the window
                 return;
             }
-            // Running: answer only once the main thread is free to take the
-            // files, so a hung player doesn't take what it can't play.
+            // Running, or a start that is taking too long to be believed
+            // (stuck before its window): answer only once the main thread is
+            // free to take the files, so a hung player doesn't take what it
+            // can't play, and the start opens a window of its own.
             c.state = State::WaitingForMain;
             QPointer<Server> self(this);
             QMetaObject::invokeMethod(
@@ -277,6 +282,8 @@ private:
 
     SingleInstance *m_owner;
     QLocalServer *m_server = nullptr;
+    QElapsedTimer m_sinceListen;
+    int m_earlyAnswerMs = 0;
     QHash<quint64, Connection> m_connections;
     quint64 m_lastId = 0;
 };
@@ -502,7 +509,7 @@ bool SingleInstance::listen()
     QString error;
     Server *server = m_server;
     QMetaObject::invokeMethod(
-        server, [&] { listening = server->listen(m_key, &error); }, Qt::BlockingQueuedConnection);
+        server, [&] { listening = server->listen(m_key, m_earlyAnswerMs, &error); }, Qt::BlockingQueuedConnection);
     if (!listening) {
         m_error = QStringLiteral("cannot listen on %1: %2").arg(m_key, error);
         stopServer();

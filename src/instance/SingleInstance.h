@@ -33,9 +33,11 @@ class Server;
 /// at once even while the first start is still building its window (a cold
 /// start can take seconds, and Explorer starts the app once per selected
 /// file). Received files reach the main thread once its event loop runs.
-/// After that, an answer waits for the main thread, so a player that is
-/// hung doesn't take files it can't play: the later start opens a window of
-/// its own instead. A start that gave up never has its files played by the
+/// That early answer is given only for the first 30 s: a first start that
+/// is stuck before its window then stops taking files. After that, and once
+/// the window is up, an answer waits for the main thread, so a player that
+/// is hung doesn't take files it can't play: the later start opens a window
+/// of its own instead. A start that gave up never has its files played by the
 /// primary too: the primary plays them only after the start confirms it
 /// got the answer.
 ///
@@ -73,6 +75,9 @@ public:
     /// How long a later start waits for the running one to answer once it
     /// has reached it (default 5 s). For tests.
     void setAnswerTimeout(int ms) { m_answerMs = ms; }
+    /// How long after it starts listening the primary answers before its
+    /// window is up (default 30 s). Set before start(). For tests.
+    void setEarlyAnswerWindow(int ms) { m_earlyAnswerMs = ms; }
 
     QString key() const { return m_key; }
     QString lockFilePath() const;
@@ -113,6 +118,7 @@ private:
     QString m_key;
     QString m_error;
     int m_answerMs = 5000;
+    int m_earlyAnswerMs = 30000;
     std::unique_ptr<QLockFile> m_lock;
     QThread *m_thread = nullptr;
     SingleInstanceDetail::Server *m_server = nullptr;   // lives on m_thread

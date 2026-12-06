@@ -16,6 +16,7 @@
 #include <QProcessEnvironment>
 #include <QSignalSpy>
 #include <QTextStream>
+#include <QThread>
 #include <QTimer>
 #include <QTest>
 #include <QUuid>
@@ -300,6 +301,32 @@ private slots:
         QCOMPARE(got, (QStringList{QStringLiteral("/second.mp4"), QStringLiteral("/third.mp4")}));
         QTest::qWait(100);
         QCOMPARE(received.size(), 2);
+    }
+
+    // A first start stuck before its window (a driver that never returns,
+    // say) answers early only for a while: after that, a later start gets no
+    // answer, opens a window of its own with its file, and the stuck one
+    // never takes it. Here the early window is 100 ms and the primary's
+    // thread never runs events while the later start tries.
+    void stuckFirstStartStopsTakingFiles()
+    {
+        const QString key = freshKey();
+        SingleInstance first(key);
+        first.setEarlyAnswerWindow(100);
+        QCOMPARE(first.start({}), Role::Primary);
+        QThread::msleep(120);   // stuck: no events, past the early window
+
+        auto later = std::async(std::launch::async, [key] {
+            SingleInstance other(key);
+            other.setAnswerTimeout(200);
+            return other.start({QStringLiteral("/after-stuck.mp4")});
+        });
+        QCOMPARE(later.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        QCOMPARE(later.get(), Role::Standalone);
+
+        QSignalSpy received(&first, &SingleInstance::filesReceived);
+        QTest::qWait(100);   // unstuck at last: the file went elsewhere
+        QCOMPARE(received.size(), 0);
     }
 
     // A running player that is busy (not answering) for longer than a later
