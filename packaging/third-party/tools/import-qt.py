@@ -23,7 +23,8 @@ ROOT = os.path.dirname(HERE)
 
 # Attribution id -> platforms. The parts compiled into the Qt libraries and
 # plugins that windeployqt / macdeployqt put in the installers (Core, Gui,
-# Widgets, OpenGL, OpenGLWidgets, Svg, and Network on Windows, DBus on macOS,
+# Widgets, OpenGL, OpenGLWidgets, Svg, Network (the app's single-instance
+# hand-off), and DBus on macOS,
 # plus the platform, style, image-format, icon-engine and TLS plugins).
 BOTH = ["macos", "windows"]
 QT_PARTS = {
@@ -43,8 +44,9 @@ QT_PARTS = {
     "vulkan-xml-spec": BOTH, "webgradients": BOTH, "vulkanmemoryallocator": BOTH,
     "d3d12memoryallocator": ["windows"], "rhi-miniengine-d3d12-mipmap": ["windows"],
     "wintab": ["windows"], "cocoa-platform-plugin": ["macos"],
-    # Qt Network (Windows installer only) and Qt D-Bus (macOS bundle only)
-    "libpsl": ["windows"], "psl-data": ["windows"],
+    # Qt Network (the app uses it since its single-instance hand-off) and
+    # Qt D-Bus (macOS bundle only)
+    "libpsl": BOTH, "psl-data": BOTH,
     "libdbus-1-headers": ["macos"],
     # Qt SVG
     "xsvg": BOTH,

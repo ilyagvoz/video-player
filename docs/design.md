@@ -191,7 +191,9 @@ first if nothing played. A folder stays where it was opened even if a file
 added after it is dragged elsewhere before the folder shows, and a folder
 dropped between two rows stays together even if rows, its own included,
 are dragged around or deleted meanwhile; a drag inside the list moves the
-rows picked up, even if the folder adds rows above them during the drag. If the list runs out before the next files are found,
+rows picked up, even if the folder adds rows above them during the drag,
+and files dropped between two rows land there even if the folder adds rows
+above them in the same moment. If the list runs out before the next files are found,
 the next one found plays. Opening something else in place of the list
 stops the reading; clearing the list stops it too, and Undo brings back
 the whole folder, playing on where it was; a folder opened after the

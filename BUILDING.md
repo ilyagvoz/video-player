@@ -104,6 +104,15 @@ Linux is built for quick checks; Windows and macOS are the targets.
   the picture inside a kept window size, mpv's exact picture rectangle
   (checked against the real mpv), the Fit button's bar-free size on many
   screens and scalings, and the remembered placement after monitors change.
+- `tst_single_instance`: one window for all opens (`src/instance`): a later
+  start hands its files to the running app in order and is told to exit;
+  starts that race each other (Explorer starts the app once per selected
+  file) end with one window that gets every file; a lock or socket left by
+  a crash doesn't block the next start; a hung app doesn't stop a start.
+- `installer_file_types` (Python): what the Windows installer script and
+  the macOS Info.plist register, generated as a Windows or macOS build
+  would (`cmake/FileTypes.cmake`): every format of the format test under
+  "Open with", no default app taken over, everything removed on uninstall.
 - `tst_playback`: how a decoder and drawing mode are chosen
   (`src/player/PlaybackPolicy.h`): the hardware-decoder failure detector on
   the log GitHub's Mac produced, the remembered-codec list and its expiry,
@@ -115,7 +124,7 @@ opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
 teardown fault into a failure. CI runs it that way in its Linux job.
 
-Two more drive the real window. They need a display and OpenGL, so they are
+More drive the real window. They need a display and OpenGL, so they are
 built only with `-DVP_UI_TESTS=ON`:
 
 - `tst_window`: opening a folder, dropping files on the window and on the
@@ -138,6 +147,18 @@ built only with `-DVP_UI_TESTS=ON`:
   clips, so a bar would show). Where mpv draws nothing (no usable OpenGL),
   the pixel checks are skipped with a warning; set `VP_REQUIRE_PIXELS=1` to
   make that a failure, as CI does.
+- `tst_open_files`: files from outside the window (`src/ui/ExternalOpen`):
+  macOS's open events from Finder, files a later start hands over, and the
+  launch's own files. Into an empty window they become the playlist (in the
+  order given, or by name when several starts sent them); into a playing
+  one they play at once after the current file; a later start brings a
+  minimised window back.
+- `tst_launch`: the built app program. Files given at launch play in the
+  order given; a second start hands its files to the open window and ends
+  at once (relative paths too); several files opened together from
+  Explorer (one start each, all at once) become one list in one window,
+  with or without the player already open; a start after a crash plays as
+  normal.
 
 On Linux run them under a virtual display:
 

@@ -161,7 +161,9 @@ downloads() {
 
 # ---- 3. Qt for Windows, from Ubuntu's source package --------------------------
 qt_for_windows() {
-    local stamp="$QT_WIN/.built-$QT_SRC_VERSION"
+    # "-network": Qt Network is built too (the app's single-instance
+    # hand-off); a Qt built here before it was needs building again.
+    local stamp="$QT_WIN/.built-$QT_SRC_VERSION-network"
     if [ -f "$stamp" ]; then echo "Qt for Windows already built: $QT_WIN"; return; fi
     local src="$WORK/qt-src"
     rm -rf "$src"; mkdir -p "$src"
@@ -172,15 +174,17 @@ qt_for_windows() {
     # unpack with Ubuntu's patches (security fixes) applied
     ( cd "$src" && dpkg-source -x "qt6-base_${QT_SRC_VERSION}.dsc" qtbase >/dev/null )
     # Ubuntu's host Qt (same 6.4.2) provides moc, rcc and uic.
-    # Off: modules the app doesn't use; tablet support (its header,
+    # Off: modules the app doesn't use (Qt Network stays on: the app's
+    # single-instance hand-off uses its local sockets); tablet support (its header,
     # wintab.h, is not in Ubuntu's source); DirectWrite 3 (fails to link
     # with MinGW in 6.4.2).
-    cmake -G Ninja -S "$src/qtbase" -B "$WORK/qt-build" \
+    # --fresh: settings cached by an earlier, failed attempt don't count.
+    cmake --fresh -G Ninja -S "$src/qtbase" -B "$WORK/qt-build" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
         -DQT_HOST_PATH=/usr -DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake \
         -DCMAKE_INSTALL_PREFIX="$QT_WIN" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
         -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
-        -DFEATURE_sql=OFF -DFEATURE_network=OFF -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
+        -DFEATURE_sql=OFF -DFEATURE_network=ON -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
         -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_tabletevent=OFF \
         -DFEATURE_direct2d=OFF -DFEATURE_directwrite3=OFF -DFEATURE_vulkan=OFF \
         -DFEATURE_opengl_desktop=ON >"$WORK/qt-configure.log" 2>&1 \
