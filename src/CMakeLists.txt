@@ -5,7 +5,8 @@
 #             placement (see docs/sizing.md)
 #   playlist/ Playlist   - ordered list of files and the current entry
 #             (also the playlist panel's model); MediaFiles - folders to
-#             media files, in natural order
+#             media files, in natural order; FolderScan - the
+#             same, read on a thread of its own for big folders
 # ---------------------------------------------------------------------------
 add_library(vp_core STATIC
     player/MediaLength.cpp
@@ -22,6 +23,8 @@ add_library(vp_core STATIC
     playlist/Playlist.h
     playlist/MediaFiles.cpp
     playlist/MediaFiles.h
+    playlist/FolderScan.cpp
+    playlist/FolderScan.h
 )
 target_include_directories(vp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)

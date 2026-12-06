@@ -25,7 +25,7 @@
    10. The window-size test (when the code has it) in real windows on this
        PC's desktop.
    11. The format test (when the code has it and FFmpeg is installed): makes
-       ~48 short clips in many video and audio formats and plays each one
+       ~100 short clips in many video and audio formats and plays each one
        in the app.
 
   Steps 9 to 11 are checks: one failing doesn't stop the others. Steps 3 to
@@ -427,7 +427,7 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
 
 # --- 11. format test ------------------------------------------------------------
 $formatsDir = Join-Path $Src 'tests\formats'
-$fmtName = 'Format test (~48 clips)'
+$fmtName = 'Format test (~100 clips)'
 if ($SkipFormats) {
     Skip $fmtName '-SkipFormats'
 } elseif (-not (Test-Path (Join-Path $formatsDir 'play_clips.py'))) {

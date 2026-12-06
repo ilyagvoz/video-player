@@ -1,7 +1,11 @@
+#include "BigFolder.h"
+
+#include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
 #include <QMimeData>
@@ -9,6 +13,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QScopeGuard>
 #include <QUrl>
 
 #include <algorithm>
@@ -538,6 +543,164 @@ private slots:
                               "A/Extras", "B/Extras"}));
     }
 
+    // --- big folders (tests/BigFolder.h) ------------------------------------
+
+    void bigFolderInNaturalOrder()
+    {
+        // 2,000 media files beside 1,800 subtitles, pictures, .nfo files,
+        // hidden files and folders, and links (one loops back to the top):
+        // the list has every media file once, in the order people expect.
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        QElapsedTimer clock;
+        clock.start();
+        const QStringList files = media::expandPaths({tree.root});
+        const qint64 ms = clock.elapsed();
+        QCOMPARE(relative(tree.root, files), relative(tree.root, tree.expected));
+        // About 15 ms on a laptop; a clear slowdown fails, a slow machine
+        // doesn't.
+        QVERIFY2(ms < 3000, qPrintable(QStringLiteral("reading the folder took %1 ms").arg(ms)));
+    }
+
+    void naturalOrderOfRealNames()
+    {
+        // Names as real folders have them, each list in the order it must
+        // play.
+        const QList<QStringList> lists = {
+            {"Ep 1.mkv", "Ep 2.mkv", "Ep 10.mkv", "Ep 100.mkv"},
+            {"001.mp3", "002.mp3", "010.mp3", "099.mp3", "100.mp3"},
+            {"007.mp3", "7.mp3", "08.mp3", "9.mp3"},   // same number: the exact text decides, so the order is fixed
+            {"episode 1.mp4", "Episode 2.mp4", "EPISODE 3.mp4", "episode 10.mp4"},
+            {"Season 1", "Season 2", "Season 10", "Season 10 Extras"},
+            {"Show.S01E09.mkv", "Show.S01E10.mkv", "Show.S02E01.mkv", "Show.S10E01.mkv"},
+            {"Серия 2.mkv", "Серия 10.mkv", "серия 11.mkv"},
+            {"第2話.mp4", "第10話.mp4", "第11話.mp4"},
+            {"Track 18446744073709551615.flac", "Track 18446744073709551616.flac",
+             "Track 100000000000000000000.flac", "Track 99999999999999999999999999999.flac"},
+            {"Ep 1.mkv", "Ep 1a.mkv", "Ep 1b.mkv", "Ep 2.mkv"},
+            {"2 Fast.mp4", "10 Things.mp4", "Alpha.mp4", "beta.mp4", "Zulu.mp4"},
+        };
+        for (const QStringList &ordered : lists) {
+            QStringList shuffled = ordered;
+            std::reverse(shuffled.begin(), shuffled.end());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, ordered);
+        }
+    }
+
+    void backgroundScanGivesTheSameListInBatches()
+    {
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        FolderScan scan({tree.root});
+        QStringList got;
+        int batches = 0;
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) {
+            QVERIFY(!files.isEmpty());
+            got += files;
+            ++batches;
+        });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        scan.start();
+        QVERIFY(scan.isRunning());
+        QVERIFY(finished.wait(10000));
+        QVERIFY(!scan.isRunning());
+        QCOMPARE(relative(tree.root, got), relative(tree.root, tree.expected));
+        QVERIFY2(batches >= 2, "the first files come before the rest");
+    }
+
+    void slowDriveGivesTheFirstFilesEarly()
+    {
+        // A network drive: every folder takes 40 ms to list. The first
+        // files come after the first folder, not after all 16.
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        media::setFolderDelayForTests(40);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        FolderScan scan({tree.root});
+        QElapsedTimer clock;
+        qint64 first = -1;
+        QStringList got;
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) {
+            if (first < 0)
+                first = clock.elapsed();
+            got += files;
+        });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        clock.start();
+        scan.start();
+        QVERIFY(finished.wait(20000));
+        const qint64 all = clock.elapsed();
+        QCOMPARE(relative(tree.root, got), relative(tree.root, tree.expected));
+        QVERIFY2(all >= 16 * 40, qPrintable(QStringLiteral("all in %1 ms").arg(all)));
+        QVERIFY2(first >= 0 && first < all / 2,
+                 qPrintable(QStringLiteral("first files after %1 ms, all after %2 ms").arg(first).arg(all)));
+        QCOMPARE(got.first(), tree.expected.first());
+    }
+
+    void stoppedScanSendsNothingMore()
+    {
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        auto scan = std::make_unique<FolderScan>(QStringList{tree.root});
+        QSignalSpy found(scan.get(), &FolderScan::filesFound);
+        QSignalSpy finished(scan.get(), &FolderScan::finished);
+        scan->start();
+        QVERIFY(found.wait(5000));
+        scan->stop();
+        const int seen = int(found.size());
+        QTest::qWait(300);
+        QCOMPARE(int(found.size()), seen);
+        QCOMPARE(int(finished.size()), 0);
+        // Deleting it waits only for the folder being read.
+        QElapsedTimer clock;
+        clock.start();
+        scan.reset();
+        QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    void veryDeepTreeIsBounded()
+    {
+        // 200 folders, each inside the last: read down to kMaxFolderDepth
+        // levels, without running out of stack.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QString rel;
+        QStringList expected;
+        for (int depth = 0; depth <= 200; ++depth) {
+            const QString file = rel + QStringLiteral("level %1.mp4").arg(depth);
+            touch(tmp.path(), file);
+            if (depth <= media::kMaxFolderDepth)
+                expected.append(file);
+            rel += QStringLiteral("d/");
+        }
+        QCOMPARE(relative(tmp.path(), media::expandPaths({tmp.path()})), expected);
+    }
+
+    void manyLooseFilesInTheBackground()
+    {
+        // A whole folder selected and dragged: 2,000 files, any order, read
+        // in the background and sorted like any drop.
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        QStringList season;
+        for (const QString &f : tree.expected)
+            if (f.contains(QLatin1String("/Season 1/")))
+                season.append(f);
+        QCOMPARE(int(season.size()), 150);
+        QStringList dropped = season;
+        std::reverse(dropped.begin(), dropped.end());
+        FolderScan scan(dropped, FolderScan::Order::AsDrop);
+        QStringList got;
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) { got += files; });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        scan.start();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(got, season);
+    }
+
     void orderingADropKeepsEverything()
     {
         QCOMPARE(media::orderDroppedItems({}), QStringList());
@@ -549,6 +712,19 @@ private slots:
         const QString same = tmp.path() + "/a.mp4";
         QCOMPARE(media::orderDroppedItems({same, same}), QStringList({same, same}));   // no item lost
     }
+
+private:
+    /// The big folder (tests/BigFolder.h), made once for the tests that
+    /// only read it.
+    const bigfolder::Tree &big()
+    {
+        if (!m_big.ok && m_bigDir.isValid())
+            m_big = bigfolder::make(m_bigDir.path(), QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"));
+        return m_big;
+    }
+
+    QTemporaryDir m_bigDir;
+    bigfolder::Tree m_big;
 };
 
 QTEST_MAIN(TestPlaylist)   // a GUI app: the model returns fonts

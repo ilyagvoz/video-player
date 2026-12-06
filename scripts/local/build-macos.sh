@@ -31,7 +31,7 @@
 #      hardware decoding off (GitHub's Mac took ~30 s to start one).
 #   9. The window-size test (when the code has it) in real windows on this
 #      Mac's desktop; on a crash, the crash report and an lldb backtrace.
-#  10. The format test (when the code has it): makes ~48 short clips in many
+#  10. The format test (when the code has it): makes ~100 short clips in many
 #      video and audio formats with FFmpeg (installed with Homebrew if
 #      missing) and plays each one in the app.
 #
@@ -459,11 +459,11 @@ else
 fi
 
 if [[ $FORMATS == 0 ]]; then
-    skip "Format test (~48 clips)" "--skip-formats"
+    skip "Format test (~100 clips)" "--skip-formats"
 elif [[ ! -f "$SRC/tests/formats/play_clips.py" ]]; then
-    skip "Format test (~48 clips)" "not in this code yet: the format test pull request"
+    skip "Format test (~100 clips)" "not in this code yet: the format test pull request"
 else
-    step "Format test (~48 clips)" formats check
+    step "Format test (~100 clips)" formats check
     tally="$(grep -oE '[0-9]+ of [0-9]+ formats passed' "$DIST/format-results/results.md" 2>/dev/null | head -n1)"
     [[ -n $tally ]] && set_last "${RESULTS[${#RESULTS[@]} - 1]}: $tally (details: dist/format-results/results.md)"
 fi

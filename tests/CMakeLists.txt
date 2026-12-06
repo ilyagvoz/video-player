@@ -42,9 +42,10 @@ endif()
 #   tst_window_size  the window-size rules in the real window: the size is
 #                    kept across files and restarts, and Fit leaves no bar
 #                    (docs/sizing.md)
+#   tst_big_folder   big folders open in order without freezing the window
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_seek)
+    foreach(name tst_window tst_window_size tst_big_folder tst_seek)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
