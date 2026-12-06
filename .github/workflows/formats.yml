@@ -1,14 +1,30 @@
 name: Format playback
 
-# Proves the player plays the formats people actually have: FFmpeg makes ~40
-# short sample files (video in many containers and codecs, plus audio-only),
-# then the real app plays each one on Linux, macOS and Windows. See
-# tests/formats/README.md.
+# Proves the player plays the formats people actually have: FFmpeg makes ~50
+# short sample files (video in many containers and codecs, audio-only files,
+# and two controls that must fail), then the real app plays each one.
+# See tests/formats/README.md.
+#
+# Linux only, one job, about 2-3 minutes. The owner's rule for this
+# repository: no macOS or Windows runners (those runs are done on the owner's
+# own computers), and no workflow run may take more than 4-5 minutes in total
+# across its jobs. One job, because GitHub bills each job rounded up to a
+# whole minute. The clips play in two halves at once on the virtual display
+# (playback is real-time, so the 2 cores are mostly idle): ~65 s instead of
+# ~130 s for all of them. The job's timeout is the hard cap.
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
   workflow_dispatch:
 
 permissions:
@@ -16,218 +32,106 @@ permissions:
 
 concurrency:
   group: formats-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  QT_VERSION: '6.10.1'   # keep in step with ci.yml
+  cancel-in-progress: true   # a newer push stops the older run
 
 jobs:
-  clips:
-    name: Make sample clips (FFmpeg)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends ffmpeg
-      - name: Generate clips
-        run: python3 tests/formats/generate_clips.py clips
-      - uses: actions/upload-artifact@v4
-        with:
-          name: format-clips
-          path: clips/
-          retention-days: 7
-
   linux:
     name: Play formats on Linux
-    needs: clips
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      APT_PACKAGES: >-
+        qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+        xvfb xauth libgl1-mesa-dri ccache ffmpeg python3-pil
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 200M
     steps:
       - uses: actions/checkout@v5
-      - name: Install Qt 6, libmpv, Ninja, a virtual display
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends \
-            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
-            xvfb libgl1-mesa-dri python3-pil
-      - name: Build
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF
-          cmake --build build --target VideoPlayer
-      - uses: actions/download-artifact@v4
+
+      # The .deb files are cached, so apt only unpacks them. Turning off the
+      # man-db trigger saves 10-20 s per install on GitHub's machines.
+      - name: Restore apt packages
+        uses: actions/cache@v4
         with:
-          name: format-clips
-          path: clips
-      - name: Play every clip in the app
-        # Software OpenGL (Mesa llvmpipe) on a virtual display: mpv needs
-        # gpu-dumb-mode there or frames come out black.
+          path: ~/apt-cache
+          key: apt-formats-ubuntu-24.04-${{ hashFiles('.github/workflows/formats.yml') }}
+          restore-keys: apt-formats-ubuntu-24.04-
+
+      - name: Install Qt 6, libmpv, FFmpeg, Xvfb, ccache
         run: |
-          xvfb-run -a -s "-screen 0 1920x1080x24" \
-            python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
-              --clips clips --out results --label Linux --screen-grab \
-              --mpv-option gpu-dumb-mode=yes
+          sudo rm -f /var/lib/man-db/auto-update
+          mkdir -p ~/apt-cache/partial
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # the package list is split on purpose
+          sudo apt-get install -y -q --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/apt-cache" $APT_PACKAGES
+          sudo rm -rf ~/apt-cache/lock ~/apt-cache/partial
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-formats-release-${{ github.sha }}
+          restore-keys: ccache-formats-release-
+
+      - name: Generate clips
+        run: python3 tests/formats/generate_clips.py clips
+
+      - name: Build the app
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --target VideoPlayer
+
+      # Software OpenGL (Mesa llvmpipe) on a virtual display: mpv needs
+      # gpu-dumb-mode there or frames come out black. Each half gets its own
+      # display; their results are joined into one results.json, so the table
+      # below has a single Linux column.
+      - name: Play every clip in the app
+        run: |
+          python3 - <<'PY'
+          import json
+          m = json.load(open("clips/manifest.json"))
+          names = [c["name"] for c in m["clips"] + m.get("controls", [])]
+          for i, half in enumerate("ab"):
+              open(f"half-{half}.txt", "w").write(",".join(names[i::2]))
+          PY
+          pids=()
+          for half in a b; do
+            env -u GITHUB_STEP_SUMMARY xvfb-run -a -s "-screen 0 1920x1080x24" \
+              python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
+                --clips clips --out "halves/$half" --label Linux --screen-grab \
+                --mpv-option gpu-dumb-mode=yes --only "$(cat "half-$half.txt")" \
+                > "play-$half.log" 2>&1 &
+            pids+=($!)
+          done
+          rc=0
+          for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+          for half in a b; do echo "== half $half"; cat "play-$half.log"; done
+          mkdir -p results
+          python3 - <<'PY'
+          import json
+          m = json.load(open("clips/manifest.json"))
+          order = [c["name"] for c in m["clips"] + m.get("controls", [])]
+          runs = [json.load(open(f"halves/{h}/results.json")) for h in "ab"]
+          results = sorted(runs[0]["results"] + runs[1]["results"],
+                           key=lambda r: order.index(r["name"]))
+          json.dump({"label": "Linux", "results": results,
+                     "skipped": runs[0]["skipped"]},
+                    open("results/results.json", "w"), indent=2)
+          PY
+          exit "$rc"
+
+      - name: Results table
+        if: always() && hashFiles('results/results.json') != ''
+        run: python3 tests/formats/summarize.py results --out results/format-results.md --expect Linux
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: format-results-linux
-          path: results/
+          path: |
+            results/
+            halves/
           retention-days: 14
-
-  macos:
-    name: Play formats on macOS
-    needs: clips
-    runs-on: macos-latest
-    timeout-minutes: 40
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install libmpv and build tools (Homebrew)
-        run: brew install mpv pkgconf ninja
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: mac
-          target: desktop
-          arch: clang_64
-          cache: true
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install --quiet pillow
-      - name: Build
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVP_BUILD_TESTS=OFF
-          cmake --build build --target VideoPlayer
-      - uses: actions/download-artifact@v4
-        with:
-          name: format-clips
-          path: clips
-      - name: Play every clip in the app
-        # The macOS runner is a VM without GPU-backed OpenGL: GL_RENDERER is
-        # "Apple Software Renderer". There, mpv's full renderer draws some
-        # software-decoded clips black or partly (VP8, MJPEG, Sorenson); with
-        # gpu-dumb-mode=yes they draw fine, as on Linux's software OpenGL.
-        # The diagnostic step below keeps showing the full renderer's result.
-        run: |
-          python tests/formats/play_clips.py \
-            --app build/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer \
-            --clips clips --out results --label macOS --screen-grab \
-            --mpv-option gpu-dumb-mode=yes
-      - name: "Diagnose: ProRes decoding, and mpv's full renderer on software OpenGL"
-        # Information only, never fails the job.
-        # 1. A 1 s ProRes clip takes ~30 s with the app's default
-        #    hwdec=auto-safe: VideoToolbox fails on this VM ("output image
-        #    buffer is null: -19092"), mpv falls back to software.
-        # 2. Without gpu-dumb-mode (the app's normal setting), some clips
-        #    show black or partial pictures on this software renderer.
-        if: always()
-        continue-on-error: true
-        env:
-          VP_MPV_LOG: v
-        run: |
-          APP=build/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer
-          i=0
-          for opts in "hwdec=auto-safe" "hwdec=no" "gpu-dumb-mode=no"; do
-            i=$((i+1)); args=()
-            for o in $opts; do args+=(--mpv-option "$o"); done
-            python tests/formats/play_clips.py --app "$APP" --clips clips --out "diag-$i" \
-              --label "macOS $opts" --only mov_prores_pcm,webm_vp8_vorbis,avi_mjpeg_pcm,flv_flv1_mp3,mp4_h264_aac \
-              "${args[@]}" > "diag-$i.txt" 2>&1 || true
-            echo "== $opts"; grep -E "^(mov_|webm_|avi_|flv_|mp4_)\S+ +[0-9.]+s" "diag-$i.txt"
-          done
-          grep -m1 "GL_RENDERER" diag-1/logs/mp4_h264_aac.log || true
-          echo "== mpv log, ProRes with hwdec=auto-safe"
-          grep -iE "hwdec|videotoolbox|decoder|software" diag-1/logs/mov_prores_pcm.log | head -30
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: format-results-macos
-          path: results/
-          retention-days: 14
-
-  windows:
-    name: Play formats on Windows
-    needs: clips
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v5
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: windows
-          target: desktop
-          arch: win64_msvc2022_64
-          cache: true
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install --quiet pillow ninja
-      - name: Find the pinned libmpv package
-        id: mpv
-        run: ./scripts/ci/get-libmpv-windows.ps1 -ResolveOnly
-      - name: Cache libmpv
-        id: mpv-cache
-        uses: actions/cache@v4
-        with:
-          path: deps/mpv
-          key: libmpv-win64-${{ steps.mpv.outputs.asset }}-${{ steps.mpv.outputs.sha256 }}
-      - name: Download libmpv and check its SHA-256
-        if: steps.mpv-cache.outputs.cache-hit != 'true'
-        run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
-      - name: Build
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv" -DVP_BUILD_TESTS=OFF
-          cmake --build build --target VideoPlayer
-      - uses: actions/download-artifact@v4
-        with:
-          name: format-clips
-          path: clips
-      - name: Play every clip in the app
-        run: |
-          python tests/formats/play_clips.py --app build/bin/VideoPlayer.exe `
-            --clips clips --out results --label Windows --screen-grab
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: format-results-windows
-          path: results/
-          retention-days: 14
-
-  summary:
-    name: Format results table
-    needs: [linux, macos, windows]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: format-results-*
-          path: all-results
-      - name: Combine results
-        run: |
-          python3 tests/formats/summarize.py all-results --out format-results.md \
-            --expect Linux,macOS,Windows
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: format-results-table
-          path: format-results.md
-          retention-days: 30

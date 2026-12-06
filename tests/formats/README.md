@@ -1,14 +1,16 @@
 # Format playback test
 
-Proves the player plays the files people actually have, on every system it
-ships for, and that the picture really appears in its window. CI runs it on
-each pull request (`.github/workflows/formats.yml`):
+Proves the player plays the files people actually have, and that the picture
+really appears in its window. CI runs it on Linux for each pull request
+(`.github/workflows/formats.yml`: one job, about 2-3 minutes). GitHub's macOS
+and Windows machines are not used for this repository; on those systems the
+same scripts run on the owner's own computers (see "Run it yourself").
 
 1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 48
    sample files, 1–2 seconds each (about 9 MB in all): video in many
    containers and codecs, and audio-only files. The same files then go to
    every system, so a difference between systems is the player's, not the
-   samples'. If FFmpeg can't make one of them, the run fails, unless that
+   samples'. CI makes them on the same machine that plays them. If FFmpeg can't make one of them, the run fails, unless that
    clip is named in `--allow-skip` (none is today).
 2. **Play them in the real app.** `play_clips.py` starts the built
    `VideoPlayer` once per file, as a user would open a file, with
@@ -33,11 +35,12 @@ each pull request (`.github/workflows/formats.yml`):
    caught by the window check) and a text file named `.mp4` (the app must
    report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
-4. **Report.** A Markdown table per system goes into the job summary and the
-   `format-results-<os>` artifact (with logs, the window pictures, the
-   decoded frames, and pictures of the whole screen as extra evidence). The
-   **Format results table** job combines the three into one table
-   (`format-results-table` artifact). Any failure fails the workflow. A clip
+4. **Report.** A Markdown table goes into the job summary and the
+   `format-results-linux` artifact (with logs, the window pictures, the
+   decoded frames, and pictures of the whole screen as extra evidence).
+   `summarize.py` can join the results of several systems into one table.
+   Any failure fails the workflow. CI plays the clips in two halves at
+   once, each on its own virtual display, and joins the results. A clip
    that takes more than 5× its length plus 5 s is flagged "slow" (not a
    failure; CI machines have no GPU).
 
