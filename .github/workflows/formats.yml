@@ -9,9 +9,10 @@ name: Format playback
 # repository: no macOS or Windows runners (those runs are done on the owner's
 # own computers), and no workflow run may take more than 4-5 minutes in total
 # across its jobs. One job, because GitHub bills each job rounded up to a
-# whole minute. The clips play in two halves at once on the virtual display
-# (playback is real-time, so the 2 cores are mostly idle): ~65 s instead of
-# ~130 s for all of them. The job's timeout is the hard cap.
+# whole minute. The clips play in four lanes at once, each on a virtual
+# display of its own (playback is real-time, so the 2 cores are mostly idle):
+# about 60 s for all of them, instead of ~200 s one after another. The job's
+# timeout is the hard cap.
 
 on:
   push:
@@ -48,8 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The .deb files are cached, so apt only unpacks them. Turning off the
-      # man-db trigger saves 10-20 s per install on GitHub's machines.
+      # The .deb files are cached, so apt only unpacks them.
       - name: Restore apt packages
         uses: actions/cache@v4
         with:
@@ -57,16 +57,12 @@ jobs:
           key: apt-formats-ubuntu-24.04-${{ hashFiles('.github/workflows/formats.yml') }}
           restore-keys: apt-formats-ubuntu-24.04-
 
+      # First try with the machine's own package lists and only the cached
+      # .deb files (no download, no 'apt-get update', which takes 15-20 s).
+      # If the cache lacks a version those lists ask for, update and install
+      # as usual. dpkg skips fsync (a throwaway machine): unpacking is faster.
       - name: Install Qt 6, libmpv, FFmpeg, Xvfb, ccache
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          mkdir -p ~/apt-cache/partial
-          sudo apt-get update -q
-          # shellcheck disable=SC2086  # the package list is split on purpose
-          sudo apt-get install -y -q --no-install-recommends \
-            -o Dir::Cache::Archives="$HOME/apt-cache" $APT_PACKAGES
-          sudo rm -rf ~/apt-cache/lock ~/apt-cache/partial
-          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
+        run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
       - name: Restore compiler cache
         uses: actions/cache@v4
@@ -75,53 +71,30 @@ jobs:
           key: ccache-formats-release-${{ github.sha }}
           restore-keys: ccache-formats-release-
 
-      - name: Generate clips
-        run: python3 tests/formats/generate_clips.py clips
-
-      - name: Build the app
+      # FFmpeg makes the clips while the app builds (mostly compiler-cache
+      # hits); the step fails if either fails.
+      - name: Generate clips and build the app
         run: |
+          python3 tests/formats/generate_clips.py clips > generate.log 2>&1 &
+          gen=$!
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build --target VideoPlayer
+          rc=0; wait "$gen" || rc=$?
+          echo "== clips"; cat generate.log
+          exit "$rc"
 
-      # Software OpenGL (Mesa llvmpipe) on a virtual display: mpv needs
-      # gpu-dumb-mode there or frames come out black. Each half gets its own
-      # display; their results are joined into one results.json, so the table
-      # below has a single Linux column.
+      # Software OpenGL (Mesa llvmpipe) on virtual displays: mpv needs
+      # gpu-dumb-mode there or frames come out black. Four lanes play a
+      # quarter of the clips each, every lane on a display of its own; their
+      # results are joined into one results.json (one Linux column below),
+      # and the step fails unless every clip has exactly one result.
       - name: Play every clip in the app
         run: |
-          python3 - <<'PY'
-          import json
-          m = json.load(open("clips/manifest.json"))
-          names = [c["name"] for c in m["clips"] + m.get("controls", [])]
-          for i, half in enumerate("ab"):
-              open(f"half-{half}.txt", "w").write(",".join(names[i::2]))
-          PY
-          pids=()
-          for half in a b; do
-            env -u GITHUB_STEP_SUMMARY xvfb-run -a -s "-screen 0 1920x1080x24" \
-              python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
-                --clips clips --out "halves/$half" --label Linux --screen-grab \
-                --mpv-option gpu-dumb-mode=yes --only "$(cat "half-$half.txt")" \
-                > "play-$half.log" 2>&1 &
-            pids+=($!)
-          done
-          rc=0
-          for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
-          for half in a b; do echo "== half $half"; cat "play-$half.log"; done
-          mkdir -p results
-          python3 - <<'PY'
-          import json
-          m = json.load(open("clips/manifest.json"))
-          order = [c["name"] for c in m["clips"] + m.get("controls", [])]
-          runs = [json.load(open(f"halves/{h}/results.json")) for h in "ab"]
-          results = sorted(runs[0]["results"] + runs[1]["results"],
-                           key=lambda r: order.index(r["name"]))
-          json.dump({"label": "Linux", "results": results,
-                     "skipped": runs[0]["skipped"]},
-                    open("results/results.json", "w"), indent=2)
-          PY
-          exit "$rc"
+          python3 tests/formats/play_lanes.py --lanes 4 --clips clips \
+            --out results --lanes-dir lanes -- \
+            --app build/bin/VideoPlayer --label Linux --screen-grab \
+            --mpv-option gpu-dumb-mode=yes
 
       - name: Results table
         if: always() && hashFiles('results/results.json') != ''
@@ -133,5 +106,5 @@ jobs:
           name: format-results-linux
           path: |
             results/
-            halves/
+            lanes/
           retention-days: 14

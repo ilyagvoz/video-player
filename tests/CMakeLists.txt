@@ -4,6 +4,21 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # tests/data/README.md).
 set(VP_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+# Linux CI: each test that opens a window runs on a virtual display of its
+# own (tests/tools/with-xvfb.sh), so `ctest -j` can run them side by side.
+# Off by default: then run ctest under one `xvfb-run` (or on a desktop) as
+# before. The tests themselves are the same either way.
+option(VP_TEST_OWN_DISPLAY "Give each window test its own Xvfb display (Linux)" OFF)
+set(VP_DISPLAY_LAUNCHER "")
+if(VP_TEST_OWN_DISPLAY)
+    set(VP_DISPLAY_LAUNCHER "${CMAKE_CURRENT_SOURCE_DIR}/tools/with-xvfb.sh")
+endif()
+# Linux CI: the two longest window tests (about 50 s each, mostly real-time
+# waits for timers and playback) run as this many processes each, every one
+# taking every N-th test function (tests/tools/qtest-shard.sh), so together
+# they still run every function. 1 (the default) runs each as one process.
+set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
+
 function(vp_add_test name)
     add_executable(${name} ${name}.cpp)
     target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
@@ -27,7 +42,7 @@ vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or 
 # real window, so it is off by default; CI runs it in a Debug build under Xvfb.
 if(VP_APP_QUIT_TEST)
     add_test(NAME app_quit_clean
-             COMMAND $<TARGET_FILE:VideoPlayer> --exit-on-end
+             COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:VideoPlayer> --exit-on-end
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120)
@@ -49,10 +64,23 @@ if(VP_UI_TESTS)
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
         target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
-        add_test(NAME ${name} COMMAND ${name})
-        set_tests_properties(${name} PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
-            TIMEOUT 300)
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^tst_window")
+            foreach(i RANGE 1 ${VP_TEST_SHARDS})
+                set(test "${name}_${i}of${VP_TEST_SHARDS}")
+                add_test(NAME ${test}
+                         COMMAND ${VP_DISPLAY_LAUNCHER}
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
+                                 ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+                set_tests_properties(${test} PROPERTIES
+                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+                    TIMEOUT 300 COST 100)
+            endforeach()
+        else()
+            add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
+            set_tests_properties(${name} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+                TIMEOUT 300 COST 100)
+        endif()
         vp_copy_mpv_runtime(${name})
     endforeach()
 endif()

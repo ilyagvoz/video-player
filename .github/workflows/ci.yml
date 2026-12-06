@@ -46,8 +46,7 @@ jobs:
       - name: Third-party notices match the build (versions, texts)
         run: python3 packaging/third-party/make-notices.py --check
 
-      # The .deb files are cached, so apt only unpacks them. Turning off the
-      # man-db trigger saves 10-20 s per install on GitHub's machines.
+      # The .deb files are cached, so apt only unpacks them.
       - name: Restore apt packages
         uses: actions/cache@v4
         with:
@@ -55,16 +54,12 @@ jobs:
           key: apt-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml') }}
           restore-keys: apt-ubuntu-24.04-
 
+      # First try with the machine's own package lists and only the cached
+      # .deb files (no download, no 'apt-get update', which takes 15-20 s).
+      # If the cache lacks a version those lists ask for, update and install
+      # as usual. dpkg skips fsync (a throwaway machine): unpacking is faster.
       - name: Install Qt 6, libmpv, Ninja, Xvfb, ccache
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          mkdir -p ~/apt-cache/partial
-          sudo apt-get update -q
-          # shellcheck disable=SC2086  # the package list is split on purpose
-          sudo apt-get install -y -q --no-install-recommends \
-            -o Dir::Cache::Archives="$HOME/apt-cache" $APT_PACKAGES
-          sudo rm -rf ~/apt-cache/lock ~/apt-cache/partial
-          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
+        run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
       - name: Restore compiler cache
         uses: actions/cache@v4
@@ -80,6 +75,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
+            -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=2 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
@@ -94,7 +90,12 @@ jobs:
       # display with Mesa's software OpenGL. VP_REQUIRE_PIXELS:
       # tst_window_size fails, instead of skipping its pixel checks, if mpv
       # draws nothing.
+      #
+      # The tests run side by side (ctest -j): each window test on a virtual
+      # display of its own (VP_TEST_OWN_DISPLAY), and the two long ones,
+      # mostly real-time waits, as two processes each that share out their
+      # test functions (VP_TEST_SHARDS=2). Every test function still runs.
       - name: Test
         env:
           VP_REQUIRE_PIXELS: '1'
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -j 12
