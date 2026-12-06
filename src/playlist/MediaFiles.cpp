@@ -1,11 +1,15 @@
 #include "MediaFiles.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QSet>
+#include <QThread>
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
+#include <vector>
 
 namespace media {
 
@@ -14,7 +18,9 @@ namespace {
 // Extensions of formats libmpv (FFmpeg) plays, lower case.
 const QSet<QString> &mediaExtensions()
 {
-    static const QSet<QString> set = {
+    // Never destroyed: a folder scan still running on its own thread while
+    // the app quits may read it after static objects are gone.
+    static const QSet<QString> &set = *new QSet<QString>{
         // video
         "3g2", "3gp", "3gp2", "3gpp", "amv", "asf", "avi", "bik", "divx", "drc", "dv",
         "dvr-ms", "evo", "f4v", "flv", "h264", "h265", "hevc", "m1v", "m2t", "m2ts",
@@ -35,7 +41,9 @@ const QSet<QString> &mediaExtensions()
 // Extensions that are certainly not something to play, lower case.
 const QSet<QString> &nonMediaExtensions()
 {
-    static const QSet<QString> set = {
+    // Never destroyed: a folder scan still running on its own thread while
+    // the app quits may read it after static objects are gone.
+    static const QSet<QString> &set = *new QSet<QString>{
         // pictures
         "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
         "svg", "ico", "icns", "psd", "raw", "cr2", "nef", "dng", "avif", "jxl",
@@ -75,61 +83,106 @@ QString baseName(const QString &path)
     return path.mid(slash + 1);
 }
 
-bool isHiddenEntry(const QFileInfo &info)
+std::atomic<int> g_folderDelayMs{0};
+
+/// One folder to read: its path and how far below the opened folder it is.
+struct Folder
 {
-    return info.fileName().startsWith(QLatin1Char('.')) || info.isHidden();
-}
+    QString path;
+    int depth = 0;
+};
 
 struct Scan
 {
-    QStringList out;
+    const std::function<void(QStringList)> &deliver;
+    const std::function<bool()> &keepGoing;
     QSet<QString> seenDirs;   // canonical paths
-    int limit = 0;
-    int foldersLeft = 0;   // also bounds a huge tree with few media files
+    int left = 0;             // files still wanted
+    int foldersLeft = 0;      // also bounds a huge tree with few media files
 
-    bool full() const { return out.size() >= limit; }
+    bool full() const { return left <= 0; }
 
-    void add(const QString &path)
+    void give(QStringList files)
     {
-        if (!full())
-            out.append(path);
+        if (files.size() > left)
+            files.resize(left);
+        left -= int(files.size());
+        if (!files.isEmpty())
+            deliver(std::move(files));
     }
 
-    void folder(const QString &dirPath)
+    /// Reads `top` and everything below it, depth first: a folder's own
+    /// files (by name), then each subfolder (by name) in the same way. A
+    /// stack, not recursion, so a very deep tree can't overflow a thread's
+    /// stack (512 KB on macOS).
+    void tree(const QString &top)
     {
-        if (full() || foldersLeft <= 0)
-            return;
-        const QString canonical = QFileInfo(dirPath).canonicalFilePath();
+        std::vector<Folder> stack{{top, 0}};
+        while (!stack.empty() && !full() && foldersLeft > 0 && keepGoing()) {
+            const Folder folder = std::move(stack.back());
+            stack.pop_back();
+            std::vector<Folder> subfolders = read(folder);
+            // Pushed last first, so the first by name is read next.
+            for (auto it = subfolders.rbegin(); it != subfolders.rend(); ++it)
+                stack.push_back(std::move(*it));
+        }
+    }
+
+    /// Hands over the media files of one folder and returns its subfolders,
+    /// both in natural order of their names.
+    std::vector<Folder> read(const Folder &folder)
+    {
+        const QString canonical = QFileInfo(folder.path).canonicalFilePath();
         if (canonical.isEmpty() || seenDirs.contains(canonical))
-            return;
+            return {};   // gone, or reached again through a link (a loop)
         seenDirs.insert(canonical);
         --foldersLeft;
+        if (const int ms = g_folderDelayMs.load())
+            QThread::msleep(ms);
 
-        const QDir dir(dirPath);
-        QFileInfoList files;
-        QFileInfoList dirs;
-        const QFileInfoList entries = dir.entryInfoList(
-            QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
-            QDir::NoSort);
-        for (const QFileInfo &entry : entries) {
-            // Hidden entries, and macOS bundles (an iMovie or Final Cut
-            // library is a folder full of render files, not the user's).
-            if (isHiddenEntry(entry) || entry.isBundle())
-                continue;
-            if (entry.isDir())
-                dirs.append(entry);
-            else if (entry.isFile() && hasMediaExtension(entry.fileName()))
-                files.append(entry);
+        // Names are judged first, so a subtitle, picture or .nfo costs no
+        // look at the disk beyond the folder listing itself (on a network
+        // drive each look is a round trip). Hidden and bundle checks, which
+        // may ask the disk, are made only for what would be kept.
+        using Named = std::pair<QString, QString>;   // name, absolute path
+        std::vector<Named> files;
+        std::vector<Named> dirs;
+        QDirIterator it(folder.path, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+        while (it.hasNext()) {
+            if (!keepGoing())
+                return {};   // stopped: don't finish a big listing on a slow drive
+            it.next();
+            const QFileInfo entry = it.fileInfo();
+            const QString name = entry.fileName();
+            if (name.startsWith(QLatin1Char('.')))
+                continue;   // ".DS_Store", "._x.mp4", ".git", ...
+            if (hasMediaExtension(name) && entry.isFile()) {
+                if (!entry.isHidden())
+                    files.emplace_back(name, entry.absoluteFilePath());
+            } else if (entry.isDir() && !entry.isHidden()
+                       // An iMovie or Final Cut library is a folder full of
+                       // render files, not the user's.
+                       && !entry.isBundle()) {
+                dirs.emplace_back(name, entry.absoluteFilePath());
+            }
         }
-        const auto byName = [](const QFileInfo &a, const QFileInfo &b) {
-            return naturalLess(a.fileName(), b.fileName());
-        };
+        const auto byName = [](const Named &a, const Named &b) { return naturalLess(a.first, b.first); };
         std::sort(files.begin(), files.end(), byName);
         std::sort(dirs.begin(), dirs.end(), byName);
-        for (const QFileInfo &file : files)
-            add(file.absoluteFilePath());
-        for (const QFileInfo &sub : dirs)
-            folder(sub.absoluteFilePath());
+
+        QStringList out;
+        out.reserve(qsizetype(files.size()));
+        for (Named &f : files)
+            out.append(std::move(f.second));
+        give(std::move(out));
+
+        std::vector<Folder> subfolders;
+        if (folder.depth < kMaxFolderDepth) {
+            subfolders.reserve(dirs.size());
+            for (Named &d : dirs)
+                subfolders.push_back({std::move(d.second), folder.depth + 1});
+        }
+        return subfolders;
     }
 };
 
@@ -209,13 +262,12 @@ bool naturalLess(const QString &a, const QString &b)
     return naturalCompare(a, b) < 0;
 }
 
-QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
+void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
+               const std::function<bool()> &keepGoing, int limit, int maxFolders)
 {
-    Scan scan;
-    scan.limit = limit;
-    scan.foldersLeft = maxFolders;
+    Scan scan{deliver, keepGoing, {}, limit, maxFolders};
     for (const QString &raw : paths) {
-        if (scan.full())
+        if (scan.full() || !keepGoing())
             break;
         if (raw.isEmpty())
             continue;
@@ -225,15 +277,27 @@ QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
             path = url.toLocalFile();
         const QFileInfo info(path);
         if (info.isDir()) {
-            scan.folder(info.absoluteFilePath());
+            scan.tree(info.absoluteFilePath());
         } else if (info.isFile()) {
             if (!isKnownNonMedia(info.fileName()))
-                scan.add(info.absoluteFilePath());
+                scan.give({info.absoluteFilePath()});
         } else {
-            scan.add(raw);   // a URL, or a path mpv will report as missing
+            scan.give({raw});   // a URL, or a path mpv will report as missing
         }
     }
-    return scan.out;
+}
+
+QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
+{
+    QStringList out;
+    scanPaths(
+        paths, [&out](QStringList files) { out += files; }, [] { return true; }, limit, maxFolders);
+    return out;
+}
+
+void setFolderDelayForTests(int ms)
+{
+    g_folderDelayMs.store(ms);
 }
 
 QStringList orderDroppedItems(const QStringList &paths)

@@ -126,37 +126,49 @@ int Playlist::move(const QList<int> &rows, int destination)
         return -1;
     destination = std::clamp(destination, 0, count());
 
-    // Rebuild the order with the current entry marked, then find it again.
-    std::vector<std::pair<QString, bool>> moved;
-    std::vector<std::pair<QString, bool>> rest;
+    // The new order, as old row numbers.
+    std::vector<int> moved;
+    std::vector<int> rest;
     int destInRest = 0;
     for (int i = 0; i < count(); ++i) {
-        std::pair<QString, bool> entry{m_files.at(i), i == m_current};
         if (std::binary_search(sorted.cbegin(), sorted.cend(), i)) {
-            moved.push_back(std::move(entry));
+            moved.push_back(i);
         } else {
-            rest.push_back(std::move(entry));
+            rest.push_back(i);
             if (i < destination)
                 ++destInRest;
         }
     }
     rest.insert(rest.begin() + destInRest, moved.begin(), moved.end());
-
-    QStringList files;
-    int current = -1;
-    for (int i = 0; i < int(rest.size()); ++i) {
-        files.append(rest[size_t(i)].first);
-        if (rest[size_t(i)].second)
-            current = i;
-    }
-    if (files == m_files && current == m_current)
+    bool same = true;
+    for (int i = 0; i < int(rest.size()); ++i)
+        same = same && rest[size_t(i)] == i;
+    if (same)
         return destInRest;
 
+    // A layout change, not a reset: rows that others keep track of (the
+    // panel's selection, where a folder still being read adds its files)
+    // follow their entries.
+    emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+    std::vector<int> newRow(rest.size());
+    QStringList files;
+    files.reserve(qsizetype(rest.size()));
+    for (int i = 0; i < int(rest.size()); ++i) {
+        newRow[size_t(rest[size_t(i)])] = i;
+        files.append(m_files.at(rest[size_t(i)]));
+    }
     const int oldCurrent = m_current;
-    beginResetModel();
     m_files = files;
-    m_current = current;
-    endResetModel();
+    if (m_current >= 0)
+        m_current = newRow[size_t(m_current)];
+    const QModelIndexList from = persistentIndexList();
+    QModelIndexList to;
+    to.reserve(from.size());
+    for (const QModelIndex &index : from)
+        to.append(index.isValid() && index.row() < int(newRow.size()) ? this->index(newRow[size_t(index.row())])
+                                                                      : QModelIndex());
+    changePersistentIndexList(from, to);
+    emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
     emit filesChanged();
     if (m_current != oldCurrent)
         emit currentIndexChanged(m_current);
