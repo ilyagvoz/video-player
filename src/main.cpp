@@ -3,7 +3,9 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileInfo>
+#include <QFile>
 #include <QFileOpenEvent>
+#include <QIcon>
 #include <QSurfaceFormat>
 #include <QTimer>
 
@@ -64,12 +66,19 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("VideoPlayer"));
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
 
+    // The look (docs/design.md): stylesheet and window icon, compiled in.
+    QFile qss(QStringLiteral(":/style/style.qss"));
+    if (qss.open(QIODevice::ReadOnly))
+        app.setStyleSheet(QString::fromUtf8(qss.readAll()));
+    if (QFile::exists(QStringLiteral(":/icons/app.png")))
+        QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
+
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Plays video and audio files."));
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addPositionalArgument(QStringLiteral("files"),
-                                 QStringLiteral("Files to play, in order."),
+                                 QStringLiteral("Files or folders to play, in order."),
                                  QStringLiteral("[files...]"));
     const QCommandLineOption exitOnEnd(
         QStringLiteral("exit-on-end"),

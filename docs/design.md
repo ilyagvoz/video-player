@@ -129,11 +129,13 @@ always reach the window's shortcuts.
 
 ### Dropping on the video
 
-Dropping files or a folder on the video area **replaces** the playlist and
-starts the first file: you drop what you want to watch now. To add to the
-list without interrupting, drop on the open playlist panel or use Add.
-Hold **Shift** (macOS: **Option**) while dropping on the video to append
-instead.
+Dropping files or folders on the video area **adds them to the end of the
+playlist** without interrupting what plays, and a short message says how
+many were added: that is how you build a playlist by dragging. If nothing is
+playing (an empty window, or the list has finished), the first dropped file
+starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
+to **replace** the playlist and play the drop right away. Dropping on the open
+playlist panel inserts the files where they are dropped.
 
 ## 5. Empty state
 
