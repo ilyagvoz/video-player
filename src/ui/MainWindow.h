@@ -70,6 +70,10 @@ public:
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
 
+    /// The Open and Add dialogs' filters: "Video and audio files" (the
+    /// folder reader's extensions) first, then "All files".
+    static QString mediaDialogFilters();
+
     /// For automated tests (--test-hooks): a test client connected to mpv's
     /// IPC can send `script-message vp-test-grab <file.png>`, and the app
     /// saves what its video area shows right now (the OpenGL widget's own

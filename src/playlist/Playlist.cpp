@@ -252,6 +252,35 @@ void Playlist::setOtherIcon(const QIcon &icon)
         emit dataChanged(index(0), index(count() - 1), {Qt::DecorationRole});
 }
 
+void Playlist::setFailedStyle(const QIcon &icon, const QColor &color)
+{
+    m_failedIcon = icon;
+    m_failedColor = color;
+    if (!m_failed.isEmpty() && count() > 0)
+        emit dataChanged(index(0), index(count() - 1));
+}
+
+void Playlist::setFailed(const QString &path, const QString &reason)
+{
+    if (path.isEmpty() || m_failed.value(path) == reason)
+        return;
+    m_failed.insert(path, reason);
+    for (int row = 0; row < count(); ++row) {
+        if (m_files.at(row) == path)
+            emitRowChanged(row);
+    }
+}
+
+void Playlist::clearFailed(const QString &path)
+{
+    if (m_failed.remove(path) == 0)
+        return;
+    for (int row = 0; row < count(); ++row) {
+        if (m_files.at(row) == path)
+            emitRowChanged(row);
+    }
+}
+
 int Playlist::rowCount(const QModelIndex &parent) const
 {
     return parent.isValid() ? 0 : count();
@@ -263,10 +292,16 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         return {};
     const QString &path = m_files.at(index.row());
     const bool isCurrent = index.row() == m_current;
+    // A file that could not be played: nothing plays from it, so its mark
+    // shows even on the current row (which stays bold).
+    const auto failed = m_failed.constFind(path);
+    const bool isFailed = failed != m_failed.constEnd();
     switch (role) {
     case Qt::DisplayRole:
         return displayName(path);
     case Qt::ToolTipRole:
+        if (isFailed)
+            return tr("%1\nCan't play: %2").arg(QDir::toNativeSeparators(path), failed.value());
         return QDir::toNativeSeparators(path);
     case PathRole:
         return path;
@@ -280,10 +315,14 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         }
         return {};
     case Qt::ForegroundRole:
+        if (isFailed && m_failedColor.isValid())
+            return m_failedColor;
         if (isCurrent && m_currentColor.isValid())
             return m_currentColor;
         return {};
     case Qt::DecorationRole:
+        if (isFailed && !m_failedIcon.isNull())
+            return m_failedIcon;
         if (isCurrent && !m_currentIcon.isNull())
             return m_currentIcon;
         if (!m_otherIcon.isNull())
