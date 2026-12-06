@@ -283,8 +283,8 @@ QMargins WindowSizer::hiddenFrame() const
     // rest of the frame Qt reports there is invisible resize area. The
     // desktop window manager knows where the visible window ends (its
     // extended frame bounds): everything between that and the client area
-    // shows, the rest of Qt's frame doesn't. Without it (Wine, or Windows
-    // with the window manager off), all of the frame counts as shown.
+    // shows, the rest of Qt's frame doesn't. Without an answer, the last one
+    // stands; with none ever (Wine), all of the frame counts as shown.
     if (!m_window->isVisible() || !isNormal())
         return m_hidden;
     const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
@@ -292,11 +292,11 @@ QMargins WindowSizer::hiddenFrame() const
     RECT client{};
     if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof bounds))
         || !GetClientRect(hwnd, &client))
-        return QMargins();
+        return m_hidden;
     POINT topLeft{client.left, client.top};
     POINT bottomRight{client.right, client.bottom};
     if (!ClientToScreen(hwnd, &topLeft) || !ClientToScreen(hwnd, &bottomRight))
-        return QMargins();
+        return m_hidden;
     const qreal dpr = m_window->devicePixelRatioF() > 0 ? m_window->devicePixelRatioF() : 1.0;
     // Physical pixels of frame that show on each side, in logical pixels,
     // rounded up: a part pixel that shows counts.
