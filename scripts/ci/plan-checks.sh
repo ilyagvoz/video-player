@@ -54,6 +54,27 @@ desktop_passed() {
   [[ $win == 1 && $mac == 1 ]]
 }
 
+# True if no wide-tier check ($WIDE_CHECKS, see last_wide_pass) of the
+# commit failed, was cancelled or is still running: each one that ran
+# passed, was skipped or is neutral. A commit where none ran is clean.
+# False on an API error. A documentation-only push carries the previous
+# head's result forward only when this holds, so a failed wide job (in the
+# format playback workflow: "Play formats on macOS") runs again rather
+# than showing as skipped.
+wide_clean() {
+  local sha=$1 rows name concl re=${WIDE_CHECKS:-^macOS 15}
+  rows=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" \
+           --jq '.check_runs[] | [.name, (.conclusion // .status)] | @tsv') || return 1
+  while IFS=$'\t' read -r name concl; do
+    [[ -n "$name" && "$name" =~ $re ]] || continue
+    case "$concl" in
+      success|skipped|neutral) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$rows"
+  return 0
+}
+
 # True if every file changed from $1 to $2 is documentation, and $2 simply
 # follows $1 (no force-push, no rebase).
 docs_only_since() {
@@ -69,19 +90,22 @@ docs_only_since() {
   return 0
 }
 
-# True if a file matching $WIDE_PATHS (an extended regex; by default
+# Whether a file matching $WIDE_PATHS (an extended regex; by default
 # packaging/macos/, how the .dmg is built and checked) changed from $1 to
-# $2, counted from their common ancestor. Then the wide tier runs too. On
-# an error: false (that tier is extra). For a pull request $1 is its base,
-# so every push to it runs that tier, and a failure there can't be hidden
-# by a later push that doesn't touch those files.
+# $2, counted from their common ancestor. Returns 0 if one did (then the
+# wide tier runs too), 1 if none did or there is no earlier commit to
+# compare with, and 2 if GitHub's answer failed or made no sense: callers
+# treat 2 like 0, so an error runs the wide tier rather than skipping it.
+# For a pull request $1 is its base, so every push to it runs that tier,
+# and a failure there can't be hidden by a later push that doesn't touch
+# those files.
 touches_wide_paths() {
   local from=$1 to=$2 out count
   [[ -n "$from" && ! "$from" =~ ^0+$ && -n "$to" ]] || return 1
   out=$(gh api "repos/$REPO/compare/$from...$to" \
-          --jq "$FILES_JQ") || return 1
+          --jq "$FILES_JQ") || return 2
   count=$(sed -n 2p <<< "$out")
-  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  [[ "$count" =~ ^[0-9]+$ ]] || return 2
   # GitHub lists at most 300 files: with more, assume it does.
   [[ "$count" -lt 300 ]] || return 0
   # No pipe: grep -q stops at the first match, and under pipefail the
@@ -136,18 +160,25 @@ case "${EVENT:-}" in
       desktop=false
       why="draft pull request: Linux only until it is marked ready for review"
     elif [[ "${ACTION:-}" == synchronize && -n "${BEFORE:-}" && ! "${BEFORE}" =~ ^0+$ ]] \
-         && docs_only_since "$BEFORE" "${AFTER:-}" && desktop_passed "$BEFORE"; then
+         && docs_only_since "$BEFORE" "${AFTER:-}" && desktop_passed "$BEFORE" \
+         && wide_clean "$BEFORE"; then
       desktop=false
-      why="only documentation changed since ${BEFORE:0:7}, whose Windows and macOS checks passed"
+      why="only documentation changed since ${BEFORE:0:7}, whose Windows and macOS checks passed and whose wide-tier checks, if any ran, passed"
     else
       why="pull request into ${BASE_REF:-?}: Linux, Windows and one Mac"
-      if touches_wide_paths "${BASE_SHA:-}" "${AFTER:-}"; then
-        if c=$(last_wide_pass "${BASE_SHA:-}" "${AFTER:-}") \
-           && ! touches_wide_paths "$c" "${AFTER:-}"; then
+      touches_wide_paths "${BASE_SHA:-}" "${AFTER:-}"; rc=$?
+      if (( rc != 1 )); then
+        # 0: such files changed; 2: couldn't tell. Carry an earlier pass
+        # only when GitHub says, without error, that none changed since.
+        rc=2
+        if c=$(last_wide_pass "${BASE_SHA:-}" "${AFTER:-}"); then
+          touches_wide_paths "$c" "${AFTER:-}"; rc=$?
+        fi
+        if (( rc == 1 )); then
           why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed in this pull request, but not since ${c:0:7}, where the wide tier passed"
         else
           wide=true
-          why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed, so the wide tier too"
+          why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed and no earlier pass of the wide tier covers them (or GitHub could not say), so the wide tier too"
         fi
       fi
     fi
@@ -156,9 +187,14 @@ case "${EVENT:-}" in
     why="event ${EVENT:-?}: Linux, Windows and one Mac"
     ;;
 esac
-if [[ "${EVENT:-}" == push ]] && touches_wide_paths "${BEFORE:-}" "${AFTER:-}"; then
+if [[ "${EVENT:-}" == push ]]; then
+  touches_wide_paths "${BEFORE:-}" "${AFTER:-}"; rc=$?
+else
+  rc=1
+fi
+if (( rc != 1 )); then
   wide=true
-  why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed, so the wide tier too"
+  why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed (or GitHub could not say), so the wide tier too"
 fi
 
 out=${GITHUB_OUTPUT:-/dev/stdout}

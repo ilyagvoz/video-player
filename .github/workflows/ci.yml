@@ -68,6 +68,10 @@ jobs:
       - name: Third-party notices match the build (versions, texts)
         run: python3 packaging/third-party/make-notices.py --check
 
+      # A few seconds: the plan step's decisions, against a fake GitHub API.
+      - name: Plan script tests
+        run: bash tests/ci/plan-checks-test.sh
+
       # Linux also runs the window test (tst_window) on a virtual display
       # with software OpenGL.
       - name: Configure

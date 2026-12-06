@@ -29,7 +29,12 @@ The desktop tier is skipped on a pull request's push when:
 - the push changed only documentation (a file moved out of the code into
   `docs/` doesn't count), it simply adds commits to the previous head (no
   force-push or rebase), **and** that head's Windows and macOS jobs all
-  passed. If they failed, were cancelled or never ran, it runs. That earlier
+  passed. If they failed, were cancelled or never ran, it runs. The same
+  head's wide-tier jobs of the workflow at hand (its `wide-checks`; in the
+  format playback workflow "Play formats on macOS" and "on Windows") must not
+  have failed, been cancelled or still be running either: otherwise the run
+  plans the desktop and wide tiers again, so a red Mac or Windows run never
+  turns into a skipped one. That earlier
   result was for the pull request merged with `main` as it was then; if
   `main` has moved a lot since, run it by hand before merging.
 
@@ -97,6 +102,11 @@ them on Linux on every push; playing them on Windows and macOS (one Mac job of
 is when the playback engine or the test changes, or by hand; and its macOS
 diagnostic step only in a run by hand. The results table then expects only
 Linux when only Linux ran.
+
+The plan step decides from GitHub's answers about the previous head; when
+GitHub's API fails, it runs the tier in question rather than skipping it.
+`tests/ci/plan-checks-test.sh` checks its decisions against a fake API (the
+Linux job runs it); add a case there with any change to the plan.
 
 ## Costs, measured
 
