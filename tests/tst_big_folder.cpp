@@ -786,6 +786,38 @@ private slots:
         QCOMPARE(m_window->playlist()->current(), a);
     }
 
+    void aFileDroppedBelowTheLastRowWhileAFolderAddsRowsLandsLast()
+    {
+        // A plays, then B. The big folder is dropped between A and B; its
+        // first files are found and on their way to the list when x is
+        // dropped below the last row. x lands at the very end, after B, not
+        // among the rows the folder added above it meanwhile.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(m_tree.root);
+        gate.hold(extras);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        // The folder's first 13 files are posted to the window, not yet in
+        // the list; x is dropped below the last row in that same moment.
+        gate.release(m_tree.root);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, b}));
+        emit m_window->playlistPanel()->pathsDropped({x}, 2);
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13 + 1);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected.mid(0, 13) + QStringList({b, x}));
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + QStringList({b, x}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
 private:
     Times measure(const std::function<void()> &act)
     {
