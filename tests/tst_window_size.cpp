@@ -636,6 +636,9 @@ private slots:
         QCOMPARE(m_window->geometry(), chosen);
 
         // Resized again while playing: that size is the one remembered.
+        // (First let the save from opening the window go by, so only the
+        // resize can save the new size.)
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         STEP(setUserGeometry(QPoint(90, 75), QSize(640, 470)));
         const QRect second = m_window->geometry();
         // Saved without quitting, once the window has kept still.
