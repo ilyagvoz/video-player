@@ -646,24 +646,42 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("clip_30s.mp4"), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
 
-        // Too long for the bar (the playlist open in a 960 px window): the
-        // place in the list stays whole and the name is shortened in its
-        // middle, keeping its extension.
-        const QFontMetrics fm = label->fontMetrics();
-        const QString name = QStringLiteral("A rather long episode name - Season 1 Episode 10 (Director's cut).mp4");
-        for (const QString &place : {QStringLiteral("5 of 6 · "), QStringLiteral("6 of 6 · ")}) {
-            const QString text = place + name;
-            const int room = fm.horizontalAdvance(text) / 2;
-            const QString shown = ControlBar::fitText(fm, text, name, room);
-            QVERIFY2(shown.startsWith(place), qPrintable(shown));
-            QVERIFY2(shown.endsWith(QStringLiteral(".mp4")), qPrintable(shown));
-            QVERIFY2(shown.contains(QChar(0x2026)), qPrintable(shown));
-            QVERIFY2(fm.horizontalAdvance(shown) <= room, qPrintable(shown));
+        // The second new-user walk's case: six files with long names, the
+        // 5th playing, in the default 960 px window. The real label, not a
+        // made-up width: closed, the playlist leaves room for part of the
+        // name, shortened in its middle so ".mp4" stays; open, it leaves so
+        // little that only the place in the list and a letter or two fit,
+        // and "5 of 6 · " must stay whole (it used to read "5 of....mp4").
+        QStringList six;
+        for (int i = 1; i <= 6; ++i) {
+            six.append(m_dir.path()
+                       + QStringLiteral("/My holiday trip to the mountains with the whole family - day %1 "
+                                        "of the long summer (full length, director's cut).mp4")
+                             .arg(i));
+            QVERIFY(QFile::exists(six.last()) || QFile::copy(data("clip_30s.mp4"), six.last()));
         }
-        // A file named like the count: the name at the end is the one cut.
-        const QString six = QStringLiteral("6 of 6 · 6") + QString(40, QLatin1Char('6')) + QStringLiteral(".mp4");
-        const QString sixName = six.mid(9);
-        QVERIFY(ControlBar::fitText(fm, six, sixName, fm.horizontalAdvance(six) / 2).startsWith(QStringLiteral("6 of 6 · 6")));
+        m_window->resize(960, 600);
+        QTRY_COMPARE(m_window->width(), 960);
+        m_window->openFiles(six);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->playRow(4);
+        const QString place = QStringLiteral("5 of 6 · ");
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), place + QFileInfo(six.at(4)).fileName(), 10000);
+        const auto fits = [label] {
+            return label->isVisible()
+                   && label->fontMetrics().horizontalAdvance(label->text()) <= label->contentsRect().width();
+        };
+        m_window->setPlaylistVisible(false);
+        QTRY_VERIFY2(fits() && label->text().startsWith(place + QStringLiteral("My "))
+                         && label->text().contains(QChar(0x2026)) && label->text().endsWith(QStringLiteral(".mp4")),
+                     qPrintable(label->text()));
+        m_window->setPlaylistVisible(true);
+        QTRY_VERIFY2(fits() && label->text().startsWith(place) && label->text().contains(QChar(0x2026))
+                         && label->text().size() > place.size(),
+                     qPrintable(label->text()));
+        qInfo("Now playing with the playlist open, %d px: \"%s\"", label->contentsRect().width(),
+              qPrintable(label->text()));
+        m_window->setPlaylistVisible(false);
     }
 
     void unplayableFileIsMarkedInThePlaylist()
@@ -690,6 +708,12 @@ private slots:
         QVERIFY(list->failureOf(data("clip_160x90.mp4")).isEmpty());
         QCOMPARE(list->data(list->index(1), Qt::ToolTipRole).toString(),
                  QDir::toNativeSeparators(data("clip_160x90.mp4")));
+        // Once it plays (here: mended in place), the mark goes.
+        QVERIFY(QFile::remove(broken));
+        QVERIFY(QFile::copy(data("clip_160x90.mp4"), broken));
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(list->failureOf(broken).isEmpty(), 10000);
+        QVERIFY(!list->data(list->index(0), Qt::ToolTipRole).toString().contains(QStringLiteral("Can't play")));
         if (qEnvironmentVariableIsSet("VP_SHOT_DIR")) {
             m_window->setPlaylistVisible(true);
             QTest::qWait(400);
@@ -1172,6 +1196,38 @@ private slots:
             QVERIFY2(seen, qPrintable(mode));
             QVERIFY2(bad.isEmpty(), qPrintable(mode + QStringLiteral(": ") + bad.join(QStringLiteral("; "))));
         }
+    }
+
+    void openAndAddDialogsOfferMediaFirst()
+    {
+        // The real Open Files and Add to Playlist dialogs (Qt's own on
+        // Linux): video and audio chosen first, All files second. Each is
+        // looked at, then cancelled, which opens nothing.
+        for (const bool add : {false, true}) {
+            QStringList filters;
+            QString chosen;
+            QTimer poll;
+            connect(&poll, &QTimer::timeout, this, [&] {
+                auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                if (!dialog || !dialog->isVisible())
+                    return;
+                poll.stop();
+                filters = dialog->nameFilters();
+                chosen = dialog->selectedNameFilter();
+                dialog->reject();
+            });
+            poll.start(20);
+            if (add)
+                m_window->showAddDialog();
+            else
+                m_window->showOpenDialog();
+            const char *which = add ? "Add" : "Open";
+            QCOMPARE(filters.size(), 2);
+            QVERIFY2(chosen.startsWith(QStringLiteral("Video and audio files")), which);
+            QVERIFY2(filters.first().contains(QStringLiteral("*.mkv")), which);
+            QCOMPARE(filters.at(1), QStringLiteral("All files (*)"));
+        }
+        QVERIFY(m_window->playlist()->isEmpty());
     }
 
     void qtFileDialogReadsInLightAndDarkMode()
