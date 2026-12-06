@@ -1,12 +1,12 @@
 #include "ControlBar.h"
 
 #include "ui/Icons.h"
+#include "ui/JumpSlider.h"
 #include "ui/SeekSlider.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
-#include <QSlider>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -15,6 +15,10 @@
 #include <cmath>
 
 namespace {
+
+constexpr int kGapAfterNext = 10;
+constexpr int kGapAfterVolume = 10;
+constexpr int kGapAfterTime = 8;
 
 QString shortcutText(const QString &key)
 {
@@ -26,7 +30,7 @@ QString shortcutText(const QString &key)
 ControlBar::ControlBar(QWidget *parent)
     : QWidget(parent)
     , m_seek(new SeekSlider(this))
-    , m_volume(new QSlider(Qt::Horizontal, this))
+    , m_volume(new JumpSlider(this))
     , m_time(new QLabel(this))
     , m_message(new QLabel(this))
     , m_messageTimer(new QTimer(this))
@@ -83,6 +87,7 @@ ControlBar::ControlBar(QWidget *parent)
     m_volume->setSingleStep(5);
     m_volume->setPageStep(10);
     m_volume->setFixedWidth(84);
+    // A click jumps to the clicked level, like the seek bar (JumpSlider).
     connect(m_volume, &QSlider::valueChanged, this, [this](int value) {
         emit volumeRequested(value);
     });
@@ -101,18 +106,23 @@ ControlBar::ControlBar(QWidget *parent)
     m_messageTimer->setInterval(6000);
     connect(m_messageTimer, &QTimer::timeout, m_message, &QLabel::clear);
 
-    auto *buttons = new QHBoxLayout;
+    auto *buttons = m_buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 0, 0, 0);
     buttons->setSpacing(2);
     buttons->addWidget(m_previous);
     buttons->addWidget(m_playPause);
     buttons->addWidget(m_next);
-    buttons->addSpacing(10);
+    // Gaps between the groups; they close up when a narrow window hides the
+    // group beside them (fitControlsToWidth).
+    m_gapAfterNext = new QSpacerItem(kGapAfterNext, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_gapAfterVolume = new QSpacerItem(kGapAfterVolume, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_gapAfterTime = new QSpacerItem(kGapAfterTime, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    buttons->addItem(m_gapAfterNext);
     buttons->addWidget(m_mute);
     buttons->addWidget(m_volume);
-    buttons->addSpacing(10);
+    buttons->addItem(m_gapAfterVolume);
     buttons->addWidget(m_time);
-    buttons->addSpacing(8);
+    buttons->addItem(m_gapAfterTime);
     buttons->addWidget(m_message, 1);
     buttons->addWidget(m_fit);
     buttons->addWidget(m_playlist);
@@ -265,18 +275,51 @@ void ControlBar::resizeEvent(QResizeEvent *event)
     fitControlsToWidth();
 }
 
+int ControlBar::essentialWidth() const
+{
+    // What the button row needs with every optional control hidden (and so
+    // the gaps beside them closed): the never-hidden buttons and the row's
+    // spacing between them (counted generously, so never too small).
+    const QList<const QWidget *> optional = {m_volume, m_time, m_fit, m_mute, m_playlist, m_fullscreen};
+    int row = 0;
+    int items = 0;
+    for (int i = 0; i < m_buttons->count(); ++i) {
+        QLayoutItem *item = m_buttons->itemAt(i);
+        if (item->spacerItem() || (item->widget() && optional.contains(item->widget())))
+            continue;
+        row += item->minimumSize().width();
+        ++items;
+    }
+    row += std::max(0, items - 1) * std::max(0, m_buttons->spacing());
+    const QMargins m = layout()->contentsMargins();
+    return std::max(row, m_seek->minimumSizeHint().width()) + m.left() + m.right();
+}
+
 void ControlBar::fitControlsToWidth()
 {
-    // Least needed first.
-    const QList<QWidget *> optional = {m_volume, m_time, m_fit, m_previous, m_next};
-    for (QWidget *w : optional)
-        w->setVisible(true);
-    for (QWidget *w : optional) {
+    // Most needed first; the first one that doesn't fit is hidden with all
+    // after it, so the order of what goes is always the same.
+    const QList<QWidget *> optional = {m_fullscreen, m_playlist, m_mute, m_fit, m_time, m_volume};
+    const auto updateGaps = [this] {
+        m_gapAfterNext->changeSize(m_mute->isVisibleTo(this) || m_volume->isVisibleTo(this) ? kGapAfterNext : 0, 0,
+                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
+        m_gapAfterVolume->changeSize(m_time->isVisibleTo(this) ? kGapAfterVolume : 0, 0,
+                                     QSizePolicy::Fixed, QSizePolicy::Minimum);
+        m_gapAfterTime->changeSize(m_time->isVisibleTo(this) ? kGapAfterTime : 0, 0,
+                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
         layout()->invalidate();
-        if (layout()->minimumSize().width() <= width())
-            break;
+    };
+    for (QWidget *w : optional)
         w->setVisible(false);
+    for (QWidget *w : optional) {
+        w->setVisible(true);
+        updateGaps();
+        if (layout()->minimumSize().width() > width()) {
+            w->setVisible(false);
+            break;
+        }
     }
+    updateGaps();
 }
 
 QString ControlBar::formatTime(double seconds)

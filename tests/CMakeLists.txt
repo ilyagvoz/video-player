@@ -39,6 +39,9 @@ if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
     add_executable(tst_window tst_window.cpp)
     target_link_libraries(tst_window PRIVATE vp_ui Qt6::Test)
+    # The app's stylesheet and icons, so the window looks as it does in the app.
+    set_target_properties(tst_window PROPERTIES AUTORCC ON)
+    target_sources(tst_window PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
     target_compile_definitions(tst_window PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     add_test(NAME tst_window COMMAND tst_window)
     set_tests_properties(tst_window PROPERTIES

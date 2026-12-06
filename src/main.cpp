@@ -1,3 +1,4 @@
+#include "playlist/MediaFiles.h"
 #include "ui/MainWindow.h"
 
 #include <QApplication>
@@ -15,7 +16,8 @@ namespace {
 
 /// macOS delivers files opened from Finder ("Open With", double-click,
 /// dropping on the Dock icon) as QFileOpenEvents, one per file. Collect the
-/// ones that arrive together and open them as one playlist.
+/// ones that arrive together and open them as one playlist, loose files in
+/// name order (Finder sends them in its own order).
 class FileOpenCollector : public QObject
 {
 public:
@@ -26,7 +28,7 @@ public:
         m_timer.setSingleShot(true);
         m_timer.setInterval(150);
         connect(&m_timer, &QTimer::timeout, this, [this] {
-            m_window->openFiles(std::exchange(m_files, {}));
+            m_window->openFiles(media::sortLooseFiles(std::exchange(m_files, {})));
         });
     }
 

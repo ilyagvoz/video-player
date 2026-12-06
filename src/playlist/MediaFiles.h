@@ -37,4 +37,16 @@ int naturalCompare(const QString &a, const QString &b);
 /// whole disk returns in reasonable time instead of freezing the app.
 QStringList expandPaths(const QStringList &paths, int limit = 20000, int maxFolders = 5000);
 
+/// Puts the loose files of one drop (or one pick in a file dialog, or one
+/// batch of files opened from Finder) in natural name order, the order a
+/// folder's files play in. File managers send a selection in their own order:
+/// Windows Explorer puts the file the user grabbed first, so dragging
+/// episodes 1-10 by episode 5 would start mid-series.
+///
+/// Only existing files move, and only among the places files held: each
+/// folder, and anything that is not an existing path, stays where it was.
+/// Names compare with naturalCompare(); equal names (from different folders)
+/// fall back to the whole path. Local file URLs count as files.
+QStringList sortLooseFiles(const QStringList &paths);
+
 } // namespace media

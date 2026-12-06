@@ -7,8 +7,9 @@ What it does now:
 
 - **Playlists without fuss.** Open a whole folder (**File > Open Folder**, or
   drop it on the window) and every video and audio file in it, subfolders
-  included, plays in name order ("Episode 2" before "Episode 10"). Drop more
-  files while something plays and they join the end of the list. The
+  included, plays in name order ("Episode 2" before "Episode 10"). Dragging
+  in a bunch of files puts them in name order too. Drop more files while
+  something plays and they join the end of the list. The
   playlist panel (**L**) shows what is playing; double-click to jump, drag to
   reorder, **Delete** to remove.
 - **Controls that stay out of the way.** They float over the bottom of the
