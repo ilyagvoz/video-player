@@ -250,7 +250,10 @@ private:
         // A write to a start that has just left fails and aborts the socket,
         // which removes the connection: look it up again afterwards.
         QLocalSocket *socket = it->socket;
-        socket->write(kAnswer);
+        if (socket->write(kAnswer) < 0) {
+            socket->abort();   // the start then gives up and opens its own window
+            return;
+        }
         socket->flush();
         const auto after = m_connections.find(id);
         if (after == m_connections.end())
