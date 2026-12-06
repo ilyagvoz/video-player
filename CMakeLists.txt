@@ -14,6 +14,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(VP_BUILD_TESTS "Build unit tests" ON)
+# Runs the real app window on a short clip (needs a display or Xvfb; best in a
+# Debug build, where Qt's asserts catch teardown faults). See BUILDING.md.
+option(VP_APP_QUIT_TEST "Add a test that plays a clip in the app and checks it quits cleanly" OFF)
 
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets)
