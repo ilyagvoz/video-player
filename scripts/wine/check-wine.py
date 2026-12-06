@@ -26,8 +26,10 @@ Phases (in this order; --phases picks some):
   restart    the size from before quitting comes back on the next start
   uninstall  the uninstaller removes the app and its registry entries
 
-usage: check-wine.py --setup SETUP.exe --stage DIR --build DIR --clips DIR
-                     --color-clips DIR --out DIR [--phases install,play,...]
+usage: check-wine.py --setup SETUP.exe --build DIR --qt DIR --runtime-bin DIR
+                     --clips DIR --color-clips DIR --out DIR
+                     [--phases install,play,...] [--only CLIP,...]
+                     [--mpv-option OPTION]
 """
 
 import argparse
@@ -308,7 +310,8 @@ def play_one(a, exe, clip, clips_dir, outdir):
         elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
             r["problems"].append(f"window shows a black or flat picture ({picture})")
     if clip.get("control") == "black":
-        r["passed"] = any("black or flat" in x for x in r["problems"])
+        # the app must play it normally: only the picture check may object
+        r["passed"] = bool(r["problems"]) and all("black or flat" in x for x in r["problems"])
         return r
     r["passed"] = not r["problems"]
     return r
@@ -339,7 +342,7 @@ def phase_play(a):
             detail += f", window {pic['size'][0]}x{pic['size'][1]} {int(pic['nonblack'] * 100)}% lit"
             if r["picture_tries"] > 1:
                 detail += f" (picture {r['picture_tries']} tries)"
-        if r["problems"] and not clip.get("control"):
+        if r["problems"] and (not clip.get("control") or not r["passed"]):
             detail += "; " + "; ".join(r["problems"])
         log(r["passed"], what, detail)
     json.dump(rows, open(os.path.join(outdir, "results.json"), "w"), indent=1)
