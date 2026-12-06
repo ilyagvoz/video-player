@@ -52,7 +52,7 @@ function Find-Asset {
     if ($Latest) {
         $headers = @{ 'Accept' = 'application/vnd.github+json'; 'User-Agent' = 'video-player-build' }
         if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
-        $rel = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/$repo/releases/latest"
+        $rel = Invoke-RestMethod -UseBasicParsing -Headers $headers "https://api.github.com/repos/$repo/releases/latest"
         $hit = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
         if (-not $hit) { throw "Release $($rel.tag_name) of $repo has no asset matching $pattern." }
         return @{ name = $hit.name; url = $hit.browser_download_url; sha = $Sha256 }
@@ -77,7 +77,10 @@ $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("mpv-dev-" + [guid]::NewGuid
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $archive = Join-Path $tmp $found.name
 Write-Host "Downloading $($found.url)"
-Invoke-WebRequest -Uri $found.url -OutFile $archive -Headers @{ 'User-Agent' = 'video-player-build' }
+# -UseBasicParsing: without it, Windows PowerShell 5.1 (with updates from
+# December 2025 on) can stop at a "Script Execution Risk" question whose
+# default answer cancels the download. PowerShell 7 ignores the switch.
+Invoke-WebRequest -UseBasicParsing -Uri $found.url -OutFile $archive -Headers @{ 'User-Agent' = 'video-player-build' }
 
 $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
 Write-Host "Downloaded SHA-256: $actual"

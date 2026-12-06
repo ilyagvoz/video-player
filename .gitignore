@@ -17,3 +17,10 @@ Thumbs.db
 # Tools for scripts/design (npm install playwright)
 node_modules/
 package-lock.json
+/stage/
+/dist/
+/work/
+
+# Python
+__pycache__/
+*.pyc

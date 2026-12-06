@@ -64,6 +64,13 @@ public:
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
 
+    /// For automated tests (--test-hooks): a test client connected to mpv's
+    /// IPC can send `script-message vp-test-grab <file.png>`, and the app
+    /// saves what its video area shows right now (the OpenGL widget's own
+    /// framebuffer) to that file, then answers `vp-test-grab-done <file>
+    /// ok|failed`. Lets a test check the picture the user actually sees.
+    void enableTestHooks();
+
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
     /// their media files, recursively) and starts playing the first one.

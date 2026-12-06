@@ -39,7 +39,9 @@ What it does now:
 
 The installers are built on the owner's own Windows PC and Mac, not in
 GitHub Actions (which runs Linux checks only; [docs/ci.md](docs/ci.md));
-[packaging/README.md](packaging/README.md) has the steps:
+[packaging/README.md](packaging/README.md) has the steps, and
+[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) one command
+on each that runs them all:
 
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in
@@ -80,6 +82,7 @@ ctest --test-dir build --output-on-failure
 | `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. |
 | `tests/` | Qt Test programs and tiny sample media. |
 | `scripts/ci/` | Build helpers (getting libmpv on Windows). |
+| `scripts/local/` | One command to build, install and test the installer on your own Windows PC or Mac ([BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md)). |
 | `packaging/` | Installers: Inno Setup script (Windows), libmpv build for older Macs and .dmg scripts (macOS), smoke tests. |
 
 `src/player`, `src/sizing` and `src/playlist` build into the `vp_core`

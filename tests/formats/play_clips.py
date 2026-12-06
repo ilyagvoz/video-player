@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""Play every clip in a manifest through the real Video Player app.
+
+For each clip the app is started as a user would start it, with the file on
+its command line, plus:
+
+  --exit-on-end                 quit after the file; exit code 1 if it failed
+  --mpv-option ao=null          no sound card needed
+  --mpv-option input-ipc-server=<pipe or socket>
+
+The last one opens mpv's JSON IPC inside the app, so this script can watch the
+app's own player while it plays: how far it got, which decoder it used, and a
+"video" screenshot (the decoded frame the app is drawing), which must not be
+black and must have the clip's display shape (catches lost rotation or pixel
+aspect).
+
+Controls in the manifest (a black video, a text file named .mp4) must FAIL,
+for the expected reason; that proves on every machine that the checks bite.
+
+A clip passes when all of these hold:
+  * the app exits by itself with code 0 (it reached the end, no error),
+  * it played at least --min-played (default 75%) of the clip,
+  * an audio decoder ran (every clip except the one with no sound track),
+  * for video: a decoder ran and the frame is not black (mean brightness
+    above 20 of 255 and real contrast) with the expected aspect ratio.
+
+Writes into --out: results.json, results.md (a Markdown table), one log per
+clip under logs/ and one frame per video clip under frames/. With
+GITHUB_STEP_SUMMARY set (GitHub Actions) the table is also added to the job
+summary. Exit code 1 if any clip failed.
+
+Usage:
+  python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
+      --clips clips/ --out results/ --label "Linux" [--mpv-option NAME=VALUE ...]
+
+Needs Pillow (pip install pillow) for the frame check.
+"""
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+IS_WINDOWS = os.name == "nt"
+
+# mpv options every run gets (through the app's --mpv-option):
+#   ao=null             no sound card on CI machines; audio is still decoded
+#                       and timed in real time
+#   ao-null-buffer, audio-buffer
+#                       small audio buffers: with the defaults (0.2 s + 0.2 s)
+#                       mpv reports the end of an audio file while 0.4 s of it
+#                       is still queued, and the app then quits, so the
+#                       measured position stops short of the end
+#   screenshot-format=jpg
+#                       a 4K PNG takes long enough to encode that a 1 s clip
+#                       ends meanwhile; JPEG is fast and fine for a black check
+BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "audio-buffer=0",
+                "screenshot-format=jpg", "screenshot-jpeg-quality=90"]
+
+
+class IpcError(Exception):
+    pass
+
+
+class MpvIpc:
+    """Minimal synchronous client for mpv's JSON IPC (one request at a time).
+
+    Windows named pipes opened synchronously can't read and write at the same
+    time from two threads, so this client never keeps a read pending: it
+    writes one request, then reads until that request's reply arrives,
+    dropping event lines on the way.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.buf = b""
+        self.next_id = 1
+        self.events = []
+        self.f = None
+        self.sock = None
+        if IS_WINDOWS:
+            self.f = open(path, "r+b", buffering=0)
+        else:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(10)
+            self.sock.connect(path)
+
+    def close(self):
+        try:
+            if self.sock:
+                self.sock.close()
+            if self.f:
+                self.f.close()
+        except OSError:
+            pass
+
+    def _send(self, data):
+        if self.sock:
+            self.sock.sendall(data)
+        else:
+            self.f.write(data)
+
+    def _recv(self):
+        if self.sock:
+            data = self.sock.recv(65536)
+        else:
+            data = self.f.read(65536)
+        if not data:
+            raise IpcError("connection closed")
+        return data
+
+    def command(self, *args):
+        rid = self.next_id
+        self.next_id += 1
+        try:
+            self._send((json.dumps({"command": list(args), "request_id": rid}) + "\n").encode())
+            while True:
+                while b"\n" not in self.buf:
+                    self.buf += self._recv()
+                line, self.buf = self.buf.split(b"\n", 1)
+                if not line.strip():
+                    continue
+                msg = json.loads(line)
+                if "event" in msg:
+                    self.events.append(msg)
+                    continue
+                if msg.get("request_id") == rid:
+                    return msg
+        except (OSError, ValueError) as e:
+            raise IpcError(str(e))
+
+    def get(self, name):
+        msg = self.command("get_property", name)
+        return msg.get("data") if msg.get("error") == "success" else None
+
+
+def connect_ipc(path, proc, deadline):
+    last = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise IpcError(f"app exited (code {proc.returncode}) before its player could be watched")
+        try:
+            if not IS_WINDOWS and not os.path.exists(path):
+                raise FileNotFoundError(path)
+            return MpvIpc(path)
+        except OSError as e:
+            last = e
+            time.sleep(0.02)
+    raise IpcError(f"could not connect to the app's player: {last}")
+
+
+# Pixels darker than this count as the black bars around the picture.
+BAR_LEVEL = 24
+# The drawn picture is scaled to the window, so its edges can be a pixel off.
+WINDOW_SHAPE_TOLERANCE = 0.06
+
+
+def window_stats(png):
+    """Brightness of the app's video area, and the box the picture fills
+    inside it (everything brighter than the black bars)."""
+    from PIL import Image, ImageStat
+    with Image.open(png) as im:
+        gray = im.convert("L")
+        w, h = gray.size
+        bbox = gray.point(lambda v: 255 if v > BAR_LEVEL else 0).getbbox()
+        out = {"w": w, "h": h, "bbox": None, "mean": 0.0, "stddev": 0.0}
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            st = ImageStat.Stat(gray.crop(bbox))
+            out.update(bbox=[x0, y0, x1 - x0, y1 - y0],
+                       mean=round(st.mean[0], 1), stddev=round(st.stddev[0], 1))
+        return out
+
+
+def window_problems(png, clip):
+    """What is wrong with the app's picture of its video area (empty: fine)."""
+    ws = window_stats(png)
+    if ws["bbox"] is None or ws["mean"] < 20 or ws["stddev"] < 8:
+        return ["app window shows a black or blank picture "
+                f"(brightness {ws['mean']:.0f}, contrast {ws['stddev']:.0f})"]
+    bw, bh = ws["bbox"][2], ws["bbox"][3]
+    ew, eh = clip["display_w"], clip["display_h"]
+    if ew and eh and abs((bw / bh) / (ew / eh) - 1) > WINDOW_SHAPE_TOLERANCE:
+        return [f"app window shows a {bw}x{bh} picture, expected the shape of {ew}x{eh}"]
+    return []
+
+
+def frame_stats(png):
+    from PIL import Image, ImageStat  # imported here so --help works without Pillow
+    with Image.open(png) as im:
+        w, h = im.size
+        gray = im.convert("L")
+        st = ImageStat.Stat(gray)
+        return w, h, st.mean[0], st.stddev[0]
+
+
+SCREEN_GRAB = False
+
+
+def wait_for_grab(ipc, path, timeout):
+    """Wait for the app's "vp-test-grab-done <path> ok|failed" message."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for ev in ipc.events:
+            args = ev.get("args") or []
+            if ev.get("event") == "client-message" and args[:2] == ["vp-test-grab-done", path]:
+                return args[2] if len(args) > 2 else "?"
+        ipc.get("pause")      # reads, and so collects, pending events
+        time.sleep(0.05)
+    return None
+
+
+def grab_screen(dest, r):
+    """Evidence only, never a pass/fail input: a picture of the whole screen
+    while the clip plays, showing what the app's window actually drew."""
+    try:
+        from PIL import ImageGrab
+        im = ImageGrab.grab()
+        im.thumbnail((1280, 1280))
+        im.convert("RGB").save(dest, quality=80)
+        r["screen"] = os.path.basename(dest)
+    except Exception as e:  # no display access, no permission, ...
+        r["screen_error"] = str(e)[:200]
+
+
+def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
+    name = clip["name"]
+    path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
+    frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
+    window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
+    if os.path.exists(window_png):
+        os.remove(window_png)
+    log_path = os.path.join(out_dir, "logs", name + ".log")
+    if IS_WINDOWS:
+        ipc_path = rf"\\.\pipe\vp-formats-{os.getpid()}-{name}"
+    else:
+        # Unix socket paths are limited to ~104 bytes, and macOS's $TMPDIR is
+        # long: prefer /tmp and keep the name short.
+        tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+        ipc_path = os.path.join(tmp, f"vpf-{os.getpid()}-{abs(hash(name)) % 100000}.sock")
+        if os.path.exists(ipc_path):
+            os.remove(ipc_path)
+
+    cmd = [app, "--exit-on-end", "--test-hooks", "--mpv-option", f"input-ipc-server={ipc_path}"]
+    for o in BASE_OPTIONS:
+        cmd += ["--mpv-option", o]
+    for o in extra_opts:
+        cmd += ["--mpv-option", o]
+    cmd.append(path)
+
+    r = {"name": name, "file": clip["file"], "kind": clip["kind"],
+         "container": clip["container"], "video_codec": clip["video_codec"],
+         "audio_codec": clip["audio_codec"], "duration": clip["duration"],
+         "exit_code": None, "played": 0.0, "decoder_video": None,
+         "decoder_audio": None, "frame": None, "problems": []}
+    want_video = clip["kind"] == "video"
+    want_audio = clip["audio_codec"] not in ("", "(none)")
+
+    start = time.monotonic()
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        log.write("$ " + " ".join(cmd) + "\n")
+        log.flush()
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+        killed = threading.Event()
+
+        def watchdog():
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                killed.set()
+                proc.kill()
+        threading.Thread(target=watchdog, daemon=True).start()
+
+        ipc = None
+        shot_taken = False
+        window_asked = None
+        try:
+            ipc = connect_ipc(ipc_path, proc, start + timeout)
+            while True:
+                pos = ipc.get("time-pos")
+                if isinstance(pos, (int, float)):
+                    r["played"] = max(r["played"], float(pos))
+                if r["decoder_video"] is None and want_video:
+                    r["decoder_video"] = ipc.get("video-format")
+                if r["decoder_audio"] is None and want_audio:
+                    if ipc.get("audio-params"):
+                        r["decoder_audio"] = ipc.get("audio-codec-name") or ipc.get("audio-codec")
+                if clip.get("subtitle") and not r.get("subtitle_seen"):
+                    txt = ipc.get("sub-text")
+                    if txt:
+                        r["subtitle_seen"] = txt
+                if want_video and not shot_taken and isinstance(pos, (int, float)) \
+                        and pos >= min(0.3, clip["duration"] * 0.25) and ipc.get("video-params"):
+                    vp = ipc.get("video-params") or {}
+                    r["video_params"] = {k: vp.get(k) for k in ("w", "h", "dw", "dh", "rotate", "pixelformat", "hw-pixelformat") if k in vp}
+                    # Pause, so the picture stays up while it is captured
+                    # (a short clip on a slow machine could otherwise end
+                    # first, and an idle player draws black).
+                    ipc.command("set_property", "pause", True)
+                    # Ask the app for a picture of what its video area shows
+                    # (needs --test-hooks) and wait for its answer.
+                    # If the first picture is wrong, ask again a few times
+                    # (still paused): the user sees the picture once it is
+                    # right, and a first grab can catch a frame not yet
+                    # drawn. A player that never draws it still fails.
+                    r["window_attempts"] = []
+                    for attempt in range(4):
+                        if attempt:
+                            time.sleep(0.3)
+                        if os.path.exists(window_png):
+                            os.remove(window_png)
+                        ipc.events.clear()
+                        ipc.command("script-message", "vp-test-grab", window_png)
+                        window_asked = time.monotonic()
+                        r["window_reply"] = wait_for_grab(ipc, window_png, 15)
+                        verdict = window_problems(window_png, clip) if os.path.exists(window_png) else ["no picture"]
+                        r["window_attempts"].append("; ".join(verdict) or "ok")
+                        if not verdict:
+                            break
+                    reply = ipc.command("screenshot-to-file", frame, "video")
+                    shot_taken = True
+                    if reply.get("error") != "success":
+                        r["problems"].append(f"screenshot failed: {reply.get('error')}")
+                    if SCREEN_GRAB:
+                        grab_screen(os.path.join(out_dir, "screens", name + ".jpg"), r)
+                    ipc.command("set_property", "pause", False)
+                time.sleep(0.03)
+        except IpcError as e:
+            # Normal end: the app quit at the end of the file and closed the
+            # connection. Anything before a connection is a problem.
+            if ipc is None:
+                r["problems"].append(str(e))
+        finally:
+            if ipc:
+                for ev in ipc.events:
+                    if ev.get("event") == "end-file":
+                        r["end_reason"] = ev.get("reason")
+                        if ev.get("file_error"):
+                            r["end_error"] = ev.get("file_error")
+                ipc.close()
+        try:
+            proc.wait(timeout=max(1.0, timeout - (time.monotonic() - start)))
+        except subprocess.TimeoutExpired:
+            killed.set()
+            proc.kill()
+            proc.wait()
+    r["exit_code"] = proc.returncode
+    r["seconds"] = round(time.monotonic() - start, 2)
+    if window_asked is not None:
+        # The app writes the file (atomically, by rename) before it quits.
+        while not os.path.exists(window_png) and time.monotonic() - window_asked < 5:
+            time.sleep(0.05)
+    if not IS_WINDOWS and os.path.exists(ipc_path):
+        try:
+            os.remove(ipc_path)
+        except OSError:
+            pass
+
+    # ---- verdict ----------------------------------------------------------
+    if killed.is_set():
+        r["problems"].append(f"app did not finish within {timeout:.0f} s (killed)")
+    elif r["exit_code"] != 0:
+        r["problems"].append(f"app exit code {r['exit_code']} (it reported a playback failure)")
+    # mpv's own end-of-file report, when it arrived before the app quit,
+    # is the best proof that it played to the end; otherwise rely on the
+    # furthest position seen.
+    r["reached_end"] = r.get("end_reason") == "eof"
+    if r.get("end_reason") not in (None, "eof"):
+        r["problems"].append(f"playback ended with '{r['end_reason']}' {r.get('end_error', '')}".strip())
+    elif not r["reached_end"] and r["played"] < clip["duration"] * min_played:
+        r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
+    if want_audio and not r["decoder_audio"]:
+        r["problems"].append("no audio was decoded")
+    if clip.get("subtitle") and (r.get("subtitle_seen") or "").strip() != clip["subtitle"]:
+        r["problems"].append(f"subtitle not shown (mpv's current subtitle: {r.get('subtitle_seen')!r})")
+    if want_video:
+        if not r["decoder_video"]:
+            r["problems"].append("no video decoder ran")
+        # What the user sees: the app's own video area.
+        if os.path.exists(window_png):
+            try:
+                r["window"] = window_stats(window_png)
+                r["problems"] += window_problems(window_png, clip)
+            except Exception as e:
+                r["problems"].append(f"app window picture unreadable: {e}")
+        elif window_asked is not None:
+            r["problems"].append("the app saved no picture of its video area "
+                                 f"(its answer: {r.get('window_reply') or 'none'})")
+        if os.path.exists(frame):
+            try:
+                w, h, mean, sd = frame_stats(frame)
+                r["frame"] = {"w": w, "h": h, "mean": round(mean, 1), "stddev": round(sd, 1)}
+                if mean < 20 or sd < 8:
+                    r["problems"].append(f"picture is black or blank (brightness {mean:.0f}, contrast {sd:.0f})")
+                # mpv's "video" screenshot is the decoded frame before
+                # rotation; the renderer turns it by video-params' rotate.
+                rot = (r.get("video_params") or {}).get("rotate") or 0
+                sw, sh = (h, w) if rot in (90, 270) else (w, h)
+                r["frame"]["shown_w"], r["frame"]["shown_h"] = sw, sh
+                ew, eh = clip["display_w"], clip["display_h"]
+                if ew and eh and abs((sw / sh) / (ew / eh) - 1) > 0.03:
+                    r["problems"].append(f"picture would show as {sw}x{sh}, expected the shape of {ew}x{eh}")
+            except Exception as e:  # unreadable image
+                r["problems"].append(f"frame unreadable: {e}")
+        elif not any(p.startswith("screenshot failed") for p in r["problems"]):
+            r["problems"].append("no frame captured")
+    if clip.get("control"):
+        # A control must fail, and for the expected reason.
+        r["control"] = clip["control"]
+        text = " ".join(r["problems"])
+        if clip["control"] == "black":
+            # Must be caught by the check of what the app's window shows.
+            r["passed"] = "app window shows a black" in text
+        else:
+            r["passed"] = "exit code" in text or "playback ended with" in text
+        r["problems"] = (["(expected) " + p for p in r["problems"]] if r["passed"]
+                         else [f"control did not fail as expected ({clip['control']}): "
+                               + (text or "it passed")])
+    else:
+        r["passed"] = not r["problems"]
+    return r
+
+
+def add_warnings(r):
+    """Not failures: things worth a look."""
+    r["warnings"] = []
+    tries = r.get("window_attempts") or []
+    if len(tries) > 1 and tries[-1] == "ok":
+        r["warnings"].append(f"window picture right only on try {len(tries)} (first: {tries[0]})")
+    if r["seconds"] > r["duration"] * 5 + 5:
+        r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
+
+
+def markdown(results, label, skipped, meta):
+    formats = [r for r in results if not r.get("control")]
+    controls = [r for r in results if r.get("control")]
+    n_pass = sum(r["passed"] for r in formats)
+    lines = [f"### Format playback: {label} — {n_pass} of {len(formats)} formats passed", ""]
+    if controls:
+        ok = sum(r["passed"] for r in controls)
+        lines += [f"Controls (files that must fail, to prove the checks work): {ok} of "
+                  f"{len(controls)} failed as expected.", ""]
+    if meta:
+        lines += [meta, ""]
+    lines += ["| Clip | Container | Video | Audio | Result | Played | Time | On screen (app window) | Decoded frame | Decoders | Problem |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in results:
+        shown = "—"
+        if r.get("window"):
+            ws = r["window"]
+            if ws["bbox"]:
+                shown = f"{ws['bbox'][2]}x{ws['bbox'][3]} picture in {ws['w']}x{ws['h']}, brightness {ws['mean']:.0f}"
+            else:
+                shown = f"black ({ws['w']}x{ws['h']})"
+        took = f"{r['seconds']:.1f} s" + (" ⚠️ slow" if any(w.startswith("slow") for w in r.get("warnings", [])) else "")
+        pic = "—"
+        if r.get("frame"):
+            f = r["frame"]
+            pic = f"{f['shown_w']}x{f['shown_h']}, brightness {f['mean']:.0f}"
+            if (f["shown_w"], f["shown_h"]) != (f["w"], f["h"]):
+                pic += f" (decoded {f['w']}x{f['h']}, turned)"
+        dec = " / ".join(d for d in (r.get("decoder_video"), r.get("decoder_audio")) if d) or "—"
+        played = f"{r['played']:.2f} of {r['duration']:.1f} s"
+        if r.get("reached_end"):
+            played += ", to the end"
+        if r.get("control"):
+            verdict = "✅ failed as expected (control)" if r["passed"] else "❌ CONTROL DID NOT FAIL"
+        else:
+            verdict = "✅ pass" if r["passed"] else "❌ FAIL"
+        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            r["file"], r["container"], r["video_codec"] or "—", r["audio_codec"] or "—",
+            verdict, played, took, shown, pic,
+            dec.replace("|", "/"),
+            "; ".join(r["problems"] + ["⚠️ " + w for w in r.get("warnings", [])]).replace("|", "/") or ""))
+    if skipped:
+        lines += ["", "Not generated (this FFmpeg could not encode them):", ""]
+        lines += [f"- {s['name']}: {s['reason']}" for s in skipped]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--app", required=True, help="the VideoPlayer executable")
+    ap.add_argument("--clips", required=True, help="folder with manifest.json")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--label", default=sys.platform)
+    ap.add_argument("--mpv-option", action="append", default=[], help="extra NAME=VALUE for the app")
+    ap.add_argument("--timeout", type=float, default=60.0, help="seconds per clip")
+    ap.add_argument("--min-played", type=float, default=0.75)
+    ap.add_argument("--only", default="", help="comma-separated clip names")
+    ap.add_argument("--screen-grab", action="store_true",
+                    help="also save a picture of the whole screen per video clip (evidence only)")
+    args = ap.parse_args()
+    global SCREEN_GRAB
+    SCREEN_GRAB = args.screen_grab
+
+    with open(os.path.join(args.clips, "manifest.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
+    os.makedirs(os.path.join(args.out, "frames"), exist_ok=True)
+    os.makedirs(os.path.join(args.out, "window"), exist_ok=True)
+    if args.screen_grab:
+        os.makedirs(os.path.join(args.out, "screens"), exist_ok=True)
+    only = {n for n in args.only.split(",") if n}
+
+    results = []
+    for clip in manifest["clips"] + manifest.get("controls", []):
+        if only and clip["name"] not in only:
+            continue
+        r = play_one(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
+        add_warnings(r)
+        results.append(r)
+        if clip.get("control"):
+            status = ("failed as expected (control)" if r["passed"]
+                      else "CONTROL DID NOT FAIL: " + "; ".join(r["problems"]))
+        else:
+            status = "pass" if r["passed"] else "FAIL: " + "; ".join(r["problems"])
+        print(f"{clip['file']:28s} {r['seconds']:6.2f}s  {status}", flush=True)
+
+    meta = (f"App: `{os.path.basename(args.app)}` · extra mpv options: "
+            f"{', '.join(args.mpv_option) or 'none'} · runner: {args.label}")
+    md = markdown(results, args.label, manifest.get("skipped", []), meta)
+    with open(os.path.join(args.out, "results.md"), "w", encoding="utf-8") as f:
+        f.write(md)
+    with open(os.path.join(args.out, "results.json"), "w", encoding="utf-8") as f:
+        json.dump({"label": args.label, "results": results,
+                   "skipped": manifest.get("skipped", [])}, f, indent=2)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(md + "\n")
+    failed = [r["file"] for r in results if not r["passed"]]
+    n_formats = sum(1 for r in results if not r.get("control"))
+    n_fmt_fail = sum(1 for r in results if not r.get("control") and not r["passed"])
+    print(f"\n{n_formats - n_fmt_fail} of {n_formats} clips passed" +
+          (f"; failed: {', '.join(failed)}" if failed else ""))
+    # On CI, show one video clip's app log (renderer and mpv warnings) and
+    # the log of every failure, since artifacts are a download away.
+    first_video = next((r for r in results if r["kind"] == "video" and not r.get("control")), None)
+    show = ([first_video] if first_video else []) + [r for r in results if not r["passed"] or r.get("warnings")]
+    for r in [r for i, r in enumerate(show) if r not in show[:i]]:
+        print(f"\n---- app log: {r['file']} ----")
+        with open(os.path.join(args.out, "logs", r["name"] + ".log"), encoding="utf-8", errors="replace") as f:
+            print(f.read()[-4000:])
+    return 1 if failed or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

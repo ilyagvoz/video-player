@@ -535,6 +535,16 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
     }
 
+    case MPV_EVENT_CLIENT_MESSAGE: {
+        // "script-message" sent by any mpv client, e.g. a test over IPC.
+        const auto *msg = static_cast<const mpv_event_client_message *>(event.data);
+        QStringList args;
+        for (int i = 0; i < msg->num_args; ++i)
+            args.append(QString::fromUtf8(msg->args[i]));
+        emit clientMessage(args);
+        break;
+    }
+
     case MPV_EVENT_SHUTDOWN:
         // Only happens if something sent "quit"; the core is unusable now.
         qWarning("mpv core shut down");
