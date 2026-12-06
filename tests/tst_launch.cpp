@@ -6,14 +6,19 @@
 //
 // Runs the built VideoPlayer program, so it needs a display (on Linux:
 // xvfb-run). Each test uses its own VP_INSTANCE_KEY, so it never reaches a
-// player the person has open, and its own settings folder.
+// player the person has open, and VP_SETTINGS_DIR, so it never changes the
+// window size, place or volume that the person's own player remembers (the
+// last test checks that, on every system).
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -37,8 +42,31 @@ class TestLaunch : public QObject
 {
     Q_OBJECT
 
-    QTemporaryDir m_home;   // settings of the app under test
+    QTemporaryDir m_settings;   // VP_SETTINGS_DIR: the settings of the app under test
+    // Linux: a stand-in for the person's own ~/.config (XDG_CONFIG_HOME),
+    // with settings in it, which no run of the app may change.
+    QTemporaryDir m_home;
+    QByteArray m_homeSettingsBefore;
+    // macOS and Windows: what the person's own player has saved (the Mac's
+    // preferences, the registry), read here and never written.
+    QMap<QString, QVariant> m_nativeBefore;
     QString m_key;
+
+    QString homeSettingsFile() const
+    {
+        return m_home.filePath(QStringLiteral("VideoPlayer/Video Player.conf"));
+    }
+
+    static QMap<QString, QVariant> nativeSettings()
+    {
+        QMap<QString, QVariant> out;
+#ifndef Q_OS_LINUX
+        const QSettings s(QStringLiteral("VideoPlayer"), QStringLiteral("Video Player"));
+        for (const QString &k : s.allKeys())
+            out.insert(k, s.value(k));
+#endif
+        return out;
+    }
 
     QProcessEnvironment env() const
     {
@@ -46,6 +74,7 @@ class TestLaunch : public QObject
         e.insert(QStringLiteral("VP_INSTANCE_KEY"), m_key);
         e.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
         e.insert(QStringLiteral("XDG_CONFIG_HOME"), m_home.path());
+        e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_settings.path());
         return e;
     }
 
@@ -104,7 +133,15 @@ private slots:
     void initTestCase()
     {
         QVERIFY2(QFileInfo(kApp).isExecutable(), qPrintable(kApp));
-        QVERIFY(m_home.isValid());
+        QVERIFY(m_home.isValid() && m_settings.isValid());
+        // A person who sized the window and set the volume before.
+        QVERIFY(QDir(m_home.path()).mkpath(QStringLiteral("VideoPlayer")));
+        QFile f(homeSettingsFile());
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        m_homeSettingsBefore = "[playback]\nvolume=37\n\n[window]\nx=11\ny=22\nwidth=777\nheight=555\n";
+        f.write(m_homeSettingsBefore);
+        f.close();
+        m_nativeBefore = nativeSettings();
     }
 
     void init()
@@ -226,6 +263,27 @@ private slots:
         QVERIFY2(next->exitCode() == 0, qPrintable(nextLog));
         QCOMPARE(played(nextLog), QStringList{data("clip_160x90.mp4")});
         QVERIFY2(timer.elapsed() < 30000, "what a crash left must not hold up the next start");
+    }
+
+    // Last, after every run above: the person's own settings are as they
+    // were, and the runs kept theirs in VP_SETTINGS_DIR instead. No app run
+    // of its own; the runs above saved their window size as they quit.
+    void runsLeaveThePersonsSettingsAlone()
+    {
+        QFile f(homeSettingsFile());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), m_homeSettingsBefore);
+        QCOMPARE(QDir(m_home.filePath(QStringLiteral("VideoPlayer"))).entryList(QDir::Files | QDir::Hidden),
+                 QStringList{QStringLiteral("Video Player.conf")});
+        // (A player of the person's own, open meanwhile and moved, would
+        // also change these.)
+        QVERIFY2(nativeSettings() == m_nativeBefore, "the person's own saved settings changed");
+
+        // ... because the app kept them here, in VideoPlayer/Video Player.ini.
+        const QString ownFile = m_settings.filePath(QStringLiteral("VideoPlayer/Video Player.ini"));
+        QVERIFY2(QFileInfo::exists(ownFile), qPrintable(ownFile));
+        const QSettings own(ownFile, QSettings::IniFormat);
+        QVERIFY2(own.contains(QStringLiteral("window/width")), qPrintable(own.allKeys().join(u' ')));
     }
 };
 

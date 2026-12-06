@@ -243,6 +243,7 @@ macOS the app asks for an OpenGL 3.2 core profile, which mpv needs there.
 | `--exit-on-end` | Quit after the last file; exit code 1 if any file could not be played. For scripted runs. |
 | `--mpv-option name=value` | Set any mpv property before playback, e.g. `ao=null` (no sound device) or `gpu-dumb-mode=yes`. Repeatable. |
 | `VP_MPV_LOG=v` | Environment variable: show mpv's log at that level (`info`, `v`, `debug`). Default `warn`. |
+| `VP_SETTINGS_DIR=<folder>` | Environment variable: keep this run's settings (window size and place, volume, decoder notes) in `<folder>/VideoPlayer/Video Player.ini` instead of your own copy's (the registry, the Mac's preferences, `~/.config`). Every test and script that starts the app sets it, so a test run never changes what your own player remembers; `tst_launch` checks that. |
 
 On machines with only software OpenGL (CI VMs, containers with Mesa
 llvmpipe, a Mac VM's "Apple Software Renderer"), mpv's full GPU pipeline

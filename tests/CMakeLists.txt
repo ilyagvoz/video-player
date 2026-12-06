@@ -42,7 +42,9 @@ if(VP_APP_QUIT_TEST)
              COMMAND $<TARGET_FILE:VideoPlayer> --exit-on-end
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
-    set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120)
+    # Settings of its own (VP_SETTINGS_DIR), never the person's.
+    set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
+        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings")
 endif()
 
 # The real window (video, controls, playlist panel, keyboard, drops). Needs a
