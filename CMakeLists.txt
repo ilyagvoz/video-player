@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
+# Oldest macOS the app supports (Qt 6.10 itself needs 13). Must be set before
+# project(). libmpv must be built for it too: packaging/macos/build-libmpv.sh.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
+
 project(VideoPlayer
     VERSION 0.1.0
     DESCRIPTION "Cross-platform desktop video player (Qt 6 + libmpv)"
@@ -21,6 +25,12 @@ option(VP_APP_QUIT_TEST "Add a test that plays a clip in the app and checks it q
 # display (on Linux CI: xvfb-run). Off by default.
 option(VP_UI_TESTS "Build and run the window test (needs a display)" OFF)
 
+# Windows installs flat: VideoPlayer.exe and its DLLs side by side. Qt's
+# deploy step reads this when Qt is found, so it is set before that.
+if(WIN32)
+    set(CMAKE_INSTALL_BINDIR "." CACHE STRING "Where cmake --install puts the .exe")
+endif()
+
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets)
 
@@ -34,6 +44,7 @@ else()
 endif()
 
 add_subdirectory(src)
+include(Packaging)   # install rules and installer inputs (cmake/Packaging.cmake)
 
 if(VP_BUILD_TESTS)
     enable_testing()

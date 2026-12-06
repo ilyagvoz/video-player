@@ -5,6 +5,7 @@
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
 #include "ui/EmptyState.h"
+#include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/WindowSizer.h"
 
@@ -314,10 +315,22 @@ void MainWindow::createActions()
     m_actAbout = make(tr("&About Video Player"), [this] {
         QMessageBox::about(this, tr("About Video Player"),
                            tr("<b>Video Player</b> %1<br>Plays video and audio files with "
-                              "<a href=\"https://mpv.io\">libmpv</a> and Qt %2.")
-                               .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion())));
+                              "<a href=\"https://mpv.io\">libmpv</a> and Qt %2.<br><br>"
+                              "Built on free software under the GNU GPL, the GNU LGPL and other "
+                              "licences: see %3.")
+                               .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion()),
+#ifdef Q_OS_MACOS
+                                    tr("Help &gt; Third-Party Notices")
+#else
+                                    tr("Third-Party Notices in the right-click menu")
+#endif
+                                    ));
     });
     m_actAbout->setMenuRole(QAction::AboutRole);
+    m_actNotices = make(tr("Third-Party &Notices…"), [this] { Notices::show(this); });
+    // NoRole keeps it in the Help menu on macOS, where Qt otherwise guesses
+    // from the text whether an item belongs in the application menu.
+    m_actNotices->setMenuRole(QAction::NoRole);
 
 #ifdef Q_OS_MACOS
     // macOS keeps its global menu bar: it costs no room in the window.
@@ -332,7 +345,9 @@ void MainWindow::createActions()
     fill(menuBar()->addMenu(tr("&File")), m_fileActions);
     fill(menuBar()->addMenu(tr("&Playback")), m_playbackActions);
     fill(menuBar()->addMenu(tr("&View")), m_viewActions);
-    menuBar()->addMenu(tr("&Help"))->addAction(m_actAbout);
+    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(m_actAbout);
+    help->addAction(m_actNotices);
 #endif
 }
 
@@ -350,6 +365,7 @@ QMenu *MainWindow::buildContextMenu()
         menu->addAction(a);
     menu->addSeparator();
     menu->addAction(m_actAbout);
+    menu->addAction(m_actNotices);
 #ifndef Q_OS_MACOS
     menu->addAction(m_fileActions.last());   // Quit
 #endif

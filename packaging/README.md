@@ -1,0 +1,152 @@
+# Installers
+
+Both installers are built and smoke-tested on the owner's own computers, a
+Windows PC and a Mac, with the steps below. GitHub Actions runs Linux checks
+only, never a Windows or macOS runner ([docs/ci.md](../docs/ci.md)).
+
+| File | What it is |
+|---|---|
+| `VideoPlayer-<version>-windows-x64-setup.exe` | for Windows 10 and 11 (x64; also runs on Windows 11 on Arm through its x64 emulation) |
+| `VideoPlayer-<version>-macos.dmg` | for macOS 13 Ventura and later, one universal app for Apple Silicon and Intel Macs |
+| `macos-bundle-report.txt` | what is inside the Mac app and the oldest macOS each part needs (the output of `make-dmg.sh`) |
+
+Neither installer is signed, so the first launch needs one extra click; see
+[First launch](#first-launch) below.
+
+## Windows
+
+`cmake --install build --prefix "$PWD/stage"` puts in `stage/` everything the app
+needs: `VideoPlayer.exe`, `libmpv-2.dll` (which has FFmpeg and all codecs
+inside), the Qt DLLs and plugins (copied by `windeployqt` through Qt's CMake
+deploy script), Qt's software OpenGL fallback `opengl32sw.dll` for PCs whose
+graphics driver lacks OpenGL 2, and the MSVC runtime DLLs, so no separate
+Visual C++ Redistributable is needed.
+
+The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php) 6
+from `build/packaging/VideoPlayer.iss`, which CMake writes from
+[`windows/VideoPlayer.iss.in`](windows/VideoPlayer.iss.in):
+
+```powershell
+cmake --install build --prefix "$PWD/stage"   # an absolute path: Qt's deploy step needs one
+iscc "/DStageDir=$PWD\stage" "/O$PWD\dist" build\packaging\VideoPlayer.iss
+```
+
+What it does:
+
+- Asks whether to install for the current user (no administrator rights) or
+  for everyone.
+- Start menu shortcut; desktop shortcut if ticked (off by default).
+- "Add Video Player to Open with" (on by default): the app shows up in the
+  **Open with** menu of the video and audio types listed in
+  `cmake/Packaging.cmake`, and in **Settings > Apps > Default apps**. It does
+  not make itself the default app for anything; people choose that.
+- An uninstaller (Settings > Apps, or the Start menu), which removes the app
+  and those entries. Settings the app saved (window size) stay.
+
+Silent install, for scripts: `VideoPlayer-...-setup.exe /VERYSILENT /CURRENTUSER /TASKS="openwith"`.
+
+## macOS
+
+The hard part on macOS is the oldest version the app runs on. Homebrew's
+libmpv, FFmpeg and friends are built for the macOS of the machine that
+installs them (macOS 26 on GitHub's `macos-latest`), so an app that bundles
+them refuses to start on older Macs. So
+[`macos/build-libmpv.sh`](macos/build-libmpv.sh) builds libmpv from source,
+with every library under it (FFmpeg, dav1d, libplacebo, libass, HarfBuzz,
+FreeType, FriBidi) built for macOS 13 and linked into one
+`libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It is built
+for Apple Silicon and, cross-compiled on the same machine, for Intel; the
+two are joined into one universal library and the app is built universal
+too. mpv's macOS code includes some Swift, which is compiled with the same
+macOS 13 target. One small patch is applied to mpv 0.42 (in the script): its
+Swift view code refers to a Metal layer that exists only in Vulkan builds,
+and this build uses OpenGL.
+
+```sh
+brew install meson ninja pkgconf nasm
+packaging/macos/build-libmpv.sh --out deps/macos --min-macos 13.0 --arch arm64 --arch x86_64
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
+cmake --build build
+cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
+packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg --min-macos 13.0
+```
+
+`make-dmg.sh` names the app "Video Player.app", runs
+[`macos/macho-report.sh`](macos/macho-report.sh) over the bundle, signs it ad
+hoc (Apple Silicon runs only signed code; an ad-hoc signature is not a
+Developer ID signature) and writes the .dmg with a link to Applications.
+The report fails the build if any file in the bundle links to something
+outside the bundle and macOS itself (such as `/opt/homebrew`), or needs a
+newer macOS than `--min-macos`. It reads the minimum version straight from
+each binary (`LC_BUILD_VERSION` / `minos`).
+
+The app registers for video and audio files in Finder's **Open With** menu
+(`macos/Info.plist.in`) without becoming the default app.
+
+## Licences and third-party notices
+
+Each installer carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's
+Resources on macOS, next to `VideoPlayer.exe` on Windows), shown by the app
+under **Help > Third-Party Notices** on macOS and in the right-click menu
+on Windows: every library inside, its licence and
+source, and the licence texts. How it is made and kept up to date:
+[`third-party/README.md`](third-party/README.md).
+
+Every download of the macOS build is pinned: the source archives by SHA-256,
+libplacebo (cloned with git for its submodules) by commit. The build stops if
+the cloned commit, or any of its submodules' commits, differs from the pin,
+or if the tree has local changes, also when the source comes from an
+earlier build's output folder.
+
+## Smoke tests
+
+Both installers are tested the way a person would use them, on a real Windows
+PC and a real Mac:
+
+- Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
+  install for the current user, check the "Open with" entries and that no
+  default app changed, play sample files with the installed app, uninstall,
+  check that the app and its entries are gone. It also checks that the
+  notices file is installed, matches the one in the repository, and is the
+  one the app finds.
+- macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
+  the app out, check its signature and its notices file (as on Windows),
+  play sample files with it, natively and (its Intel half) under Rosetta.
+
+## Which macOS versions it runs on
+
+| macOS | How we know |
+|---|---|
+| 26 (Apple Silicon, also Intel half under Rosetta) | Earlier CI runs installed the .dmg and played the sample files; from now on, the smoke test on the Mac it is built on |
+| 15 (Apple Silicon and Intel) | Earlier CI runs installed the .dmg and played the sample files; not run any more (no macOS runners) |
+| 13 and 14 | Not run. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
+| 12 and older | No: Qt 6.10 itself needs 13. |
+
+"Play" means the app plays an H.264/AAC video, an Opus file and a rotated
+video to the end and quits (`--exit-on-end`, no sound device:
+`--mpv-option ao=null`), and mpv's log shows that the video went through
+the app's OpenGL renderer and the sound through an audio output. On a
+machine without a GPU, the Windows test uses Qt's software OpenGL.
+
+## First launch
+
+The installers are not signed, because signing costs money (Windows: a code
+signing certificate; macOS: the Apple Developer Program, about 99 USD a
+year). Without a signature both systems warn once:
+
+**Windows.** SmartScreen says "Windows protected your PC". Click **More
+info**, then **Run anyway**. Installing for all users also shows a UAC
+prompt naming an "Unknown publisher". After installing, the app starts
+normally.
+
+**macOS 15 Sequoia and later.** Double-clicking the app says Apple could not
+verify it. Click **Done**, open **System Settings > Privacy & Security**,
+scroll down to the message about "Video Player" and click **Open Anyway**,
+then confirm with your password. **macOS 13 and 14:** Control-click (or
+right-click) the app in Applications, choose **Open**, then **Open** again.
+Either way it is needed once; later launches are normal.
+
+Signing (an Authenticode certificate on Windows, Developer ID plus Apple's
+notarization on macOS) removes these warnings. The scripts are ready for it:
+it would be one signing step before the installer is built.
