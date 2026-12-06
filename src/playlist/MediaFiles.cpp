@@ -236,36 +236,43 @@ QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
     return scan.out;
 }
 
-QStringList sortLooseFiles(const QStringList &paths)
+QStringList orderDroppedItems(const QStringList &paths)
 {
-    struct Loose
+    enum class Kind { File, Folder, Other };   // the order the groups play in
+    struct Item
     {
         QString entry;   // as given
-        QString name;    // file name, the sort key
-        QString path;    // absolute path, breaks ties
+        Kind kind;
+        QString name;    // file or folder name (the text for Other): the sort key
+        QString path;    // absolute path (the text for Other): breaks ties
     };
-    QList<qsizetype> places;
-    QList<Loose> files;
-    for (qsizetype i = 0; i < paths.size(); ++i) {
-        const QString &raw = paths.at(i);
+    QList<Item> items;
+    items.reserve(paths.size());
+    for (const QString &raw : paths) {
         if (raw.isEmpty())
             continue;
         const QUrl url(raw);
         const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
-        if (!info.isFile())
-            continue;
-        places.append(i);
-        files.append({raw, info.fileName(), info.absoluteFilePath()});
+        if (info.isFile())
+            items.append({raw, Kind::File, info.fileName(), info.absoluteFilePath()});
+        else if (info.isDir())
+            items.append({raw, Kind::Folder, QDir(info.absoluteFilePath()).dirName(), info.absoluteFilePath()});
+        else
+            items.append({raw, Kind::Other, raw, raw});
     }
-    if (files.size() < 2)
-        return paths;
-    std::stable_sort(files.begin(), files.end(), [](const Loose &a, const Loose &b) {
+    std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+        if (a.kind != b.kind)
+            return a.kind < b.kind;
         const int byName = naturalCompare(a.name, b.name);
-        return byName != 0 ? byName < 0 : naturalLess(a.path, b.path);
+        if (byName != 0)
+            return byName < 0;
+        const int byPath = naturalCompare(a.path, b.path);
+        return byPath != 0 ? byPath < 0 : a.entry < b.entry;
     });
-    QStringList out = paths;
-    for (qsizetype k = 0; k < places.size(); ++k)
-        out[places.at(k)] = files.at(k).entry;
+    QStringList out;
+    out.reserve(items.size());
+    for (const Item &item : items)
+        out.append(item.entry);
     return out;
 }
 

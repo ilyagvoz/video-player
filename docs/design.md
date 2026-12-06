@@ -160,11 +160,16 @@ finished: this plays now"); the files go to the end of the list. Hold **Shift** 
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
-The loose files of one drop (and of one pick in the Open or Add dialog, or
-one batch opened from Finder) play in **natural name order**, like a
-folder's: Windows Explorer sends the file the drag started from first, so
-episodes dragged by "Ep 5" would otherwise start mid-series. Each folder in
-the drop stays where it falls.
+The items of one drop (and of one pick in the Open or Add dialog, or one
+batch opened from Finder) play in a fixed order, whatever order the file
+manager sends them in (`media::orderDroppedItems`): first the loose files,
+in **natural name order** like a folder's; then each folder's contents,
+folders in natural name order; then anything else, such as a URL, by its
+text. Windows Explorer sends the item the drag started from first, so
+episodes dragged by "Ep 5" would otherwise start mid-series, and a "Bonus"
+folder could land between two episodes. Where the drop goes (the end of
+the list, after the current file, or the row it is dropped on) is decided
+as before; only the order within the drop is fixed.
 
 ## 5. Empty state
 

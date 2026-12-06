@@ -445,14 +445,45 @@ private slots:
             touch(root, name);
             dropped.append(root + "/" + name);
         }
-        const QStringList sorted = media::sortLooseFiles(dropped);
+        const QStringList sorted = media::orderDroppedItems(dropped);
         QCOMPARE(relative(root, sorted),
                  QStringList({"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 4.mkv", "Ep 5.mkv", "Ep 10.mkv"}));
         // And so the playlist built from them.
         QCOMPARE(relative(root, media::expandPaths(sorted)), relative(root, sorted));
     }
 
-    void foldersAndUrlsStayWhereTheyFall()
+    void shuffledDropOfFilesAndFoldersGivesOnePlaylist()
+    {
+        // A season, its "Bonus" folder and a "Behind the scenes" folder,
+        // dragged together. Whichever order the file manager hands them
+        // over in, the playlist is the same: loose files by name, then each
+        // folder's contents, folders by name.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *name : {"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 10.mkv", "Bonus/extra 2.mp4",
+                                 "Bonus/extra 1.mp4", "Behind the scenes/making of.mp4"})
+            touch(root, name);
+        QStringList dropped = {root + "/Ep 3.mkv",  root + "/Bonus",    root + "/Ep 10.mkv",
+                               root + "/Ep 1.mkv",  root + "/Behind the scenes", root + "/Ep 2.mkv"};
+        const QStringList expectedOrder = {"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 10.mkv",
+                                           "Behind the scenes", "Bonus"};
+        const QStringList expectedPlaylist = {"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 10.mkv",
+                                              "Behind the scenes/making of.mp4",
+                                              "Bonus/extra 1.mp4", "Bonus/extra 2.mp4"};
+        // Every one of the 720 drag orders.
+        std::sort(dropped.begin(), dropped.end());
+        int orders = 0;
+        do {
+            const QStringList ordered = media::orderDroppedItems(dropped);
+            QCOMPARE(relative(root, ordered), expectedOrder);
+            QCOMPARE(relative(root, media::expandPaths(ordered)), expectedPlaylist);
+            ++orders;
+        } while (std::next_permutation(dropped.begin(), dropped.end()));
+        QCOMPARE(orders, 720);
+    }
+
+    void foldersComeAfterFilesAndUrlsLast()
     {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -462,23 +493,31 @@ private slots:
         touch(root, "A.mp3");
         touch(root, "Season/s01e02.mp4");
         touch(root, "Season/s01e01.mp4");
+        touch(root, "audio/z.mp3");
         const QString url = QStringLiteral("https://example.com/stream.m3u8");
+        const QString gone = root + "/gone.mp4";   // no longer exists: kept, with the URLs
         const QStringList dropped = {
             root + "/b 10.mp3",
-            root + "/Season",                                  // a folder: stays second
-            QUrl::fromLocalFile(root + "/b 9.mp3").toString(), // a file URL is a file
-            url,                                               // not a path: stays fourth
+            root + "/Season",
+            QUrl::fromLocalFile(root + "/b 9.mp3").toString(),   // a file URL is a file
+            url,
+            gone,
+            QUrl::fromLocalFile(root + "/audio").toString(),     // a folder URL is a folder
             root + "/A.mp3",
         };
-        const QStringList sorted = media::sortLooseFiles(dropped);
-        QCOMPARE(sorted.size(), 5);
-        QCOMPARE(sorted.at(0), root + "/A.mp3");
-        QCOMPARE(sorted.at(1), root + "/Season");
-        QCOMPARE(sorted.at(2), QUrl::fromLocalFile(root + "/b 9.mp3").toString());   // kept as given
-        QCOMPARE(sorted.at(3), url);
-        QCOMPARE(sorted.at(4), root + "/b 10.mp3");
-        QCOMPARE(relative(root, media::expandPaths(sorted).mid(0, 4)),
-                 QStringList({"A.mp3", "Season/s01e01.mp4", "Season/s01e02.mp4", "b 9.mp3"}));
+        const QStringList sorted = media::orderDroppedItems(dropped);
+        QCOMPARE(sorted, QStringList({
+            root + "/A.mp3",
+            QUrl::fromLocalFile(root + "/b 9.mp3").toString(),   // kept as given
+            root + "/b 10.mp3",
+            QUrl::fromLocalFile(root + "/audio").toString(),     // folders by name, any case
+            root + "/Season",
+            gone,                                                 // then the rest by text
+            url,
+        }));
+        QCOMPARE(relative(root, media::expandPaths(sorted).mid(0, 6)),
+                 QStringList({"A.mp3", "b 9.mp3", "b 10.mp3", "audio/z.mp3", "Season/s01e01.mp4",
+                              "Season/s01e02.mp4"}));
     }
 
     void sameNameFromTwoFoldersSortsByFolder()
@@ -489,17 +528,26 @@ private slots:
         touch(root, "Disc 2/track 1.flac");
         touch(root, "Disc 10/track 1.flac");
         touch(root, "Disc 1/track 2.flac");
-        const QStringList sorted = media::sortLooseFiles({
-            root + "/Disc 2/track 1.flac", root + "/Disc 1/track 2.flac", root + "/Disc 10/track 1.flac"});
+        touch(root, "A/Extras/x.mp4");
+        touch(root, "B/Extras/y.mp4");
+        const QStringList sorted = media::orderDroppedItems({
+            root + "/B/Extras", root + "/Disc 2/track 1.flac", root + "/A/Extras",
+            root + "/Disc 1/track 2.flac", root + "/Disc 10/track 1.flac"});
         QCOMPARE(relative(root, sorted),
-                 QStringList({"Disc 2/track 1.flac", "Disc 10/track 1.flac", "Disc 1/track 2.flac"}));
+                 QStringList({"Disc 2/track 1.flac", "Disc 10/track 1.flac", "Disc 1/track 2.flac",
+                              "A/Extras", "B/Extras"}));
     }
 
-    void sortingLooseFilesNeedsTwo()
+    void orderingADropKeepsEverything()
     {
-        QCOMPARE(media::sortLooseFiles({}), QStringList());
-        const QStringList missing = {"/no/such/b.mp4", "/no/such/a.mp4"};   // not files: untouched
-        QCOMPARE(media::sortLooseFiles(missing), missing);
+        QCOMPARE(media::orderDroppedItems({}), QStringList());
+        const QStringList missing = {"/no/such/b.mp4", "/no/such/a.mp4"};   // not paths: by text
+        QCOMPARE(media::orderDroppedItems(missing), QStringList({"/no/such/a.mp4", "/no/such/b.mp4"}));
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        touch(tmp.path(), "a.mp4");
+        const QString same = tmp.path() + "/a.mp4";
+        QCOMPARE(media::orderDroppedItems({same, same}), QStringList({same, same}));   // no item lost
     }
 };
 
