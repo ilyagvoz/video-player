@@ -23,8 +23,17 @@ enum PropertyId : quint64 {
     PropVideoParams,
 };
 
-// Command replies for loadfile carry this bit so they can be told apart.
+// Command replies for loadfile carry this bit so they can be told apart;
+// other commands and property writes use kOtherReply so failures get logged.
 constexpr quint64 kLoadReplyTag = quint64(1) << 62;
+constexpr quint64 kOtherReply = 1;
+
+// mpv parses string arguments the same way in every version; seconds are
+// passed as text in the C locale.
+QString secondsArg(double seconds)
+{
+    return QString::number(seconds, 'f', 3);
+}
 
 // ---- QVariant <-> mpv_node ------------------------------------------------
 // Nodes built here own their memory through `NodeBuilder`; nodes returned by
@@ -200,6 +209,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (mode == Mode::Render) {
         setOption(m_mpv, "vo", "libmpv");
         setOption(m_mpv, "hwdec", "auto-safe");
+        // Otherwise mpv_render_context_render() waits for each frame's
+        // display time, which would stall the GUI thread it runs on
+        // (render.h, mpv_render_context_render).
+        setOption(m_mpv, "video-timing-offset", "0");
     } else {
         setOption(m_mpv, "vo", "null");
         setOption(m_mpv, "ao", "null");
@@ -259,13 +272,13 @@ QVariant MpvPlayer::getMpvProperty(const QString &name) const
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
 {
     NodeBuilder node(value);
-    mpv_set_property_async(m_mpv, 0, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
+    mpv_set_property_async(m_mpv, kOtherReply, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
 }
 
 void MpvPlayer::mpvCommand(const QVariantList &args)
 {
     NodeBuilder node(args);
-    mpv_command_node_async(m_mpv, 0, node.node());
+    mpv_command_node_async(m_mpv, kOtherReply, node.node());
 }
 
 // --- playback control ------------------------------------------------------
@@ -276,7 +289,20 @@ void MpvPlayer::load(const QString &path)
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), path, QStringLiteral("replace")});
-    mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
+    const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
+    if (err < 0) {
+        m_pendingLoads.remove(token);
+        // Report from the event loop, like every other result, so callers
+        // that load the next file on failure do not recurse.
+        QMetaObject::invokeMethod(this, [this, path, err] { failLoad(path, err); },
+                                  Qt::QueuedConnection);
+    }
+}
+
+void MpvPlayer::failLoad(const QString &path, int error)
+{
+    emit loadFailed(path, QString::fromUtf8(mpv_error_string(error)));
+    emit endOfFile(EndReason::Error, path);
 }
 
 void MpvPlayer::stop()
@@ -301,12 +327,13 @@ void MpvPlayer::togglePause()
 
 void MpvPlayer::seek(double seconds)
 {
-    mpvCommand({QStringLiteral("seek"), seconds, QStringLiteral("absolute")});
+    mpvCommand({QStringLiteral("seek"), secondsArg(seconds), QStringLiteral("absolute")});
 }
 
-void MpvPlayer::seekRelative(double seconds)
+void MpvPlayer::seekRelative(double seconds, bool exact)
 {
-    mpvCommand({QStringLiteral("seek"), seconds, QStringLiteral("relative")});
+    mpvCommand({QStringLiteral("seek"), secondsArg(seconds),
+                exact ? QStringLiteral("relative+exact") : QStringLiteral("relative")});
 }
 
 void MpvPlayer::setVolume(double volume)
@@ -338,12 +365,23 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         handlePropertyChange(event);
         break;
 
+    case MPV_EVENT_SET_PROPERTY_REPLY:
+        if (event.error < 0)
+            emit logMessage(QStringLiteral("error"),
+                            QStringLiteral("setting a property failed: %1")
+                                .arg(QString::fromUtf8(mpv_error_string(event.error))));
+        break;
+
     case MPV_EVENT_COMMAND_REPLY:
-        if (event.reply_userdata & kLoadReplyTag) {
+        if (!(event.reply_userdata & kLoadReplyTag)) {
+            if (event.error < 0)
+                emit logMessage(QStringLiteral("error"),
+                                QStringLiteral("command failed: %1")
+                                    .arg(QString::fromUtf8(mpv_error_string(event.error))));
+        } else {
             const QString path = m_pendingLoads.take(event.reply_userdata & ~kLoadReplyTag);
             if (event.error < 0) {
-                emit loadFailed(path.isEmpty() ? m_lastRequested : path,
-                                QString::fromUtf8(mpv_error_string(event.error)));
+                failLoad(path.isEmpty() ? m_lastRequested : path, event.error);
                 break;
             }
             const auto *reply = static_cast<const mpv_event_command *>(event.data);
@@ -358,6 +396,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_fileWasLoaded = false;
+        m_fileHadVideo = false;
         break;
     }
 
@@ -369,21 +408,24 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_END_FILE: {
         const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
-        const QString path = m_entryPaths.take(ef->playlist_entry_id);
+        QString path = m_entryPaths.take(ef->playlist_entry_id);
+        if (path.isEmpty())
+            path = m_startedFile;
         EndReason reason = toEndReason(mpv_end_file_reason(ef->reason));
-        // mpv flags a file whose audio device could not be opened as an
-        // error when it ends, even though the picture played to the end.
-        // That is a device problem, not a file that can't be played.
-        if (reason == EndReason::Error && ef->error == MPV_ERROR_AO_INIT_FAILED && m_fileWasLoaded) {
-            emit logMessage(QStringLiteral("warn"), QStringLiteral("No sound: the audio device could not be opened"));
+        // mpv flags a video whose audio device could not be opened as an
+        // error when it ends, although the picture played to the end. That
+        // is a device problem, not a file that can't be played. (For an
+        // audio-only file it stays an error: nothing played.)
+        if (reason == EndReason::Error && ef->error == MPV_ERROR_AO_INIT_FAILED
+            && m_fileWasLoaded && m_fileHadVideo) {
+            emit audioDeviceFailed();
             reason = EndReason::Eof;
         }
         m_fileWasLoaded = false;
-        if (reason == EndReason::Error) {
-            emit loadFailed(path.isEmpty() ? m_startedFile : path,
-                            QString::fromUtf8(mpv_error_string(ef->error)));
-        }
-        emit endOfFile(reason);
+        m_fileHadVideo = false;
+        if (reason == EndReason::Error)
+            emit loadFailed(path, QString::fromUtf8(mpv_error_string(ef->error)));
+        emit endOfFile(reason, path);
         break;
     }
 
@@ -480,6 +522,8 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
 
 void MpvPlayer::updateVideoSize(const QSize &size)
 {
+    if (size.isValid())
+        m_fileHadVideo = true;
     if (size == m_videoSize)
         return;
     m_videoSize = size;

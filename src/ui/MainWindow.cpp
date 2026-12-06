@@ -58,6 +58,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
     connect(m_player, &MpvPlayer::positionChanged, m_controls, &ControlBar::setPosition);
     connect(m_player, &MpvPlayer::idleChanged, m_hint, &QWidget::setVisible);
+    connect(m_player, &MpvPlayer::idleChanged, this, &MainWindow::updateTitle);
+    connect(m_player, &MpvPlayer::audioDeviceFailed, this, [this] {
+        m_controls->showMessage(tr("No sound: the audio device could not be opened"));
+    });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
@@ -69,6 +73,14 @@ MainWindow::MainWindow(QWidget *parent)
     });
     m_controls->setPaused(m_player->isPaused() || m_player->isIdle());
     connect(m_video, &MpvVideoWidget::ready, this, [this] {
+        if (!m_pendingOpen.isEmpty())
+            openFiles(std::exchange(m_pendingOpen, {}));
+    });
+    connect(m_video, &MpvVideoWidget::failed, this, [this](const QString &reason) {
+        // Without OpenGL there is no picture, but sound can still play.
+        m_player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+        m_hint->setText(tr("Video can't be shown on this computer (%1). Sound still plays.").arg(reason));
+        m_controls->showMessage(tr("Video can't be shown: %1").arg(reason));
         if (!m_pendingOpen.isEmpty())
             openFiles(std::exchange(m_pendingOpen, {}));
     });
@@ -119,7 +131,7 @@ void MainWindow::openFiles(const QStringList &paths)
 {
     if (paths.isEmpty())
         return;
-    if (!m_video->isReady()) {
+    if (!m_video->isReady() && !m_video->hasFailed()) {
         m_pendingOpen = paths;
         return;
     }
@@ -180,13 +192,17 @@ void MainWindow::onFileLoaded(const QString & /*path*/)
     updateTitle();
 }
 
-void MainWindow::onEndOfFile(MpvPlayer::EndReason reason)
+void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
 {
-    // Stop/Redirect happen when we replace the file ourselves; only a file
-    // that ran to its end (or failed) moves the playlist on.
-    if (reason == MpvPlayer::EndReason::Eof || reason == MpvPlayer::EndReason::Error)
-        advanceOrFinish();
     updateTitle();
+    // Stop/Redirect happen when we replace the file ourselves; only a file
+    // that ran to its end (or failed) moves the playlist on, and only if it
+    // is still the current entry (not one from a list just replaced).
+    if (reason != MpvPlayer::EndReason::Eof && reason != MpvPlayer::EndReason::Error)
+        return;
+    if (path != m_playlist->current())
+        return;
+    advanceOrFinish();
 }
 
 void MainWindow::onLoadFailed(const QString &path, const QString &message)

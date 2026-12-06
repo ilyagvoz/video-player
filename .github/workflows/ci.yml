@@ -22,6 +22,7 @@ jobs:
   linux:
     name: Linux (Ubuntu, system Qt + libmpv)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 
@@ -43,6 +44,7 @@ jobs:
   macos:
     name: macOS (Apple Silicon, Homebrew libmpv)
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -78,6 +80,7 @@ jobs:
   windows:
     name: Windows (MSVC, shinchiro libmpv)
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh

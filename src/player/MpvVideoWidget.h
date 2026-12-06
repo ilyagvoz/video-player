@@ -24,8 +24,10 @@ public:
     ~MpvVideoWidget() override;
 
     /// True once the render context exists; files loaded before this would
-    /// play without a picture, so callers wait for ready().
+    /// play without a picture, so callers wait for ready() (or failed()).
     bool isReady() const { return m_ctx != nullptr; }
+    /// True if the render context could not be created (no usable OpenGL).
+    bool hasFailed() const { return m_failed; }
 
     /// Constant, so a new video's resolution never changes the layout.
     QSize sizeHint() const override { return {960, 540}; }
@@ -33,6 +35,9 @@ public:
 
 signals:
     void ready();
+    /// No picture can be shown: OpenGL is missing or too old. Sound still
+    /// works if the player is told not to decode video (vid=no).
+    void failed(const QString &reason);
 
 protected:
     void initializeGL() override;
@@ -44,4 +49,5 @@ private:
 
     MpvPlayer *m_player;
     mpv_render_context *m_ctx = nullptr;
+    bool m_failed = false;
 };

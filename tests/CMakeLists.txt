@@ -9,10 +9,11 @@ function(vp_add_test name)
     target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     add_test(NAME ${name} COMMAND ${name})
-    # GUI-less tests: no display needed on CI machines.
+    # GUI-less tests: no display needed on CI machines. A test function that
+    # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-        TIMEOUT 60)
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+        TIMEOUT 300)
     vp_copy_mpv_runtime(${name})
 endfunction()
 

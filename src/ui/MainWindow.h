@@ -46,7 +46,7 @@ private:
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
-    void onEndOfFile(MpvPlayer::EndReason reason);
+    void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
     void updateTitle();
     static QStringList localFiles(const QList<QUrl> &urls);

@@ -58,9 +58,12 @@ void MpvVideoWidget::initializeGL()
     const int err = mpv_render_context_create(&m_ctx, m_player->handle(), params);
     if (err < 0) {
         m_ctx = nullptr;
+        m_failed = true;
         qWarning("mpv: could not create the OpenGL render context: %s", mpv_error_string(err));
+        emit failed(QString::fromUtf8(mpv_error_string(err)));
         return;
     }
+    m_failed = false;
 
     // Called from mpv's render thread whenever a new frame is due.
     mpv_render_context_set_update_callback(m_ctx, [](void *ctx) {
@@ -98,6 +101,9 @@ void MpvVideoWidget::paintGL()
     mpv_render_context_render(m_ctx, params);
 }
 
+// Note: freeing the render context while a file plays makes mpv drop that
+// file's video for good (render.h); the next file shows video again. This
+// only happens if the widget is moved to another top-level window.
 void MpvVideoWidget::onContextAboutToBeDestroyed()
 {
     makeCurrent();

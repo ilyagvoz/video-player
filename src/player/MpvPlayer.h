@@ -70,14 +70,17 @@ public slots:
     void togglePause();
     /// Absolute seek, in seconds.
     void seek(double seconds);
-    /// Relative seek, in seconds (negative goes back).
-    void seekRelative(double seconds);
+    /// Relative seek, in seconds (negative goes back). By default it lands on
+    /// the nearest keyframe (fast); `exact` lands on the precise time.
+    void seekRelative(double seconds, bool exact = false);
     void setVolume(double volume);
     void setMuted(bool muted);
 
 signals:
     void fileLoaded(const QString &path);
-    void endOfFile(MpvPlayer::EndReason reason);
+    /// Playback of `path` stopped. Only Eof and Error mean the file ended on
+    /// its own; Stop means it was replaced or stopped.
+    void endOfFile(MpvPlayer::EndReason reason, const QString &path);
     /// Playback of `path` failed; `message` is mpv's reason.
     void loadFailed(const QString &path, const QString &message);
     void videoSizeChanged(const QSize &size);
@@ -87,7 +90,9 @@ signals:
     void idleChanged(bool idle);
     void volumeChanged(double volume);
     void mutedChanged(bool muted);
-    /// mpv log lines at warning level or worse.
+    /// The file played without sound because no audio device could be opened.
+    void audioDeviceFailed();
+    /// mpv log lines at warning level or worse (VP_MPV_LOG changes the level).
     void logMessage(const QString &level, const QString &text);
 
 private:
@@ -95,6 +100,7 @@ private:
     void handleEvent(const mpv_event &event);
     void handlePropertyChange(const mpv_event &event);
     void updateVideoSize(const QSize &size);
+    void failLoad(const QString &path, int error);
 
     mpv_handle *m_mpv = nullptr;
     Mode m_mode;
@@ -107,6 +113,7 @@ private:
     QString m_lastRequested;                  // fallback if ids are missing
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
+    bool m_fileHadVideo = false;              // a video size seen for it
 
     QString m_currentFile;
     bool m_paused = false;

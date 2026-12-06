@@ -27,6 +27,9 @@ ControlBar::ControlBar(QWidget *parent)
     m_message->setTextFormat(Qt::PlainText);
 
     m_time->setTextFormat(Qt::PlainText);
+    // Room for "h:mm:ss / h:mm:ss" from the start, so a long file never
+    // widens the window when it loads.
+    m_time->setMinimumWidth(m_time->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00 / 00:00:00")));
 
     m_messageTimer->setSingleShot(true);
     m_messageTimer->setInterval(6000);
