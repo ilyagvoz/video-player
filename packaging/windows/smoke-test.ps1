@@ -70,7 +70,9 @@ $p = Start-Process -FilePath $exe -PassThru -ArgumentList '--notices-path' `
     -RedirectStandardOutput "$work\notices.out" -RedirectStandardError "$work\notices.err"
 $null = $p.Handle
 $rc = Wait-Exit $p 60 'The app (--notices-path)'
-$found = ((Get-Content "$work\notices.out" -ErrorAction SilentlyContinue) -join '').Trim()
+# The app writes UTF-8; Windows PowerShell 5.1 would read it as the ANSI code
+# page and garble a user folder with non-Latin letters.
+$found = ((Get-Content -Encoding UTF8 "$work\notices.out" -ErrorAction SilentlyContinue) -join '').Trim()
 if ($rc -ne 0) { throw "the app did not find its notices (exit code $rc, looked at: $found)" }
 if (-not (Test-Path -LiteralPath $found) -or (Get-FileHash -LiteralPath $found).Hash -ne (Get-FileHash $notices).Hash) {
     throw "the app looks for its notices at $found"

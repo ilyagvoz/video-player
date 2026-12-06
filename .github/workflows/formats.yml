@@ -1,0 +1,137 @@
+name: Format playback
+
+# Proves the player plays the formats people actually have: FFmpeg makes ~50
+# short sample files (video in many containers and codecs, audio-only files,
+# and two controls that must fail), then the real app plays each one.
+# See tests/formats/README.md.
+#
+# Linux only, one job, about 2-3 minutes. The owner's rule for this
+# repository: no macOS or Windows runners (those runs are done on the owner's
+# own computers), and no workflow run may take more than 4-5 minutes in total
+# across its jobs. One job, because GitHub bills each job rounded up to a
+# whole minute. The clips play in two halves at once on the virtual display
+# (playback is real-time, so the 2 cores are mostly idle): ~65 s instead of
+# ~130 s for all of them. The job's timeout is the hard cap.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
+  pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formats-${{ github.ref }}
+  cancel-in-progress: true   # a newer push stops the older run
+
+jobs:
+  linux:
+    name: Play formats on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      APT_PACKAGES: >-
+        qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+        xvfb xauth libgl1-mesa-dri ccache ffmpeg python3-pil
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 200M
+    steps:
+      - uses: actions/checkout@v5
+
+      # The .deb files are cached, so apt only unpacks them. Turning off the
+      # man-db trigger saves 10-20 s per install on GitHub's machines.
+      - name: Restore apt packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-cache
+          key: apt-formats-ubuntu-24.04-${{ hashFiles('.github/workflows/formats.yml') }}
+          restore-keys: apt-formats-ubuntu-24.04-
+
+      - name: Install Qt 6, libmpv, FFmpeg, Xvfb, ccache
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          mkdir -p ~/apt-cache/partial
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # the package list is split on purpose
+          sudo apt-get install -y -q --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/apt-cache" $APT_PACKAGES
+          sudo rm -rf ~/apt-cache/lock ~/apt-cache/partial
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-formats-release-${{ github.sha }}
+          restore-keys: ccache-formats-release-
+
+      - name: Generate clips
+        run: python3 tests/formats/generate_clips.py clips
+
+      - name: Build the app
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --target VideoPlayer
+
+      # Software OpenGL (Mesa llvmpipe) on a virtual display: mpv needs
+      # gpu-dumb-mode there or frames come out black. Each half gets its own
+      # display; their results are joined into one results.json, so the table
+      # below has a single Linux column.
+      - name: Play every clip in the app
+        run: |
+          python3 - <<'PY'
+          import json
+          m = json.load(open("clips/manifest.json"))
+          names = [c["name"] for c in m["clips"] + m.get("controls", [])]
+          for i, half in enumerate("ab"):
+              open(f"half-{half}.txt", "w").write(",".join(names[i::2]))
+          PY
+          pids=()
+          for half in a b; do
+            env -u GITHUB_STEP_SUMMARY xvfb-run -a -s "-screen 0 1920x1080x24" \
+              python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
+                --clips clips --out "halves/$half" --label Linux --screen-grab \
+                --mpv-option gpu-dumb-mode=yes --only "$(cat "half-$half.txt")" \
+                > "play-$half.log" 2>&1 &
+            pids+=($!)
+          done
+          rc=0
+          for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+          for half in a b; do echo "== half $half"; cat "play-$half.log"; done
+          mkdir -p results
+          python3 - <<'PY'
+          import json
+          m = json.load(open("clips/manifest.json"))
+          order = [c["name"] for c in m["clips"] + m.get("controls", [])]
+          runs = [json.load(open(f"halves/{h}/results.json")) for h in "ab"]
+          results = sorted(runs[0]["results"] + runs[1]["results"],
+                           key=lambda r: order.index(r["name"]))
+          json.dump({"label": "Linux", "results": results,
+                     "skipped": runs[0]["skipped"]},
+                    open("results/results.json", "w"), indent=2)
+          PY
+          exit "$rc"
+
+      - name: Results table
+        if: always() && hashFiles('results/results.json') != ''
+        run: python3 tests/formats/summarize.py results --out results/format-results.md --expect Linux
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: format-results-linux
+          path: |
+            results/
+            halves/
+          retention-days: 14

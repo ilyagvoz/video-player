@@ -32,7 +32,15 @@ no borders. `visiblePart()` gives this rectangle.
   video area, centred. A small video is enlarged, a large one shrunk. If the
   video's shape differs from the window's, the leftover space is black bars
   on two opposite sides.
-- Audio-only files leave the window as it is.
+- Audio-only files leave the window as it is, and show the file's name
+  where the picture would be. An audio file with cover art shows the cover
+  as its picture, scaled the same way.
+- A picture that changes size part-way through a file (a TV recording, a
+  stream changing quality) doesn't resize the window either: the new picture
+  fills it with its own shape.
+- What counts is the picture as shown: turned by the file's rotation flag
+  (a phone video stored 1280 x 720 is shown 720 x 1280) and stretched by its
+  pixel shape (a 16:9 DVD stores 720 x 480 and is shown 853 x 480).
 
 mpv already scales its picture to the video widget this way, so this rule
 needs no code in the window: it only must never resize on load.
@@ -71,6 +79,8 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   on where the window is now and moved only enough to stay on screen).
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
+  The button is greyed out while an audio file without cover art plays. With
+  cover art, Fit sizes the window to the cover.
 - **Very tall or very wide video:** if the bar-free window would be smaller
   than the window's minimum size, the window takes the minimum on that side
   and the picture gets bars there (`FitResult::exact` is false).

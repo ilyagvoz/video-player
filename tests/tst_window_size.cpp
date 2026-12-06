@@ -17,6 +17,7 @@
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "sizing/WindowMemory.h"
+#include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
 #include "ui/WindowSizer.h"
 
@@ -25,6 +26,7 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
+#include <QLabel>
 #include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
@@ -171,6 +173,16 @@ private slots:
             {"color_1920x804.mp4", {1920, 804}},            // wider than the window
             {"color_160x90_rotated90.mp4", {90, 160}},      // turned by its metadata
             {"color_720x480_tallpixels.mp4", {720, 540}},   // 480 lines shown as 540
+            // Phone video: stored landscape, shown portrait by its metadata.
+            {"color_1280x720_rotated270.mp4", {720, 1280}},
+            {"color_160x90_rotated180.mp4", {160, 90}},     // upside down: same shape
+            {"color_720x480_widepixels.mp4", {853, 480}},   // 16:9 DVD: 720 columns shown as 853
+            {"color_720x576_widepixels.mp4", {1024, 576}},  // 16:9 PAL DVD
+            {"color_720x480_widepixels_rotated90.mp4", {480, 853}},   // both at once
+            // Audio with cover art: the cover is the picture.
+            {"tone_cover.mp3", {300, 300}},
+            {"tone_cover.m4a", {320, 240}},
+            {"tone_cover.flac", {500, 500}},
         };
         for (const Clip &clip : clips) {
             STEP(play(clip.file, clip.video));
@@ -210,6 +222,14 @@ private slots:
         QTest::newRow("DVD with tall pixels") << "color_720x480_tallpixels.mp4" << QSize(720, 540);
         QTest::newRow("tiny 16:9, enlarged") << "color_160x90.mp4" << QSize(160, 90);
         QTest::newRow("turned by its metadata") << "color_160x90_rotated90.mp4" << QSize(90, 160);
+        QTest::newRow("phone video, turned 270 degrees") << "color_1280x720_rotated270.mp4" << QSize(720, 1280);
+        QTest::newRow("upside down") << "color_160x90_rotated180.mp4" << QSize(160, 90);
+        QTest::newRow("16:9 DVD with wide pixels") << "color_720x480_widepixels.mp4" << QSize(853, 480);
+        QTest::newRow("16:9 PAL DVD with wide pixels") << "color_720x576_widepixels.mp4" << QSize(1024, 576);
+        QTest::newRow("wide pixels and turned") << "color_720x480_widepixels_rotated90.mp4" << QSize(480, 853);
+        QTest::newRow("mp3 with square cover art") << "tone_cover.mp3" << QSize(300, 300);
+        QTest::newRow("m4a with 4:3 cover art") << "tone_cover.m4a" << QSize(320, 240);
+        QTest::newRow("flac with cover art") << "tone_cover.flac" << QSize(500, 500);
     }
 
     void fitGivesABarFreeWindow()
@@ -219,8 +239,12 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play(file, video));
-        if (video == QSize(720, 540))
-            QCOMPARE(m_window->player()->videoSourceHeight(), 480);   // tall pixels: 480 lines shown as 540
+        if (video == QSize(720, 540) || video == QSize(853, 480))
+            QCOMPARE(m_window->player()->videoSourceHeight(), 480);   // DVD: 480 lines, shown 540 or 853 wide
+        if (file == QLatin1String("color_1280x720_rotated270.mp4"))
+            QCOMPARE(m_window->player()->videoSourceHeight(), 1280);   // stored 1280 wide, turned upright
+        if (video == QSize(480, 853))
+            QCOMPARE(m_window->player()->videoSourceHeight(), 720);
 
         // Before: the user's size doesn't match the video, so there are bars
         // around a picture.
@@ -435,6 +459,133 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(grabPicture().size(), fit.framebuffer, 3000);
             const EdgeBars e = blackEdges(grabPicture());
             QVERIFY2(e.total() == 0, qPrintable(describe(e)));
+        }
+    }
+
+    // Audio with no picture: the window keeps its size, shows the file's name
+    // in place of a picture, and Fit is off and does nothing if called.
+    void audioOnlyKeepsTheWindowAndFitDoesNothing_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::newRow("mp3") << "tone.mp3";
+        QTest::newRow("flac") << "tone.flac";
+        QTest::newRow("m4a (AAC)") << "tone.m4a";
+        QTest::newRow("opus") << "tone.opus";
+    }
+
+    void audioOnlyKeepsTheWindowAndFitDoesNothing()
+    {
+        QFETCH(QString, file);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        // After a video, so a picture was there to lose.
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        const QRect before = m_window->geometry();
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(button);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+
+        m_window->openFiles({data(file)});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), file, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->videoSize().isValid(), 5000);
+        QTest::qWait(900);   // past the moment a picture could still appear
+        QVERIFY(!m_window->player()->videoSize().isValid());
+        QCOMPARE(m_window->geometry(), before);
+
+        // In place of a picture: the file's name, across the video area
+        // above the controls (which stay up when there is no picture).
+        auto *placeholder = m_window->findChild<EmptyState *>();
+        QVERIFY(placeholder);
+        QTRY_VERIFY(placeholder->isVisible());
+        QCOMPARE(placeholder->width(), m_video->width());
+        QVERIFY(placeholder->height() > m_video->height() / 2);
+        bool named = false;
+        for (const QLabel *label : placeholder->findChildren<QLabel *>())
+            named = named || (label->isVisible() && label->text().contains(file));
+        QVERIFY2(named, "the placeholder names the file playing");
+
+        QVERIFY(!button->isEnabled());
+        m_window->fitWindowToVideo();
+        m_window->sizer()->fit();
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), before);
+        QCOMPARE(fitted.count(), 0);
+        QVERIFY(!m_window->sizer()->fitPending());
+
+        // A video after it: the picture is back, in the same window.
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        QVERIFY(!placeholder->isVisible());
+        QCOMPARE(m_window->geometry(), before);
+    }
+
+    // Cover art is a picture of one frame: seeking or starting the song again
+    // must not lose it (the audio screen would flash, Fit would turn off).
+    void coverArtStaysThroughSeeksAndLoops()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("tone_cover.mp3", {300, 300}));
+        const QRect before = m_window->geometry();
+        auto *placeholder = m_window->findChild<EmptyState *>();
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(placeholder && button);
+        QSignalSpy sizes(m_window->player(), &MpvPlayer::videoSizeChanged);
+        bool lost = false;
+        QElapsedTimer watch;
+        watch.start();
+        int seeks = 0;
+        while (watch.elapsed() < 4000) {   // the song is 2 s and loops: watch a full loop after the seeks
+            if (seeks < 3 && watch.elapsed() > 300 * (seeks + 1)) {
+                m_window->player()->seek(seeks == 1 ? 1.5 : 0.2);
+                ++seeks;
+            }
+            QTest::qWait(20);
+            lost = lost || placeholder->isVisible() || !button->isEnabled();
+        }
+        QVERIFY2(!lost, "the audio screen showed, or Fit turned off, during a seek or loop");
+        for (const QList<QVariant> &signal : sizes)
+            QVERIFY2(signal.at(0).toSize().isValid(), "the cover's size was lost for a moment");
+        QCOMPARE(m_window->geometry(), before);
+    }
+
+    // A stream whose picture changes size part-way (a TV recording, a
+    // stream switching quality): the window keeps its size, the new picture
+    // fills it with its own shape, and Fit fits the new shape.
+    void resolutionChangeMidFile()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_640x360_then_480x360.ts", {640, 360}));
+        const QRect before = m_window->geometry();
+        QSignalSpy sizes(m_window->player(), &MpvPlayer::videoSizeChanged);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->videoSize(), QSize(480, 360), 10000);
+        QTest::qWait(300);
+        QCOMPARE(m_window->geometry(), before);
+        for (const QList<QVariant> &signal : sizes) {
+            // No moment without a picture (which would flash the audio screen).
+            QVERIFY2(signal.at(0).toSize().isValid(), "the picture's size was lost during the change");
+        }
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        if (m_rendering)
+            STEP(checkPictureDrawnAt(sizing::mpvPictureRect({480, 360}, fb, 360), fb));
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 1);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QVERIFY(sizing::mpvFillsFramebuffer({480, 360}, fit.framebuffer, 360));   // the new shape
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        if (m_rendering) {
+            QImage img;
+            EdgeBars bars;
+            const bool clean = QTest::qWaitFor([&] {
+                img = grabPicture();
+                bars = blackEdges(img);
+                return img.size() == fit.framebuffer && bars.total() == 0;
+            }, 3000);
+            QVERIFY2(clean, qPrintable(describe(bars)));
         }
     }
 
