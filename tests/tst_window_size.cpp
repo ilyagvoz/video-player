@@ -535,7 +535,7 @@ private slots:
         QElapsedTimer watch;
         watch.start();
         int seeks = 0;
-        while (watch.elapsed() < 3000) {   // the song is 2 s and loops
+        while (watch.elapsed() < 4000) {   // the song is 2 s and loops: watch a full loop after the seeks
             if (seeks < 3 && watch.elapsed() > 300 * (seeks + 1)) {
                 m_window->player()->seek(seeks == 1 ? 1.5 : 0.2);
                 ++seeks;
