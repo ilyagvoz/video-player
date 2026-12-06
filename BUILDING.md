@@ -180,6 +180,10 @@ the rule and the measured time of each step.
 
 ## Installers
 
+To build, install and test both installers with one command on your own
+Windows PC or Mac, see
+[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md).
+
 `cmake --install build --prefix "$PWD/stage"` gathers the app with everything
 it needs (Qt through windeployqt or macdeployqt, libmpv, on Windows the MSVC
 runtime). The Windows installer (Inno Setup) and the macOS .dmg are made from
