@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # vp_core: everything that has no widgets, so unit tests can link it headless.
 #   player/   MpvPlayer  - libmpv wrapper (load, pause, seek, volume, events)
-#   sizing/   window-size math (lock-to-window + fit-to-video rules)
+#   sizing/   window-size rules: keep-size picture, Fit button, remembered
+#             placement (see docs/sizing.md)
 #   playlist/ Playlist   - ordered list of files and the current entry
 #             (also the playlist panel's model); MediaFiles - folders to
 #             media files, in natural order
@@ -11,6 +12,8 @@ add_library(vp_core STATIC
     player/MpvPlayer.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
+    sizing/WindowMemory.cpp
+    sizing/WindowMemory.h
     playlist/Playlist.cpp
     playlist/Playlist.h
     playlist/MediaFiles.cpp

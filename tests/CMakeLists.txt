@@ -19,7 +19,7 @@ endfunction()
 
 vp_add_test(tst_player)     # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
-vp_add_test(tst_sizing)     # placeholder until the window-size task fills it
+vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 
 # The whole app on a short clip: it must play it, quit on its own and exit 0.
 # A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
