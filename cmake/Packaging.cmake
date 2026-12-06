@@ -15,6 +15,12 @@ if(NOT (WIN32 OR APPLE))
     return()
 endif()
 
+# Third-party notices (licence texts of mpv, FFmpeg, Qt and the rest), made by
+# packaging/third-party/make-notices.py. Installed as THIRD-PARTY-NOTICES.txt:
+# in the app bundle's Resources on macOS, next to VideoPlayer.exe on Windows.
+# The app's Help menu shows it (src/ui/Notices.cpp).
+set(VP_NOTICES_DIR "${PROJECT_SOURCE_DIR}/packaging/third-party")
+
 # File types the app offers to open ("Open with" on Windows and macOS). It
 # never makes itself the default app for them.
 set(VP_VIDEO_EXTENSIONS
@@ -25,6 +31,13 @@ set(VP_AUDIO_EXTENSIONS
     mp3 mpa oga ogg opus ra spx tta voc w64 wav weba wma wv)
 
 if(APPLE)
+    # A bundle resource, so the app in the build tree has it too.
+    set(VP_NOTICES "${PROJECT_BINARY_DIR}/packaging/THIRD-PARTY-NOTICES.txt")
+    configure_file("${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-macos.txt" "${VP_NOTICES}" COPYONLY)
+    target_sources(VideoPlayer PRIVATE "${VP_NOTICES}")
+    set_source_files_properties("${VP_NOTICES}" TARGET_DIRECTORY VideoPlayer PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources")
+
     install(TARGETS VideoPlayer BUNDLE DESTINATION .)
 
     set(VP_MIN_MACOS "${CMAKE_OSX_DEPLOYMENT_TARGET}")
@@ -45,6 +58,11 @@ else()
     # (CMAKE_INSTALL_BINDIR is "." on Windows; see the top-level CMakeLists).
     install(TARGETS VideoPlayer RUNTIME DESTINATION .)
     install(FILES "${MPV_RUNTIME_DLL}" DESTINATION .)
+    install(FILES "${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-windows.txt"
+            DESTINATION . RENAME THIRD-PARTY-NOTICES.txt)
+    # Beside the .exe in the build tree too, for the Help menu in dev runs.
+    configure_file("${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-windows.txt"
+                   "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/THIRD-PARTY-NOTICES.txt" COPYONLY)
     # The MSVC runtime (msvcp140.dll, vcruntime140*.dll) goes next to the
     # .exe, so no separate "Visual C++ Redistributable" install is needed.
     # The Universal CRT is part of Windows 10 and later.

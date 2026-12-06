@@ -3,6 +3,7 @@
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
+#include "ui/Notices.h"
 
 #include <QAction>
 #include <QApplication>
@@ -121,10 +122,16 @@ void MainWindow::createMenus()
     QAction *about = help->addAction(tr("&About Video Player"), this, [this] {
         QMessageBox::about(this, tr("About Video Player"),
                            tr("<b>Video Player</b> %1<br>Plays video and audio files with "
-                              "<a href=\"https://mpv.io\">libmpv</a> and Qt %2.")
+                              "<a href=\"https://mpv.io\">libmpv</a> and Qt %2.<br><br>"
+                              "Built on free software under the GNU GPL, the GNU LGPL and other "
+                              "licences: see Help &gt; Third-Party Notices.")
                                .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion())));
     });
     about->setMenuRole(QAction::AboutRole);
+    // NoRole keeps it in the Help menu on macOS, where Qt otherwise guesses
+    // from the text whether an item belongs in the application menu.
+    QAction *notices = help->addAction(tr("Third-Party &Notices…"), this, [this] { Notices::show(this); });
+    notices->setMenuRole(QAction::NoRole);
 }
 
 void MainWindow::openFiles(const QStringList &paths)

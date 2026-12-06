@@ -18,7 +18,7 @@ target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
 # ---------------------------------------------------------------------------
 # The application: video surface + windows and controls.
 #   player/MpvVideoWidget - renders mpv frames into a QOpenGLWidget
-#   ui/                   - MainWindow, ControlBar
+#   ui/                   - MainWindow, ControlBar, Notices (third-party licences)
 # ---------------------------------------------------------------------------
 qt_add_executable(VideoPlayer WIN32 MACOSX_BUNDLE
     main.cpp
@@ -28,6 +28,8 @@ qt_add_executable(VideoPlayer WIN32 MACOSX_BUNDLE
     ui/MainWindow.h
     ui/ControlBar.cpp
     ui/ControlBar.h
+    ui/Notices.cpp
+    ui/Notices.h
 )
 target_link_libraries(VideoPlayer PRIVATE
     vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)

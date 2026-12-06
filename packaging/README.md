@@ -83,6 +83,20 @@ each binary (`LC_BUILD_VERSION` / `minos`).
 The app registers for video and audio files in Finder's **Open With** menu
 (`macos/Info.plist.in`) without becoming the default app.
 
+## Licences and third-party notices
+
+Each installer carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's
+Resources on macOS, next to `VideoPlayer.exe` on Windows), shown by the app
+under **Help > Third-Party Notices**: every library inside, its licence and
+source, and the licence texts. How it is made and kept up to date:
+[`third-party/README.md`](third-party/README.md).
+
+Every download of the macOS build is pinned: the source archives by SHA-256,
+libplacebo (cloned with git for its submodules) by commit. The build stops if
+the cloned commit, or any of its submodules' commits, differs from the pin,
+or if the tree has local changes, also when the source comes from the CI
+cache.
+
 ## Smoke tests in CI
 
 Both installers are tested the way a person would use them, on GitHub's own
@@ -91,11 +105,14 @@ machines:
 - Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
   install for the current user, check the "Open with" entries and that no
   default app changed, play sample files with the installed app, uninstall,
-  check that the app and its entries are gone.
+  check that the app and its entries are gone. It also checks that the
+  notices file is installed, matches the one in the repository, and is the
+  one the app finds.
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
-  the app out, check its signature, play sample files with it, natively and
-  (its Intel half) under Rosetta. The same .dmg is then run on two other
-  Macs: macOS 15 on Apple Silicon and macOS 15 on Intel.
+  the app out, check its signature and its notices file (as on Windows),
+  play sample files with it, natively and (its Intel half) under Rosetta.
+  The same .dmg is then run on two other Macs: macOS 15 on Apple Silicon and
+  macOS 15 on Intel.
 
 ## Which macOS versions it runs on
 

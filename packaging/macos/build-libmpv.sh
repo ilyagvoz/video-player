@@ -42,12 +42,16 @@ mkdir -p "$SRC"
 # --- versions -------------------------------------------------------------------
 # Bump a version here and that library (and only it) is rebuilt. Each source
 # archive is checked against its SHA-256 below; after a bump, put the new
-# file's hash there (shasum -a 256). libplacebo comes from its git tag.
+# file's hash there (shasum -a 256). libplacebo comes from git (its release
+# tarballs lack the bundled submodules), pinned to the commit its tag names;
+# after a bump, put that commit there (git ls-remote --tags <repo> v<ver>,
+# the line ending in ^{}).
 FFMPEG_VER=8.0
 FFMPEG_SHA256=b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e
 MPV_VER=0.42.0
 MPV_SHA256=bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd
 LIBPLACEBO_VER=7.387.0   # mpv 0.42 needs 7.387 or newer
+LIBPLACEBO_COMMIT=275f7dea27924cdd34ab2e6c20e448b6bc4fab65   # tag v7.387.0
 LIBASS_VER=0.17.3
 LIBASS_SHA256=eae425da50f0015c21f7b3a9c7262a910f0218af469e22e2931462fed3c50959
 HARFBUZZ_VER=10.4.0
@@ -259,21 +263,61 @@ build_libass() {  # subtitles
     stamp_set libass "$id"
 }
 
+# The libplacebo source tree must be exactly $LIBPLACEBO_COMMIT, with each
+# submodule at the commit that this commit records for it, and nothing
+# changed or added. A commit id covers the whole tree, the recorded submodule
+# commits included, so this pins every file that goes into the build.
+check_libplacebo_src() {  # check_libplacebo_src <dir>: exits on any mismatch
+    local dir="$1" head bad
+    head="$(git -C "$dir" rev-parse HEAD)"
+    if [[ "$head" != "$LIBPLACEBO_COMMIT" ]]; then
+        echo "error: libplacebo source is at commit $head, expected $LIBPLACEBO_COMMIT (tag v$LIBPLACEBO_VER)" >&2
+        echo "       the tag may have been moved upstream; check before changing LIBPLACEBO_COMMIT" >&2
+        rm -rf "${dir:?}"
+        exit 1
+    fi
+    # ' ' = checked out at the recorded commit; '-' missing, '+' other commit,
+    # 'U' conflicted.
+    bad="$(git -C "$dir" submodule status --recursive | grep -v '^ ' || true)"
+    if [[ -n "$bad" ]]; then
+        echo "error: libplacebo submodules are not at the commits $LIBPLACEBO_COMMIT records:" >&2
+        echo "$bad" >&2
+        rm -rf "${dir:?}"
+        exit 1
+    fi
+    # Changed or added files, in the tree and in its submodules. Python's
+    # byte-code caches (from libplacebo's code generators, run by an earlier
+    # build of a cached tree) are not source; untracked files inside the
+    # submodules are not listed.
+    bad="$(git -C "$dir" status --porcelain --ignore-submodules=untracked --untracked-files=all \
+           | grep -vE '(^|/)__pycache__/|\.pyc$' || true)"
+    if [[ -n "$bad" ]]; then
+        echo "error: libplacebo source tree has local changes:" >&2
+        echo "$bad" >&2
+        rm -rf "${dir:?}"
+        exit 1
+    fi
+    echo "libplacebo source: commit $head (v$LIBPLACEBO_VER), submodules:"
+    git -C "$dir" submodule status --recursive
+}
+
 build_libplacebo() {  # mpv's renderer
-    local id="libplacebo-$LIBPLACEBO_VER-1"
+    local id="libplacebo-$LIBPLACEBO_VER-$LIBPLACEBO_COMMIT-1"
     stamp_ok libplacebo "$id" && return 0
-    # Release tarballs lack the bundled submodules (glad, jinja, fast_float).
-    if [[ ! -d "$SRC/libplacebo-$LIBPLACEBO_VER/.git" ]]; then
-        fresh_dir "$SRC/libplacebo-$LIBPLACEBO_VER"
+    local dir="$SRC/libplacebo-$LIBPLACEBO_VER"
+    if [[ ! -d "$dir/.git" ]]; then
+        fresh_dir "$dir"
         local repo=https://code.videolan.org/videolan/libplacebo.git
         if ! git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBPLACEBO_VER" \
-                --recurse-submodules --shallow-submodules "$repo" "$SRC/libplacebo-$LIBPLACEBO_VER"; then
+                --recurse-submodules --shallow-submodules "$repo" "$dir"; then
             echo "error: no tag v$LIBPLACEBO_VER in $repo; its newest tags:" >&2
             git ls-remote --tags --refs "$repo" | awk -F/ '{ print $NF }' | sort -V | tail -n 8 >&2
             exit 1
         fi
     fi
-    meson_build "$SRC/libplacebo-$LIBPLACEBO_VER" "$BUILD/libplacebo" \
+    # Checked on every build, also when the source comes from the CI cache.
+    check_libplacebo_src "$dir"
+    PYTHONDONTWRITEBYTECODE=1 meson_build "$dir" "$BUILD/libplacebo" \
         -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \
         -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Dlibdovi=disabled \
         -Dunwind=disabled -Dxxhash=disabled \

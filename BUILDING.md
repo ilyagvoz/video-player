@@ -40,7 +40,10 @@ a week). To move to a newer build:
    paste, with its name and SHA-256. (Or download the `.7z` from the releases
    page and run `Get-FileHash -Algorithm SHA256` / `sha256sum` on it.)
 2. Put the new name and checksum in `$PinnedAsset` and `$PinnedSha256`.
-3. Push a branch and let the Windows job build and test it before merging.
+3. Update the third-party notices for the new package
+   ([`packaging/third-party/README.md`](packaging/third-party/README.md),
+   "After a version bump"); CI's notices check fails until then.
+4. Push a branch and let the Windows job build and test it before merging.
 
 To try another package without editing the script, set `MPV_DEV_ASSET` and
 `MPV_DEV_SHA256` (or pass `-Asset` and `-Sha256`).

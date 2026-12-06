@@ -8,8 +8,12 @@
 # Passes when the app plays every file to the end and exits 0 (--exit-on-end),
 # within the time limit, and mpv's log shows that the video went through the
 # OpenGL renderer and the sound through an audio output. With a universal app
-# and Rosetta present, the Intel half is run too.
+# and Rosetta present, the Intel half is run too. Also checks that the app
+# carries the third-party notices (licence texts), the same text as
+# packaging/third-party/THIRD-PARTY-NOTICES-macos.txt, where its Help menu
+# looks for them.
 set -euo pipefail
+EXPECTED_NOTICES="$(cd "$(dirname "$0")/../third-party" && pwd)/THIRD-PARTY-NOTICES-macos.txt"
 
 DMG="${1:?usage: smoke-test.sh <dmg> <media>...}"
 shift
@@ -34,6 +38,19 @@ trap - EXIT
 APP="$WORK/Applications/Video Player.app"
 BIN="$APP/Contents/MacOS/VideoPlayer"
 codesign --verify --deep --strict "$APP"
+
+echo "== third-party notices"
+NOTICES="$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+[[ -f "$NOTICES" ]] || { echo "error: the app has no $NOTICES" >&2; exit 1; }
+cmp "$NOTICES" "$EXPECTED_NOTICES" || { echo "error: the app's notices differ from $EXPECTED_NOTICES" >&2; exit 1; }
+for want in "GNU General Public License, version 2" "GNU Lesser General Public License, version 2.1" \
+            "GNU Lesser General Public License, version 3" "GNU General Public License, version 3" \
+            "FFmpeg" "libplacebo" "Qt Core"; do
+    grep -qF "$want" "$NOTICES" || { echo "error: the notices do not mention \"$want\"" >&2; exit 1; }
+done
+found="$("$BIN" --notices-path)" || { echo "error: the app did not find its notices (got: $found)" >&2; exit 1; }
+[[ "$found" -ef "$NOTICES" ]] || { echo "error: the app looks for its notices at $found" >&2; exit 1; }
+echo "ok: $(wc -c < "$NOTICES" | tr -d ' ') bytes of notices in the app, found by the app at $found"
 
 run_once() {   # run_once <label> [arch -x86_64]
     local label="$1"; shift

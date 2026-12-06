@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Writes the third-party notices that ship with the installers.
+
+    packaging/third-party/make-notices.py           # rewrite both files
+    packaging/third-party/make-notices.py --check   # fail if they are stale
+
+Inputs, all beside this script:
+  components.json       the libraries inside each installer, hand-written
+  qt-attributions.json  third-party code inside Qt (tools/import-qt.py)
+  texts/                the licence texts and copyright notices, verbatim
+                        from each project's sources; texts/common/ holds the
+                        shared licences (GPL, LGPL, Apache, MPL) once
+
+Outputs, committed so that a review sees exactly what ships:
+  THIRD-PARTY-NOTICES-macos.txt    -> Video Player.app/Contents/Resources/
+  THIRD-PARTY-NOTICES-windows.txt  -> the install folder
+Both are installed as THIRD-PARTY-NOTICES.txt (cmake/Packaging.cmake), and
+the app's Help menu opens them.
+
+--check also fails when the versions named here no longer match the build:
+the library versions in packaging/macos/build-libmpv.sh, the Windows libmpv
+package in scripts/ci/get-libmpv-windows.ps1, and QT_VERSION in the CI
+workflow. Bump them together.
+"""
+import json
+import os
+import re
+import sys
+import textwrap
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+
+QT_VERSION = "6.10.1"
+WIN_LIBMPV_ASSET = "mpv-dev-x86_64-20261204-git-97f1d50712.7z"
+WIN_RECIPE = "https://github.com/shinchiro/mpv-winbuild-cmake (commit 75033c1e5b207aee88d0c44a5839331ba64dfb5d, 2026-12-03)"
+
+# Component id -> variables in build-libmpv.sh whose values its version must name.
+MAC_VERSION_VARS = {
+    "mpv": ["MPV_VER"], "ffmpeg": ["FFMPEG_VER"], "dav1d": ["DAV1D_VER"],
+    "libplacebo": ["LIBPLACEBO_VER", "LIBPLACEBO_COMMIT"], "libass": ["LIBASS_VER"],
+    "harfbuzz": ["HARFBUZZ_VER"], "freetype": ["FREETYPE_VER"], "fribidi": ["FRIBIDI_VER"],
+}
+
+COMMON = {
+    "GPL-2.0": "GNU General Public License, version 2",
+    "GPL-3.0": "GNU General Public License, version 3",
+    "LGPL-2.0": "GNU Library General Public License, version 2",
+    "LGPL-2.1": "GNU Lesser General Public License, version 2.1",
+    "LGPL-3.0": "GNU Lesser General Public License, version 3",
+    "Apache-2.0": "Apache License, version 2.0",
+    "MPL-2.0": "Mozilla Public License, version 2.0",
+}
+
+QT_MODULES = {
+    "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt D-Bus "
+             "(frameworks in Contents/Frameworks) and their plug-ins (Contents/PlugIns)",
+    "windows": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt Network "
+               "(Qt6*.dll) and their plug-ins (plugins folder)",
+}
+
+INTRO = {
+    "macos": f"""
+Video Player for macOS includes software written by others. This file lists
+each part, its licence and where its source code can be had (part 1), then
+the copyright notices and licence texts of each part (part 2), and the full
+texts of the licences that several parts share (part 3).
+
+The video engine is one library inside the app,
+Contents/Frameworks/libmpv.2.dylib: mpv, built together with FFmpeg,
+libplacebo, libass and the other libraries listed under "Video engine". mpv
+is built with its "gpl" option on, so this library as a whole is licensed
+under the GNU General Public License, version 2 or later. FFmpeg in it is
+built without its GPL parts (LGPL 2.1 or later).
+
+Each part of the video engine is built from the exact source release named
+below, checked by its SHA-256 checksum or git commit, by the script
+packaging/macos/build-libmpv.sh of Video Player's own source code. One
+change is made to mpv, described under mpv below.
+
+The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
+License, version 3. Qt's libraries are included unmodified, as separate
+frameworks in the app, so they can be replaced with other builds of the same
+Qt version.
+""",
+    "windows": f"""
+Video Player for Windows includes software written by others. This file
+lists each part, its licence and where its source code can be had (part 1),
+then the copyright notices and licence texts of each part (part 2), and the
+full texts of the licences that several parts share (part 3).
+
+The video engine is one file in the install folder, libmpv-2.dll: a
+prebuilt libmpv from the mpv-winbuild-cmake project, package
+{WIN_LIBMPV_ASSET}. It contains mpv and FFmpeg
+together with the libraries listed under "Video engine". FFmpeg in it is
+built with --enable-gpl and --enable-version3, so libmpv-2.dll as a whole is
+licensed under the GNU General Public License, version 3 or later.
+
+That package was built by the recipe at
+{WIN_RECIPE},
+which takes each library from the source repository named below as it stood
+on the day of the build (2026-12-04), unless a version is given. The list
+below is the recipe's set of libraries that libmpv is built from.
+
+The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
+License, version 3. Qt's libraries are included unmodified, as separate DLLs
+in the install folder, so they can be replaced with other builds of the same
+Qt version.
+""",
+}
+
+MICROSOFT_FILES = """
+Microsoft redistributable files, included under the terms by which
+Microsoft licenses them for distribution with applications: the Visual C++
+runtime (msvcp140*.dll, vcruntime140*.dll, concrt140.dll), the Direct3D
+shader compiler (d3dcompiler_47.dll) and the DXIL signing library
+(dxil.dll). They are not open source and carry no notice requirement.
+"""
+
+GROUP_TITLES = {
+    "engine": {"macos": "Video engine (Contents/Frameworks/libmpv.2.dylib)",
+               "windows": "Video engine (libmpv-2.dll)"},
+    "qt": {"macos": f"User interface: Qt {QT_VERSION} and the third-party code inside it",
+           "windows": f"User interface: Qt {QT_VERSION} and the third-party code inside it"},
+    "windows-files": {"windows": "Other files in the install folder"},
+}
+
+RULE = "=" * 78
+THIN = "-" * 78
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def wrap(label, text, indent=4):
+    pad = " " * indent
+    first = f"{pad}{label:<9}"
+    return textwrap.fill(text, width=78, initial_indent=first,
+                         subsequent_indent=pad + " " * 9, break_on_hyphens=False,
+                         break_long_words=False)
+
+
+def load():
+    comps = json.load(open(os.path.join(HERE, "components.json"), encoding="utf-8"))
+    qt = json.load(open(os.path.join(HERE, "qt-attributions.json"), encoding="utf-8"))
+    for e in qt:
+        e["group"] = "qt-part"
+        e.setdefault("common", [])
+    qt_main = {
+        "id": "qt", "name": "Qt", "group": "qt", "version": QT_VERSION,
+        "licence": "LGPL-3.0-only",
+        "source": f"https://download.qt.io/official_releases/qt/{QT_VERSION.rsplit('.', 1)[0]}/"
+                  f"{QT_VERSION}/single/qt-everywhere-src-{QT_VERSION}.tar.xz",
+        "platforms": ["macos", "windows"], "texts": [], "common": ["LGPL-3.0", "GPL-3.0"],
+    }
+    return comps, qt_main, qt
+
+
+def render(platform, comps, qt_main, qt_parts):
+    mine = [c for c in comps if platform in c["platforms"]]
+    parts_here = [q for q in qt_parts if platform in q["platforms"]]
+    out = []
+    title = f"Video Player for {'macOS' if platform == 'macos' else 'Windows'}: third-party software notices"
+    out += [RULE, title, RULE, INTRO[platform].strip("\n"), ""]
+
+    # Part 1: the list.
+    out += [RULE, "PART 1. WHAT IS INCLUDED", RULE, ""]
+    n = 0
+
+    def entry(c, what=None):
+        nonlocal n
+        n += 1
+        head = f"{n:>3}. {c['name']}"
+        if c.get("version"):
+            head += f" {c['version']}" if not c["version"].startswith("as ") else f" ({c['version']})"
+        lines = [head]
+        if what or c.get("what"):
+            lines.append(wrap("What:", " ".join((what or c["what"]).split())))
+        lines.append(wrap("Licence:", c["licence"]))
+        if c.get("source"):
+            lines.append(wrap("Source:", c["source"]))
+        if c.get("note"):
+            lines.append(wrap("Note:", c["note"]))
+        return lines + [""]
+
+    for group in ("engine", "qt", "windows-files"):
+        if platform not in GROUP_TITLES[group]:
+            continue
+        out += [GROUP_TITLES[group][platform], THIN, ""]
+        if group == "qt":
+            out += entry(qt_main, QT_MODULES[platform] + ".")
+            out += ["     Third-party code inside these Qt libraries and plug-ins:", ""]
+            for q in parts_here:
+                out += entry(q)
+        else:
+            for c in mine:
+                if c["group"] == group:
+                    out += entry(c)
+            if group == "windows-files":
+                out += [textwrap.fill(MICROSOFT_FILES.strip().replace("\n", " "), width=78), ""]
+
+    # Part 2: per-component texts.
+    out += [RULE, "PART 2. COPYRIGHT NOTICES AND LICENCE TEXTS, BY PART", RULE, ""]
+    used_common = []
+    ordered = [c for c in mine if c["group"] == "engine"] + [qt_main] + parts_here + \
+              [c for c in mine if c["group"] == "windows-files"]
+    for c in ordered:
+        name = c["name"] + (f" {c['version']}" if c.get("version") and not c["version"].startswith("as ") else "")
+        out += [THIN, name, THIN, ""]
+        if c.get("note"):
+            out += [textwrap.fill(c["note"], width=78), ""]
+        for t in c["texts"]:
+            out += [read(os.path.join(HERE, "texts", t)).rstrip("\n").expandtabs(8), ""]
+        refs = []
+        for k in c.get("common", []):
+            if k not in used_common:
+                used_common.append(k)
+            refs.append(COMMON[k])
+        if refs:
+            out += [textwrap.fill("Licensed under the terms of: " + "; ".join(refs) +
+                                  ". Full text" + ("s" if len(refs) > 1 else "") + " in part 3.", width=78), ""]
+
+    # Part 3: shared licence texts.
+    out += [RULE, "PART 3. FULL TEXTS OF SHARED LICENCES", RULE, ""]
+    for k in COMMON:
+        if k in used_common:
+            out += [THIN, COMMON[k], THIN, "",
+                    read(os.path.join(HERE, "texts", "common", k + ".txt")).rstrip("\n").expandtabs(8), ""]
+    text = "\n".join(line.rstrip() for line in "\n".join(out).split("\n")).rstrip("\n") + "\n"
+    return text
+
+
+def check_versions(comps):
+    problems = []
+    sh = read(os.path.join(REPO, "packaging", "macos", "build-libmpv.sh"))
+    by_id = {c["id"]: c for c in comps}
+    for cid, names in MAC_VERSION_VARS.items():
+        for var in names:
+            m = re.search(rf"^{var}=(\S+)", sh, re.M)
+            if not m:
+                problems.append(f"build-libmpv.sh has no {var}")
+            elif m.group(1) not in by_id[cid]["version"]:
+                problems.append(f"{cid}: build-libmpv.sh has {var}={m.group(1)}, "
+                                f"components.json says {by_id[cid]['version']!r}")
+    ps1 = read(os.path.join(REPO, "scripts", "ci", "get-libmpv-windows.ps1"))
+    m = re.search(r"^\$PinnedAsset\s*=\s*'([^']+)'", ps1, re.M)
+    if not m or m.group(1) != WIN_LIBMPV_ASSET:
+        problems.append(f"get-libmpv-windows.ps1 pins {m.group(1) if m else '?'}, "
+                        f"make-notices.py describes {WIN_LIBMPV_ASSET}")
+    ci = read(os.path.join(REPO, ".github", "workflows", "ci.yml"))
+    m = re.search(r"QT_VERSION:\s*'([^']+)'", ci)
+    if not m or m.group(1) != QT_VERSION:
+        problems.append(f"ci.yml builds Qt {m.group(1) if m else '?'}, make-notices.py describes Qt {QT_VERSION}")
+    return problems
+
+
+def main():
+    check = "--check" in sys.argv[1:]
+    comps, qt_main, qt_parts = load()
+    problems = check_versions(comps)
+    for platform in ("macos", "windows"):
+        path = os.path.join(HERE, f"THIRD-PARTY-NOTICES-{platform}.txt")
+        text = render(platform, comps, qt_main, qt_parts)
+        if check:
+            if not os.path.exists(path) or read(path) != text:
+                problems.append(f"{os.path.basename(path)} is out of date: run make-notices.py")
+        else:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            print(f"wrote {path} ({len(text) // 1024} KiB)")
+    for p in problems:
+        print("error:", p, file=sys.stderr)
+    sys.exit(1 if problems else 0)
+
+
+if __name__ == "__main__":
+    main()
