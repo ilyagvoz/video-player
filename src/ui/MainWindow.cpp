@@ -215,6 +215,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
+    connect(m_player, &MpvPlayer::fileIncomplete, this, [this](const QString &path) {
+        m_controls->showMessage(tr("%1 ended early: the file is cut short "
+                                   "(an unfinished download or copy?)")
+                                    .arg(QFileInfo(path).fileName()));
+        qWarning("Ended early, the file is cut short: %s", qPrintable(path));
+    });
     connect(m_player, &MpvPlayer::logMessage, this, [](const QString &level, const QString &text) {
         if (level == QLatin1String("error") || level == QLatin1String("fatal") || level == QLatin1String("warn"))
             qWarning("mpv %s: %s", qPrintable(level), qPrintable(text));

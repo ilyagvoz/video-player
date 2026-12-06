@@ -6,9 +6,10 @@ really appears in its window. CI runs it on Linux for each pull request
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 48
-   sample files, 1–2 seconds each (about 9 MB in all): video in many
-   containers and codecs, and audio-only files. The same files then go to
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 99
+   sample files, 1–2 seconds each (about 19 MB in all): video in many
+   containers and codecs, audio-only files, and the rarer and damaged files
+   that commonly trip players up (see "What is covered"). The same files then go to
    every system, so a difference between systems is the player's, not the
    samples'. CI makes them on the same machine that plays them. If FFmpeg can't make one of them, the run fails, unless that
    clip is named in `--allow-skip` (none is today).
@@ -30,6 +31,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
    - for video, mpv's decoded frame (before drawing) must also be non-black
      with the right shape;
    - for the subtitle clip, mpv must be showing its subtitle line.
+
+   A **damaged or unplayable file** (cut off before its index, a
+   destroyed header, an empty file, a MIDI file) passes when the app gives
+   up within 10 s, exits with code 1 and shows a message saying why (the
+   app also writes it to its log as `Can't play <file>: <reason>`); for the
+   empty and MIDI files the reason must say so. A file **cut off halfway**
+   (an interrupted download) must play up to the cut and the app must say
+   that it ended early. A **one-frame** file is played at 1/25 speed, so
+   its single frame stays up long enough to be checked.
 
    Two **controls** must fail every time: an all-black video (it must be
    caught by the window check) and a text file named `.mp4` (the app must
@@ -67,10 +77,25 @@ the app allows only when started with `--mpv-option input-ipc-server=…`.
 | MPEG-2 program stream (DVD, anamorphic 16:9) | AC-3 5.1, E-AC-3 5.1, DTS 5.1 |
 | 3GP H.263/AAC, Ogg Theora/Vorbis | Matroska audio (MKA) |
 
-Not covered: WMV 9 / VC-1 (FFmpeg has no encoder for it, and no sample file
-is committed), Dolby TrueHD, DTS-HD MA, H.266/VVC, RealMedia, Dolby Vision,
-image subtitles (PGS, VobSub), long files and seeking. libmpv decodes these
-too; they are not tested here.
+Rarer files (added for the files that commonly trip players up; 1 s and
+small, so they add about 45 s to the run):
+
+| Video | Audio-only | Damaged or odd |
+|---|---|---|
+| HEVC 10-bit HLG and HDR10 in MP4; VP9 10-bit, AV1 in WebM; AV1 10-bit | FLAC 24-bit 192 kHz, ALAC 24-bit 96 kHz | MKV named .mp4, MP3 named .wav (must play) |
+| H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV and MP4 cut off halfway (play to the cut, say "ended early") |
+| VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index, MP4 with its first 4 KB destroyed, empty file (refused with a message) |
+| DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1 | MIDI (refused: "a MIDI file holds notes ... no synthesizer") |
+| Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4 |
+| DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
+
+Not covered, because FFmpeg can't make them (no encoder) and no sample
+files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
+(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack, DSD (DSF/DFF),
+AMR, WMA Pro/Lossless, image subtitles (PGS, VobSub), Dolby Vision. Also
+not covered: DTS-HD MA, H.266/VVC, long files and seeking. libmpv decodes
+most of these; they are not tested here. MIDI needs a synthesizer, which
+libmpv doesn't have: the app says so.
 
 ## Run it yourself
 

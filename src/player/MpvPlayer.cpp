@@ -8,11 +8,13 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QSettings>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QVariantMap>
 
 #include <algorithm>
 #include <clocale>
+#include <cstring>
 #include <utility>
 
 namespace {
@@ -381,9 +383,42 @@ void MpvPlayer::load(const QString &path)
     }
 }
 
+QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
+{
+    const QFileInfo info(path);
+    if (!path.contains(QLatin1String("://"))) {
+        if (!info.exists())
+            return tr("the file is no longer there");
+        if (info.isFile() && !info.isReadable())
+            return tr("there is no permission to read the file");
+        if (info.isFile() && info.size() == 0)
+            return tr("the file is empty (0 bytes)");
+    }
+    const QString suffix = info.suffix().toLower();
+    if (suffix == QLatin1String("mid") || suffix == QLatin1String("midi")
+        || suffix == QLatin1String("kar") || suffix == QLatin1String("rmi")) {
+        return tr("a MIDI file holds notes for a synthesizer, not recorded sound, "
+                  "and this player has no synthesizer");
+    }
+    switch (mpvError) {
+    case MPV_ERROR_UNKNOWN_FORMAT:
+        return tr("it is not a video or audio file, or it is damaged or incomplete");
+    case MPV_ERROR_LOADING_FAILED:
+        return tr("it could not be opened; it may be damaged or incomplete");
+    case MPV_ERROR_NOTHING_TO_PLAY:
+        return tr("it has no picture or sound that this player can decode");
+    case MPV_ERROR_AO_INIT_FAILED:
+        return tr("the sound device could not be opened");
+    case MPV_ERROR_VO_INIT_FAILED:
+        return tr("the video output could not be started");
+    default:
+        return QString::fromUtf8(mpv_error_string(mpvError));
+    }
+}
+
 void MpvPlayer::failLoad(const QString &path, int error)
 {
-    emit loadFailed(path, QString::fromUtf8(mpv_error_string(error)));
+    emit loadFailed(path, describeLoadError(path, error));
     emit endOfFile(EndReason::Error, path);
 }
 
@@ -480,6 +515,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_hwdecDetector.fileStarted();
+        m_fileCutShort = false;
         break;
     }
 
@@ -504,10 +540,20 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             emit audioDeviceFailed();
             reason = EndReason::Eof;
         }
+        // A file cut short (an interrupted download) plays up to the cut and
+        // then ends like any other. mpv's demuxer says so in its log
+        // ("partial file", "incomplete file?"); only if playback also
+        // stopped short of the stated length is the user told, so a
+        // warning about a file that played in full says nothing.
+        const bool cutShort = reason == EndReason::Eof && m_fileWasLoaded && m_fileCutShort
+                              && (m_duration <= 0.0 || m_position < m_duration - 0.5);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        m_fileCutShort = false;
+        if (cutShort)
+            emit fileIncomplete(path);
         if (reason == EndReason::Error)
-            emit loadFailed(path, QString::fromUtf8(mpv_error_string(ef->error)));
+            emit loadFailed(path, describeLoadError(path, ef->error));
         emit endOfFile(reason, path);
         break;
     }
@@ -515,6 +561,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     case MPV_EVENT_LOG_MESSAGE: {
         const auto *msg = static_cast<const mpv_event_log_message *>(event.data);
         m_hwdecDetector.logLine(QString::fromUtf8(msg->prefix), QString::fromUtf8(msg->text));
+        // FFmpeg's MP4 reader: "stream 0, offset 0x9543: partial file";
+        // mpv's Matroska reader: "mkv metadata beyond end of file -
+        // incomplete file?".
+        if (std::strstr(msg->text, "partial file") || std::strstr(msg->text, "incomplete file"))
+            m_fileCutShort = true;
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
                                       QString::fromUtf8(msg->text).trimmed());
