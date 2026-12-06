@@ -72,7 +72,7 @@ system title bar, which keeps the Fit rule simple.
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
 | Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
-| Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; mouse wheel over it or over the video changes it by 5 % |
+| Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; a click jumps to the clicked level (like the seek bar); mouse wheel over it or over the video changes it by 5 % |
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
 | Fit | `FitButton` | `fit` | **Fit window to video (F)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
@@ -82,6 +82,16 @@ system title bar, which keeps the Fit rule simple.
 
 All buttons are `QToolButton`s with `Qt::NoFocus`, so Space and the arrow keys
 always reach the window's shortcuts.
+
+In a narrow window the least needed controls go first: the volume slider,
+then the time, Fit, mute, the playlist button and fullscreen (each has a
+key). **Play, previous and next always stay**; the window is never narrower
+than they need, and when the playlist panel would leave them too little room
+the bar keeps the full width and the panel stops above it.
+
+The stylesheet colours only the player's own widgets (the bar, the panel and
+the empty screen). Qt's own dialogs (About, message boxes, the file dialog on
+Linux) keep the system's colours, so they read in light and dark mode.
 
 ### Fading
 
@@ -123,7 +133,8 @@ always reach the window's shortcuts.
   stops it and moves on to the next one.
 - **Drop target**: files or folders dropped on the panel are inserted where
   they are dropped. Folders are added recursively, media files only, in
-  natural order ("2" before "10").
+  natural order ("2" before "10"). Loose files of one drop go in that order
+  too, whichever file the drag started from.
 - Footer hint: "Drop files or folders here to add · Drag to reorder · Delete
   removes". Empty list: "Drop files or folders here".
 
@@ -136,6 +147,12 @@ playing (an empty window, or the list has finished), the first dropped file
 starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
+
+The loose files of one drop (and of one pick in the Open or Add dialog, or
+one batch opened from Finder) play in **natural name order**, like a
+folder's: Windows Explorer sends the file the drag started from first, so
+episodes dragged by "Ep 5" would otherwise start mid-series. Each folder in
+the drop stays where it falls.
 
 ## 5. Empty state
 

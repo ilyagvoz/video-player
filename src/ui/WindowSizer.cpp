@@ -1,0 +1,409 @@
+#include "WindowSizer.h"
+
+#include "player/MpvPlayer.h"
+
+#include <QEvent>
+#include <QScreen>
+#include <QSettings>
+#include <QWidget>
+#include <QWindow>
+#include <QWindowStateChangeEvent>
+
+#include <algorithm>
+#include <cmath>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
+namespace {
+
+constexpr Qt::WindowStates kNotNormal = Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized;
+constexpr Qt::WindowStates kSizeStates = Qt::WindowMaximized | Qt::WindowFullScreen;
+
+} // namespace
+
+WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
+    : QObject(window)
+    , m_window(window)
+    , m_videoArea(videoArea)
+    , m_player(player)
+{
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(kSaveDelayMs);
+    connect(&m_saveTimer, &QTimer::timeout, this, &WindowSizer::save);
+
+    m_stateTimeout.setSingleShot(true);
+    m_stateTimeout.setInterval(kStateChangeTimeoutMs);
+    connect(&m_stateTimeout, &QTimer::timeout, this, [this] {
+        // No word from the window system (Windows leaving full screen, Linux
+        // without a window manager): take the change as done.
+        confirmState("no word from the window system");
+    });
+
+    m_verifyTimer.setSingleShot(true);
+    m_verifyTimer.setInterval(kVerifyDelayMs);
+    connect(&m_verifyTimer, &QTimer::timeout, this, [this] {
+        // After leaving full screen or maximised, the end of a platform
+        // animation (macOS un-zooming, a window manager restoring its own
+        // size) may undo the Fit's size: fit once more. Only once, and only
+        // if the window has a size the system would put back: a move, or a
+        // resize to any other size, is the user's.
+        if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed
+            || m_window->size() == m_lastFit.geometry.size())
+            return;
+        if (!isSizeFromBeforeFit()) {
+            qInfo("Fit: the window was resized to %dx%d right after; keeping that size", m_window->width(),
+                  m_window->height());
+            return;
+        }
+        m_fitRetried = true;
+        qInfo("Fit: the system changed the window to %dx%d afterwards; fitting again",
+              m_window->width(), m_window->height());
+        applyFit(true);
+    });
+
+    // A new file never resizes the window: a Fit still waiting for the
+    // window system, or its check, is dropped when the video changes.
+    connect(m_player, &MpvPlayer::videoSizeChanged, this, [this](const QSize &size) {
+        if (size != m_fitVideo && (m_fitPending || m_verifyTimer.isActive()))
+            cancelFit("the video changed");
+    });
+
+    m_window->installEventFilter(this);
+    m_videoArea->installEventFilter(this);
+}
+
+bool WindowSizer::isNormal() const
+{
+    return !(m_window->windowState() & kNotNormal);
+}
+
+// ---------------------------------------------------------------------------
+// Rule 3: remembered placement
+
+void WindowSizer::restore()
+{
+    QSettings settings;
+    const sizing::WindowPlacement saved = sizing::loadPlacement(settings);
+    if (saved.isValid())
+        m_margins = saved.frameMargins;   // until the real frame can be measured
+    const sizing::RestoredPlacement placed = sizing::restorePlacement(
+        saved, sizing::currentScreens(), kDefaultSize, m_window->minimumSize());
+    if (placed.geometry.isValid())
+        m_window->setGeometry(placed.geometry);
+    else
+        m_window->resize(kDefaultSize);
+    m_restoredMaximized = placed.maximized;
+    if (placed.adjusted && saved.isValid())
+        qInfo("Window: the remembered place did not fit the screens as they are now; moved to %d,%d %dx%d",
+              placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height());
+}
+
+void WindowSizer::showRestored()
+{
+    if (m_restoredMaximized)
+        m_window->showMaximized();
+    else
+        m_window->show();
+}
+
+QMargins WindowSizer::measuredMargins() const
+{
+    const QRect g = m_window->geometry();
+    const QRect f = m_window->frameGeometry();
+    return QMargins(g.left() - f.left(), g.top() - f.top(), f.right() - g.right(), f.bottom() - g.bottom());
+}
+
+void WindowSizer::save()
+{
+    m_saveTimer.stop();
+    // A minimised window has no useful geometry (Windows moves it far off
+    // screen), and during a state change the window system has not got there
+    // yet: keep what was saved before. (A confirmed change saves again.)
+    if (!m_window->isVisible() || m_window->isMinimized() || m_stateUnconfirmed)
+        return;
+
+    sizing::WindowPlacement p;
+    // Maximised or full screen: the size it comes back to.
+    p.geometry = m_window->normalGeometry();
+    if (isNormal()) {
+        // Only a normal window has its real frame (none in full screen). A
+        // frame that reads as none after one was seen is a passing moment.
+        const QMargins live = measuredMargins();
+        if (!live.isNull() || m_margins.isNull())
+            m_margins = live;
+    }
+    p.frameMargins = m_margins;
+    // Full screen is not restored: the window comes back as it was before.
+    p.maximized = m_window->isFullScreen() ? m_maximizedBeforeFullScreen : m_window->isMaximized();
+    if (const QScreen *screen = m_window->screen())
+        p.screenName = screen->name();
+    if (!p.isValid())
+        return;
+    QSettings settings;
+    sizing::savePlacement(settings, p);
+}
+
+void WindowSizer::flush()
+{
+    if (m_saveTimer.isActive())
+        save();
+}
+
+// ---------------------------------------------------------------------------
+// Window states
+
+void WindowSizer::onWindowStateChanged(const QEvent *event)
+{
+    const Qt::WindowStates oldState = static_cast<const QWindowStateChangeEvent *>(event)->oldState();
+    const Qt::WindowStates state = m_window->windowState();
+    if ((state & Qt::WindowFullScreen) && !(oldState & Qt::WindowFullScreen))
+        m_maximizedBeforeFullScreen = oldState & Qt::WindowMaximized;
+    // The program asked for it (showNormal(), showFullScreen()...): Qt has
+    // recorded the new state, the window system may still be on its way.
+    if (!event->spontaneous() && ((oldState ^ state) & kSizeStates) && m_window->windowHandle()) {
+        m_stateUnconfirmed = true;
+        m_requestedState = state & kSizeStates;
+        m_stateTimeout.start();
+    }
+    m_saveTimer.start();
+}
+
+void WindowSizer::onSystemStateReported()
+{
+    // The state the window system has reached (QWindow keeps the reported
+    // one; the widget may still show the one asked for).
+    const QWindow *handle = m_window->windowHandle();
+    if (!m_stateUnconfirmed || !handle)
+        return;
+    if ((handle->windowStates() & kSizeStates) == m_requestedState)
+        confirmState("the window system reported it");
+    // Else a step on the way (macOS can go through maximised when leaving
+    // full screen): keep waiting.
+}
+
+void WindowSizer::confirmState(const char *how)
+{
+    if (!m_stateUnconfirmed)
+        return;
+    m_stateUnconfirmed = false;
+    m_stateTimeout.stop();
+    m_saveTimer.start();
+    if (!m_fitPending)
+        return;
+    qInfo("Fit: window state changed after %lld ms (%s)", static_cast<long long>(m_waitingSince.elapsed()), how);
+    // Let the system apply the normal geometry first, then fit.
+    QTimer::singleShot(0, this, [this] {
+        if (m_fitPending && !m_stateUnconfirmed)
+            applyFit(true);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Rules 2 and 4: the Fit button
+
+void WindowSizer::fit()
+{
+    const QSize video = m_player->videoSize();
+    if (!video.isValid())
+        return;   // audio only, or nothing loaded: nothing to fit
+    m_fitVideo = video;
+    m_fitSourceHeight = m_player->videoSourceHeight();
+    m_fitRetried = false;
+    m_verifyTimer.stop();
+    if (!isNormal() || m_stateUnconfirmed) {
+        // The sizes the window system may still put back once the window is
+        // normal again: the normal size it had before, and the full-screen
+        // or maximised size it has now.
+        m_sizeBeforeFit = m_window->size();
+        m_normalSizeBeforeFit = m_window->normalGeometry().size();
+    } else {
+        m_sizeBeforeFit = m_normalSizeBeforeFit = QSize();
+    }
+    if (!isNormal()) {
+        // Back to a normal window first; the state change is unconfirmed
+        // until the window system has got there (the event filter).
+        m_fitPending = true;
+        m_waitingSince.start();
+        m_window->showNormal();
+        if (!m_stateUnconfirmed) {
+            QTimer::singleShot(0, this, [this] {
+                if (m_fitPending && !m_stateUnconfirmed)
+                    applyFit(true);
+            });
+        }
+        return;
+    }
+    if (m_stateUnconfirmed) {
+        // Still on its way to normal (e.g. Esc, then F during macOS's
+        // animation): fit once it is there.
+        if (!m_fitPending)
+            m_waitingSince.start();
+        m_fitPending = true;
+        return;
+    }
+    applyFit(false);
+}
+
+void WindowSizer::cancelFit(const char *why)
+{
+    if (m_fitPending || m_verifyTimer.isActive())
+        qInfo("Fit: dropped, %s", why);
+    m_fitPending = false;
+    m_verifyTimer.stop();
+}
+
+bool WindowSizer::isSizeFromBeforeFit() const
+{
+    // A window manager restores the size exactly; a pixel or two of slack
+    // for one that rounds it (Linux at 150 %: steps of 2 physical pixels).
+    // Nobody drags a window to within 2 pixels of one of these by chance.
+    const auto closeTo = [this](const QSize &size) {
+        return size.isValid() && std::abs(m_window->width() - size.width()) <= 2
+            && std::abs(m_window->height() - size.height()) <= 2;
+    };
+    if (closeTo(m_normalSizeBeforeFit) || closeTo(m_sizeBeforeFit))
+        return true;
+    // Still the size of a maximised window (some systems drop the maximised
+    // state before they shrink the window).
+    if (const QScreen *screen = m_window->screen()) {
+        const QSize frame = m_window->frameGeometry().size();
+        const QSize available = screen->availableGeometry().size();
+        return std::abs(frame.width() - available.width()) <= 2 && std::abs(frame.height() - available.height()) <= 2;
+    }
+    return false;
+}
+
+QMargins WindowSizer::marginsForFit() const
+{
+    if (isNormal() && m_window->isVisible()) {
+        // Just after leaving full screen, or before a window manager has
+        // added its frame, the frame can read as none for a moment: use the
+        // one measured before.
+        const QMargins live = measuredMargins();
+        if (!live.isNull() || m_margins.isNull())
+            return live;
+    }
+    return m_margins;
+}
+
+QMargins WindowSizer::chrome() const
+{
+    // Whatever inside the window is not video area: a menu bar or a docked
+    // control bar would count. With the controls floating over the video
+    // (docs/design.md), there is none.
+    const QPoint topLeft = m_videoArea->mapTo(m_window, QPoint(0, 0));
+    const QSize client = m_window->size();
+    return QMargins(std::max(0, topLeft.x()), std::max(0, topLeft.y()),
+                    std::max(0, client.width() - topLeft.x() - m_videoArea->width()),
+                    std::max(0, client.height() - topLeft.y() - m_videoArea->height()));
+}
+
+QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
+{
+    QSize min = m_window->minimumSize().expandedTo(kMinimumVideoArea.grownBy(chrome()));
+#ifdef Q_OS_WIN
+    // Windows makes no window smaller than its minimum tracking size (about
+    // the width of the title bar's buttons); asked for less, it would widen
+    // the window and the picture would get bars after all.
+    const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const qreal dpr = m_window->devicePixelRatioF();
+    if (dpi > 0 && dpr > 0) {
+        const int frameW = int(std::ceil(GetSystemMetricsForDpi(SM_CXMINTRACK, dpi) / dpr));
+        const int frameH = int(std::ceil(GetSystemMetricsForDpi(SM_CYMINTRACK, dpi) / dpr));
+        min = min.expandedTo(QSize(frameW - frameMargins.left() - frameMargins.right(),
+                                   frameH - frameMargins.top() - frameMargins.bottom()));
+    }
+#else
+    Q_UNUSED(frameMargins);
+#endif
+    return min;
+}
+
+void WindowSizer::applyFit(bool afterStateChange)
+{
+    m_fitPending = false;
+    if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
+        return;
+
+    sizing::FitRequest request;
+    request.video = m_fitVideo;
+    request.sourceHeight = m_fitSourceHeight;
+    request.frameGeometry = m_window->frameGeometry();
+    request.frameMargins = marginsForFit();
+    request.chrome = chrome();
+    request.minimumSize = minimumClientSize(request.frameMargins);
+    const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
+    m_lastFit = fit;
+    if (!fit.valid) {
+        qInfo("Fit: nothing to do for a %dx%d video on this screen", m_fitVideo.width(), m_fitVideo.height());
+        return;
+    }
+
+    qInfo("Fit: %dx%d video -> window %d,%d %dx%d on %s (picture %dx%d physical pixels, %s)",
+          m_fitVideo.width(), m_fitVideo.height(), fit.geometry.x(), fit.geometry.y(), fit.geometry.width(),
+          fit.geometry.height(), qPrintable(fit.screenName), fit.framebuffer.width(), fit.framebuffer.height(),
+          fit.exact ? "no bars" : "with a thin bar or, for a very thin video, bars at the sides");
+    m_checkFramebuffer = true;
+    m_window->setGeometry(fit.geometry);
+    // Rule 4: the fitted size is the one remembered. (The move and resize
+    // that follow save the window's actual geometry again.)
+    QSettings settings;
+    sizing::savePlacement(settings, sizing::placementAfterFit(fit));
+    if (afterStateChange)
+        m_verifyTimer.start();
+    emit fitted();
+}
+
+void WindowSizer::checkFramebuffer()
+{
+    // FitResult::framebuffer is the physical size the fit was computed for;
+    // if a platform rounds the widget's size differently, say so (docs/sizing.md).
+    if (!m_lastFit.valid || m_videoArea->size() != m_lastFit.videoArea)
+        return;   // not there yet
+    m_checkFramebuffer = false;
+    const QSize actual = sizing::framebufferSize(m_videoArea->size(), m_videoArea->devicePixelRatioF());
+    if (actual != m_lastFit.framebuffer)
+        qWarning("Fit: the video area is %dx%d physical pixels, %dx%d expected",
+                 actual.width(), actual.height(), m_lastFit.framebuffer.width(), m_lastFit.framebuffer.height());
+}
+
+// ---------------------------------------------------------------------------
+// Events
+
+bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_window) {
+        switch (event->type()) {
+        case QEvent::Move:
+        case QEvent::Resize:
+            if (m_window->isVisible())
+                m_saveTimer.start();
+            break;
+        case QEvent::Show:
+            // From now on there is a QWindow: hear what the window system
+            // reports about its state. (Installing twice is harmless; Qt
+            // keeps one.)
+            if (QWindow *handle = m_window->windowHandle())
+                handle->installEventFilter(this);
+            m_saveTimer.start();   // measures the real frame once it is there
+            break;
+        case QEvent::WindowStateChange:
+            onWindowStateChanged(event);
+            break;
+        case QEvent::Close:
+            save();
+            break;
+        default:
+            break;
+        }
+    } else if (watched == m_videoArea) {
+        if (event->type() == QEvent::Resize && m_checkFramebuffer)
+            checkFramebuffer();
+    } else if (event->type() == QEvent::WindowStateChange && watched == m_window->windowHandle()) {
+        onSystemStateReported();
+    }
+    return QObject::eventFilter(watched, event);
+}

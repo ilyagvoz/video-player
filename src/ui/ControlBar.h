@@ -2,8 +2,10 @@
 
 #include <QWidget>
 
+class JumpSlider;
+class QHBoxLayout;
 class QLabel;
-class QSlider;
+class QSpacerItem;
 class QTimer;
 class QToolButton;
 class SeekSlider;
@@ -41,6 +43,11 @@ public:
     /// True while the user drags the seek or volume slider.
     bool isInteracting() const;
 
+    /// The narrowest the bar can be with play, previous and next all shown
+    /// (the controls that are never hidden). The window keeps at least this
+    /// much room for the bar.
+    int essentialWidth() const;
+
     static QString formatTime(double seconds);
 
 signals:
@@ -65,9 +72,9 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    /// In a narrow window, hides the least needed controls (volume slider,
-    /// time, Fit, previous/next) so the rest, fullscreen and playlist
-    /// included, stay usable.
+    /// In a narrow window, hides the least needed controls first: the volume
+    /// slider, then the time, Fit, mute, the playlist button and fullscreen
+    /// (each has a key). Play, previous and next are never hidden.
     void fitControlsToWidth();
 
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
@@ -79,12 +86,16 @@ private:
     QToolButton *m_playPause;
     QToolButton *m_next;
     QToolButton *m_mute;
-    QSlider *m_volume;
+    JumpSlider *m_volume;
     QLabel *m_time;
     QLabel *m_message;
     QToolButton *m_fit;
     QToolButton *m_playlist;
     QToolButton *m_fullscreen;
+    QHBoxLayout *m_buttons = nullptr;
+    QSpacerItem *m_gapAfterNext = nullptr;   // before mute and volume
+    QSpacerItem *m_gapAfterVolume = nullptr; // before the time
+    QSpacerItem *m_gapAfterTime = nullptr;
     QTimer *m_messageTimer;
     double m_duration = 0.0;
     double m_position = 0.0;

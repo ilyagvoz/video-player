@@ -10,6 +10,8 @@
 add_library(vp_core STATIC
     player/MpvPlayer.cpp
     player/MpvPlayer.h
+    player/PlaybackPolicy.cpp
+    player/PlaybackPolicy.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp
@@ -27,6 +29,7 @@ target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
 # window test (tests/tst_window, VP_UI_TESTS) can drive the real window.
 #   player/MpvVideoWidget - renders mpv frames into a QOpenGLWidget
 #   ui/                   - MainWindow, ControlBar, PlaylistPanel, EmptyState,
+#                           WindowSizer (the sizing rules applied to the window),
 #                           Notices (third-party licences)
 # ---------------------------------------------------------------------------
 add_library(vp_ui STATIC
@@ -40,12 +43,16 @@ add_library(vp_ui STATIC
     ui/EmptyState.h
     ui/Icons.cpp
     ui/Icons.h
+    ui/JumpSlider.cpp
+    ui/JumpSlider.h
     ui/Notices.cpp
     ui/Notices.h
     ui/PlaylistPanel.cpp
     ui/PlaylistPanel.h
     ui/SeekSlider.cpp
     ui/SeekSlider.h
+    ui/WindowSizer.cpp
+    ui/WindowSizer.h
 )
 target_link_libraries(vp_ui PUBLIC
     vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)

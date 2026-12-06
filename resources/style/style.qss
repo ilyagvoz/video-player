@@ -15,7 +15,16 @@ QMainWindow, QMainWindow > QWidget#centralWidget {
     background: #0E0F13;
 }
 
-QWidget {
+/* Only the player's own widgets: the controls, the playlist panel and the
+   empty-screen hint, which float over the video. The sheet is set on the
+   whole application, so a plain "QWidget" rule would also turn the text of
+   Qt's own dialogs light (the About box, message boxes, the file dialog
+   where it is not the system's) and make it unreadable in light mode. Those
+   keep the system's colours. Class selectors, not #ids, so that the named
+   rules below still win. */
+ControlBar, ControlBar QWidget,
+PlaylistPanel, PlaylistPanel QWidget,
+EmptyState, EmptyState QWidget {
     color: #ECECEC;
     font-size: 13px;
     selection-background-color: rgba(255, 138, 61, 0.35);
@@ -245,6 +254,8 @@ QPushButton#EmptyOpenButton:hover {
 /* ---- Menus (right-click menu; the macOS menu bar is native) ------------ */
 
 QMenu {
+    color: #ECECEC;                 /* dark everywhere, also in dialogs */
+    font-size: 13px;
     background: #1F222A;
     border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 8px;
@@ -271,6 +282,7 @@ QMenu::separator {
 }
 
 QMenuBar {
+    color: #ECECEC;
     background: #16181E;
 }
 
@@ -278,26 +290,28 @@ QMenuBar::item:selected {
     background: rgba(255, 255, 255, 0.10);
 }
 
-/* ---- Slim scroll bars ------------------------------------------------- */
+/* ---- Slim scroll bars (the playlist's, not those of dialogs) ---------- */
+/* By class: an #id ancestor would miss, since the view's scroll bar is
+   styled before the central widget gets its name. */
 
-QScrollBar:vertical {
+PlaylistPanel QScrollBar:vertical {
     background: transparent;
     width: 8px;
     margin: 2px;
 }
 
-QScrollBar::handle:vertical {
+PlaylistPanel QScrollBar::handle:vertical {
     background: rgba(255, 255, 255, 0.18);
     border-radius: 2px;
     min-height: 24px;
 }
 
-QScrollBar::handle:vertical:hover {
+PlaylistPanel QScrollBar::handle:vertical:hover {
     background: rgba(255, 255, 255, 0.30);
 }
 
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+PlaylistPanel QScrollBar::add-line:vertical, PlaylistPanel QScrollBar::sub-line:vertical,
+PlaylistPanel QScrollBar::add-page:vertical, PlaylistPanel QScrollBar::sub-page:vertical {
     height: 0;
     background: none;
 }

@@ -236,4 +236,37 @@ QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
     return scan.out;
 }
 
+QStringList sortLooseFiles(const QStringList &paths)
+{
+    struct Loose
+    {
+        QString entry;   // as given
+        QString name;    // file name, the sort key
+        QString path;    // absolute path, breaks ties
+    };
+    QList<qsizetype> places;
+    QList<Loose> files;
+    for (qsizetype i = 0; i < paths.size(); ++i) {
+        const QString &raw = paths.at(i);
+        if (raw.isEmpty())
+            continue;
+        const QUrl url(raw);
+        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
+        if (!info.isFile())
+            continue;
+        places.append(i);
+        files.append({raw, info.fileName(), info.absoluteFilePath()});
+    }
+    if (files.size() < 2)
+        return paths;
+    std::stable_sort(files.begin(), files.end(), [](const Loose &a, const Loose &b) {
+        const int byName = naturalCompare(a.name, b.name);
+        return byName != 0 ? byName < 0 : naturalLess(a.path, b.path);
+    });
+    QStringList out = paths;
+    for (qsizetype k = 0; k < places.size(); ++k)
+        out[places.at(k)] = files.at(k).entry;
+    return out;
+}
+
 } // namespace media

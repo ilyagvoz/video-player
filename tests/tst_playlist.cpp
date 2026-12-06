@@ -432,6 +432,75 @@ private slots:
         touch(tmp.path(), "a.mp4");
         QCOMPARE(media::expandPaths({tmp.path(), tmp.path()}).size(), 1);
     }
+
+    void looseFilesOfADropPlayInNameOrder()
+    {
+        // Windows Explorer sends the grabbed file first: episodes dragged by
+        // "Ep 5" arrive as 5, 1, 2, ... and must still play from 1.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        QStringList dropped;
+        for (const char *name : {"Ep 5.mkv", "Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 4.mkv", "Ep 10.mkv"}) {
+            touch(root, name);
+            dropped.append(root + "/" + name);
+        }
+        const QStringList sorted = media::sortLooseFiles(dropped);
+        QCOMPARE(relative(root, sorted),
+                 QStringList({"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 4.mkv", "Ep 5.mkv", "Ep 10.mkv"}));
+        // And so the playlist built from them.
+        QCOMPARE(relative(root, media::expandPaths(sorted)), relative(root, sorted));
+    }
+
+    void foldersAndUrlsStayWhereTheyFall()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        touch(root, "b 10.mp3");
+        touch(root, "b 9.mp3");
+        touch(root, "A.mp3");
+        touch(root, "Season/s01e02.mp4");
+        touch(root, "Season/s01e01.mp4");
+        const QString url = QStringLiteral("https://example.com/stream.m3u8");
+        const QStringList dropped = {
+            root + "/b 10.mp3",
+            root + "/Season",                                  // a folder: stays second
+            QUrl::fromLocalFile(root + "/b 9.mp3").toString(), // a file URL is a file
+            url,                                               // not a path: stays fourth
+            root + "/A.mp3",
+        };
+        const QStringList sorted = media::sortLooseFiles(dropped);
+        QCOMPARE(sorted.size(), 5);
+        QCOMPARE(sorted.at(0), root + "/A.mp3");
+        QCOMPARE(sorted.at(1), root + "/Season");
+        QCOMPARE(sorted.at(2), QUrl::fromLocalFile(root + "/b 9.mp3").toString());   // kept as given
+        QCOMPARE(sorted.at(3), url);
+        QCOMPARE(sorted.at(4), root + "/b 10.mp3");
+        QCOMPARE(relative(root, media::expandPaths(sorted).mid(0, 4)),
+                 QStringList({"A.mp3", "Season/s01e01.mp4", "Season/s01e02.mp4", "b 9.mp3"}));
+    }
+
+    void sameNameFromTwoFoldersSortsByFolder()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        touch(root, "Disc 2/track 1.flac");
+        touch(root, "Disc 10/track 1.flac");
+        touch(root, "Disc 1/track 2.flac");
+        const QStringList sorted = media::sortLooseFiles({
+            root + "/Disc 2/track 1.flac", root + "/Disc 1/track 2.flac", root + "/Disc 10/track 1.flac"});
+        QCOMPARE(relative(root, sorted),
+                 QStringList({"Disc 2/track 1.flac", "Disc 10/track 1.flac", "Disc 1/track 2.flac"}));
+    }
+
+    void sortingLooseFilesNeedsTwo()
+    {
+        QCOMPARE(media::sortLooseFiles({}), QStringList());
+        const QStringList missing = {"/no/such/b.mp4", "/no/such/a.mp4"};   // not files: untouched
+        QCOMPARE(media::sortLooseFiles(missing), missing);
+    }
 };
 
 QTEST_MAIN(TestPlaylist)   // a GUI app: the model returns fonts

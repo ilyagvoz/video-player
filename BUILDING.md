@@ -89,7 +89,7 @@ Linux is built for quick checks; Windows and macOS are the targets.
 
 ## Tests
 
-`ctest` runs three Qt Test programs. They need no display:
+`ctest` runs four Qt Test programs. They need no display:
 
 - `tst_player` drives the real libmpv headless (no window, no sound) on small
   files in `tests/data`: loading, H.264/AAC/Opus decoding, the video size
@@ -98,8 +98,16 @@ Linux is built for quick checks; Windows and macOS are the targets.
 - `tst_playlist`: the playlist (order, auto-advance, next/previous, insert,
   remove, drag to reorder, the current entry through all of these) and
   opening folders (media files only, natural order "2" before "10",
-  subfolders, hidden files, folder links that loop).
-- `tst_sizing`: placeholder for the window-size rules.
+  subfolders, hidden files, folder links that loop), and the loose files of
+  a drop sorted by name while folders keep their place.
+- `tst_sizing`: the window-size rules (docs/sizing.md) as pure functions:
+  the picture inside a kept window size, mpv's exact picture rectangle
+  (checked against the real mpv), the Fit button's bar-free size on many
+  screens and scalings, and the remembered placement after monitors change.
+- `tst_playback`: how a decoder and drawing mode are chosen
+  (`src/player/PlaybackPolicy.h`): the hardware-decoder failure detector on
+  the log GitHub's Mac produced, the remembered-codec list and its expiry,
+  software OpenGL detection, and that the options reach a real libmpv.
 
 With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
 itself plays a short clip with `--exit-on-end` and must exit with code 0. It
@@ -107,12 +115,27 @@ opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
 teardown fault into a failure. CI runs it that way in its Linux job.
 
-A fourth, `tst_window`, drives the real window: opening a folder, dropping
-files on the window and on the playlist panel, the keyboard shortcuts, the
-seek bar, the controls fading, deleting the playing item, the remembered
-volume, and that loading files never resizes the window. It needs a display
-and OpenGL, so it is built only with `-DVP_UI_TESTS=ON`; on Linux run it
-under a virtual display:
+Two more drive the real window. They need a display and OpenGL, so they are
+built only with `-DVP_UI_TESTS=ON`:
+
+- `tst_window`: opening a folder, dropping files on the window and on the
+  playlist panel, the keyboard shortcuts, the seek bar and volume clicks, the
+  controls fading, deleting the playing item, the remembered volume, dropped
+  files in name order, play/previous/next staying in narrow windows, the
+  About box and Qt's file dialog reading in light and dark mode (with the
+  app's stylesheet loaded), and that loading files never resizes the window.
+- `tst_window_size`: the window-size rules in the real window. Videos of
+  other sizes and shapes (4K, tiny, portrait, 2.39:1, rotated, tall-pixel
+  DVD, audio) never change the window, and mpv draws each picture exactly
+  where the rules say; the size and place the user gave the window, or the
+  one Fit gave it, come back after a restart; the Fit button (and F, and from
+  full screen) gives a window as large as the screen allows, and in the
+  pixels mpv drew there is no black row or column at any edge (solid-colour
+  clips, so a bar would show). Where mpv draws nothing (no usable OpenGL),
+  the pixel checks are skipped with a warning; set `VP_REQUIRE_PIXELS=1` to
+  make that a failure, as CI does.
+
+On Linux run them under a virtual display:
 
 ```sh
 sudo apt install xvfb libgl1-mesa-dri    # Linux only
@@ -120,6 +143,20 @@ cmake -S . -B build -G Ninja -DVP_UI_TESTS=ON
 cmake --build build
 xvfb-run -a ctest --test-dir build --output-on-failure   # plain ctest on Windows/macOS
 ```
+
+A bare virtual display has no window manager, so the window has no title bar
+and full screen changes nothing. To try the window-size rules with both, and
+at 150 % scaling, run `tst_window_size` under openbox
+(`sudo apt install openbox`):
+
+```sh
+QT_SCALE_FACTOR=1.5 xvfb-run -a -s "-screen 0 1920x1080x24" \
+  sh -c 'openbox --sm-disable & sleep 2; exec ./build/bin/tst_window_size'
+```
+
+On Windows and macOS, `tst_window_size` runs on the real desktop (title bar,
+taskbar or Dock): `ctest --test-dir build -V -R tst_window_size`.
+`tst_window` depends on keyboard focus and is meant for Linux.
 
 For a scripted run of the app itself, `--exit-on-end` quits after the last
 file (exit code 1 if any failed) and prints one `Playing n/N: <file>` line per
@@ -140,8 +177,9 @@ console).
 GitHub Actions runs Linux only, and each workflow run stays within 4-5
 minutes: `.github/workflows/ci.yml` is one Linux job that checks the notices,
 makes one Debug build and runs every test, including `app_quit_clean` and the
-window test (`tst_window`) under `xvfb-run` with Mesa's software OpenGL. Qt
-and libmpv come from apt (Qt 6.4 on Ubuntu 24.04); apt packages and ccache
+window tests (`tst_window`, `tst_window_size`, with `VP_REQUIRE_PIXELS=1`) under
+`xvfb-run` with Mesa's software OpenGL. Qt and
+libmpv come from apt (Qt 6.4 on Ubuntu 24.04); apt packages and ccache
 are cached. No macOS or Windows runner is used: those builds, the installers
 and their smoke tests run on the owner's own computers
 ([packaging/README.md](packaging/README.md)). [docs/ci.md](docs/ci.md) has
@@ -182,6 +220,29 @@ macOS the app asks for an OpenGL 3.2 core profile, which mpv needs there.
 | `VP_MPV_LOG=v` | Environment variable: show mpv's log at that level (`info`, `v`, `debug`). Default `warn`. |
 
 On machines with only software OpenGL (CI VMs, containers with Mesa
-llvmpipe), mpv's full GPU pipeline sometimes draws a black picture; standalone
-mpv does the same there. `--mpv-option gpu-dumb-mode=yes` renders correctly
-on those machines. Real GPUs are not affected.
+llvmpipe, a Mac VM's "Apple Software Renderer"), mpv's full GPU pipeline
+sometimes draws a black or misshapen picture; standalone mpv does the same
+there. The app now detects such a renderer by its name and turns on mpv's
+`gpu-dumb-mode` itself (it prints a line saying so). Real GPUs are not
+affected.
+
+## Hardware decoding, and when it fails
+
+The app asks mpv for hardware decoding (`hwdec=auto-safe`; on macOS
+`hwdec=videotoolbox`). A hardware decoder can fail on a file; GitHub's
+virtual Macs failed every ProRes frame, and each failure cost about 2 s. So:
+
+- mpv gives up on the hardware decoder after its **first** failed frame
+  (`hwdec-software-fallback=yes`, mpv's default is 3) and decodes the same
+  frames again in software, so nothing is lost.
+- On macOS only VideoToolbox's direct mode is tried: its copy mode runs the
+  same decoder and fails the same way.
+- A codec whose hardware decoder failed before showing a single frame is
+  remembered (settings group `hwdecFailed`) and decoded in software at once
+  for 14 days, or until the app version changes; then hardware is tried
+  again. The app logs a line when it remembers one. A damaged frame in the
+  middle of a file never counts.
+
+`VP_MPV_LOG=v` shows mpv's choice ("Using hardware decoding (...)" or
+"Using software decoding", and "codec ... is not on whitelist" for a
+remembered codec).
