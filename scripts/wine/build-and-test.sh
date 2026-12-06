@@ -65,7 +65,6 @@ INNO_SHA256=d243ce440c02705530699554fb9612b9b2bd7a2a90629cdb7f41e66f5faeb91f
 QT_SRC_VERSION=6.4.2+dfsg-21.1build5           # Ubuntu 24.04's qt6-base
 QT_ORIG_SHA256=4f14b89a9463a540fd84a6718b8519a2297119b454ef547721015a9e9019ae9e
 QT_DEBIAN_SHA256=80dcad2d79766b9dabe69b507f4622e7225be34d2c0ca6bdab77791f720f21fd
-FORMAT_TEST_COMMIT=12eae615d66da234b1472c021184236c35b79449   # claude/format-test (#3), for its clip generator
 MPV_GETTER="$REPO/scripts/ci/get-libmpv-windows.ps1"
 MPV_ASSET=$(sed -n "s/^\$PinnedAsset *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
 MPV_SHA256=$(sed -n "s/^\$PinnedSha256 *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
@@ -101,9 +100,9 @@ step() {   # step "name" command...  (times it; stops the script if it fails)
 # ---- 1. Ubuntu packages ------------------------------------------------------------
 packages() {
     # wine: the wine, wineserver and wineboot commands (wine64 and wine32
-    # are only the loaders); git: the clip generator's branch; xz-utils:
+    # are only the loaders); xz-utils:
     # llvm-mingw's .tar.xz
-    local pkgs=(wine wine64 wine32:i386 git xz-utils p7zip-full xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
+    local pkgs=(wine wine64 wine32:i386 xz-utils p7zip-full xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
                 qt6-base-dev qt6-base-dev-tools libgl1-mesa-dri ffmpeg dpkg-dev cmake ninja-build
                 python3 python3-pil curl ca-certificates)
     if [ $DO_APT -eq 1 ]; then
@@ -115,7 +114,7 @@ packages() {
         $SUDO apt-get update -qq
         DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
     fi
-    for c in wine wineserver wineboot git xz curl 7z Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source; do
+    for c in wine wineserver wineboot xz curl 7z Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source; do
         command -v "$c" >/dev/null || { echo "missing: $c (run without --no-apt, or install it)"; exit 1; }
     done
     /usr/bin/python3 -c 'import PIL' || { echo "missing: python3-pil"; exit 1; }
@@ -294,15 +293,8 @@ installer() {
 
 # ---- 7. sample clips ------------------------------------------------------------------
 clips() {
-    # The format test's clips (tests/formats/generate_clips.py, pull request
-    # #3). Until it is merged, the generator is read from a fixed commit of
-    # its branch, so the clips can't change under this script.
+    # The format test's clips and their manifest (tests/formats/generate_clips.py).
     local gen="$REPO/tests/formats/generate_clips.py"
-    if [ ! -f "$gen" ]; then
-        gen="$WORK/generate_clips.py"
-        git -C "$REPO" fetch -q --depth 1 origin "$FORMAT_TEST_COMMIT"
-        git -C "$REPO" show "$FORMAT_TEST_COMMIT:tests/formats/generate_clips.py" > "$gen"
-    fi
     if [ ! -f "$CLIPS/manifest.json" ]; then
         /usr/bin/python3 "$gen" "$CLIPS" | tail -3
     fi
