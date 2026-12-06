@@ -40,7 +40,8 @@ Windows, a test install that is removed again.
    winget install Gyan.FFmpeg
    ```
 
-   FFmpeg is only for the format test (about 48 kinds of video and audio
+   Python 3.12 is the version the script looks for first, even if you have
+   others. FFmpeg is only for the format test (about 48 kinds of video and audio
    file); without it, that test is skipped and everything else still runs.
 3. Close the PowerShell window and open a new one, so it finds the new tools.
 4. Get the project (about 30 MB):
@@ -64,10 +65,15 @@ You need about 12 GB of free disk space in all.
 
    (`-ExecutionPolicy Bypass` lets this one script run; it changes no
    setting.)
+   If Video Player is already installed for you, it asks first: the test
+   install has to uninstall your copy, and the new build then takes its
+   place. Type `y` and **Enter** for that; just **Enter** keeps your copy as
+   it is and skips that one test.
 2. Leave the computer awake and unlocked. Near the end, small windows open,
    play short clips and resize themselves for about half a minute: don't touch
    the mouse or keyboard then.
-3. At the end it prints a summary and **PASS** (green) or **FAIL** (red).
+3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
+   just above the line "Summary to paste".
 
 The first run takes about 20–30 minutes (it downloads Qt, about 1 GB, and
 libmpv, the playback engine). Later runs take about 5–10 minutes.
@@ -115,7 +121,8 @@ in all.
 2. Leave the Mac awake and unlocked. Near the end, small windows open, play
    short clips and resize themselves for about half a minute: don't touch the
    mouse or keyboard then.
-3. At the end it prints a summary and **PASS** (green) or **FAIL** (red).
+3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
+   just above the line "Summary to paste".
 
 The first run takes about 30–45 minutes: it builds libmpv, the playback
 engine, from source for macOS 13 and later, for both Apple Silicon and Intel

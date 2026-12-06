@@ -70,11 +70,15 @@ $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 may offer only TLS 1.0 by default; GitHub, where
 # libmpv comes from, needs TLS 1.2. (Process-wide: the helper scripts get it.)
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+# And no "Script Execution Risk" question from Invoke-WebRequest in 5.1 (the
+# helper scripts pass -UseBasicParsing too).
+$PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+$PSDefaultParameterValues['Invoke-RestMethod:UseBasicParsing'] = $true
 
 # --- pins (the values the former Windows CI job used) ------------------------
 $QtVersion   = '6.10.1'               # the installers' Qt (BUILDING.md)
 $QtArch      = 'win64_msvc2022_64'    # Qt for MSVC 2022, 64-bit
-$PipPackages = @('aqtinstall==3.3.0', 'cmake==3.31.10', 'ninja==1.13.2', 'pillow')
+$PipPackages = @('aqtinstall==3.3.0', 'cmake==3.31.10', 'ninja==1.13.2', 'pillow==12.1.1')
 $SmokeMedia  = @('tests\data\clip_160x90.mp4', 'tests\data\tone.opus', 'tests\data\rotated_90.mp4')
 $AppId       = '{6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4}'   # packaging\windows\VideoPlayer.iss.in
 
@@ -97,6 +101,34 @@ $LogFile = Join-Path $Dist 'local-build-log.txt'
 try { Start-Transcript -Path $LogFile -Force | Out-Null } catch { }
 
 $Results = [ordered]@{}
+
+# --- an existing install of the player --------------------------------------------
+# The smoke test installs the new build for this user with the same app id,
+# then uninstalls it; if Video Player is already installed for this user,
+# that takes its Start menu entry and "Open with" entries with it. So ask
+# first, now, before the long build: either the smoke test runs and this
+# build then replaces the installed copy, in its folder, or the smoke test is
+# skipped and the installed copy stays as it is. (-Install means yes.)
+$UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
+$SmokeName = 'Smoke test (install for this user, play 3 files, uninstall)'
+$script:PreviousDir = $null
+$script:KeepInstalled = $false
+if (Test-Path $UninstallKey) {
+    $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
+    if ($loc -notmatch 'vp-smoke-') { $script:PreviousDir = $loc }   # not a test copy left by a failed run
+}
+if ($script:PreviousDir -and -not $Install) {
+    Write-Host ''
+    Write-Host "Video Player is already installed for you, in $script:PreviousDir." -ForegroundColor Yellow
+    Write-Host 'The smoke test has to uninstall it; this new build is then installed in its place.' -ForegroundColor Yellow
+    $answer = ''
+    try { $answer = Read-Host 'Replace your installed Video Player with this build? Type y and Enter for yes; just Enter keeps it and skips the smoke test' } catch { }
+    if ($answer -notmatch '^\s*(y|yes)\s*$') {
+        $script:KeepInstalled = $true
+        Write-Host 'Keeping your installed copy; the smoke test will be skipped.'
+    }
+}
+
 $Failed = $false    # any step or check failed: the verdict is FAIL
 $Blocked = $false   # a build step failed: later steps can't run
 $StartedAll = Get-Date
@@ -178,7 +210,8 @@ Step 'Check the tools' {
         $missing += 'Visual Studio Build Tools with C++:  winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
     } else { Write-Host "Visual Studio C++: $script:VsPath" }
 
-    foreach ($cand in @(@('py', '-3'), @('python'))) {
+    # Python 3.12 first (every pinned package has ready-made wheels for it).
+    foreach ($cand in @(@('py', '-3.12'), @('py', '-3'), @('python'))) {
         $exe = Get-Command $cand[0] -ErrorAction SilentlyContinue
         if (-not $exe) { continue }
         $args1 = @($cand | Select-Object -Skip 1)
@@ -310,16 +343,6 @@ Step 'Tests (ctest)' {
 }
 
 # --- 7-9. install folder, installer, smoke test ----------------------------------
-# If Video Player is already installed for this user, the smoke test's
-# uninstall step also removes its "Open with" entries; it is reinstalled
-# afterwards, from the new installer, where it was.
-$UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
-$SmokeName = 'Smoke test (install for this user, play 3 files, uninstall)'
-$script:PreviousDir = $null
-if (Test-Path $UninstallKey) {
-    $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
-    if ($loc -notmatch 'vp-smoke-') { $script:PreviousDir = $loc }   # not a test copy left by a failed run
-}
 
 # A failed smoke test can leave its temporary install behind; remove it.
 function Remove-SmokeLeftover {
@@ -354,9 +377,12 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
         Write-Host "Installer: $script:Setup ($([int]((Get-Item $script:Setup).Length / 1MB)) MB)"
     }
 
+    if ($script:KeepInstalled) {
+        Skip $SmokeName 'you kept your installed Video Player'
+    } else {
     Step $SmokeName -Check {
         if ($script:PreviousDir) {
-            Write-Host "Note: Video Player is installed for you in $script:PreviousDir; it will be updated to this build afterwards." -ForegroundColor Yellow
+            Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build replaces it afterwards, as you chose." -ForegroundColor Yellow
         }
         try {
             & (Join-Path $Src 'packaging\windows\smoke-test.ps1') -Installer $script:Setup `
@@ -367,6 +393,7 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
             Remove-Item env:QT_OPENGL, env:VP_MPV_LOG, env:QT_FORCE_STDERR_LOGGING -ErrorAction SilentlyContinue
             Remove-SmokeLeftover
         }
+    }
     }
 } else {
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }   # no app from an earlier run may stand in
@@ -438,7 +465,7 @@ if ($SkipFormats) {
 # put back even if another check failed, as the smoke test's uninstall took
 # away its shortcut and "Open with" entries.
 $smokeOk = "$($Results[$SmokeName])" -like 'PASS*'
-if (($Install -or $script:PreviousDir) -and $script:Setup -and $smokeOk) {
+if (($Install -or ($script:PreviousDir -and -not $script:KeepInstalled)) -and $script:Setup -and $smokeOk) {
     Step 'Install this build for you' {
         $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="openwith"')
         if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
@@ -446,7 +473,7 @@ if (($Install -or $script:PreviousDir) -and $script:Setup -and $smokeOk) {
         if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
         Write-Host 'Installed: Start menu > Video Player'
     }
-} elseif ($Install -or $script:PreviousDir) {
+} elseif ($Install -or ($script:PreviousDir -and -not $script:KeepInstalled)) {
     Skip 'Install this build for you' 'the smoke test did not pass'
     if ($script:PreviousDir -and $script:Setup) {
         Write-Host "Note: your installed copy in $script:PreviousDir was not updated; its Start menu entry and 'Open with' entries may be gone until you install Video Player again." -ForegroundColor Yellow

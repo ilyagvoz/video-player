@@ -55,7 +55,8 @@ QT_VERSION=6.10.1                 # the installers' Qt (BUILDING.md)
 QT_ARCH=clang_64                  # Qt's universal macOS build
 MIN_MACOS=13.0                    # oldest macOS the app promises (packaging/README.md)
 MAC_ARCHS=(arm64 x86_64)          # one universal app for Apple Silicon and Intel
-PIP_PACKAGES=(aqtinstall==3.3.0 cmake==3.31.10 pillow)
+# Pillow 12 needs Python 3.10+; Apple's own python3 is 3.9.
+PIP_PACKAGES=(pip==25.2 aqtinstall==3.3.0 cmake==3.31.10 "pillow==11.3.0; python_version<'3.10'" "pillow==12.1.1; python_version>='3.10'")
 BREW_TOOLS=(meson ninja pkgconf nasm)
 SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4)
 PRORES_CLIP=tests/data/prores_1s.mov
@@ -227,7 +228,7 @@ python_tools() {
     else
         rm -rf "${VENV:?}"
         "$(cat "$STATE/python")" -m venv "$VENV"
-        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --upgrade pip
+        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check "${PIP_PACKAGES[0]}"   # pinned pip first
         "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check "${PIP_PACKAGES[@]}"
         echo "$want" > "$VENV/.packages"
     fi
