@@ -20,3 +20,14 @@ endfunction()
 vp_add_test(tst_player)     # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_sizing)     # placeholder until the window-size task fills it
+
+# The whole app on a short clip: it must play it, quit on its own and exit 0.
+# A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
+# real window, so it is off by default; CI runs it in a Debug build under Xvfb.
+if(VP_APP_QUIT_TEST)
+    add_test(NAME app_quit_clean
+             COMMAND $<TARGET_FILE:VideoPlayer> --exit-on-end
+                     --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
+                     "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
+    set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120)
+endif()

@@ -21,10 +21,28 @@ open practically any video or audio format.
 | macOS | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
 | Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
-The Windows package is not pinned by default: upstream deletes old releases,
-so the script takes the newest one. To pin one, set `MPV_DEV_ASSET` to an asset
-name that is still listed upstream. CI caches the unpacked package per asset
-name, so it is downloaded only when upstream publishes a new build.
+The Windows package is pinned to one build and checked by its SHA-256, so
+every build uses exactly the same DLL and a changed or tampered download
+stops the build. Both values are at the top of
+`scripts/ci/get-libmpv-windows.ps1` (`$PinnedAsset`, `$PinnedSha256`). CI
+caches the unpacked package per asset name and checksum.
+
+### Moving the pin to a newer libmpv
+
+Upstream deletes old releases after a while; once the pinned one is gone, the
+Windows build fails at the download (a cached copy keeps CI going for up to
+a week). To move to a newer build:
+
+1. From a Developer PowerShell, run
+   `pwsh scripts/ci/get-libmpv-windows.ps1 -Latest -Dest deps/mpv-new`.
+   It downloads the newest `mpv-dev-x86_64-…` package and prints the line to
+   paste, with its name and SHA-256. (Or download the `.7z` from the releases
+   page and run `Get-FileHash -Algorithm SHA256` / `sha256sum` on it.)
+2. Put the new name and checksum in `$PinnedAsset` and `$PinnedSha256`.
+3. Push a branch and let the Windows job build and test it before merging.
+
+To try another package without editing the script, set `MPV_DEV_ASSET` and
+`MPV_DEV_SHA256` (or pass `-Asset` and `-Sha256`).
 
 ## Windows (MSVC)
 
@@ -77,6 +95,12 @@ Linux is built for quick checks; Windows and macOS are the targets.
 - `tst_playlist`: playlist order and navigation.
 - `tst_sizing`: placeholder for the window-size rules.
 
+With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
+itself plays a short clip with `--exit-on-end` and must exit with code 0. It
+opens a real window, so it needs a display (on Linux, run ctest under
+`xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
+teardown fault into a failure. CI runs it that way in the "Linux debug" job.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` builds and runs the tests on every pull request and
@@ -85,8 +109,9 @@ on pushes to `main`:
 | Job | Machine | Qt | libmpv |
 |---|---|---|---|
 | Linux | ubuntu-latest | apt (6.4 on 24.04) | apt |
+| Linux debug | ubuntu-latest, Debug build, Xvfb, also runs `app_quit_clean` | apt | apt |
 | macOS | macos-latest (Apple Silicon) | install-qt-action 6.10.1, cached | Homebrew |
-| Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, cached |
+| Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
 
 There is no Intel macOS job: in a private repository GitHub bills macOS
 minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job
