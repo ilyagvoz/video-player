@@ -44,6 +44,9 @@ if(VP_UI_TESTS)
     foreach(name tst_window tst_window_size)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
+        # The app's stylesheet and icons, so the window looks as it does in the app.
+        set_target_properties(${name} PROPERTIES AUTORCC ON)
+        target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
         target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES

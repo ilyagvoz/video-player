@@ -41,6 +41,8 @@ add_library(vp_ui STATIC
     ui/EmptyState.h
     ui/Icons.cpp
     ui/Icons.h
+    ui/JumpSlider.cpp
+    ui/JumpSlider.h
     ui/Notices.cpp
     ui/Notices.h
     ui/PlaylistPanel.cpp

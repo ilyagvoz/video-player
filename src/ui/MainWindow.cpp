@@ -42,6 +42,8 @@ constexpr double kVolumeStep = 5.0;
 constexpr double kShortSeek = 5.0;
 constexpr double kLongSeek = 30.0;
 const char kVolumeKey[] = "playback/volume";
+constexpr int kMinWidth = 200;   // the window's smallest size
+constexpr int kMinHeight = 150;
 
 QStringList localPaths(const QMimeData *mime)
 {
@@ -138,6 +140,8 @@ MainWindow::MainWindow(QWidget *parent)
     createActions();
 
     // --- controls ---------------------------------------------------------
+    // Never so narrow that play, previous and next can't all show.
+    setMinimumSize(std::max(kMinWidth, m_controls->essentialWidth()), kMinHeight);
     connect(m_controls, &ControlBar::playPauseClicked, this, &MainWindow::togglePlayPause);
     connect(m_controls, &ControlBar::previousClicked, this, &MainWindow::playPrevious);
     connect(m_controls, &ControlBar::nextClicked, this, &MainWindow::playNext);
@@ -170,7 +174,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Queued: the file manager that started the drag waits for the drop to
     // return, so read the folders afterwards.
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
-        addPaths(paths, false, row);
+        addPaths(media::sortLooseFiles(paths), false, row);
     }, Qt::QueuedConnection);
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
@@ -445,7 +449,7 @@ void MainWindow::showOpenDialog()
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
-    openFiles(files);
+    openFiles(media::sortLooseFiles(files));   // the dialog gives the order of clicks
 }
 
 void MainWindow::showOpenFolderDialog()
@@ -464,7 +468,7 @@ void MainWindow::showAddDialog()
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
-    addFiles(files);
+    addFiles(media::sortLooseFiles(files));
 }
 
 void MainWindow::togglePlayPause()
@@ -738,10 +742,14 @@ void MainWindow::layoutOverlays()
     const QRect r = m_area->rect();
     m_video->setGeometry(r);
     const int panelWidth = m_panel->isVisible() ? std::min(300, r.width() / 2) : 0;
-    if (m_panel->isVisible())
-        m_panel->setGeometry(r.width() - panelWidth, 0, panelWidth, r.height());
     const int barHeight = m_controls->sizeHint().height();
-    m_controls->setGeometry(0, r.height() - barHeight, r.width() - panelWidth, barHeight);
+    // In a narrow window the controls keep the full width, and the panel
+    // stops above them, so play, previous and next stay in reach.
+    const bool barUnderPanel = r.width() - panelWidth < m_controls->essentialWidth();
+    if (m_panel->isVisible())
+        m_panel->setGeometry(r.width() - panelWidth, 0, panelWidth,
+                             barUnderPanel ? std::max(0, r.height() - barHeight) : r.height());
+    m_controls->setGeometry(0, r.height() - barHeight, barUnderPanel ? r.width() : r.width() - panelWidth, barHeight);
     m_empty->setGeometry(0, 0, r.width() - panelWidth, std::max(0, r.height() - barHeight));
 }
 
@@ -894,6 +902,7 @@ void MainWindow::dropEvent(QDropEvent *event)
     const bool replace = event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier);
     activateWindow();
     // The file manager that started the drag waits for the drop to return
-    // (Windows): read the folders afterwards.
-    QTimer::singleShot(0, this, [this, paths, replace] { addPaths(paths, replace); });
+    // (Windows): read the folders afterwards. Loose files play in name order,
+    // whichever one the drag started from.
+    QTimer::singleShot(0, this, [this, paths, replace] { addPaths(media::sortLooseFiles(paths), replace); });
 }
