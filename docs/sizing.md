@@ -32,7 +32,15 @@ no borders. `visiblePart()` gives this rectangle.
   video area, centred. A small video is enlarged, a large one shrunk. If the
   video's shape differs from the window's, the leftover space is black bars
   on two opposite sides.
-- Audio-only files leave the window as it is.
+- Audio-only files leave the window as it is, and show the file's name
+  where the picture would be. An audio file with cover art shows the cover
+  as its picture, scaled the same way.
+- A picture that changes size part-way through a file (a TV recording, a
+  stream changing quality) doesn't resize the window either: the new picture
+  fills it with its own shape.
+- What counts is the picture as shown: turned by the file's rotation flag
+  (a phone video stored 1280 x 720 is shown 720 x 1280) and stretched by its
+  pixel shape (a 16:9 DVD stores 720 x 480 and is shown 853 x 480).
 
 mpv already scales its picture to the video widget this way, so this rule
 needs no code in the window: it only must never resize on load.
@@ -71,11 +79,13 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   on where the window is now and moved only enough to stay on screen).
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
+  The button is greyed out while an audio file without cover art plays. With
+  cover art, Fit sizes the window to the cover.
 - **Very tall or very wide video:** if the bar-free window would be smaller
   than the window's minimum size, the window takes the minimum on that side
   and the picture gets bars there (`FitResult::exact` is false).
 - **Tall-pixel and cropped video:** mpv compares with the height the video is
-  stored at, so pass it as `sourceHeight`: mpv's `video-params/h` (its `w`
+  stored at, so pass it as `sourceHeight`: mpv's `video-out-params/h` (its `w`
   when the video is turned 90 or 270 degrees), the height before any crop.
   It differs from the shown height for DVD video with tall pixels (480 lines
   shown as 540) and for cropped video (a crop in the file, or `--video-crop`).
@@ -159,7 +169,59 @@ After Fit is applied, `placementAfterFit()` gives the placement to save, so
 the fitted size survives a restart; keep-size then keeps it for every file
 opened afterwards. Fit that did nothing (audio) changes nothing.
 
-## For the window code
+## In the app
+
+`src/ui/WindowSizer` applies these rules to the player window; `MainWindow`
+only creates it and calls it. It never resizes the window when a file loads
+(rule 1): only at start-up and when the user presses Fit.
+
+- **Start-up:** `restore()` sets the remembered geometry before the window is
+  shown; `showRestored()` then shows it, maximised if it was.
+- **Remembering:** it watches the window's moves, resizes and state changes
+  and saves the placement 0.4 s after they stop, on close, and when the
+  window is destroyed. A minimised window is not saved. In full screen it
+  saves the size the window had before, and whether it was maximised. The
+  frame margins are measured only while the window is normal.
+- **State changes the program asks for** (full screen, maximised, normal):
+  Qt records the new state at once, but the window system may take a while
+  to get there (macOS animates full screen). Until the system reports the
+  state, or 2 s pass on macOS (0.3 s elsewhere, where some changes are
+  never reported: Windows leaving full screen, Linux without a window
+  manager), the change is unconfirmed: the placement is not saved and a Fit
+  waits.
+- **Fit** (the control bar's button, **F**, the right-click and macOS menus):
+  - Only the title bar counts as chrome: the controls and the playlist float
+    over the video. Chrome is measured as whatever the window holds around
+    the video area, so a menu bar or a docked panel would be counted.
+  - `sourceHeight` comes from mpv's `video-out-params` (`h`, or `w` when the
+    video is turned by 90 or 270 degrees): what the video output uses.
+  - The minimum size passed is the window's own minimum, at least a
+    160 x 90 video area (`WindowSizer::kMinimumVideoArea`), and on Windows
+    the smallest window the system allows. So a very thin strip of video
+    gets a usable window that Windows accepts, with bars at its sides.
+  - From maximised or full screen the window goes back to normal first, and
+    Fit runs once that change is confirmed (above). If another file starts
+    meanwhile, with a video of another size, the Fit is dropped: a new file
+    never resizes the window.
+  - The fitted placement is saved at once (rule 4). After a Fit that
+    followed leaving full screen or maximised, if 0.4 s later the window
+    has a size the system put back (an animation finishing, a window
+    manager restoring its own size), Fit is applied once more. Only once,
+    and only for those sizes: the normal size from before the Fit, the
+    full-screen or maximised size, or a frame filling the free screen area
+    (2 px of slack for rounding). A move, or a resize to any other size,
+    even within those 0.4 s, is the user's and is kept.
+  - Each Fit logs the video size, the window chosen, the screen and whether
+    there is a bar, and warns if the video area's physical size differs from
+    the one Fit computed.
+
+`tests/tst_window_size.cpp` tests all this in the real window: on Linux
+under a virtual display (CI does), and on Windows and macOS on the real
+desktop (BUILDING.md, "Tests").
+
+## Calling the rules directly
+
+This is what `WindowSizer` does, in short:
 
 ```cpp
 #include "sizing/WindowMemory.h"   // includes WindowSizing.h
@@ -177,7 +239,7 @@ placed.maximized ? showMaximized() : show();
 // full screen is animated and finishes later).
 sizing::FitRequest req;
 req.video = player->videoSize();          // empty for audio: Fit does nothing
-req.sourceHeight = /* mpv video-params/h (w if turned 90/270), optional */ 0;
+req.sourceHeight = /* mpv video-out-params/h (w if turned 90/270), optional */ 0;
 req.frameGeometry = frameGeometry();
 req.frameMargins = QMargins(geometry().left() - frameGeometry().left(),
                             geometry().top() - frameGeometry().top(),

@@ -92,6 +92,11 @@ int main(int argc, char *argv[])
         QStringLiteral("Set an mpv property before playing, e.g. ao=null (repeatable; for testing)."),
         QStringLiteral("name=value"));
     parser.addOption(mpvOption);
+    QCommandLineOption testHooks(
+        QStringLiteral("test-hooks"),
+        QStringLiteral("For automated tests: lets a client of mpv's IPC ask for a picture of the video area."));
+    testHooks.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(testHooks);
     const QCommandLineOption noticesPath(
         QStringLiteral("notices-path"),
         QStringLiteral("Print where the third-party notices file is; exit code 1 if it is missing "
@@ -107,6 +112,8 @@ int main(int argc, char *argv[])
 
     MainWindow window;
     window.setExitOnEnd(parser.isSet(exitOnEnd));
+    if (parser.isSet(testHooks))
+        window.enableTestHooks();
     for (const QString &opt : parser.values(mpvOption)) {
         const qsizetype eq = opt.indexOf(QLatin1Char('='));
         if (eq <= 0) {
@@ -116,7 +123,7 @@ int main(int argc, char *argv[])
         window.player()->setMpvProperty(opt.left(eq), opt.mid(eq + 1));
     }
     app.installEventFilter(new FileOpenCollector(&window));
-    window.show();
+    window.showRestored();   // the size and place it had last time
 
     QStringList files;
     for (const QString &arg : parser.positionalArguments()) {

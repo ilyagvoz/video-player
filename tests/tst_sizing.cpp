@@ -305,6 +305,8 @@ void TestSizing::mpvModelMatchesRealMpv_data()
     QTest::newRow("1280x720 in 2331x1311") << QSize(1280, 720) << 720 << QSize(2331, 1311) << QRect(0, 0, 2331, 1311);
     QTest::newRow("1280x720 in 1781x1002") << QSize(1280, 720) << 720 << QSize(1781, 1002) << QRect(0, 0, 1781, 1001);
     QTest::newRow("1280x720 in 852x481") << QSize(1280, 720) << 720 << QSize(852, 481) << QRect(0, 1, 852, 479);
+    // mpv computes in float: double precision would give 117 high here.
+    QTest::newRow("1280x720 in 208x300 (float precision)") << QSize(1280, 720) << 720 << QSize(208, 300) << QRect(0, 92, 208, 116);
     QTest::newRow("1280x720 in 3021x1697") << QSize(1280, 720) << 720 << QSize(3021, 1697) << QRect(2, 0, 3016, 1697);
     QTest::newRow("2560x1080 in 1903x803") << QSize(2560, 1080) << 1080 << QSize(1903, 803) << QRect(0, 0, 1903, 803);
     QTest::newRow("2560x1080 in 3022x1274") << QSize(2560, 1080) << 1080 << QSize(3022, 1274) << QRect(0, 0, 3022, 1274);
@@ -603,8 +605,8 @@ void TestSizing::fitTallPixels()
     // height (480), so at window heights between 480 and 540 the stored
     // height changes which sizes it fills. A small free area puts the
     // window there: 684 x 481 (a frameless window, to keep the numbers plain).
-    const Screen small{QStringLiteral("small"), QRect(0, 0, 684, 481), QRect(0, 0, 684, 481), 1.0, true};
-    const Screens screens{small};
+    const Screen smallScreen{QStringLiteral("small"), QRect(0, 0, 684, 481), QRect(0, 0, 684, 481), 1.0, true};
+    const Screens screens{smallScreen};
     const QSize video(720, 540);
 
     // Told the stored height: 642x481, which the real mpv 0.37 fills.

@@ -438,6 +438,16 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
     }
 
+    case MPV_EVENT_CLIENT_MESSAGE: {
+        // "script-message" sent by any mpv client, e.g. a test over IPC.
+        const auto *msg = static_cast<const mpv_event_client_message *>(event.data);
+        QStringList args;
+        for (int i = 0; i < msg->num_args; ++i)
+            args.append(QString::fromUtf8(msg->args[i]));
+        emit clientMessage(args);
+        break;
+    }
+
     case MPV_EVENT_SHUTDOWN:
         // Only happens if something sent "quit"; the core is unusable now.
         qWarning("mpv core shut down");
@@ -502,16 +512,24 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     }
     case PropVideoParams: {
         QSize size;
+        int sourceHeight = 0;
         if (has) {
             const QVariantMap p = nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap();
             int w = p.value(QStringLiteral("dw")).toInt();
             int h = p.value(QStringLiteral("dh")).toInt();
+            int storedW = p.value(QStringLiteral("w")).toInt();
+            int storedH = p.value(QStringLiteral("h")).toInt();
             const int rotate = p.value(QStringLiteral("rotate")).toInt();
-            if (((rotate % 180) + 180) % 180 == 90)
+            if (((rotate % 180) + 180) % 180 == 90) {
                 std::swap(w, h);
-            if (w > 0 && h > 0)
+                std::swap(storedW, storedH);
+            }
+            if (w > 0 && h > 0) {
                 size = QSize(w, h);
+                sourceHeight = std::max(storedH, 0);
+            }
         }
+        m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
         updateVideoSize(size);
         break;
     }
