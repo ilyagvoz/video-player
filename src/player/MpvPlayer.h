@@ -56,6 +56,12 @@ public:
     /// the way it is shown. Invalid (QSize()) for audio-only files or before a
     /// video frame is decoded.
     QSize videoSize() const { return m_videoSize; }
+    /// Height of the decoded frames as stored, before any crop, turned like
+    /// the picture (mpv's video-out-params h, or w when rotated by 90 or 270
+    /// degrees); 0 without video. It differs from videoSize().height() for
+    /// tall-pixel and cropped video, and the Fit button needs it to predict
+    /// mpv's picture to the pixel (sizing::mpvPictureRect()).
+    int videoSourceHeight() const { return m_videoSourceHeight; }
     /// Render mode: codecs whose hardware decoder failed on this computer and
     /// that are decoded in software for now (PlaybackPolicy.h). Sorted.
     QStringList hwdecFailedCodecs() const;
@@ -100,6 +106,8 @@ signals:
     void audioDeviceFailed();
     /// mpv log lines at warning level or worse (VP_MPV_LOG changes the level).
     void logMessage(const QString &level, const QString &text);
+    /// A "script-message" from another mpv client (e.g. a test over IPC).
+    void clientMessage(const QStringList &args);
 
 private:
     void onWakeup();
@@ -131,6 +139,7 @@ private:
     double m_volume = 100.0;
     bool m_muted = false;
     QSize m_videoSize;
+    int m_videoSourceHeight = 0;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;

@@ -36,14 +36,20 @@ endif()
 # The real window (video, controls, playlist panel, keyboard, drops). Needs a
 # display and OpenGL, so it is opt-in: -DVP_UI_TESTS=ON, and on Linux run
 # ctest under xvfb-run.
+#   tst_window       the window itself (playlist, controls, keyboard)
+#   tst_window_size  the window-size rules in the real window: the size is
+#                    kept across files and restarts, and Fit leaves no bar
+#                    (docs/sizing.md)
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    add_executable(tst_window tst_window.cpp)
-    target_link_libraries(tst_window PRIVATE vp_ui Qt6::Test)
-    target_compile_definitions(tst_window PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
-    add_test(NAME tst_window COMMAND tst_window)
-    set_tests_properties(tst_window PROPERTIES
-        ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
-        TIMEOUT 300)
-    vp_copy_mpv_runtime(tst_window)
+    foreach(name tst_window tst_window_size)
+        add_executable(${name} ${name}.cpp)
+        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
+        target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+            TIMEOUT 300)
+        vp_copy_mpv_runtime(${name})
+    endforeach()
 endif()

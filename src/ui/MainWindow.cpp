@@ -7,6 +7,7 @@
 #include "ui/EmptyState.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/WindowSizer.h"
 
 #include <QAction>
 #include <QApplication>
@@ -16,8 +17,10 @@
 #include <QDir>
 #include <QDropEvent>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QGraphicsOpacityEffect>
+#include <QImage>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -240,9 +243,11 @@ MainWindow::MainWindow(QWidget *parent)
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
 
-    // First-run size only. This window never resizes itself when a file
-    // loads; see the class comment.
-    resize(960, 600);
+    // The size and place the window had last time (the default size on the
+    // first start). This window never resizes itself when a file loads; only
+    // the Fit button does (WindowSizer, docs/sizing.md).
+    m_sizer = new WindowSizer(this, m_area, m_player);
+    m_sizer->restore();
     updatePictureState();
     updateNavigation();
     updateTitle();
@@ -253,6 +258,7 @@ MainWindow::~MainWindow()
 {
     if (m_saveVolumeTimer->isActive())
         saveVolume();
+    m_sizer->flush();
     qApp->removeEventFilter(this);
     // The render context must be freed before the mpv core is destroyed:
     // delete the video widget now, before the player (a child QObject).
@@ -366,6 +372,27 @@ QMenu *MainWindow::buildContextMenu()
     menu->addAction(m_fileActions.last());   // Quit
 #endif
     return menu;
+}
+
+void MainWindow::enableTestHooks()
+{
+    connect(m_player, &MpvPlayer::clientMessage, this, [this](const QStringList &args) {
+        if (args.size() < 2 || args.at(0) != QLatin1String("vp-test-grab"))
+            return;
+        const QString path = args.at(1);
+        const QString tmp = path + QStringLiteral(".part");
+        bool ok = false;
+        if (m_video) {
+            const QImage image = m_video->grabFramebuffer();
+            ok = !image.isNull() && image.save(tmp, "PNG");
+            if (ok) {
+                QFile::remove(path);
+                ok = QFile::rename(tmp, path);
+            }
+        }
+        m_player->mpvCommand({QStringLiteral("script-message"), QStringLiteral("vp-test-grab-done"),
+                              path, ok ? QStringLiteral("ok") : QStringLiteral("failed")});
+    });
 }
 
 void MainWindow::openFiles(const QStringList &paths)
@@ -588,13 +615,19 @@ void MainWindow::togglePlaylist()
     setPlaylistVisible(!m_panel->isVisible());
 }
 
+void MainWindow::showRestored()
+{
+    m_sizer->showRestored();
+}
+
 void MainWindow::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
-    // Placeholder: the window-size work fills this in with the rules in
-    // src/sizing (sizing::fitWindowToVideo). The controls and the playlist
-    // float over the video, so the video widget is the whole central widget.
+    // The controls and the playlist float over the video, so the video area
+    // is the whole window below the title bar: Fit counts only the title bar.
+    m_sizer->fit();
+    showControls();
 }
 
 // ---------------------------------------------------------------------------
