@@ -80,13 +80,20 @@ ControlBar::ControlBar(QWidget *parent)
 
     // Seek bar: drag scrubs with fast seeks, letting go lands exactly.
     m_seek->setObjectName(QStringLiteral("SeekSlider"));
+    // A click beside the handle seeks once, on the press; letting go seeks
+    // again only if the handle was dragged (a second exact seek to the same
+    // place would decode it all over again).
+    connect(m_seek, &QSlider::sliderPressed, this, [this] { m_seekDragged = false; });
     connect(m_seek, &QSlider::sliderMoved, this, [this](int ms) {
+        m_seekDragged = true;
         m_position = ms / 1000.0;
         updateTime();
         emit seekRequested(ms / 1000.0, false);
     });
     connect(m_seek, &QSlider::sliderReleased, this, [this] {
-        emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
+        if (m_seekDragged)
+            emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
+        m_seekDragged = false;
     });
     connect(m_seek, &QSlider::actionTriggered, this, [this](int action) {
         // A click beside the handle (SeekSlider moves it there first).

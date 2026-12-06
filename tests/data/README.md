@@ -14,6 +14,25 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=5:duration=30" \
        -c:v libx264 -preset veryslow -crf 45 -g 5 -pix_fmt yuv420p -an \
        -movflags +faststart clip_30s.mp4
 
+# 120 s, 640x360, 10 fps, a keyframe only every 20 s (tst_seek: a small
+# stand-in for big files whose keyframes are far apart; about 540 KB)
+ffmpeg -f lavfi -i "testsrc2=size=640x360:rate=10:duration=120" \
+       -c:v libx264 -preset veryslow -crf 51 -g 200 -keyint_min 200 \
+       -sc_threshold 0 -bf 0 -pix_fmt yuv420p -an -movflags +faststart \
+       seek_longgop.mp4
+
+# 25 s MPEG-TS, 160x90, 10 fps, a keyframe every 10 s (tst_player: exact
+# seeks land although the demuxer finds only the keyframe after the target)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
+       -c:v libx264 -preset veryslow -crf 51 -g 100 -keyint_min 100 \
+       -sc_threshold 0 -pix_fmt yuv420p -an -f mpegts seek_gop10s.ts
+
+# 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
+# guess of its length from the first frames' bitrate is about 23 s
+ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1),0)':s=22050:d=12" \
+       -ac 1 -c:a libmp3lame -q:a 6 -write_xing 0 -id3v2_version 3 -metadata title=x \
+       vbr_noxing.mp3
+
 ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
        -c:a libopus -b:a 16k -ac 1 tone.opus
 
@@ -81,6 +100,9 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 |---|---|
 | clip_160x90.mp4 | H.264 160x90 + AAC mono, 2 s, a keyframe every 0.2 s |
 | clip_30s.mp4 | H.264 160x90, no audio, 30 s, a keyframe every 1 s |
+| seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
+| seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | tone.opus | Opus audio only, 2 s |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |

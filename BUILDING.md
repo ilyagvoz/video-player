@@ -138,6 +138,12 @@ built only with `-DVP_UI_TESTS=ON`:
   clips, so a bar would show). Where mpv draws nothing (no usable OpenGL),
   the pixel checks are skipped with a warning; set `VP_REQUIRE_PIXELS=1` to
   make that a failure, as CI does.
+- `tst_seek`: how the picture follows the arrow keys (one press, held down),
+  a click on the seek bar and a drag of its handle, on a file whose
+  keyframes are 20 s apart: pictures show while a key is held or the handle
+  moves, every press counts and the last lands exactly, a click seeks once,
+  and the bar shows where a seek goes at once. With `VP_SEEK_FILES` it
+  measures any files instead ([docs/seeking.md](docs/seeking.md)).
 
 On Linux run them under a virtual display:
 

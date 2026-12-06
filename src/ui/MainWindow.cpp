@@ -45,6 +45,11 @@ constexpr int kFadeOutMs = 250;
 constexpr double kVolumeStep = 5.0;
 constexpr double kShortSeek = 5.0;
 constexpr double kLongSeek = 30.0;
+// Seek keys closer together than this are one burst (a key held down
+// repeats every 30-90 ms; separate presses are 150 ms or more apart).
+constexpr int kSeekBurstMs = 200;
+// The burst is over when no seek key came for this long: land exactly.
+constexpr int kSeekSettleMs = 250;
 const char kVolumeKey[] = "playback/volume";
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
@@ -114,6 +119,13 @@ MainWindow::MainWindow(QWidget *parent)
     });
     m_hideTimer->setSingleShot(true);
     m_hideTimer->setInterval(kHideDelayMs);
+    m_seekSettleTimer = new QTimer(this);
+    m_seekSettleTimer->setSingleShot(true);
+    m_seekSettleTimer->setInterval(kSeekSettleMs);
+    connect(m_seekSettleTimer, &QTimer::timeout, this, [this] {
+        if (!m_player->isIdle())
+            m_player->finishSeek();
+    });
     connect(m_hideTimer, &QTimer::timeout, this, &MainWindow::hideControlsIfIdle);
 
     m_clickTimer->setSingleShot(true);
@@ -156,11 +168,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_controls, &ControlBar::seekRequested, this, [this](double seconds, bool exact) {
         if (m_player->isIdle())
             return;
-        if (exact)
-            m_player->seek(seconds);
-        else
-            m_player->mpvCommand({QStringLiteral("seek"), QString::number(seconds, 'f', 3),
-                                  QStringLiteral("absolute+keyframes")});
+        m_player->seekTo(seconds, exact);
     });
     connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);
     connect(m_controls, &ControlBar::muteClicked, this, &MainWindow::toggleMute);
@@ -594,8 +602,16 @@ void MainWindow::seekBy(double seconds)
     if (m_player->isIdle())
         return;
     // Exact, so 5 seconds is 5 seconds: a keyframe seek can jump 10 s or
-    // more on ordinary movie files, or not move at all.
-    m_player->seekRelative(seconds, true);
+    // more on ordinary movie files, or not move at all. But a key held down
+    // repeats every 30-90 ms, faster than an exact seek can finish on big
+    // files, so within a burst the seeks go to keyframes (a picture at each
+    // step, docs/seeking.md), and once the key is let go the last one lands
+    // exactly: holding Right for ten repeats goes exactly 50 s.
+    const bool burst = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kSeekBurstMs;
+    m_seekKeyClock.start();
+    m_player->seekRelative(seconds, !burst);
+    if (burst)
+        m_seekSettleTimer->start();
     showControls();
 }
 

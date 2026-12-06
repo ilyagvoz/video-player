@@ -37,6 +37,8 @@ endif()
 # display and OpenGL, so it is opt-in: -DVP_UI_TESTS=ON, and on Linux run
 # ctest under xvfb-run.
 #   tst_window       the window itself (playlist, controls, keyboard)
+#   tst_seek         how fast and where the picture follows keys, clicks on
+#                    the seek bar and drags (docs/seeking.md)
 #   tst_window_size  the window-size rules in the real window: the size is
 #                    kept across files and restarts, and Fit leaves no bar
 #                    (docs/sizing.md)

@@ -8,6 +8,8 @@
 #             media files, in natural order
 # ---------------------------------------------------------------------------
 add_library(vp_core STATIC
+    player/MediaLength.cpp
+    player/MediaLength.h
     player/MpvPlayer.cpp
     player/MpvPlayer.h
     player/PlaybackPolicy.cpp

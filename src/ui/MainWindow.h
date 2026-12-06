@@ -2,6 +2,7 @@
 
 #include "player/MpvPlayer.h"
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPoint>
 #include <QStringList>
@@ -164,6 +165,8 @@ private:
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
     QTimer *m_idleTimer;        // grace period before "stopped" shows
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
+    QTimer *m_seekSettleTimer = nullptr;   // a burst of seek keys ended: land exactly
+    QElapsedTimer m_seekKeyClock;          // since the last seek key
     QGraphicsOpacityEffect *m_fadeEffect;
     QPropertyAnimation *m_fadeAnimation;
     bool m_controlsShown = true;

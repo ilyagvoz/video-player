@@ -653,7 +653,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
         player->pause();
         player->seek(12);
-        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 12) < 0.3, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking()
+                                     && std::abs(player->position() - 12) < 0.3, 5000);
 
         emit m_window->playlistPanel()->clearRequested();
         QVERIFY(m_window->playlist()->isEmpty());
@@ -666,7 +667,8 @@ private slots:
         undo->click();
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_160x90.mp4", "clip_30s.mp4"}));
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
-        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && std::abs(player->position() - 12) < 0.5, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isSeeking()
+                                     && std::abs(player->position() - 12) < 0.5, 10000);
         QVERIFY(player->isPaused());
         QVERIFY(!undo->isVisible());
 
