@@ -1,66 +1,212 @@
 #include "MainWindow.h"
 
 #include "player/MpvVideoWidget.h"
+#include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
+#include "ui/EmptyState.h"
+#include "ui/PlaylistPanel.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QCursor>
 #include <QDragEnterEvent>
+#include <QDir>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
 #include <QImage>
-#include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPropertyAnimation>
+#include <QSettings>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
-#include <QVBoxLayout>
+#include <QWheelEvent>
 
+#include <algorithm>
 #include <utility>
+
+namespace {
+
+constexpr int kHideDelayMs = 2000;
+constexpr int kFadeInMs = 120;
+constexpr int kFadeOutMs = 250;
+constexpr double kVolumeStep = 5.0;
+constexpr double kShortSeek = 5.0;
+constexpr double kLongSeek = 30.0;
+const char kVolumeKey[] = "playback/volume";
+
+QStringList localPaths(const QMimeData *mime)
+{
+    QStringList paths;
+    if (!mime || !mime->hasUrls())
+        return paths;
+    for (const QUrl &url : mime->urls()) {
+        if (url.isLocalFile())
+            paths.append(QFileInfo(url.toLocalFile()).absoluteFilePath());
+    }
+    return paths;
+}
+
+bool containsFolder(const QStringList &paths)
+{
+    return std::any_of(paths.cbegin(), paths.cend(), [](const QString &p) { return QFileInfo(p).isDir(); });
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_player(new MpvPlayer(MpvPlayer::Mode::Render, this))
     , m_playlist(new Playlist(this))
-    , m_video(new MpvVideoWidget(m_player))
-    , m_controls(new ControlBar)
-    , m_hint(new QLabel(m_video))
+    , m_area(new QWidget(this))
+    , m_video(new MpvVideoWidget(m_player, m_area))
+    , m_empty(new EmptyState(m_area))
+    , m_controls(new ControlBar(m_area))
+    , m_panel(new PlaylistPanel(m_playlist, m_area))
+    , m_hideTimer(new QTimer(this))
+    , m_clickTimer(new QTimer(this))
+    , m_pictureTimer(new QTimer(this))
+    , m_idleTimer(new QTimer(this))
+    , m_saveVolumeTimer(new QTimer(this))
+    , m_fadeEffect(new QGraphicsOpacityEffect(m_controls))
+    , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", this))
 {
     setAcceptDrops(true);
 
-    // Hint shown over the (black) video area while nothing is playing.
-    m_hint->setText(tr("Drop video or audio files here, or press %1 to open")
-                        .arg(QKeySequence(QKeySequence::Open).toString(QKeySequence::NativeText)));
-    m_hint->setAlignment(Qt::AlignCenter);
-    m_hint->setWordWrap(true);
-    m_hint->setStyleSheet(QStringLiteral("color: #9a9a9a; font-size: 15px; background: transparent;"));
-    m_hint->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto *overlay = new QVBoxLayout(m_video);
-    overlay->addWidget(m_hint);
+    // --- layers: video at the bottom, then the hint, controls, playlist ----
+    m_area->setObjectName(QStringLiteral("centralWidget"));
+    setCentralWidget(m_area);
+    m_empty->raise();
+    m_controls->raise();
+    m_panel->raise();
+    m_panel->hide();
+    m_area->installEventFilter(this);   // lays the overlays out on resize
+    m_video->installEventFilter(this);  // clicks on the picture
+    m_empty->installEventFilter(this);
+    // Mouse movement anywhere in the window brings the controls back.
+    for (QWidget *w : {static_cast<QWidget *>(m_area), static_cast<QWidget *>(m_video),
+                       static_cast<QWidget *>(m_empty)})
+        w->setMouseTracking(true);
+    qApp->installEventFilter(this);
 
-    auto *central = new QWidget(this);
-    auto *layout = new QVBoxLayout(central);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-    layout->addWidget(m_video, 1);
-    layout->addWidget(m_controls, 0);
-    setCentralWidget(central);
+    m_fadeEffect->setOpacity(1.0);
+    m_controls->setGraphicsEffect(m_fadeEffect);
+    connect(m_fadeAnimation, &QPropertyAnimation::finished, this, [this] {
+        if (!m_controlsShown)
+            m_controls->hide();
+    });
+    m_hideTimer->setSingleShot(true);
+    m_hideTimer->setInterval(kHideDelayMs);
+    connect(m_hideTimer, &QTimer::timeout, this, &MainWindow::hideControlsIfIdle);
 
-    createMenus();
+    m_clickTimer->setSingleShot(true);
+    m_clickTimer->setInterval(QApplication::doubleClickInterval());
+    connect(m_clickTimer, &QTimer::timeout, this, &MainWindow::togglePlayPause);
 
+    // A video file reports its picture a moment after it starts; wait that
+    // long before showing the "audio only" screen, so it doesn't flash.
+    m_pictureTimer->setSingleShot(true);
+    m_pictureTimer->setInterval(600);
+    connect(m_pictureTimer, &QTimer::timeout, this, &MainWindow::updatePictureState);
+
+    m_saveVolumeTimer->setSingleShot(true);
+    m_saveVolumeTimer->setInterval(400);
+    connect(m_saveVolumeTimer, &QTimer::timeout, this, &MainWindow::saveVolume);
+
+    m_idleTimer->setSingleShot(true);
+    m_idleTimer->setInterval(250);
+    connect(m_idleTimer, &QTimer::timeout, this, [this] {
+        if (!nothingLoaded())
+            return;   // the next file is on its way
+        m_controls->setPaused(true);
+        m_controls->setDuration(0);
+        m_controls->setPosition(0);
+        updatePictureState();
+        updateNavigation();
+        updateTitle();
+        showControls();
+    });
+
+    createActions();
+
+    // --- controls ---------------------------------------------------------
     connect(m_controls, &ControlBar::playPauseClicked, this, &MainWindow::togglePlayPause);
-    connect(m_player, &MpvPlayer::pausedChanged, m_controls, &ControlBar::setPaused);
+    connect(m_controls, &ControlBar::previousClicked, this, &MainWindow::playPrevious);
+    connect(m_controls, &ControlBar::nextClicked, this, &MainWindow::playNext);
+    connect(m_controls, &ControlBar::seekRequested, this, [this](double seconds, bool exact) {
+        if (m_player->isIdle())
+            return;
+        if (exact)
+            m_player->seek(seconds);
+        else
+            m_player->mpvCommand({QStringLiteral("seek"), QString::number(seconds, 'f', 3),
+                                  QStringLiteral("absolute+keyframes")});
+    });
+    connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);
+    connect(m_controls, &ControlBar::muteClicked, this, &MainWindow::toggleMute);
+    connect(m_controls, &ControlBar::fitClicked, this, &MainWindow::fitWindowToVideo);
+    connect(m_controls, &ControlBar::playlistClicked, this, &MainWindow::togglePlaylist);
+    connect(m_controls, &ControlBar::fullscreenClicked, this, &MainWindow::toggleFullscreen);
+    connect(m_controls, &ControlBar::attentionNeeded, this, &MainWindow::showControls);
+
+    // --- playlist panel ---------------------------------------------------
+    connect(m_panel, &PlaylistPanel::playRequested, this, &MainWindow::playRow);
+    connect(m_panel, &PlaylistPanel::addRequested, this, &MainWindow::showAddDialog);
+    connect(m_panel, &PlaylistPanel::clearRequested, this, [this] {
+        m_loadPending = false;
+        m_playlist->clear();
+        m_player->stop();
+    });
+    connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
+    connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
+    // Queued: the file manager that started the drag waits for the drop to
+    // return, so read the folders afterwards.
+    connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
+        addPaths(paths, false, row);
+    }, Qt::QueuedConnection);
+    connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
+    connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
+    connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNavigation);
+
+    // --- empty screen -----------------------------------------------------
+    connect(m_empty, &EmptyState::openFilesClicked, this, &MainWindow::showOpenDialog);
+    connect(m_empty, &EmptyState::openFolderClicked, this, &MainWindow::showOpenFolderDialog);
+
+    // --- player -----------------------------------------------------------
+    connect(m_player, &MpvPlayer::pausedChanged, this, [this](bool paused) {
+        m_controls->setPaused(paused || m_player->isIdle());
+        showControls();
+    });
     connect(m_player, &MpvPlayer::idleChanged, this, [this](bool idle) {
-        m_controls->setPaused(idle || m_player->isPaused());
+        if (idle) {
+            // Between two files of the playlist mpv may go idle for a
+            // moment; only treat it as "stopped" if it stays that way.
+            m_idleTimer->start();
+            return;
+        }
+        m_loadPending = false;
+        m_idleTimer->stop();
+        m_pictureTimer->start();
+        m_controls->setPaused(m_player->isPaused());
+        updatePictureState();
+        updateNavigation();
+        updateTitle();
+        showControls();
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
     connect(m_player, &MpvPlayer::positionChanged, m_controls, &ControlBar::setPosition);
-    connect(m_player, &MpvPlayer::idleChanged, m_hint, &QWidget::setVisible);
-    connect(m_player, &MpvPlayer::idleChanged, this, &MainWindow::updateTitle);
+    connect(m_player, &MpvPlayer::volumeChanged, m_controls, &ControlBar::setVolume);
+    connect(m_player, &MpvPlayer::mutedChanged, m_controls, &ControlBar::setMuted);
+    connect(m_player, &MpvPlayer::mutedChanged, m_actMute, &QAction::setChecked);
+    connect(m_player, &MpvPlayer::videoSizeChanged, this, &MainWindow::updatePictureState);
     connect(m_player, &MpvPlayer::audioDeviceFailed, this, [this] {
         m_controls->showMessage(tr("No sound: the audio device could not be opened"));
     });
@@ -74,59 +220,138 @@ MainWindow::MainWindow(QWidget *parent)
             qInfo("mpv %s: %s", qPrintable(level), qPrintable(text));
     });
     m_controls->setPaused(m_player->isPaused() || m_player->isIdle());
+
     connect(m_video, &MpvVideoWidget::ready, this, [this] {
-        if (!m_pendingOpen.isEmpty())
-            openFiles(std::exchange(m_pendingOpen, {}));
+        if (!m_pendingPaths.isEmpty())
+            addPaths(std::exchange(m_pendingPaths, {}), m_pendingReplace);
     });
     connect(m_video, &MpvVideoWidget::failed, this, [this](const QString &reason) {
         // Without OpenGL there is no picture, but sound can still play.
         m_player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
-        m_hint->setText(tr("Video can't be shown on this computer (%1). Sound still plays.").arg(reason));
+        m_noVideoReason = tr("Video can't be shown on this computer (%1). Sound still plays.").arg(reason);
         m_controls->showMessage(tr("Video can't be shown: %1").arg(reason));
-        if (!m_pendingOpen.isEmpty())
-            openFiles(std::exchange(m_pendingOpen, {}));
+        updatePictureState();
+        if (!m_pendingPaths.isEmpty())
+            addPaths(std::exchange(m_pendingPaths, {}), m_pendingReplace);
     });
+
+    // The volume the user last chose.
+    const double volume = std::clamp(QSettings().value(QLatin1String(kVolumeKey), 100.0).toDouble(), 0.0, 100.0);
+    m_volume = volume;
+    m_player->setVolume(volume);
+    m_controls->setVolume(volume);
 
     // First-run size only. This window never resizes itself when a file
     // loads; see the class comment.
     resize(960, 600);
+    updatePictureState();
+    updateNavigation();
     updateTitle();
+    layoutOverlays();
 }
 
 MainWindow::~MainWindow()
 {
+    if (m_saveVolumeTimer->isActive())
+        saveVolume();
+    qApp->removeEventFilter(this);
     // The render context must be freed before the mpv core is destroyed:
     // delete the video widget now, before the player (a child QObject).
     delete m_video;
     m_video = nullptr;
 }
 
-void MainWindow::createMenus()
+// ---------------------------------------------------------------------------
+// Commands
+
+void MainWindow::createActions()
 {
-    QMenu *file = menuBar()->addMenu(tr("&File"));
-    QAction *open = file->addAction(tr("&Open…"), this, &MainWindow::showOpenDialog);
-    open->setShortcut(QKeySequence::Open);
-    file->addSeparator();
-    QAction *quit = file->addAction(tr("&Quit"), qApp, &QApplication::quit);
-    quit->setShortcut(QKeySequence::Quit);
+    const auto make = [this](const QString &text, auto slot, const QList<QKeySequence> &keys = {}) {
+        auto *action = new QAction(text, this);
+        action->setShortcuts(keys);
+        connect(action, &QAction::triggered, this, slot);
+        // Shortcuts only fire for actions that belong to a visible widget;
+        // adding each to the window keeps them working with no menu bar and
+        // in full screen.
+        addAction(action);
+        return action;
+    };
+
+    QAction *open = make(tr("&Open Files…"), &MainWindow::showOpenDialog, {QKeySequence::Open});
+    QAction *openFolder = make(tr("Open &Folder…"), &MainWindow::showOpenFolderDialog,
+                               {QKeySequence(QStringLiteral("Ctrl+Shift+O"))});
+    QAction *add = make(tr("&Add to Playlist…"), &MainWindow::showAddDialog);
+    QAction *quit = make(tr("&Quit"), [] { QApplication::quit(); }, {QKeySequence::Quit});
     quit->setMenuRole(QAction::QuitRole);
+    m_fileActions = {open, openFolder, add, nullptr, quit};
 
-    QMenu *playback = menuBar()->addMenu(tr("&Playback"));
-    QAction *playPause = playback->addAction(tr("Play/Pause"), this, &MainWindow::togglePlayPause);
-    playPause->setShortcut(Qt::Key_Space);
-    // Shortcuts only fire for actions that belong to a visible widget;
-    // adding it to the window keeps Space working when the menu bar is
-    // hidden (e.g. full screen) too.
-    addAction(playPause);
+    QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause, {Qt::Key_Space});
+    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P});
+    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N});
+    QAction *back = make(tr("Back 5 Seconds"), [this] { seekBy(-kShortSeek); }, {Qt::Key_Left});
+    QAction *forward = make(tr("Forward 5 Seconds"), [this] { seekBy(kShortSeek); }, {Qt::Key_Right});
+    QAction *backLong = make(tr("Back 30 Seconds"), [this] { seekBy(-kLongSeek); },
+                             {QKeySequence(Qt::SHIFT | Qt::Key_Left)});
+    QAction *forwardLong = make(tr("Forward 30 Seconds"), [this] { seekBy(kLongSeek); },
+                                {QKeySequence(Qt::SHIFT | Qt::Key_Right)});
+    QAction *volUp = make(tr("Volume Up"), [this] { changeVolume(kVolumeStep); }, {Qt::Key_Up});
+    QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); }, {Qt::Key_Down});
+    m_actMute = make(tr("Mute"), &MainWindow::toggleMute, {Qt::Key_M});
+    m_actMute->setCheckable(true);
+    m_playbackActions = {playPause, m_actPrevious, m_actNext, nullptr, back, forward, backLong,
+                         forwardLong, nullptr, volUp, volDown, m_actMute};
 
-    QMenu *help = menuBar()->addMenu(tr("&Help"));
-    QAction *about = help->addAction(tr("&About Video Player"), this, [this] {
+    m_actFit = make(tr("Fit Window to Video"), &MainWindow::fitWindowToVideo, {Qt::Key_F});
+    m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen, {Qt::Key_Return, Qt::Key_Enter});
+    m_actFullscreen->setCheckable(true);
+    m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_L});
+    m_actPlaylist->setCheckable(true);
+    make(tr("Leave Fullscreen"), &MainWindow::leaveFullscreen, {Qt::Key_Escape});
+    m_viewActions = {m_actFit, m_actFullscreen, m_actPlaylist};
+
+    m_actAbout = make(tr("&About Video Player"), [this] {
         QMessageBox::about(this, tr("About Video Player"),
                            tr("<b>Video Player</b> %1<br>Plays video and audio files with "
                               "<a href=\"https://mpv.io\">libmpv</a> and Qt %2.")
                                .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion())));
     });
-    about->setMenuRole(QAction::AboutRole);
+    m_actAbout->setMenuRole(QAction::AboutRole);
+
+#ifdef Q_OS_MACOS
+    // macOS keeps its global menu bar: it costs no room in the window.
+    const auto fill = [](QMenu *menu, const QList<QAction *> &actions) {
+        for (QAction *a : actions) {
+            if (a)
+                menu->addAction(a);
+            else
+                menu->addSeparator();
+        }
+    };
+    fill(menuBar()->addMenu(tr("&File")), m_fileActions);
+    fill(menuBar()->addMenu(tr("&Playback")), m_playbackActions);
+    fill(menuBar()->addMenu(tr("&View")), m_viewActions);
+    menuBar()->addMenu(tr("&Help"))->addAction(m_actAbout);
+#endif
+}
+
+QMenu *MainWindow::buildContextMenu()
+{
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    for (QAction *a : {m_fileActions.at(0), m_fileActions.at(1), m_fileActions.at(2)})
+        menu->addAction(a);
+    menu->addSeparator();
+    for (QAction *a : {m_playbackActions.at(0), m_actPrevious, m_actNext, m_actMute})
+        menu->addAction(a);
+    menu->addSeparator();
+    for (QAction *a : m_viewActions)
+        menu->addAction(a);
+    menu->addSeparator();
+    menu->addAction(m_actAbout);
+#ifndef Q_OS_MACOS
+    menu->addAction(m_fileActions.last());   // Quit
+#endif
+    return menu;
 }
 
 void MainWindow::enableTestHooks()
@@ -152,15 +377,69 @@ void MainWindow::enableTestHooks()
 
 void MainWindow::openFiles(const QStringList &paths)
 {
+    addPaths(paths, true);
+}
+
+void MainWindow::addFiles(const QStringList &paths)
+{
+    addPaths(paths, false);
+}
+
+void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
+{
     if (paths.isEmpty())
         return;
     if (!m_video->isReady() && !m_video->hasFailed()) {
-        m_pendingOpen = paths;
+        // Files loaded before the video surface exists would play without a
+        // picture; keep them until it is ready.
+        if (replace || m_pendingPaths.isEmpty()) {
+            m_pendingReplace = replace;
+            m_pendingPaths.clear();
+        }
+        m_pendingPaths += paths;
         return;
     }
-    m_anyFailed = false;
-    m_playlist->setFiles(paths);
-    playCurrent();
+
+    const bool slow = containsFolder(paths);
+    if (slow)
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+    const QStringList files = media::expandPaths(paths);
+    if (slow)
+        QApplication::restoreOverrideCursor();
+
+    if (files.isEmpty()) {
+        const QFileInfo one(paths.first());
+        const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
+        m_controls->showMessage(paths.size() == 1 && one.isDir() ? tr("No video or audio files in %1").arg(name)
+                                                                 : tr("Nothing to play: no video or audio files"));
+        // A scripted run (--exit-on-end) with nothing to play must not wait
+        // forever: quit as failed.
+        if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty()) {
+            qWarning("Nothing to play in what was opened");
+            QTimer::singleShot(0, qApp, [] { QApplication::exit(1); });
+        }
+        return;
+    }
+
+    if (replace) {
+        m_anyFailed = false;
+        m_playlist->setFiles(files);
+        playCurrent();
+        return;
+    }
+
+    // "Nothing playing" includes the moment between asking for a file and
+    // mpv starting it, so a drop right after opening doesn't take over.
+    const bool nothingPlaying = nothingLoaded();
+    const int first = m_playlist->insert(insertRow, files);
+    if (nothingPlaying) {
+        m_anyFailed = false;
+        m_playlist->setCurrentIndex(first);
+        playCurrent();
+    } else {
+        m_controls->showMessage(files.size() == 1 ? tr("Added %1 to the playlist").arg(QFileInfo(files.first()).fileName())
+                                                  : tr("Added %1 files to the playlist").arg(files.size()));
+    }
 }
 
 void MainWindow::showOpenDialog()
@@ -168,15 +447,32 @@ void MainWindow::showOpenDialog()
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(
-        this, tr("Open Media Files"), dir,
-        tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
     openFiles(files);
+}
+
+void MainWindow::showOpenFolderDialog()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (!m_player->currentFile().isEmpty())
+        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    const QString folder = QFileDialog::getExistingDirectory(this, tr("Open Folder"), dir);
+    if (!folder.isEmpty())
+        openFiles({folder});
+}
+
+void MainWindow::showAddDialog()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (!m_player->currentFile().isEmpty())
+        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
+    addFiles(files);
 }
 
 void MainWindow::togglePlayPause()
 {
-    if (!m_player->isIdle()) {
+    if (!nothingLoaded()) {
         m_player->togglePause();
         return;
     }
@@ -191,13 +487,138 @@ void MainWindow::togglePlayPause()
     playCurrent();
 }
 
+void MainWindow::playNext()
+{
+    if (m_playlist->next())
+        playCurrent();
+    showControls();
+}
+
+void MainWindow::playPrevious()
+{
+    showControls();
+    const bool loaded = !m_player->isIdle();
+    if (loaded && m_player->position() > kRestartThreshold) {
+        m_player->seek(0);
+        return;
+    }
+    if (m_playlist->previous()) {
+        playCurrent();
+        return;
+    }
+    if (loaded)
+        m_player->seek(0);
+}
+
+void MainWindow::playRow(int row)
+{
+    if (m_playlist->setCurrentIndex(row)) {
+        m_anyFailed = false;
+        playCurrent();
+    }
+}
+
+void MainWindow::seekBy(double seconds)
+{
+    if (m_player->isIdle())
+        return;
+    m_player->seekRelative(seconds);
+    showControls();
+}
+
+void MainWindow::setVolumeLevel(double volume)
+{
+    volume = std::clamp(volume, 0.0, 100.0);
+    m_volume = volume;
+    if (m_player->isMuted() && volume > 0)
+        m_player->setMuted(false);
+    m_player->setVolume(volume);
+    m_controls->setVolume(volume);
+    m_saveVolumeTimer->start();   // saved once the slider settles
+}
+
+void MainWindow::saveVolume()
+{
+    QSettings().setValue(QLatin1String(kVolumeKey), m_volume);
+}
+
+void MainWindow::changeVolume(double delta)
+{
+    // From the level last asked for, not the one mpv last reported, so quick
+    // repeated steps all count.
+    setVolumeLevel(m_volume + delta);
+    showControls();
+}
+
+void MainWindow::toggleMute()
+{
+    m_player->setMuted(!m_player->isMuted());
+    showControls();
+}
+
+void MainWindow::toggleFullscreen()
+{
+    if (isFullScreen()) {
+        leaveFullscreen();
+        return;
+    }
+    m_wasMaximized = isMaximized();
+    showFullScreen();
+}
+
+void MainWindow::leaveFullscreen()
+{
+    if (!isFullScreen())
+        return;
+    if (m_wasMaximized)
+        showMaximized();
+    else
+        showNormal();
+}
+
+void MainWindow::setPlaylistVisible(bool visible)
+{
+    const bool hadFocus = m_panel->isAncestorOf(QApplication::focusWidget());
+    m_panel->setVisible(visible);
+    m_controls->setPlaylistVisible(visible);
+    m_actPlaylist->setChecked(visible);
+    layoutOverlays();
+    if (visible)
+        m_panel->revealCurrent();
+    else if (hadFocus)
+        m_area->setFocus();
+    showControls();
+}
+
+void MainWindow::togglePlaylist()
+{
+    setPlaylistVisible(!m_panel->isVisible());
+}
+
+void MainWindow::fitWindowToVideo()
+{
+    if (!hasPicture())
+        return;
+    // Placeholder: the window-size work fills this in with the rules in
+    // src/sizing (sizing::fitWindowToVideo). The controls and the playlist
+    // float over the video, so the video widget is the whole central widget.
+}
+
+// ---------------------------------------------------------------------------
+// Playback flow
+
 void MainWindow::playCurrent()
 {
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    // One line per file, for scripted runs (--exit-on-end) and bug reports.
+    qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
+    m_loadPending = true;
+    m_pictureTimer->start();   // the new file's picture is a moment away
     m_player->load(path);
     m_player->play();
+    updateNavigation();
 }
 
 void MainWindow::advanceOrFinish()
@@ -212,11 +633,16 @@ void MainWindow::advanceOrFinish()
 
 void MainWindow::onFileLoaded(const QString & /*path*/)
 {
+    m_loadPending = false;
+    m_pictureTimer->start();
     updateTitle();
+    updatePictureState();
 }
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
 {
+    if (path == m_playlist->current())
+        m_loadPending = false;
     updateTitle();
     // Stop/Redirect happen when we replace the file ourselves; only a file
     // that ran to its end (or failed) moves the playlist on, and only if it
@@ -236,39 +662,235 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
 }
 
+void MainWindow::onCurrentRemoved()
+{
+    // The playing entry was deleted from the list: go on with the one that
+    // followed it, or stop if it was the last.
+    if (nothingLoaded())
+        return;
+    if (m_playlist->currentIndex() >= 0) {
+        playCurrent();
+    } else {
+        m_loadPending = false;
+        m_player->stop();
+    }
+}
+
 void MainWindow::updateTitle()
 {
+    if (m_player->isIdle() && m_loadPending)
+        return;   // the next file is starting: keep the title until it does
     const QString file = m_player->isIdle() ? QString() : m_player->currentFile();
     setWindowTitle(file.isEmpty() ? tr("Video Player")
                                   : tr("%1 — Video Player").arg(QFileInfo(file).fileName()));
 }
 
-QStringList MainWindow::localFiles(const QList<QUrl> &urls)
+void MainWindow::updateNavigation()
 {
-    QStringList files;
-    for (const QUrl &url : urls) {
-        if (!url.isLocalFile())
-            continue;
-        const QFileInfo info(url.toLocalFile());
-        // Folders are left to the playlist work (play a whole folder).
-        if (info.isFile())
-            files.append(info.absoluteFilePath());
+    const bool loaded = !m_player->isIdle();
+    m_controls->setHasNext(m_playlist->hasNext());
+    m_controls->setHasPrevious(loaded || m_playlist->hasPrevious());
+    m_actNext->setEnabled(m_playlist->hasNext());
+    m_actPrevious->setEnabled(loaded || m_playlist->hasPrevious());
+}
+
+bool MainWindow::nothingLoaded() const
+{
+    return m_player->isIdle() && !m_loadPending;
+}
+
+bool MainWindow::hasPicture() const
+{
+    return !m_player->isIdle() && m_player->videoSize().isValid();
+}
+
+void MainWindow::updatePictureState()
+{
+    const bool picture = hasPicture();
+    m_controls->setFitEnabled(picture);
+    m_actFit->setEnabled(picture);
+    if (nothingLoaded()) {
+        m_empty->showWelcome();
+        m_empty->show();
+    } else if (m_player->isIdle()) {
+        // A file is starting: keep what is shown until it does.
+    } else if (picture || m_pictureTimer->isActive()) {
+        m_empty->hide();
+    } else {
+        // Audio only (or no picture possible): show what plays.
+        const QString name = QFileInfo(m_player->currentFile()).fileName();
+        m_empty->showNowPlaying(name.isEmpty() ? m_player->currentFile() : name,
+                                m_noVideoReason.isEmpty() ? tr("Audio") : m_noVideoReason);
+        m_empty->show();
+        showControls();   // with no picture the controls stay up
     }
-    return files;
+    layoutOverlays();
+}
+
+// ---------------------------------------------------------------------------
+// Overlays: layout and fading
+
+void MainWindow::layoutOverlays()
+{
+    const QRect r = m_area->rect();
+    m_video->setGeometry(r);
+    const int panelWidth = m_panel->isVisible() ? std::min(300, r.width() / 2) : 0;
+    if (m_panel->isVisible())
+        m_panel->setGeometry(r.width() - panelWidth, 0, panelWidth, r.height());
+    const int barHeight = m_controls->sizeHint().height();
+    m_controls->setGeometry(0, r.height() - barHeight, r.width() - panelWidth, barHeight);
+    m_empty->setGeometry(0, 0, r.width() - panelWidth, std::max(0, r.height() - barHeight));
+}
+
+void MainWindow::showControls()
+{
+    m_area->unsetCursor();
+    if (!m_controlsShown)
+        fadeControls(true);
+    m_hideTimer->start();
+}
+
+bool MainWindow::controlsMustStay() const
+{
+    if (m_player->isIdle() || m_player->isPaused() || !hasPicture())
+        return true;
+    if (m_controls->isInteracting())
+        return true;
+    if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
+        return true;
+    const QPoint pos = m_area->mapFromGlobal(QCursor::pos());
+    if (m_controls->isVisible() && m_controls->geometry().contains(pos))
+        return true;
+    if (m_panel->isVisible() && m_panel->geometry().contains(pos))
+        return true;
+    return false;
+}
+
+void MainWindow::hideControlsIfIdle()
+{
+    if (controlsMustStay()) {
+        m_hideTimer->start();
+        return;
+    }
+    fadeControls(false);
+    // Hide the pointer too while it rests on the picture.
+    if (m_area->rect().contains(m_area->mapFromGlobal(QCursor::pos())) && isActiveWindow())
+        m_area->setCursor(Qt::BlankCursor);
+}
+
+void MainWindow::fadeControls(bool show)
+{
+    m_controlsShown = show;
+    m_fadeAnimation->stop();
+    if (show)
+        m_controls->show();
+    m_fadeAnimation->setStartValue(m_fadeEffect->opacity());
+    m_fadeAnimation->setEndValue(show ? 1.0 : 0.0);
+    m_fadeAnimation->setDuration(show ? kFadeInMs : kFadeOutMs);
+    m_fadeAnimation->start();
+}
+
+void MainWindow::onMouseMoved(const QPoint &globalPos)
+{
+    if (globalPos == m_lastMousePos)
+        return;   // some systems repeat a move without movement
+    m_lastMousePos = globalPos;
+    showControls();
+}
+
+// ---------------------------------------------------------------------------
+// Events
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    switch (event->type()) {
+    case QEvent::MouseMove:
+    case QEvent::HoverMove:
+        if (auto *w = qobject_cast<QWidget *>(watched); w && w->window() == this)
+            onMouseMoved(QCursor::pos());
+        break;
+    case QEvent::Resize:
+        if (watched == m_area)
+            layoutOverlays();
+        break;
+    case QEvent::MouseButtonPress:
+        if ((watched == m_video || watched == m_empty)
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !m_player->isIdle()) {
+            // Wait to see whether it becomes a double click (fullscreen).
+            m_clickTimer->start();
+        }
+        break;
+    case QEvent::MouseButtonDblClick:
+        if ((watched == m_video || watched == m_empty)
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+            m_clickTimer->stop();
+            toggleFullscreen();
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::changeEvent(QEvent *event)
+{
+    if (event->type() == QEvent::WindowStateChange) {
+        m_controls->setFullscreen(isFullScreen());
+        m_actFullscreen->setChecked(isFullScreen());
+    }
+    QMainWindow::changeEvent(event);
+}
+
+void MainWindow::contextMenuEvent(QContextMenuEvent *event)
+{
+    m_clickTimer->stop();
+    QMenu *menu = buildContextMenu();
+    menu->popup(event->globalPos());
+    event->accept();
+}
+
+void MainWindow::wheelEvent(QWheelEvent *event)
+{
+    // Over the video: volume, 5 % per notch (trackpads add up small steps).
+    m_wheelAccum += event->angleDelta().y();
+    const int notches = m_wheelAccum / 120;
+    if (notches != 0) {
+        m_wheelAccum -= notches * 120;
+        changeVolume(notches * kVolumeStep);
+    }
+    event->accept();
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (event->mimeData()->hasUrls() && !localFiles(event->mimeData()->urls()).isEmpty())
-        event->acceptProposedAction();
+    if (!localPaths(event->mimeData()).isEmpty()) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        m_empty->setDragHighlight(true);
+    }
+}
+
+void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
+{
+    m_empty->setDragHighlight(false);
+    QMainWindow::dragLeaveEvent(event);
 }
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
-    const QStringList files = localFiles(event->mimeData()->urls());
-    if (files.isEmpty())
+    m_empty->setDragHighlight(false);
+    const QStringList paths = localPaths(event->mimeData());
+    if (paths.isEmpty())
         return;
-    event->acceptProposedAction();
-    openFiles(files);
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    // Dropping adds to the playlist (and plays if nothing is playing).
+    // Holding Shift (or Option on a Mac) replaces the playlist instead.
+    const bool replace = event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier);
     activateWindow();
+    // The file manager that started the drag waits for the drop to return
+    // (Windows): read the folders afterwards.
+    QTimer::singleShot(0, this, [this, paths, replace] { addPaths(paths, replace); });
 }

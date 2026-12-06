@@ -1,21 +1,1040 @@
-// Window-size rules. Placeholder: the "window-size lock and fit button" task
-// replaces these with real cases (lock keeps the window, fit removes bars).
+// Window-size rules (docs/sizing.md):
+//   1. keep-size: the window keeps its size, the picture scales into it;
+//   2. the Fit button: the largest window whose video area mpv fills with no bar;
+//   3. the window's placement is remembered and clamped back onto the screens;
+//   4. after the Fit button, the fitted size is the remembered one.
+//
+// All numbers are Qt logical pixels unless a name says "framebuffer" or
+// "physical". No display, media or libmpv calls are needed.
 
+#include "sizing/WindowMemory.h"
 #include "sizing/WindowSizing.h"
 
+#include <QRandomGenerator>
+#include <QRegion>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QTest>
+
+#include <cmath>
+#include <iterator>
+
+using namespace sizing;
+
+namespace {
+
+// --- Screens used throughout ------------------------------------------------
+
+// 1920x1080 monitor at 100 %, 40 px taskbar along the bottom.
+Screen windows1080p()
+{
+    return {QStringLiteral("\\\\.\\DISPLAY1"), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), 1.0, true};
+}
+
+// 2560x1440 monitor at 150 % scaling: Qt sees 1707x960 logical pixels; the
+// taskbar is 48 logical (72 physical) pixels.
+Screen windows1440pAt150()
+{
+    return {QStringLiteral("\\\\.\\DISPLAY1"), QRect(0, 0, 1707, 960), QRect(0, 0, 1707, 912), 1.5, true};
+}
+
+// MacBook Pro 14" at its default "looks like 1512 x 982": Retina (2x),
+// 38 pt menu bar beside the notch, Dock hidden.
+Screen macRetina()
+{
+    return {QStringLiteral("Built-in Retina Display"), QRect(0, 0, 1512, 982), QRect(0, 38, 1512, 944), 2.0, true};
+}
+
+// Window frames as Qt reports them (frameGeometry() minus geometry()). On
+// Windows 10/11 the 8 px side and bottom borders are mostly invisible resize
+// area; only the client area and title bar must stay on screen.
+const QMargins kWindowsFrame(8, 31, 8, 8);   // borders + 31 px title bar
+const QMargins kMacFrame(0, 28, 0, 0);       // 28 pt title bar, no borders
+
+// Where the window happens to be before Fit is pressed: on the first screen.
+const QRect kSomewhere(100, 100, 976, 639);
+
+FitResult fit(const Screens &screens, const QSize &video, const QMargins &frame,
+              const QRect &current = kSomewhere, const QMargins &chrome = QMargins(),
+              const QSize &minimumSize = QSize(),
+              FitPlacement placement = FitPlacement::CenterOnScreen, int sourceHeight = 0)
+{
+    FitRequest r;
+    r.video = video;
+    r.sourceHeight = sourceHeight;
+    r.frameGeometry = current;
+    r.frameMargins = frame;
+    r.chrome = chrome;
+    r.minimumSize = minimumSize;
+    r.placement = placement;
+    return fitWindowToVideo(r, screens);
+}
+
+// Properties every valid Fit result must have. Returns an empty string when
+// all hold, else what failed (so random tests can report the case).
+QString fitProblems(const FitResult &r, const Screens &screens, const QSize &video,
+                    const QMargins &frame, const QMargins &chrome, int sourceHeight = 0)
+{
+    if (!r.valid)
+        return QStringLiteral("not valid");
+    const Screen &s = screens.at(r.screenIndex);
+    if (!s.available.contains(visiblePart(r.geometry, frame)))
+        return QStringLiteral("client area or title bar outside the available area");
+    if (r.geometry != r.frameGeometry.marginsRemoved(frame))
+        return QStringLiteral("geometry is not frame minus margins");
+    if (r.videoArea != r.geometry.size().shrunkBy(chrome))
+        return QStringLiteral("video area is not client minus chrome");
+    if (r.framebuffer != framebufferSize(r.videoArea, s.devicePixelRatio))
+        return QStringLiteral("framebuffer does not match video area");
+    if (r.exact != mpvFillsFramebuffer(video, r.framebuffer, sourceHeight))
+        return QStringLiteral("exact flag disagrees with mpv's picture");
+    if (r.screenName != s.name || r.frameMargins != frame)
+        return QStringLiteral("screen name or margins not copied");
+    return QString();
+}
+
+// Braced initialisers evaluate left to right, so every compiler draws the
+// same random cases.
+QSize randomSize(QRandomGenerator &g, int lo, int hi)
+{
+    return QSize{g.bounded(lo, hi + 1), g.bounded(lo, hi + 1)};
+}
+
+const qreal kRatios[] = {1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0};
+
+} // namespace
 
 class TestSizing : public QObject
 {
     Q_OBJECT
 private slots:
-    void invalidVideoGivesInvalidResult()
-    {
-        QVERIFY(!sizing::fittedVideoRect(QSize(), QRect(0, 0, 800, 600)).isValid());
-        QVERIFY(!sizing::fitWindowToVideo(QSize(), QRect(0, 0, 1920, 1080), QMargins(),
-                                          QRect(100, 100, 800, 600)).isValid());
-    }
+    // ---- Rule 1: keep-size ---------------------------------------------------
+    void keepSize_data();
+    void keepSize();
+    void keepSizeTouchesTwoEdges();
+    void keepSizeInvalidInput();
+
+    // ---- mpv's picture -------------------------------------------------------
+    void framebufferRounding();
+    void mpvPicture_data();
+    void mpvPicture();
+    void mpvModelMatchesRealMpv_data();
+    void mpvModelMatchesRealMpv();
+
+    // ---- Screens -------------------------------------------------------------
+    void screenTheWindowIsMostlyOn();
+
+    // ---- Rule 2: Fit button --------------------------------------------------
+    void fitWindows1080p_data();
+    void fitWindows1080p();
+    void fitWindows150Percent_data();
+    void fitWindows150Percent();
+    void fitMacRetina_data();
+    void fitMacRetina();
+    void fitTwoMonitors();
+    void fitWithChrome();
+    void fitKeepCenter();
+    void fitMinimumSizeGivesBars();
+    void fitNothingToDo();
+    void fitTallPixels();
+    void fitCommonShapesStayClose();
+    void fitRandomCasesAreBarFree();
+    void fitIsTheLargestBarFreeSize();
+
+    // ---- Rules 3 and 4: remembered placement ---------------------------------
+    void restoreUnchangedWhenOnScreen();
+    void restoreSnappedHalfScreen();
+    void restoreKeepsWindowAcrossTwoMonitors();
+    void restoreAfterMonitorRemoved();
+    void restoreShrinksToSmallerScreen();
+    void restoreAfterResolutionLowered();
+    void restorePartlyOffScreen();
+    void restoreFindsMovedMonitorByName();
+    void restoreFirstRunUsesDefault();
+    void restoreKeepsMaximizedAndMinimum();
+    void restoreWithoutScreens();
+    void fitBecomesRememberedSize();
+    void settingsRoundTrip();
+    void settingsRejectGarbage();
 };
+
+// ===========================================================================
+// Rule 1: keep-size
+// ===========================================================================
+
+void TestSizing::keepSize_data()
+{
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<QRect>("area");
+    QTest::addColumn<QRect>("picture");
+
+    // Owner's example: the window stays, a small video is enlarged to fill it...
+    QTest::newRow("640x360 enlarged x1.5") << QSize(640, 360) << QRect(0, 0, 960, 540) << QRect(0, 0, 960, 540);
+    // ...and a large one shrinks to it.
+    QTest::newRow("4K shrunk x0.25") << QSize(3840, 2160) << QRect(0, 0, 960, 540) << QRect(0, 0, 960, 540);
+    QTest::newRow("4:3 in 16:9, bars left/right") << QSize(1440, 1080) << QRect(0, 0, 1600, 900) << QRect(200, 0, 1200, 900);
+    QTest::newRow("21:9 in 16:9, bars top/bottom") << QSize(2560, 1080) << QRect(0, 0, 1280, 720) << QRect(0, 90, 1280, 540);
+    // 540 * 1080 / 1920 = 303.75 -> 304 wide, centred.
+    QTest::newRow("9:16 portrait") << QSize(1080, 1920) << QRect(0, 0, 960, 540) << QRect(328, 0, 304, 540);
+    // Scale min(800/1920, 600/1080) -> 800x450, centred in an offset area.
+    QTest::newRow("offset area") << QSize(1920, 1080) << QRect(10, 20, 800, 600) << QRect(10, 95, 800, 450);
+    // A window snapped to half of a 1080p screen: 958 x 1009 of video area.
+    // 958 x 1080 / 1920 = 538.9 -> 539 high, 235 px bars above and below.
+    QTest::newRow("half of a 1080p screen") << QSize(1920, 1080) << QRect(0, 0, 958, 1009) << QRect(0, 235, 958, 539);
+}
+
+void TestSizing::keepSize()
+{
+    QFETCH(QSize, video);
+    QFETCH(QRect, area);
+    QFETCH(QRect, picture);
+    QCOMPARE(fittedVideoRect(video, area), picture);
+    const double scale = fittedScale(video, area.size());
+    QVERIFY(std::abs(video.width() * scale - picture.width()) <= 1.0);
+    QVERIFY(std::abs(video.height() * scale - picture.height()) <= 1.0);
+}
+
+void TestSizing::keepSizeTouchesTwoEdges()
+{
+    // Whatever the video and window, the picture stays inside the window,
+    // spans it fully in one direction (the "most space" of rule 1), keeps
+    // the video's shape and is centred.
+    QRandomGenerator g(1);
+    for (int i = 0; i < 5000; ++i) {
+        const QSize video = randomSize(g, 1, 8000);
+        const QRect area{g.bounded(-500, 500), g.bounded(-500, 500), g.bounded(1, 4000), g.bounded(1, 3000)};
+        const QRect p = fittedVideoRect(video, area);
+        const QString ctx = QStringLiteral("video %1x%2 area %3x%4")
+                                .arg(video.width()).arg(video.height()).arg(area.width()).arg(area.height());
+        QVERIFY2(area.contains(p), qPrintable(ctx));
+        // The limiting side spans the area; the other keeps the video's shape
+        // to within a pixel.
+        const bool heightLimits = qint64(area.height()) * video.width() <= qint64(area.width()) * video.height();
+        if (heightLimits) {
+            QVERIFY2(p.top() == area.top() && p.bottom() == area.bottom(), qPrintable(ctx));
+            const double exactWidth = double(p.height()) * video.width() / video.height();
+            QVERIFY2(std::abs(exactWidth - p.width()) <= 1.0 || p.width() == 1, qPrintable(ctx));
+        } else {
+            QVERIFY2(p.left() == area.left() && p.right() == area.right(), qPrintable(ctx));
+            const double exactHeight = double(p.width()) * video.height() / video.width();
+            QVERIFY2(std::abs(exactHeight - p.height()) <= 1.0 || p.height() == 1, qPrintable(ctx));
+        }
+        // Centred: the two leftover margins differ by at most a pixel.
+        QVERIFY2(std::abs((p.left() - area.left()) - (area.right() - p.right())) <= 1, qPrintable(ctx));
+        QVERIFY2(std::abs((p.top() - area.top()) - (area.bottom() - p.bottom())) <= 1, qPrintable(ctx));
+    }
+}
+
+void TestSizing::keepSizeInvalidInput()
+{
+    QVERIFY(!fittedVideoRect(QSize(), QRect(0, 0, 800, 600)).isValid());   // audio only
+    QVERIFY(!fittedVideoRect(QSize(1920, 1080), QRect()).isValid());
+    QVERIFY(!fittedVideoRect(QSize(1920, 0), QRect(0, 0, 800, 600)).isValid());
+    QCOMPARE(fittedScale(QSize(), QSize(800, 600)), 0.0);
+}
+
+// ===========================================================================
+// mpv's picture
+// ===========================================================================
+
+void TestSizing::framebufferRounding()
+{
+    QCOMPARE(framebufferSize(QSize(1779, 1001), 1.0), QSize(1779, 1001));
+    QCOMPARE(framebufferSize(QSize(1510, 849), 2.0), QSize(3020, 1698));
+    // 150 %: 1163 x 1.5 = 1744.5 and 872 x 1.5 = 1308; qRound rounds halves up.
+    QCOMPARE(framebufferSize(QSize(1163, 872), 1.5), QSize(1745, 1308));
+    QCOMPARE(framebufferSize(QSize(1001, 601), 1.25), QSize(1251, 751));
+}
+
+void TestSizing::mpvPicture_data()
+{
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<QSize>("framebuffer");
+    QTest::addColumn<int>("sourceHeight");
+    QTest::addColumn<QRect>("picture");
+
+    QTest::newRow("same size") << QSize(1920, 1080) << QSize(1920, 1080) << 0 << QRect(0, 0, 1920, 1080);
+    QTest::newRow("letterbox") << QSize(1920, 1080) << QSize(1920, 1200) << 0 << QRect(0, 60, 1920, 1080);
+    // 1080 * 1080 / 1920 = 607.5, truncated to 607; (1920 - 607) / 2 = 656.5 -> 656.
+    QTest::newRow("portrait pillarbox") << QSize(1080, 1920) << QSize(1920, 1080) << 0 << QRect(656, 0, 607, 1080);
+    // Why the Fit search is needed: 1781x1001 is the nearest size to 16:9 at
+    // 1001 high, yet mpv shrinks 1920x1080 to 1779 wide (it truncates
+    // 1001 / 1080 * 1920 = 1779.6) and leaves a 1 px bar on each side...
+    QTest::newRow("1px bars from truncation") << QSize(1920, 1080) << QSize(1781, 1001) << 0 << QRect(1, 0, 1779, 1001);
+    // ...while it fills 1779x1001 exactly.
+    QTest::newRow("downscale fills") << QSize(1920, 1080) << QSize(1779, 1001) << 0 << QRect(0, 0, 1779, 1001);
+    // A smaller 16:9 video is enlarged by the other rule and fills 1781x1001.
+    QTest::newRow("upscale fills") << QSize(1280, 720) << QSize(1781, 1001) << 0 << QRect(0, 0, 1781, 1001);
+    QTest::newRow("upscale 1px bar at the bottom") << QSize(1280, 720) << QSize(1779, 1001) << 0 << QRect(0, 0, 1779, 1000);
+}
+
+void TestSizing::mpvPicture()
+{
+    QFETCH(QSize, video);
+    QFETCH(QSize, framebuffer);
+    QFETCH(int, sourceHeight);
+    QFETCH(QRect, picture);
+    QCOMPARE(mpvPictureRect(video, framebuffer, sourceHeight), picture);
+    QCOMPARE(mpvFillsFramebuffer(video, framebuffer, sourceHeight),
+             picture == QRect(QPoint(0, 0), framebuffer));
+}
+
+void TestSizing::mpvModelMatchesRealMpv_data()
+{
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<int>("sourceHeight");
+    QTest::addColumn<QSize>("window");
+    QTest::addColumn<QRect>("picture");
+
+    // Recorded from the real mpv 0.37.0 binary: the "Video display: ... ->
+    // (x, y) w x h" line of its -v log, playing clips made with ffmpeg in a
+    // window of exactly that size (--geometry). A sample of 1,917 recorded
+    // cases, which all match; docs/sizing.md says how they were made. The
+    // second column is the stored height mpv compares with: the
+    // tall-pixel DVD clip stores 480 lines and shows 540; the cropped clip
+    // (mpv --video-crop=1920x800+0+140) stores 1080 and shows 800.
+    QTest::newRow("1920x1080 cropped to 800 high in 2542x1059") << QSize(1920, 800) << 1080 << QSize(2542, 1059) << QRect(0, 0, 2541, 1059);
+    QTest::newRow("1920x1080 cropped to 800 high in 2541x1059") << QSize(1920, 800) << 1080 << QSize(2541, 1059) << QRect(0, 0, 2541, 1059);
+    QTest::newRow("anam_720x480_sar8_9 in 667x500") << QSize(720, 540) << 480 << QSize(667, 500) << QRect(0, 0, 667, 500);
+    QTest::newRow("1920x1080 in 1779x1001") << QSize(1920, 1080) << 1080 << QSize(1779, 1001) << QRect(0, 0, 1779, 1001);
+    QTest::newRow("1920x1080 in 3020x1698") << QSize(1920, 1080) << 1080 << QSize(3020, 1698) << QRect(0, 0, 3020, 1698);
+    QTest::newRow("1920x1080 in 1656x931") << QSize(1920, 1080) << 1080 << QSize(1656, 931) << QRect(0, 0, 1655, 931);
+    QTest::newRow("1920x1080 in 2329x1311") << QSize(1920, 1080) << 1080 << QSize(2329, 1311) << QRect(0, 0, 2329, 1310);
+    QTest::newRow("1920x1080 in 3021x1274") << QSize(1920, 1080) << 1080 << QSize(3021, 1274) << QRect(378, 0, 2264, 1274);
+    QTest::newRow("1280x720 in 3023x1700") << QSize(1280, 720) << 720 << QSize(3023, 1700) << QRect(0, 0, 3023, 1700);
+    QTest::newRow("1280x720 in 2331x1311") << QSize(1280, 720) << 720 << QSize(2331, 1311) << QRect(0, 0, 2331, 1311);
+    QTest::newRow("1280x720 in 1781x1002") << QSize(1280, 720) << 720 << QSize(1781, 1002) << QRect(0, 0, 1781, 1001);
+    QTest::newRow("1280x720 in 852x481") << QSize(1280, 720) << 720 << QSize(852, 481) << QRect(0, 1, 852, 479);
+    QTest::newRow("1280x720 in 3021x1697") << QSize(1280, 720) << 720 << QSize(3021, 1697) << QRect(2, 0, 3016, 1697);
+    QTest::newRow("2560x1080 in 1903x803") << QSize(2560, 1080) << 1080 << QSize(1903, 803) << QRect(0, 0, 1903, 803);
+    QTest::newRow("2560x1080 in 3022x1274") << QSize(2560, 1080) << 1080 << QSize(3022, 1274) << QRect(0, 0, 3022, 1274);
+    QTest::newRow("2560x1080 in 2530x1068") << QSize(2560, 1080) << 1080 << QSize(2530, 1068) << QRect(0, 0, 2530, 1067);
+    QTest::newRow("2560x1080 in 3022x1275") << QSize(2560, 1080) << 1080 << QSize(3022, 1275) << QRect(0, 0, 3022, 1274);
+    QTest::newRow("2560x1080 in 1031x1833") << QSize(2560, 1080) << 1080 << QSize(1031, 1833) << QRect(0, 699, 1031, 434);
+    QTest::newRow("1080x1920 in 735x1307") << QSize(1080, 1920) << 1920 << QSize(735, 1307) << QRect(0, 0, 735, 1307);
+    QTest::newRow("1080x1920 in 1030x1832") << QSize(1080, 1920) << 1920 << QSize(1030, 1832) << QRect(0, 0, 1030, 1832);
+    QTest::newRow("1080x1920 in 1030x1833") << QSize(1080, 1920) << 1920 << QSize(1030, 1833) << QRect(0, 1, 1030, 1831);
+    QTest::newRow("1080x1920 in 1031x1832") << QSize(1080, 1920) << 1920 << QSize(1031, 1832) << QRect(0, 0, 1030, 1832);
+    QTest::newRow("1080x1920 in 1904x797") << QSize(1080, 1920) << 1920 << QSize(1904, 797) << QRect(728, 0, 448, 797);
+    QTest::newRow("640x480 in 1744x1308") << QSize(640, 480) << 480 << QSize(1744, 1308) << QRect(0, 0, 1744, 1308);
+    QTest::newRow("640x480 in 2440x1830") << QSize(640, 480) << 480 << QSize(2440, 1830) << QRect(0, 0, 2440, 1830);
+    QTest::newRow("640x480 in 721x541") << QSize(640, 480) << 480 << QSize(721, 541) << QRect(0, 0, 721, 540);
+    QTest::newRow("640x480 in 1334x1001") << QSize(640, 480) << 480 << QSize(1334, 1001) << QRect(0, 0, 1334, 1000);
+    QTest::newRow("640x480 in 3021x1698") << QSize(640, 480) << 480 << QSize(3021, 1698) << QRect(378, 0, 2264, 1698);
+    QTest::newRow("3840x400 in 1900x198") << QSize(3840, 400) << 400 << QSize(1900, 198) << QRect(0, 0, 1900, 198);
+    QTest::newRow("3840x400 in 1901x199") << QSize(3840, 400) << 400 << QSize(1901, 199) << QRect(0, 0, 1901, 198);
+    QTest::newRow("3840x400 in 1901x198") << QSize(3840, 400) << 400 << QSize(1901, 198) << QRect(0, 0, 1900, 198);
+    QTest::newRow("3840x400 in 3022x1700") << QSize(3840, 400) << 400 << QSize(3022, 1700) << QRect(0, 693, 3022, 314);
+    QTest::newRow("1920x804 in 1903x797") << QSize(1920, 804) << 804 << QSize(1903, 797) << QRect(0, 0, 1903, 797);
+    QTest::newRow("1920x804 in 1904x798") << QSize(1920, 804) << 804 << QSize(1904, 798) << QRect(0, 0, 1904, 797);
+    QTest::newRow("1920x804 in 1902x796") << QSize(1920, 804) << 804 << QSize(1902, 796) << QRect(1, 0, 1900, 796);
+    QTest::newRow("1920x804 in 959x600") << QSize(1920, 804) << 804 << QSize(959, 600) << QRect(0, 99, 959, 401);
+    QTest::newRow("anam_720x480_sar8_9 in 2439x1829") << QSize(720, 540) << 480 << QSize(2439, 1829) << QRect(0, 0, 2439, 1829);
+    QTest::newRow("anam_720x480_sar8_9 in 719x539") << QSize(720, 540) << 480 << QSize(719, 539) << QRect(0, 0, 719, 539);
+    QTest::newRow("anam_720x480_sar8_9 in 1335x1000") << QSize(720, 540) << 480 << QSize(1335, 1000) << QRect(1, 0, 1333, 1000);
+    QTest::newRow("anam_720x480_sar8_9 in 719x540") << QSize(720, 540) << 480 << QSize(719, 540) << QRect(0, 0, 719, 539);
+    QTest::newRow("anam_720x480_sar8_9 in 1655x931") << QSize(720, 540) << 480 << QSize(1655, 931) << QRect(207, 0, 1241, 931);
+    QTest::newRow("anam_720x480_sar32_27 in 3021x1699") << QSize(853, 480) << 480 << QSize(3021, 1699) << QRect(0, 0, 3021, 1699);
+    QTest::newRow("anam_720x480_sar32_27 in 2331x1311") << QSize(853, 480) << 480 << QSize(2331, 1311) << QRect(0, 0, 2331, 1311);
+    QTest::newRow("anam_720x480_sar32_27 in 1779x1000") << QSize(853, 480) << 480 << QSize(1779, 1000) << QRect(1, 0, 1777, 1000);
+    QTest::newRow("anam_720x480_sar32_27 in 1778x1002") << QSize(853, 480) << 480 << QSize(1778, 1002) << QRect(0, 1, 1778, 1000);
+    QTest::newRow("anam_720x480_sar32_27 in 2532x1069") << QSize(853, 480) << 480 << QSize(2532, 1069) << QRect(316, 0, 1899, 1069);
+}
+
+void TestSizing::mpvModelMatchesRealMpv()
+{
+    QFETCH(QSize, video);
+    QFETCH(int, sourceHeight);
+    QFETCH(QSize, window);
+    QFETCH(QRect, picture);
+    QCOMPARE(mpvPictureRect(video, window, sourceHeight), picture);
+}
+
+// ===========================================================================
+// Screens
+// ===========================================================================
+
+void TestSizing::screenTheWindowIsMostlyOn()
+{
+    const Screen left{QStringLiteral("L"), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), 1.0, true};
+    const Screen right{QStringLiteral("R"), QRect(1920, 0, 1920, 1080), QRect(1920, 0, 1920, 1040), 1.0, false};
+    const Screens two{left, right};
+
+    QCOMPARE(screenIndexFor(QRect(100, 100, 800, 600), two), 0);
+    QCOMPARE(screenIndexFor(QRect(2000, 100, 800, 600), two), 1);
+    QCOMPARE(screenIndexFor(QRect(1600, 100, 800, 600), two), 1);    // 320 px left, 480 px right
+    QCOMPARE(screenIndexFor(QRect(1500, 100, 800, 600), two), 0);    // 420 px left, 380 px right
+    QCOMPARE(screenIndexFor(QRect(-5000, 100, 800, 600), two), 0);   // off-screen: nearest
+    QCOMPARE(screenIndexFor(QRect(9000, 100, 800, 600), two), 1);
+    QCOMPARE(screenIndexFor(QRect(100, 100, 800, 600), Screens()), -1);
+
+    // Equal overlaps: the screen holding the window's centre wins, even when
+    // it is not listed first. Right screen sits 200 px lower here.
+    const Screen lower{QStringLiteral("R"), QRect(1920, 200, 1920, 1080), QRect(1920, 200, 1920, 1040), 1.0, false};
+    // Overlap left: 400 x 600; right: 600 x 400. Centre (2020, 300) is on the right.
+    QCOMPARE(screenIndexFor(QRect(1520, 0, 1000, 600), Screens{left, lower}), 1);
+}
+
+// ===========================================================================
+// Rule 2: Fit button
+// ===========================================================================
+
+// Columns: video size; expected video area; expected client geometry.
+static void fitColumns()
+{
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<QSize>("area");
+    QTest::addColumn<QRect>("geometry");
+}
+
+void TestSizing::fitWindows1080p_data()
+{
+    fitColumns();
+    // Free area for the video: the full 1920 wide (the side borders may reach
+    // past the edges, as when Windows snaps a window) and 1040 - 31 = 1009
+    // high. 16:9 is narrower than 1920:1009, so the height limits. mpv shrinks
+    // a 1080-high video to 1009 / 1080 * 1920 = 1793.8 -> 1793 wide, so 1793
+    // is the bar-free width (1794 would leave a 1 px bar).
+    QTest::newRow("16:9 1080p video") << QSize(1920, 1080) << QSize(1793, 1009) << QRect(63, 31, 1793, 1009);
+    // A smaller 16:9 video is enlarged instead: mpv computes the height from
+    // the width (1794 / 1280 * 720 = 1009.1 -> 1009), so 1794 fills. (1795
+    // also fills, slightly stretched; 1794 is closer to 16:9.)
+    QTest::newRow("16:9 720p video") << QSize(1280, 720) << QSize(1794, 1009) << QRect(63, 31, 1794, 1009);
+    QTest::newRow("16:9 tiny 160x90") << QSize(160, 90) << QSize(1794, 1009) << QRect(63, 31, 1794, 1009);
+    // 1009 / 1080 * 1440 = 1345.3 -> 1345.
+    QTest::newRow("4:3 1440x1080") << QSize(1440, 1080) << QSize(1345, 1009) << QRect(287, 31, 1345, 1009);
+    QTest::newRow("4:3 640x480") << QSize(640, 480) << QSize(1346, 1009) << QRect(287, 31, 1346, 1009);
+    // 21:9 is wider than the free area: the width limits; 1920 x 27 / 64 =
+    // 810 exactly. The frame's 8 px side borders lie off screen.
+    QTest::newRow("21:9 2560x1080") << QSize(2560, 1080) << QSize(1920, 810) << QRect(0, 130, 1920, 810);
+    QTest::newRow("2.39:1 1920x804") << QSize(1920, 804) << QSize(1920, 804) << QRect(0, 133, 1920, 804);
+    // 1009 / 1920 * 1080 = 567.6 -> 567.
+    QTest::newRow("9:16 portrait") << QSize(1080, 1920) << QSize(567, 1009) << QRect(676, 31, 567, 1009);
+    // A phone video arrives with its display size already rotated.
+    QTest::newRow("phone video, rotated size") << QSize(720, 1280) << QSize(567, 1009) << QRect(676, 31, 567, 1009);
+    QTest::newRow("very wide 3840x400") << QSize(3840, 400) << QSize(1920, 200) << QRect(0, 435, 1920, 200);
+    // 1009 / 2000 * 400 = 201.8 -> 201.
+    QTest::newRow("very tall 400x2000") << QSize(400, 2000) << QSize(201, 1009) << QRect(859, 31, 201, 1009);
+}
+
+void TestSizing::fitWindows1080p()
+{
+    QFETCH(QSize, video);
+    QFETCH(QSize, area);
+    QFETCH(QRect, geometry);
+    const Screens screens{windows1080p()};
+    const FitResult r = fit(screens, video, kWindowsFrame);
+    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+    QVERIFY(r.exact);
+    QCOMPARE(r.videoArea, area);
+    QCOMPARE(r.geometry, geometry);
+    QCOMPARE(r.screenIndex, 0);
+}
+
+void TestSizing::fitWindows150Percent_data()
+{
+    fitColumns();
+    // Free area: 1707 wide x 912 - 31 = 881 high, logical. The video area's
+    // physical size is logical x 1.5, rounded; mpv must fill that.
+    // 881 high -> 1321.5 -> 1322 physical. mpv enlarges a 1080-high video and
+    // computes the height from the width: it needs 2351 physical (2351 x
+    // 1080 / 1920 = 1322.4 -> 1322), which is 1567 logical (1567 x 1.5 =
+    // 2350.5 -> 2351).
+    QTest::newRow("16:9") << QSize(1920, 1080) << QSize(1567, 881) << QRect(70, 31, 1567, 881);
+    // Needs 1763 physical width (1763 x 0.75 = 1322.25): 1175 logical.
+    QTest::newRow("4:3") << QSize(1440, 1080) << QSize(1175, 881) << QRect(266, 31, 1175, 881);
+    QTest::newRow("21:9") << QSize(2560, 1080) << QSize(1707, 720) << QRect(0, 111, 1707, 720);
+    // Shrunk: 1322 / 1920 * 1080 = 743.6 -> 743 physical = 495 logical.
+    QTest::newRow("9:16") << QSize(1080, 1920) << QSize(495, 881) << QRect(606, 31, 495, 881);
+}
+
+void TestSizing::fitWindows150Percent()
+{
+    QFETCH(QSize, video);
+    QFETCH(QSize, area);
+    QFETCH(QRect, geometry);
+    const Screens screens{windows1440pAt150()};
+    const FitResult r = fit(screens, video, kWindowsFrame);
+    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+    QVERIFY(r.exact);
+    QCOMPARE(r.videoArea, area);
+    QCOMPARE(r.geometry, geometry);
+}
+
+void TestSizing::fitMacRetina_data()
+{
+    fitColumns();
+    // Free area: 1512 x (944 - 28) = 916 points; physical = points x 2, so
+    // every physical size is even. 16:9 is wider than 1512:916: width limits.
+    // mpv's height for 3024 or 3022 physical is odd (1701, 1699), so the
+    // first even fit is 3020x1698 = 1510x849 points.
+    QTest::newRow("16:9") << QSize(1920, 1080) << QSize(1510, 849) << QRect(1, 99, 1510, 849);
+    QTest::newRow("16:9 4K") << QSize(3840, 2160) << QSize(1511, 850) << QRect(0, 99, 1511, 850);
+    QTest::newRow("4:3") << QSize(1440, 1080) << QSize(1220, 915) << QRect(146, 66, 1220, 915);
+    QTest::newRow("21:9") << QSize(2560, 1080) << QSize(1511, 637) << QRect(0, 205, 1511, 637);
+    QTest::newRow("9:16") << QSize(1080, 1920) << QSize(515, 916) << QRect(498, 66, 515, 916);
+}
+
+void TestSizing::fitMacRetina()
+{
+    QFETCH(QSize, video);
+    QFETCH(QSize, area);
+    QFETCH(QRect, geometry);
+    const Screens screens{macRetina()};
+    const FitResult r = fit(screens, video, kMacFrame, QRect(100, 100, 800, 500));
+    QCOMPARE(fitProblems(r, screens, video, kMacFrame, QMargins()), QString());
+    QVERIFY(r.exact);
+    QCOMPARE(r.videoArea, area);
+    QCOMPARE(r.geometry, geometry);
+    // Never under the menu bar.
+    QVERIFY(r.frameGeometry.top() >= 38);
+}
+
+void TestSizing::fitTwoMonitors()
+{
+    // A 1080p laptop screen plus a 1440p monitor at 150 % to its right. Qt 6
+    // keeps each screen's origin, so the second starts at x = 1920.
+    Screen second = windows1440pAt150();
+    second.name = QStringLiteral("\\\\.\\DISPLAY2");
+    second.primary = false;
+    second.geometry.moveLeft(1920);
+    second.available.moveLeft(1920);
+    const Screens screens{windows1080p(), second};
+    const QSize video(1920, 1080);
+
+    // Mostly on the second monitor: fitted and centred there, at 150 %.
+    FitResult r = fit(screens, video, kWindowsFrame, QRect(2200, 100, 976, 639));
+    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+    QCOMPARE(r.screenIndex, 1);
+    QCOMPARE(r.screenName, QStringLiteral("\\\\.\\DISPLAY2"));
+    QCOMPARE(r.videoArea, QSize(1567, 881));
+    QCOMPARE(r.framebuffer, QSize(2351, 1322));
+    QCOMPARE(r.geometry, QRect(1990, 31, 1567, 881));
+
+    // Straddling, mostly on the first: fitted to the first, at 100 %.
+    r = fit(screens, video, kWindowsFrame, QRect(1300, 100, 976, 639));
+    QCOMPARE(r.screenIndex, 0);
+    QCOMPARE(r.geometry, QRect(63, 31, 1793, 1009));
+
+    // Off every screen (e.g. dragged away): fitted to the nearest one.
+    r = fit(screens, video, kWindowsFrame, QRect(6000, 100, 976, 639));
+    QCOMPARE(r.screenIndex, 1);
+}
+
+void TestSizing::fitWithChrome()
+{
+    // Menu bar (21 px) above and a docked control bar (48 px) below the
+    // video: the video area loses 69 px of height (1009 - 69 = 940); the
+    // window keeps them. 940 / 1080 * 1920 = 1671.1 -> 1671.
+    const Screens screens{windows1080p()};
+    const QMargins chrome(0, 21, 0, 48);
+    const FitResult r = fit(screens, QSize(1920, 1080), kWindowsFrame, kSomewhere, chrome);
+    QCOMPARE(fitProblems(r, screens, QSize(1920, 1080), kWindowsFrame, chrome), QString());
+    QVERIFY(r.exact);
+    QCOMPARE(r.videoArea, QSize(1671, 940));
+    QCOMPARE(r.geometry, QRect(124, 31, 1671, 1009));
+}
+
+void TestSizing::fitKeepCenter()
+{
+    const QSize video(1080, 1920);   // fits as 567 x 1009, full height
+    const Screens screens{windows1080p()};
+    // Centred on the window's centre, not the screen's: the window's client
+    // area and title bar span x 1208..1592 (centre 1400), so the new 567 px
+    // starts at 1400 - 283.5 = 1116.5, rounded down.
+    FitResult r = fit(screens, video, kWindowsFrame, QRect(1200, 200, 400, 300), QMargins(), QSize(),
+                      FitPlacement::KeepCenter);
+    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+    QCOMPARE(r.geometry, QRect(1116, 31, 567, 1009));
+    // Near the right edge it is pushed back on screen (1920 - 567 = 1353).
+    r = fit(screens, video, kWindowsFrame, QRect(1800, 200, 400, 300), QMargins(), QSize(),
+            FitPlacement::KeepCenter);
+    QCOMPARE(r.geometry, QRect(1353, 31, 567, 1009));
+
+    // The mirror image on a screen left of the primary rounds the same way:
+    // centre -1000, so -1000 - 283.5 = -1283.5 -> -1284.
+    const Screen left{QStringLiteral("L"), QRect(-1920, 0, 1920, 1080), QRect(-1920, 0, 1920, 1040), 1.0, false};
+    r = fit(Screens{windows1080p(), left}, video, kWindowsFrame, QRect(-1200, 200, 400, 300), QMargins(), QSize(),
+            FitPlacement::KeepCenter);
+    QCOMPARE(r.screenIndex, 1);
+    QCOMPARE(r.geometry, QRect(-1284, 31, 567, 1009));
+}
+
+void TestSizing::fitMinimumSizeGivesBars()
+{
+    const Screens screens{windows1080p()};
+    const QSize minimum(320, 180);
+
+    // 1:8 would need a 126 px wide window; the minimum is 320, so the
+    // window is 320 wide, the picture full height with bars at the sides.
+    FitResult r = fit(screens, QSize(200, 1600), kWindowsFrame, kSomewhere, QMargins(), minimum);
+    QCOMPARE(fitProblems(r, screens, QSize(200, 1600), kWindowsFrame, QMargins()), QString());
+    QVERIFY(!r.exact);
+    QCOMPARE(r.videoArea, QSize(320, 1009));
+    QCOMPARE(r.geometry, QRect(800, 31, 320, 1009));
+    QCOMPARE(mpvPictureRect(QSize(200, 1600), r.framebuffer), QRect(97, 0, 126, 1009));
+
+    // 24:1 would be 80 px high: the window is 180 high, the picture full
+    // width with bars above and below.
+    r = fit(screens, QSize(3840, 160), kWindowsFrame, kSomewhere, QMargins(), minimum);
+    QCOMPARE(fitProblems(r, screens, QSize(3840, 160), kWindowsFrame, QMargins()), QString());
+    QVERIFY(!r.exact);
+    QCOMPARE(r.videoArea, QSize(1920, 180));
+    QCOMPARE(mpvPictureRect(QSize(3840, 160), r.framebuffer), QRect(0, 50, 1920, 80));
+}
+
+void TestSizing::fitNothingToDo()
+{
+    const Screens screens{windows1080p()};
+    // Audio only: no video size, Fit does nothing.
+    QVERIFY(!fit(screens, QSize(), kWindowsFrame).valid);
+    QVERIFY(!fit(screens, QSize(0, 0), kWindowsFrame).valid);
+    // No screens known.
+    QVERIFY(!fit(Screens(), QSize(1920, 1080), kWindowsFrame).valid);
+    // A screen lower than the window's title bar.
+    const Screen tiny{QStringLiteral("tiny"), QRect(0, 0, 40, 30), QRect(0, 0, 40, 30), 1.0, true};
+    QVERIFY(!fit(Screens{tiny}, QSize(1920, 1080), kWindowsFrame).valid);
+}
+
+void TestSizing::fitTallPixels()
+{
+    // A 720x480 DVD stored with tall pixels (8:9) is shown as 720x540. mpv
+    // decides between its two ways of scaling by comparing with the stored
+    // height (480), so at window heights between 480 and 540 the stored
+    // height changes which sizes it fills. A small free area puts the
+    // window there: 684 x 481 (a frameless window, to keep the numbers plain).
+    const Screen small{QStringLiteral("small"), QRect(0, 0, 684, 481), QRect(0, 0, 684, 481), 1.0, true};
+    const Screens screens{small};
+    const QSize video(720, 540);
+
+    // Told the stored height: 642x481, which the real mpv 0.37 fills.
+    FitResult r = fit(screens, video, QMargins(), QRect(0, 0, 300, 200), QMargins(), QSize(),
+                      FitPlacement::CenterOnScreen, 480);
+    QCOMPARE(fitProblems(r, screens, video, QMargins(), QMargins(), 480), QString());
+    QVERIFY(r.exact);
+    QCOMPARE(r.videoArea, QSize(642, 481));
+
+    // Not told: it assumes 540 and picks 641x481, where the real mpv leaves
+    // a 1 px bar at the bottom (picture 641x480).
+    r = fit(screens, video, QMargins(), QRect(0, 0, 300, 200));
+    QCOMPARE(r.videoArea, QSize(641, 481));
+    QCOMPARE(mpvPictureRect(video, r.framebuffer, 480), QRect(0, 0, 641, 480));
+}
+
+void TestSizing::fitCommonShapesStayClose()
+{
+    // The limits stated for kFitSearchRange: for ordinary shapes, a
+    // bar-free size within 2 px of the free area's edge at 100 %, within
+    // 8 px at 125 % and 150 %, on 2,000 random screens.
+    const QSize shapes[] = {{1920, 1080}, {1280, 720}, {1440, 1080}, {640, 480}, {1998, 1080},
+                            {2048, 1080}, {2560, 1080}, {1920, 804}, {1080, 1920}, {1080, 1440},
+                            {720, 1280}, {3840, 2160}, {853, 480}, {720, 576}};
+    const qreal ratios[] = {1.0, 1.25, 1.5};
+    QRandomGenerator g(42);
+    for (int i = 0; i < 2000; ++i) {
+        const qreal dpr = ratios[i % 3];
+        const QSize video = shapes[g.bounded(int(std::size(shapes)))];
+        const QSize free = randomSize(g, 400, 3000);
+        const Screens screens{{QStringLiteral("S"), QRect(QPoint(0, 0), free), QRect(QPoint(0, 0), free), dpr, true}};
+        const FitResult r = fit(screens, video, QMargins(), QRect(10, 10, 50, 50));
+        const bool heightBound = double(free.width()) / free.height() >= double(video.width()) / video.height();
+        const int shortfall = heightBound ? free.height() - r.videoArea.height() : free.width() - r.videoArea.width();
+        const QString ctx = QStringLiteral("video %1x%2 free %3x%4 dpr %5 -> %6x%7")
+                                .arg(video.width()).arg(video.height()).arg(free.width()).arg(free.height())
+                                .arg(dpr).arg(r.videoArea.width()).arg(r.videoArea.height());
+        QVERIFY2(r.exact, qPrintable(ctx));
+        QVERIFY2(shortfall >= 0 && shortfall <= (dpr == 1.0 ? 2 : 8), qPrintable(ctx));
+    }
+}
+
+void TestSizing::fitRandomCasesAreBarFree()
+{
+    // Many random screens (scaling 100 % to 300 %), frames, chrome and
+    // videos from 1:20 to 20:1. Every result lies on its screen and reaches
+    // the available area's edge within kFitSearchRange on its limiting side.
+    // Nearly all are bar-free; the rest have a bar under one logical pixel.
+    QRandomGenerator g(2026);
+    const int cases = 3000;
+    int exact = 0;
+    for (int i = 0; i < cases; ++i) {
+        const qreal dpr = kRatios[g.bounded(int(std::size(kRatios)))];
+        const QSize screenSize = randomSize(g, 600, 5120).expandedTo(QSize(800, 600));
+        const QRect geometry{g.bounded(-3000, 3000), g.bounded(-1000, 1000), screenSize.width(), screenSize.height()};
+        const QMargins taskbars{g.bounded(0, 80), g.bounded(0, 60), g.bounded(0, 80), g.bounded(0, 80)};
+        const QRect available = geometry.marginsRemoved(taskbars);
+        const Screens screens{{QStringLiteral("S"), geometry, available, dpr, true}};
+        const QMargins frame{g.bounded(0, 12), g.bounded(0, 40), g.bounded(0, 12), g.bounded(0, 12)};
+        QMargins chrome;
+        if (g.bounded(4) == 0)
+            chrome = QMargins{0, g.bounded(0, 30), 0, g.bounded(0, 60)};
+        const int w = g.bounded(16, 7681);
+        const double aspect = std::exp(g.bounded(2.0 * std::log(20.0)) - std::log(20.0));
+        const QSize video(w, std::max(1, int(std::lround(w / aspect))));
+        const int sourceHeight = g.bounded(5) == 0 ? g.bounded(1, video.height() + 1) : 0;
+
+        const FitResult r = fit(screens, video, frame, geometry.adjusted(100, 100, -100, -100), chrome,
+                                QSize(), FitPlacement::CenterOnScreen, sourceHeight);
+        const QString ctx = QStringLiteral("case %1: video %2x%3 (stored h %4) avail %5x%6 dpr %7 -> %8x%9")
+                                .arg(i).arg(video.width()).arg(video.height()).arg(sourceHeight)
+                                .arg(available.width()).arg(available.height()).arg(dpr)
+                                .arg(r.videoArea.width()).arg(r.videoArea.height());
+        const QString problems = fitProblems(r, screens, video, frame, chrome, sourceHeight);
+        QVERIFY2(problems.isEmpty(), qPrintable(ctx + QStringLiteral(": ") + problems));
+
+        // The free area as the engine sees it: side and bottom borders may
+        // overhang the available area, the title bar may not.
+        const QSize maxArea(available.width() - chrome.left() - chrome.right(),
+                            available.height() - frame.top() - chrome.top() - chrome.bottom());
+        const bool heightBound = double(maxArea.width()) / maxArea.height() >= double(video.width()) / video.height();
+        const int shortfall = heightBound ? maxArea.height() - r.videoArea.height()
+                                          : maxArea.width() - r.videoArea.width();
+        QVERIFY2(shortfall >= 0 && shortfall <= kFitSearchRange, qPrintable(ctx));
+        if (r.exact) {
+            ++exact;
+            continue;
+        }
+        // Not bar-free: the full size, and the thinnest bar there is: at most
+        // one logical pixel in all, counted in whole physical pixels.
+        QVERIFY2(shortfall == 0, qPrintable(ctx));
+        const QSize picture = mpvPictureRect(video, r.framebuffer, sourceHeight).size();
+        const int bar = (r.framebuffer.width() - picture.width()) + (r.framebuffer.height() - picture.height());
+        QVERIFY2(bar >= 1 && bar <= std::ceil(dpr), qPrintable(ctx + QStringLiteral(" bar ") + QString::number(bar)));
+    }
+    // With shapes as extreme as 1:20 and 20:1 in the mix; for ordinary
+    // videos the share is higher (see kFitSearchRange).
+    qInfo("%d of %d random fits are bar-free", exact, cases);
+    QVERIFY(exact >= cases * 95 / 100);
+}
+
+void TestSizing::fitIsTheLargestBarFreeSize()
+{
+    // Brute force on small free areas: try every logical size that fits and
+    // that mpv fills. The Fit rule is: the limiting side as long as possible,
+    // then the other side as close to the video's shape as possible (the
+    // larger on a tie). A bar-free Fit must be exactly that size; a Fit with
+    // a bar is allowed only when no bar-free size lies within
+    // kFitSearchRange of the limiting side's maximum.
+    QRandomGenerator g(7);
+    int exact = 0;
+    for (int i = 0; i < 150; ++i) {
+        const qreal dpr = kRatios[g.bounded(int(std::size(kRatios)))];
+        const QSize maxArea{g.bounded(80, 421), g.bounded(60, 321)};
+        const Screens screens{{QStringLiteral("S"), QRect(QPoint(0, 0), maxArea), QRect(QPoint(0, 0), maxArea), dpr, true}};
+        const int w = g.bounded(16, 4001);
+        const double shape = std::exp(g.bounded(2.0 * std::log(6.0)) - std::log(6.0));
+        const QSize video(w, std::max(1, int(std::lround(w / shape))));
+        const double aspect = double(video.width()) / video.height();
+        const bool heightBound = double(maxArea.width()) / maxArea.height() >= aspect;
+        const int limitMax = heightBound ? maxArea.height() : maxArea.width();
+
+        QSize best;
+        int bestLimit = 0;
+        double bestDeviation = 0;
+        for (int vw = 1; vw <= maxArea.width(); ++vw) {
+            for (int vh = 1; vh <= maxArea.height(); ++vh) {
+                if (!mpvFillsFramebuffer(video, framebufferSize(QSize(vw, vh), dpr)))
+                    continue;
+                const int limit = heightBound ? vh : vw;
+                const int other = heightBound ? vw : vh;
+                const double deviation = std::abs(other - (heightBound ? limit * aspect : limit / aspect));
+                const int bestOther = heightBound ? best.width() : best.height();
+                if (limit > bestLimit || (limit == bestLimit && (deviation < bestDeviation
+                                          || (deviation == bestDeviation && other > bestOther)))) {
+                    best = QSize(vw, vh);
+                    bestLimit = limit;
+                    bestDeviation = deviation;
+                }
+            }
+        }
+        const FitResult r = fit(screens, video, QMargins(), QRect(10, 10, 50, 50));
+        const QString ctx = QStringLiteral("case %1: video %2x%3 area %4x%5 dpr %6 got %7x%8, brute force %9x%10")
+                                .arg(i).arg(video.width()).arg(video.height())
+                                .arg(maxArea.width()).arg(maxArea.height()).arg(dpr)
+                                .arg(r.videoArea.width()).arg(r.videoArea.height())
+                                .arg(best.width()).arg(best.height());
+        QVERIFY2(r.valid, qPrintable(ctx));
+        if (bestLimit >= limitMax - kFitSearchRange) {
+            QVERIFY2(r.exact, qPrintable(ctx));
+            QCOMPARE(r.videoArea, best);
+            ++exact;
+        } else {
+            QVERIFY2(!r.exact, qPrintable(ctx));
+        }
+    }
+    QVERIFY(exact >= 130);
+}
+
+// ===========================================================================
+// Rules 3 and 4: remembered placement
+// ===========================================================================
+
+namespace {
+
+WindowPlacement placement(const QRect &geometry, const QString &screen = QString(),
+                          const QMargins &frame = kWindowsFrame, bool maximized = false)
+{
+    WindowPlacement p;
+    p.geometry = geometry;
+    p.frameMargins = frame;
+    p.screenName = screen;
+    p.maximized = maximized;
+    return p;
+}
+
+Screen rightOf1080p(const QString &name = QStringLiteral("\\\\.\\DISPLAY2"))
+{
+    return {name, QRect(1920, 0, 2560, 1440), QRect(1920, 0, 2560, 1400), 1.0, false};
+}
+
+const QSize kDefault(960, 600);
+
+} // namespace
+
+void TestSizing::restoreUnchangedWhenOnScreen()
+{
+    const RestoredPlacement r = restorePlacement(placement(QRect(100, 100, 960, 600)), {windows1080p()}, kDefault);
+    QCOMPARE(r.geometry, QRect(100, 100, 960, 600));
+    QVERIFY(!r.adjusted);
+    QVERIFY(!r.maximized);
+    QCOMPARE(r.screenIndex, 0);
+}
+
+void TestSizing::restoreSnappedHalfScreen()
+{
+    // Snapped to the left half of the work area on Windows: the visible
+    // window is (0, 0, 960, 1040), but Qt's frame includes the 7-8 px
+    // invisible resize borders, which reach past the screen's left and
+    // bottom edges. Only the client area and title bar count: left alone.
+    const RestoredPlacement r = restorePlacement(placement(QRect(1, 31, 958, 1008)), {windows1080p()}, kDefault);
+    QCOMPARE(r.geometry, QRect(1, 31, 958, 1008));
+    QVERIFY(!r.adjusted);
+    QCOMPARE(r.screenIndex, 0);
+}
+
+void TestSizing::restoreKeepsWindowAcrossTwoMonitors()
+{
+    // Placed across both monitors on purpose: wholly visible, left alone.
+    const Screens screens{windows1080p(), rightOf1080p()};
+    const RestoredPlacement r = restorePlacement(placement(QRect(1500, 200, 900, 500)), screens, kDefault);
+    QCOMPARE(r.geometry, QRect(1500, 200, 900, 500));
+    QVERIFY(!r.adjusted);
+}
+
+void TestSizing::restoreAfterMonitorRemoved()
+{
+    // Saved on the external monitor, which is now unplugged: the window
+    // keeps its size and is centred on the remaining screen.
+    const WindowPlacement saved = placement(QRect(2400, 200, 960, 600), QStringLiteral("\\\\.\\DISPLAY2"));
+    const RestoredPlacement r = restorePlacement(saved, {windows1080p()}, kDefault);
+    // Client plus title bar, 960 x 631, centred in 1920 x 1040: (480, 204);
+    // the client area starts 31 px lower.
+    QCOMPARE(r.geometry, QRect(480, 235, 960, 600));
+    QVERIFY(r.adjusted);
+    QCOMPARE(r.screenIndex, 0);
+
+    // Saved on a monitor that is gone, whose name matches none of the
+    // screens now: the primary screen, even when it is not listed first.
+    const WindowPlacement elsewhere = placement(QRect(5000, 200, 960, 600), QStringLiteral("\\\\.\\DISPLAY3"));
+    const RestoredPlacement p = restorePlacement(elsewhere, {rightOf1080p(), windows1080p()}, kDefault);
+    QCOMPARE(p.screenIndex, 1);
+    QCOMPARE(p.geometry, QRect(480, 235, 960, 600));
+}
+
+void TestSizing::restoreShrinksToSmallerScreen()
+{
+    // A 2560x1440 window from a big monitor, which is gone. Below the title
+    // bar, the laptop has 1920 x 1009 free: it shrinks to 1009 high, keeping
+    // its 16:9 shape (2560 x 1009 / 1440 = 1793.8 -> 1793).
+    const WindowPlacement saved = placement(QRect(2000, 0, 2560, 1440), QStringLiteral("\\\\.\\DISPLAY2"));
+    RestoredPlacement r = restorePlacement(saved, {windows1080p()}, kDefault);
+    QCOMPARE(r.geometry, QRect(63, 31, 1793, 1009));
+    QVERIFY(r.adjusted);
+    // Never below the window's minimum size, even if the shape changes.
+    r = restorePlacement(saved, {windows1080p()}, kDefault, QSize(1900, 1000));
+    QCOMPARE(r.geometry, QRect(10, 31, 1900, 1009));
+}
+
+void TestSizing::restoreAfterResolutionLowered()
+{
+    // Same monitor, resolution lowered from 1920x1080 to 1366x768. More than
+    // half of the old window is still on it, so it stays near where it was:
+    // shrunk to 697 high (16:9 kept: 1600 x 697 / 900 = 1239.1 -> 1239),
+    // then moved left just enough to fit.
+    const Screen lowRes{QStringLiteral("\\\\.\\DISPLAY1"), QRect(0, 0, 1366, 768), QRect(0, 0, 1366, 728), 1.0, true};
+    const RestoredPlacement r = restorePlacement(placement(QRect(200, 100, 1600, 900)), {lowRes}, kDefault);
+    QCOMPARE(r.geometry, QRect(127, 31, 1239, 697));
+    QVERIFY(r.adjusted);
+}
+
+void TestSizing::restorePartlyOffScreen()
+{
+    const Screens screens{windows1080p()};
+    // Half over the right edge (52 % still visible): slid back, not centred.
+    RestoredPlacement r = restorePlacement(placement(QRect(1500, 300, 800, 500)), screens, kDefault);
+    QCOMPARE(r.geometry, QRect(1120, 300, 800, 500));
+    // Mostly off the right edge (15 % visible): centred.
+    r = restorePlacement(placement(QRect(1800, 300, 800, 500)), screens, kDefault);
+    QCOMPARE(r.geometry, QRect(560, 285, 800, 500));
+    // Title bar above the top of the screen: moved down so it can be grabbed.
+    r = restorePlacement(placement(QRect(300, 10, 800, 500)), screens, kDefault);
+    QCOMPARE(r.geometry, QRect(300, 31, 800, 500));
+    // Over the taskbar: moved up until the client area clears it.
+    r = restorePlacement(placement(QRect(300, 600, 800, 500)), screens, kDefault);
+    QCOMPARE(r.geometry, QRect(300, 540, 800, 500));
+}
+
+void TestSizing::restoreFindsMovedMonitorByName()
+{
+    // The second monitor was to the right when saved; now it is arranged to
+    // the left. The saved spot overlaps nothing, so the name finds it.
+    const Screen movedLeft{QStringLiteral("\\\\.\\DISPLAY2"), QRect(-1920, 0, 1920, 1080), QRect(-1920, 0, 1920, 1040), 1.0, false};
+    const Screens screens{windows1080p(), movedLeft};
+    const WindowPlacement saved = placement(QRect(2400, 200, 960, 600), QStringLiteral("\\\\.\\DISPLAY2"));
+    const RestoredPlacement r = restorePlacement(saved, screens, kDefault);
+    QCOMPARE(r.screenIndex, 1);
+    QCOMPARE(r.geometry, QRect(-1440, 235, 960, 600));
+}
+
+void TestSizing::restoreFirstRunUsesDefault()
+{
+    // Nothing saved: the default size, centred on the primary screen, even
+    // when it is not listed first. The frame is not known yet, so a 40 px
+    // title bar is assumed: 960 x 640 centred in 1920 x 1040.
+    Screen notPrimary = rightOf1080p();
+    Screen primary = windows1080p();
+    RestoredPlacement r = restorePlacement(WindowPlacement(), {notPrimary, primary}, kDefault);
+    QCOMPARE(r.geometry, QRect(480, 240, 960, 600));
+    QCOMPARE(r.screenIndex, 1);
+    QVERIFY(r.adjusted);
+    QVERIFY(!r.maximized);
+    // A default larger than the screen shrinks to it.
+    r = restorePlacement(WindowPlacement(), {windows1080p()}, QSize(3000, 1500));
+    QCOMPARE(r.geometry, QRect(0, 60, 1920, 960));
+}
+
+void TestSizing::restoreKeepsMaximizedAndMinimum()
+{
+    const Screens screens{windows1080p()};
+    // Maximised: the normal geometry comes back, with the flag to maximise.
+    RestoredPlacement r = restorePlacement(placement(QRect(100, 100, 960, 600), QString(), kWindowsFrame, true),
+                                           screens, kDefault);
+    QCOMPARE(r.geometry, QRect(100, 100, 960, 600));
+    QVERIFY(r.maximized);
+    // Smaller than the window's minimum size: grown to it, top-left kept.
+    r = restorePlacement(placement(QRect(100, 100, 300, 200)), screens, kDefault, QSize(480, 320));
+    QCOMPARE(r.geometry, QRect(100, 100, 480, 320));
+    QVERIFY(r.adjusted);
+}
+
+void TestSizing::restoreWithoutScreens()
+{
+    const RestoredPlacement r = restorePlacement(placement(QRect(100, 100, 960, 600)), Screens(), kDefault);
+    QCOMPARE(r.geometry, QRect(100, 100, 960, 600));
+    QCOMPARE(r.screenIndex, -1);
+}
+
+void TestSizing::fitBecomesRememberedSize()
+{
+    // Rule 4, end to end: press Fit, remember, quit, start again on the same
+    // screens: the window comes back exactly as fitted.
+    const Screens screens{windows1080p(), rightOf1080p()};
+    const FitResult fitted = fit(screens, QSize(1920, 1080), kWindowsFrame, QRect(2200, 300, 976, 639));
+    QVERIFY(fitted.valid);
+    const WindowPlacement remembered = placementAfterFit(fitted);
+    QCOMPARE(remembered.geometry, fitted.geometry);
+    QCOMPARE(remembered.frameMargins, kWindowsFrame);
+    QCOMPARE(remembered.screenName, QStringLiteral("\\\\.\\DISPLAY2"));
+    QVERIFY(!remembered.maximized);
+    QCOMPARE(remembered.frameGeometry(), fitted.frameGeometry);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.ini"));
+    {
+        QSettings settings(file, QSettings::IniFormat);
+        savePlacement(settings, remembered);
+    }
+    QSettings settings(file, QSettings::IniFormat);
+    const RestoredPlacement r = restorePlacement(loadPlacement(settings), screens, kDefault);
+    QCOMPARE(r.geometry, fitted.geometry);
+    QVERIFY(!r.adjusted);
+    QCOMPARE(r.screenIndex, 1);
+
+    // Fit on an audio file changes nothing, so nothing new is remembered.
+    QVERIFY(!placementAfterFit(fit(screens, QSize(), kWindowsFrame)).isValid());
+}
+
+void TestSizing::settingsRoundTrip()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.ini"));
+    const WindowPlacement saved = placement(QRect(-1500, -20, 1234, 567), QStringLiteral("DELL U2720Q"),
+                                            QMargins(1, 30, 2, 3), true);
+    {
+        QSettings settings(file, QSettings::IniFormat);
+        QVERIFY(!loadPlacement(settings).isValid());   // nothing saved yet
+        savePlacement(settings, saved);
+    }
+    QSettings settings(file, QSettings::IniFormat);
+    const WindowPlacement loaded = loadPlacement(settings);
+    QVERIFY(loaded.isValid());
+    QCOMPARE(loaded.geometry, saved.geometry);
+    QCOMPARE(loaded.frameMargins, saved.frameMargins);
+    QCOMPARE(loaded.screenName, saved.screenName);
+    QCOMPARE(loaded.maximized, true);
+
+    // Windows screen names hold backslashes, which INI files escape.
+    {
+        QSettings settings2(file, QSettings::IniFormat);
+        savePlacement(settings2, placement(QRect(10, 20, 800, 450), QStringLiteral("\\\\.\\DISPLAY2")));
+    }
+    QSettings reread(file, QSettings::IniFormat);
+    QCOMPARE(loadPlacement(reread).screenName, QStringLiteral("\\\\.\\DISPLAY2"));
+    QCOMPARE(loadPlacement(reread).maximized, false);
+}
+
+void TestSizing::settingsRejectGarbage()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings settings(dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    savePlacement(settings, placement(QRect(10, 20, 800, 450)));
+    QVERIFY(loadPlacement(settings).isValid());
+
+    settings.setValue(QStringLiteral("window/width"), QStringLiteral("wide"));
+    QVERIFY(!loadPlacement(settings).isValid());
+    settings.setValue(QStringLiteral("window/width"), 0);
+    QVERIFY(!loadPlacement(settings).isValid());
+    settings.setValue(QStringLiteral("window/width"), 5000000);
+    QVERIFY(!loadPlacement(settings).isValid());
+    settings.setValue(QStringLiteral("window/width"), 800);
+    settings.remove(QStringLiteral("window/y"));
+    QVERIFY(!loadPlacement(settings).isValid());
+    settings.setValue(QStringLiteral("window/y"), 20);
+    QCOMPARE(loadPlacement(settings).geometry, QRect(10, 20, 800, 450));
+    settings.setValue(QStringLiteral("window/x"), 2000000);
+    QVERIFY(!loadPlacement(settings).isValid());
+    settings.setValue(QStringLiteral("window/x"), 10);
+    settings.setValue(QStringLiteral("window/height"), 200000);
+    QVERIFY(!loadPlacement(settings).isValid());
+    settings.setValue(QStringLiteral("window/height"), 450);
+    QVERIFY(loadPlacement(settings).isValid());
+
+    // Only "true" maximises: anything else counts as not maximised.
+    settings.setValue(QStringLiteral("window/maximized"), QStringLiteral("garbage"));
+    QCOMPARE(loadPlacement(settings).maximized, false);
+    settings.setValue(QStringLiteral("window/maximized"), 1);
+    QCOMPARE(loadPlacement(settings).maximized, false);
+    settings.setValue(QStringLiteral("window/maximized"), true);
+    QCOMPARE(loadPlacement(settings).maximized, true);
+
+    // Unreadable frame margins are only a hint: treated as none.
+    settings.setValue(QStringLiteral("window/frameTop"), -7);
+    const WindowPlacement p = loadPlacement(settings);
+    QVERIFY(p.isValid());
+    QCOMPARE(p.frameMargins, QMargins());
+}
 
 QTEST_GUILESS_MAIN(TestSizing)
 #include "tst_sizing.moc"

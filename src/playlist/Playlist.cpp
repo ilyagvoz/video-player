@@ -1,29 +1,166 @@
 #include "Playlist.h"
 
+#include <QDir>
+#include <QFileInfo>
+#include <QFont>
+#include <QMimeData>
+#include <QUrl>
+
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+namespace {
+
+QString displayName(const QString &path)
+{
+    const QUrl url(path);
+    if (!url.isLocalFile() && url.isValid() && url.scheme().size() > 1) {
+        // A URL (http://, ...): show its last part, or all of it.
+        const QString name = url.fileName();
+        return name.isEmpty() ? path : name;
+    }
+    const QString name = QFileInfo(url.isLocalFile() ? url.toLocalFile() : path).fileName();
+    return name.isEmpty() ? path : name;
+}
+
+QList<int> validSortedRows(const QList<int> &rows, int count)
+{
+    QList<int> out;
+    for (int row : rows) {
+        if (row >= 0 && row < count)
+            out.append(row);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+} // namespace
+
 Playlist::Playlist(QObject *parent)
-    : QObject(parent)
+    : QAbstractListModel(parent)
 {
 }
 
 void Playlist::setFiles(const QStringList &files)
 {
+    beginResetModel();
     m_files = files;
-    emit filesChanged();
     m_current = m_files.isEmpty() ? -1 : 0;
+    endResetModel();
+    emit filesChanged();
     emit currentIndexChanged(m_current);
 }
 
 void Playlist::append(const QStringList &files)
 {
+    insert(count(), files);
+}
+
+int Playlist::insert(int row, const QStringList &files)
+{
+    if (row < 0 || row > count())
+        row = count();
     if (files.isEmpty())
-        return;
+        return row;
     const bool wasEmpty = m_files.isEmpty();
-    m_files += files;
+    beginInsertRows(QModelIndex(), row, row + int(files.size()) - 1);
+    for (qsizetype i = 0; i < files.size(); ++i)
+        m_files.insert(row + i, files.at(i));
+    if (m_current >= row)
+        m_current += int(files.size());
+    endInsertRows();
     emit filesChanged();
     if (wasEmpty) {
         m_current = 0;
+        emitRowChanged(0);
+        emit currentIndexChanged(m_current);
+    } else if (m_current >= row + files.size()) {
         emit currentIndexChanged(m_current);
     }
+    return row;
+}
+
+void Playlist::remove(const QList<int> &rows)
+{
+    const QList<int> sorted = validSortedRows(rows, count());
+    if (sorted.isEmpty())
+        return;
+    const int oldCurrent = m_current;
+    bool currentGone = false;
+    int removedBefore = 0;
+    for (int row : sorted) {
+        if (row < oldCurrent)
+            ++removedBefore;
+        else if (row == oldCurrent)
+            currentGone = true;
+    }
+    // Remove from the bottom up so the row numbers stay valid.
+    for (auto it = sorted.crbegin(); it != sorted.crend(); ++it) {
+        beginRemoveRows(QModelIndex(), *it, *it);
+        m_files.removeAt(*it);
+        endRemoveRows();
+    }
+    int newCurrent = -1;
+    if (oldCurrent >= 0) {
+        newCurrent = oldCurrent - removedBefore;   // the entry that followed it, if gone
+        if (newCurrent >= count())
+            newCurrent = -1;
+    }
+    m_current = newCurrent;
+    emit filesChanged();
+    if (currentGone) {
+        emitRowChanged(m_current);
+        emit currentIndexChanged(m_current);
+        emit currentRemoved();
+    } else if (newCurrent != oldCurrent) {
+        emit currentIndexChanged(m_current);
+    }
+}
+
+int Playlist::move(const QList<int> &rows, int destination)
+{
+    const QList<int> sorted = validSortedRows(rows, count());
+    if (sorted.isEmpty())
+        return -1;
+    destination = std::clamp(destination, 0, count());
+
+    // Rebuild the order with the current entry marked, then find it again.
+    std::vector<std::pair<QString, bool>> moved;
+    std::vector<std::pair<QString, bool>> rest;
+    int destInRest = 0;
+    for (int i = 0; i < count(); ++i) {
+        std::pair<QString, bool> entry{m_files.at(i), i == m_current};
+        if (std::binary_search(sorted.cbegin(), sorted.cend(), i)) {
+            moved.push_back(std::move(entry));
+        } else {
+            rest.push_back(std::move(entry));
+            if (i < destination)
+                ++destInRest;
+        }
+    }
+    rest.insert(rest.begin() + destInRest, moved.begin(), moved.end());
+
+    QStringList files;
+    int current = -1;
+    for (int i = 0; i < int(rest.size()); ++i) {
+        files.append(rest[size_t(i)].first);
+        if (rest[size_t(i)].second)
+            current = i;
+    }
+    if (files == m_files && current == m_current)
+        return destInRest;
+
+    const int oldCurrent = m_current;
+    beginResetModel();
+    m_files = files;
+    m_current = current;
+    endResetModel();
+    emit filesChanged();
+    if (m_current != oldCurrent)
+        emit currentIndexChanged(m_current);
+    return destInRest;
 }
 
 void Playlist::clear()
@@ -31,19 +168,21 @@ void Playlist::clear()
     setFiles({});
 }
 
+QString Playlist::fileAt(int row) const
+{
+    return row >= 0 && row < count() ? m_files.at(row) : QString();
+}
+
 QString Playlist::current() const
 {
-    return m_current >= 0 ? m_files.at(m_current) : QString();
+    return fileAt(m_current);
 }
 
 bool Playlist::setCurrentIndex(int index)
 {
     if (index < 0 || index >= count())
         return false;
-    if (index != m_current) {
-        m_current = index;
-        emit currentIndexChanged(m_current);
-    }
+    changeCurrent(index);
     return true;
 }
 
@@ -55,4 +194,125 @@ bool Playlist::next()
 bool Playlist::previous()
 {
     return hasPrevious() && setCurrentIndex(m_current - 1);
+}
+
+void Playlist::changeCurrent(int index)
+{
+    if (index == m_current)
+        return;
+    const int old = m_current;
+    m_current = index;
+    emitRowChanged(old);
+    emitRowChanged(m_current);
+    emit currentIndexChanged(m_current);
+}
+
+void Playlist::emitRowChanged(int row)
+{
+    if (row >= 0 && row < count()) {
+        const QModelIndex idx = index(row);
+        emit dataChanged(idx, idx);
+    }
+}
+
+void Playlist::setCurrentStyle(const QIcon &icon, const QColor &color)
+{
+    m_currentIcon = icon;
+    m_currentColor = color;
+    emitRowChanged(m_current);
+}
+
+void Playlist::setOtherIcon(const QIcon &icon)
+{
+    m_otherIcon = icon;
+    if (count() > 0)
+        emit dataChanged(index(0), index(count() - 1), {Qt::DecorationRole});
+}
+
+int Playlist::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : count();
+}
+
+QVariant Playlist::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= count())
+        return {};
+    const QString &path = m_files.at(index.row());
+    const bool isCurrent = index.row() == m_current;
+    switch (role) {
+    case Qt::DisplayRole:
+        return displayName(path);
+    case Qt::ToolTipRole:
+        return QDir::toNativeSeparators(path);
+    case PathRole:
+        return path;
+    case IsCurrentRole:
+        return isCurrent;
+    case Qt::FontRole:
+        if (isCurrent) {
+            QFont font;
+            font.setBold(true);
+            return font;
+        }
+        return {};
+    case Qt::ForegroundRole:
+        if (isCurrent && m_currentColor.isValid())
+            return m_currentColor;
+        return {};
+    case Qt::DecorationRole:
+        if (isCurrent && !m_currentIcon.isNull())
+            return m_currentIcon;
+        if (!m_otherIcon.isNull())
+            return m_otherIcon;
+        return {};
+    default:
+        return {};
+    }
+}
+
+Qt::ItemFlags Playlist::flags(const QModelIndex &index) const
+{
+    // Rows are not drop targets themselves, so a drop lands between rows;
+    // the list as a whole (the invalid index) accepts drops.
+    if (!index.isValid())
+        return Qt::ItemIsDropEnabled;
+    return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled
+           | Qt::ItemNeverHasChildren;
+}
+
+Qt::DropActions Playlist::supportedDropActions() const
+{
+    return Qt::MoveAction | Qt::CopyAction;
+}
+
+Qt::DropActions Playlist::supportedDragActions() const
+{
+    return Qt::MoveAction;
+}
+
+QString Playlist::rowsMimeType()
+{
+    return QStringLiteral("application/x-videoplayer-playlist-rows");
+}
+
+QStringList Playlist::mimeTypes() const
+{
+    return {rowsMimeType(), QStringLiteral("text/uri-list")};
+}
+
+QMimeData *Playlist::mimeData(const QModelIndexList &indexes) const
+{
+    QStringList rows;
+    QList<int> sorted;
+    for (const QModelIndex &idx : indexes) {
+        if (idx.isValid())
+            sorted.append(idx.row());
+    }
+    sorted = validSortedRows(sorted, count());
+    for (int row : sorted)
+        rows.append(QString::number(row));
+    auto *mime = new QMimeData;
+    mime->setData(rowsMimeType(), rows.join(QLatin1Char(',')).toLatin1());
+    return mime;
 }
