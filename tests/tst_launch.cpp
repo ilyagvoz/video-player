@@ -19,6 +19,7 @@
 #include <QUuid>
 
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -147,6 +148,64 @@ private slots:
         QVERIFY(log.contains(QStringLiteral("Playing 2/3: ")));   // clip_30s, tone, clip_160x90
         QCOMPARE(first->state(), QProcess::Running);
         stop(first.get());
+    }
+
+    // Several files selected in Explorer and opened together: Explorer
+    // starts the app once per file ("%1"), all at once. With the player
+    // open, they join its list as one batch, in name order, right after the
+    // current file, and the first of them plays; none replaces another.
+    void severalFilesOpenedTogetherJoinOneList()
+    {
+        auto first = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), data("clip_30s.mp4")});
+        QString log;
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+
+        const QStringList picked{data("tone.mp3"), data("clip_160x90.mp4"), data("color_160x90.mp4")};
+        std::vector<std::unique_ptr<QProcess>> starts;
+        for (const QString &f : picked)
+            starts.push_back(start({f}));
+        for (auto &p : starts) {
+            QVERIFY(p->waitForFinished(15000));
+            QCOMPARE(p->exitCode(), 0);
+        }
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 2; }), qPrintable(log));
+        // One list of four: what played, then the three by name.
+        QVERIFY2(log.contains(QStringLiteral("Playing 2/4: ") + data("clip_160x90.mp4")), qPrintable(log));
+        stop(first.get());
+    }
+
+    // The same with no player open yet: one of the starts opens the window
+    // and the others' files join its own, one list in name order.
+    void severalFilesOpenedTogetherStartOneWindow()
+    {
+        const QStringList picked{data("tone.mp3"), data("color_160x90.mp4"), data("clip_160x90.mp4")};
+        std::vector<std::unique_ptr<QProcess>> starts;
+        for (const QString &f : picked)
+            starts.push_back(start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), f}));
+        // Two hand over their file and end; one stays open and plays.
+        QElapsedTimer timer;
+        timer.start();
+        QProcess *window = nullptr;
+        while (timer.elapsed() < 20000) {
+            int ended = 0;
+            for (auto &p : starts)
+                ended += p->state() == QProcess::NotRunning;
+            if (ended == 2)
+                break;
+            QTest::qWait(50);
+        }
+        for (auto &p : starts) {
+            if (p->state() == QProcess::NotRunning)
+                QCOMPARE(p->exitCode(), 0);
+            else
+                window = p.get();
+        }
+        QVERIFY2(window, "one start must stay open with the window");
+        QString log;
+        QVERIFY2(waitLog(window, &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("Playing 1/3: ") + data("clip_160x90.mp4")), qPrintable(log));
+        for (auto &p : starts)
+            stop(p.get());
     }
 
     // A crash (killed, no clean-up) leaves the lock and the socket behind:

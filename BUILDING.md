@@ -155,7 +155,10 @@ built only with `-DVP_UI_TESTS=ON`:
   minimised window back.
 - `tst_launch`: the built app program. Files given at launch play in the
   order given; a second start hands its files to the open window and ends
-  at once (relative paths too); a start after a crash plays as normal.
+  at once (relative paths too); several files opened together from
+  Explorer (one start each, all at once) become one list in one window,
+  with or without the player already open; a start after a crash plays as
+  normal.
 
 On Linux run them under a virtual display:
 
