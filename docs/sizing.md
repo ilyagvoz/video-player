@@ -194,10 +194,13 @@ only creates it and calls it. It never resizes the window when a file loads
     meanwhile, with a video of another size, the Fit is dropped: a new file
     never resizes the window.
   - The fitted placement is saved at once (rule 4). After a Fit that
-    followed leaving full screen or maximised, if the window's size is not
-    the fitted one 0.4 s later (an animation finishing, a window manager
-    restoring its own size), Fit is applied once more. Only once, and only
-    for a size change: a move then is the user's.
+    followed leaving full screen or maximised, if 0.4 s later the window
+    has a size the system put back (an animation finishing, a window
+    manager restoring its own size), Fit is applied once more. Only once,
+    and only for those sizes: the normal size from before the Fit, the
+    full-screen or maximised size, or a frame filling the free screen area
+    (2 px of slack for rounding). A move, or a resize to any other size,
+    even within those 0.4 s, is the user's and is kept.
   - Each Fit logs the video size, the window chosen, the screen and whether
     there is a bar, and warns if the video area's physical size differs from
     the one Fit computed.

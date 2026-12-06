@@ -21,10 +21,6 @@ namespace {
 constexpr Qt::WindowStates kNotNormal = Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized;
 constexpr Qt::WindowStates kSizeStates = Qt::WindowMaximized | Qt::WindowFullScreen;
 
-/// After a Fit that followed a state change, how long before checking that
-/// the platform kept the size.
-constexpr int kVerifyDelayMs = 400;
-
 } // namespace
 
 WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
@@ -51,10 +47,16 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         // After leaving full screen or maximised, the end of a platform
         // animation (macOS un-zooming, a window manager restoring its own
         // size) may undo the Fit's size: fit once more. Only once, and only
-        // if the size changed: a move is the user's.
+        // if the window has a size the system would put back: a move, or a
+        // resize to any other size, is the user's.
         if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed
             || m_window->size() == m_lastFit.geometry.size())
             return;
+        if (!isSizeFromBeforeFit()) {
+            qInfo("Fit: the window was resized to %dx%d right after; keeping that size", m_window->width(),
+                  m_window->height());
+            return;
+        }
         m_fitRetried = true;
         qInfo("Fit: the system changed the window to %dx%d afterwards; fitting again",
               m_window->width(), m_window->height());
@@ -210,6 +212,15 @@ void WindowSizer::fit()
     m_fitSourceHeight = m_player->videoSourceHeight();
     m_fitRetried = false;
     m_verifyTimer.stop();
+    if (!isNormal() || m_stateUnconfirmed) {
+        // The sizes the window system may still put back once the window is
+        // normal again: the normal size it had before, and the full-screen
+        // or maximised size it has now.
+        m_sizeBeforeFit = m_window->size();
+        m_normalSizeBeforeFit = m_window->normalGeometry().size();
+    } else {
+        m_sizeBeforeFit = m_normalSizeBeforeFit = QSize();
+    }
     if (!isNormal()) {
         // Back to a normal window first; the state change is unconfirmed
         // until the window system has got there (the event filter).
@@ -241,6 +252,27 @@ void WindowSizer::cancelFit(const char *why)
         qInfo("Fit: dropped, %s", why);
     m_fitPending = false;
     m_verifyTimer.stop();
+}
+
+bool WindowSizer::isSizeFromBeforeFit() const
+{
+    // A window manager restores the size exactly; a pixel or two of slack
+    // for one that rounds it (Linux at 150 %: steps of 2 physical pixels).
+    // Nobody drags a window to within 2 pixels of one of these by chance.
+    const auto near = [this](const QSize &size) {
+        return size.isValid() && std::abs(m_window->width() - size.width()) <= 2
+            && std::abs(m_window->height() - size.height()) <= 2;
+    };
+    if (near(m_normalSizeBeforeFit) || near(m_sizeBeforeFit))
+        return true;
+    // Still the size of a maximised window (some systems drop the maximised
+    // state before they shrink the window).
+    if (const QScreen *screen = m_window->screen()) {
+        const QSize frame = m_window->frameGeometry().size();
+        const QSize available = screen->availableGeometry().size();
+        return std::abs(frame.width() - available.width()) <= 2 && std::abs(frame.height() - available.height()) <= 2;
+    }
+    return false;
 }
 
 QMargins WindowSizer::marginsForFit() const

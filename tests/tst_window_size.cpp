@@ -22,6 +22,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
 #include <QScreen>
@@ -366,6 +367,77 @@ private slots:
         QVERIFY(!m_window->sizer()->fitPending());
     }
 
+    // After Fit from full screen or maximised, the program checks the size
+    // once more WindowSizer::kVerifyDelayMs later, in case the system put its
+    // own size back. A resize the user makes before that check is kept...
+    void resizeRightAfterFitIsKept_data() { stateRows(); }
+    void resizeRightAfterFitIsKept()
+    {
+        QFETCH(bool, fullScreen);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        STEP(enterState(fullScreen));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        QElapsedTimer sinceFit;
+        connect(m_window->sizer(), &WindowSizer::fitted, this, [&] { sinceFit.start(); });
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
+        QCOMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
+
+        // The user resizes at once, to a size of neither the window's past
+        // nor the fit. (A window manager may round it: at 150 % on Linux
+        // to even physical pixels.)
+        const QSize asked(600, 350);
+        m_window->resize(asked);
+        const auto near = [](QSize a, QSize b) {
+            return qAbs(a.width() - b.width()) <= 2 && qAbs(a.height() - b.height()) <= 2;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(near(m_window->size(), asked), WindowSizer::kVerifyDelayMs);
+        const qint64 resizedAfter = sinceFit.elapsed();
+        qInfo("Resized %lld ms after the Fit", static_cast<long long>(resizedAfter));
+        QVERIFY2(resizedAfter < WindowSizer::kVerifyDelayMs - 50, "the resize came too late to test the check");
+
+        QTest::qWait(WindowSizer::kVerifyDelayMs + 500);
+        const QSize mine = m_window->size();
+        QVERIFY2(near(mine, asked), qPrintable(QStringLiteral("%1x%2").arg(mine.width()).arg(mine.height())));
+        QCOMPARE(fitted.count(), 1);   // not fitted again
+        QVERIFY(!m_window->isFullScreen() && !m_window->isMaximized());
+        QTest::qWait(WindowSizer::kSaveDelayMs + 200);
+        QCOMPARE(m_window->size(), mine);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);   // and remembered
+    }
+
+    // ...while the normal size from before the Fit, put back late by the
+    // system (a window manager restoring its own size, an animation ending),
+    // is fitted again: the window still ends bar-free.
+    void lateRestoreIsFittedAgain_data() { stateRows(); }
+    void lateRestoreIsFittedAgain()
+    {
+        QFETCH(bool, fullScreen);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect normalBefore = m_window->geometry();
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        STEP(enterState(fullScreen));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QCOMPARE(m_window->geometry(), fit.geometry);
+
+        m_window->setGeometry(normalBefore);   // as the system would, late
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), normalBefore.size(), WindowSizer::kVerifyDelayMs);
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 2, WindowSizer::kVerifyDelayMs + 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        if (m_rendering) {
+            QTRY_COMPARE_WITH_TIMEOUT(grabPicture().size(), fit.framebuffer, 3000);
+            const EdgeBars e = blackEdges(grabPicture());
+            QVERIFY2(e.total() == 0, qPrintable(describe(e)));
+        }
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
@@ -459,6 +531,29 @@ private:
                 QFAIL("No OpenGL here, and VP_REQUIRE_PIXELS is set");
             QSKIP("No OpenGL here: the window can't show video, so its size rules can't be tried");
         }
+    }
+
+    static void stateRows()
+    {
+        QTest::addColumn<bool>("fullScreen");
+        QTest::newRow("from full screen") << true;
+        QTest::newRow("from maximised") << false;
+    }
+
+    /// Full screen or maximised, and waits until the window system is there
+    /// (without a window manager the size doesn't change at all).
+    void enterState(bool fullScreen)
+    {
+        const QSize before = m_window->size();
+        if (fullScreen)
+            m_window->toggleFullscreen();
+        else
+            m_window->showMaximized();
+        QTRY_VERIFY(fullScreen ? m_window->isFullScreen() : m_window->isMaximized());
+        const bool resized = QTest::qWaitFor([&] { return m_window->size() != before; }, 2000);
+        QTest::qWait(WindowSizer::kStateChangeTimeoutMs + 100);   // the state change confirmed
+        qInfo("%s: %s", fullScreen ? "Full screen" : "Maximised",
+              resized ? qPrintable(describe(m_window->geometry())) : "same size (no window manager)");
     }
 
     /// Moves and resizes the window as a user would, and waits until the

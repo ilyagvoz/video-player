@@ -46,6 +46,9 @@ public:
     static constexpr QSize kMinimumVideoArea{160, 90};
     /// Changes are written this long after the window stops moving.
     static constexpr int kSaveDelayMs = 400;
+    /// After a Fit that followed leaving full screen or maximised, how long
+    /// before checking that the system kept the size (fit()).
+    static constexpr int kVerifyDelayMs = 400;
     /// How long a state change the program asked for (full screen, maximised,
     /// normal) may take before it counts as done anyway: the window system
     /// reports most changes, but not all (Windows, leaving full screen; Linux
@@ -101,6 +104,7 @@ private:
     QMargins chrome() const;
     QSize minimumClientSize(const QMargins &frameMargins) const;
     bool isNormal() const;
+    bool isSizeFromBeforeFit() const;
 
     QWidget *m_window;
     QWidget *m_videoArea;
@@ -120,6 +124,11 @@ private:
     bool m_fitRetried = false;
     bool m_checkFramebuffer = false;
     QSize m_fitVideo;           // the video Fit was pressed for
+    // When Fit left full screen or maximised: the window's size then, and its
+    // normal size from before. The re-check after such a Fit fits again only
+    // if the system has put one of these back; any other size is the user's.
+    QSize m_sizeBeforeFit;
+    QSize m_normalSizeBeforeFit;
     int m_fitSourceHeight = 0;
     sizing::FitResult m_lastFit;
 };
