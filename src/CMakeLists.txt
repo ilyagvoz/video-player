@@ -1,38 +1,62 @@
 # ---------------------------------------------------------------------------
 # vp_core: everything that has no widgets, so unit tests can link it headless.
 #   player/   MpvPlayer  - libmpv wrapper (load, pause, seek, volume, events)
-#   sizing/   window-size math (lock-to-window + fit-to-video rules)
+#   sizing/   window-size rules: keep-size picture, Fit button, remembered
+#             placement (see docs/sizing.md)
 #   playlist/ Playlist   - ordered list of files and the current entry
+#             (also the playlist panel's model); MediaFiles - folders to
+#             media files, in natural order
 # ---------------------------------------------------------------------------
 add_library(vp_core STATIC
     player/MpvPlayer.cpp
     player/MpvPlayer.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
+    sizing/WindowMemory.cpp
+    sizing/WindowMemory.h
     playlist/Playlist.cpp
     playlist/Playlist.h
+    playlist/MediaFiles.cpp
+    playlist/MediaFiles.h
 )
 target_include_directories(vp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
 
 # ---------------------------------------------------------------------------
-# The application: video surface + windows and controls.
+# vp_ui: the video surface, the window and its controls. A library so the
+# window test (tests/tst_window, VP_UI_TESTS) can drive the real window.
 #   player/MpvVideoWidget - renders mpv frames into a QOpenGLWidget
-#   ui/                   - MainWindow, ControlBar, Notices (third-party licences)
+#   ui/                   - MainWindow, ControlBar, PlaylistPanel, EmptyState,
+#                           Notices (third-party licences)
 # ---------------------------------------------------------------------------
-qt_add_executable(VideoPlayer WIN32 MACOSX_BUNDLE
-    main.cpp
+add_library(vp_ui STATIC
     player/MpvVideoWidget.cpp
     player/MpvVideoWidget.h
     ui/MainWindow.cpp
     ui/MainWindow.h
     ui/ControlBar.cpp
     ui/ControlBar.h
+    ui/EmptyState.cpp
+    ui/EmptyState.h
+    ui/Icons.cpp
+    ui/Icons.h
     ui/Notices.cpp
     ui/Notices.h
+    ui/PlaylistPanel.cpp
+    ui/PlaylistPanel.h
+    ui/SeekSlider.cpp
+    ui/SeekSlider.h
 )
-target_link_libraries(VideoPlayer PRIVATE
+target_link_libraries(vp_ui PUBLIC
     vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+
+# ---------------------------------------------------------------------------
+# The application.
+# ---------------------------------------------------------------------------
+qt_add_executable(VideoPlayer WIN32 MACOSX_BUNDLE
+    main.cpp
+)
+target_link_libraries(VideoPlayer PRIVATE vp_ui)
 target_compile_definitions(VideoPlayer PRIVATE
     VP_VERSION="${PROJECT_VERSION}")
 set_target_properties(VideoPlayer PROPERTIES

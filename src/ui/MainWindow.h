@@ -3,18 +3,34 @@
 #include "player/MpvPlayer.h"
 
 #include <QMainWindow>
+#include <QPoint>
 #include <QStringList>
 
 class ControlBar;
+class EmptyState;
 class MpvVideoWidget;
 class Playlist;
-class QLabel;
+class PlaylistPanel;
+class QAction;
+class QGraphicsOpacityEffect;
+class QMenu;
+class QPropertyAnimation;
+class QTimer;
 
-/// The player window: video on top, controls below, menus, drag and drop.
+/// The player window (docs/design.md, 3).
+///
+/// The video fills the window. The controls, the playlist panel and the
+/// empty-screen hint float over it, so showing or hiding them never changes
+/// the size of the window or of the video. The controls fade out after 2 s
+/// without mouse movement, and the pointer hides with them.
 ///
 /// Window size rule (owner's request): loading a file NEVER resizes the
 /// window. The video is scaled to the window instead. Only an explicit user
-/// action (the Fit button, to come) may resize it.
+/// action (the Fit button, fullscreen) may resize it.
+///
+/// On macOS the commands also live in the global menu bar. Elsewhere there is
+/// no menu bar (it would be a permanent strip above the video); the same
+/// commands are in the right-click menu, and every shortcut works anyway.
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -24,39 +40,122 @@ public:
 
     MpvPlayer *player() const { return m_player; }
     Playlist *playlist() const { return m_playlist; }
+    ControlBar *controls() const { return m_controls; }
+    PlaylistPanel *playlistPanel() const { return m_panel; }
 
     /// Quit when the playlist finishes; exit code 1 if any file failed.
     /// For scripted runs (--exit-on-end).
     void setExitOnEnd(bool on) { m_exitOnEnd = on; }
 
+    /// True while the control bar is shown (or fading in).
+    bool controlsShown() const { return m_controlsShown; }
+
+    /// Seconds the previous button/key rewinds within before it goes to the
+    /// previous item instead.
+    static constexpr double kRestartThreshold = 3.0;
+
 public slots:
-    /// Replaces the playlist with `paths` and starts playing the first one.
+    /// Replaces the playlist with `paths` (files and folders; folders add
+    /// their media files, recursively) and starts playing the first one.
     void openFiles(const QStringList &paths);
+    /// Adds `paths` to the end of the playlist without interrupting what
+    /// plays; if nothing is playing, starts the first added file.
+    void addFiles(const QStringList &paths);
     void showOpenDialog();
+    void showOpenFolderDialog();
+    void showAddDialog();
     /// Pauses or resumes; when nothing is loaded, restarts the playlist (or
     /// asks for files if there is none).
     void togglePlayPause();
+    void playNext();
+    /// Back to the start of the file if more than 3 s in, else the previous
+    /// item.
+    void playPrevious();
+    void playRow(int row);
+    void seekBy(double seconds);
+    /// 0..100; remembered for the next start.
+    void setVolumeLevel(double volume);
+    void changeVolume(double delta);
+    void toggleMute();
+    void toggleFullscreen();
+    void leaveFullscreen();
+    void setPlaylistVisible(bool visible);
+    void togglePlaylist();
+    /// Fit button: resize the window so the video fills it with no bars.
+    /// Placeholder: the window-size work (src/sizing) fills it in.
+    void fitWindowToVideo();
+    /// Shows the controls now; they fade again after 2 s without movement.
+    void showControls();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
 private:
-    void createMenus();
+    void createActions();
+    QMenu *buildContextMenu();
+    void layoutOverlays();
+    void addPaths(const QStringList &paths, bool replace, int insertRow = -1);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
     void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
+    void onCurrentRemoved();
     void updateTitle();
-    static QStringList localFiles(const QList<QUrl> &urls);
+    void updateNavigation();
+    void updatePictureState();
+    void hideControlsIfIdle();
+    void fadeControls(bool show);
+    bool controlsMustStay() const;
+    bool hasPicture() const;
+    void saveVolume();
+    /// Idle, and no file asked for: really nothing playing.
+    bool nothingLoaded() const;
+    void onMouseMoved(const QPoint &globalPos);
 
     MpvPlayer *m_player;
     Playlist *m_playlist;
+    QWidget *m_area;            // central widget: video + overlays
     MpvVideoWidget *m_video;
+    EmptyState *m_empty;
     ControlBar *m_controls;
-    QLabel *m_hint;
-    QStringList m_pendingOpen;   // opened before the video surface was ready
+    PlaylistPanel *m_panel;
+
+    QTimer *m_hideTimer;        // controls fade after this much stillness
+    QTimer *m_clickTimer;       // tells a single click from a double click
+    QTimer *m_pictureTimer;     // grace period before "audio only" shows
+    QTimer *m_idleTimer;        // grace period before "stopped" shows
+    QTimer *m_saveVolumeTimer;  // writes the volume once it settles
+    QGraphicsOpacityEffect *m_fadeEffect;
+    QPropertyAnimation *m_fadeAnimation;
+    bool m_controlsShown = true;
+    QPoint m_lastMousePos{-1, -1};
+    int m_wheelAccum = 0;
+    QString m_noVideoReason;    // set if no picture can be shown at all
+
+    QAction *m_actFit = nullptr;
+    QAction *m_actFullscreen = nullptr;
+    QAction *m_actPlaylist = nullptr;
+    QAction *m_actNext = nullptr;
+    QAction *m_actPrevious = nullptr;
+    QAction *m_actMute = nullptr;
+    QList<QAction *> m_fileActions;
+    QList<QAction *> m_playbackActions;
+    QList<QAction *> m_viewActions;
+    QAction *m_actAbout = nullptr;
+    QAction *m_actNotices = nullptr;   // third-party licences (Notices)
+
+    QStringList m_pendingPaths;   // opened before the video surface was ready
+    bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
+    bool m_loadPending = false;   // a file was asked for and hasn't started yet
+    double m_volume = 100.0;      // the level asked for (mpv reports it later)
+    bool m_wasMaximized = false;
 };

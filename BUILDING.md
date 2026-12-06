@@ -96,7 +96,10 @@ Linux is built for quick checks; Windows and macOS are the targets.
   files in `tests/data`: loading, H.264/AAC/Opus decoding, the video size
   (including rotated video), duration, pause, seek, volume, end of file and
   errors for broken or missing files.
-- `tst_playlist`: playlist order and navigation.
+- `tst_playlist`: the playlist (order, auto-advance, next/previous, insert,
+  remove, drag to reorder, the current entry through all of these) and
+  opening folders (media files only, natural order "2" before "10",
+  subfolders, hidden files, folder links that loop).
 - `tst_sizing`: placeholder for the window-size rules.
 
 With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
@@ -104,6 +107,34 @@ itself plays a short clip with `--exit-on-end` and must exit with code 0. It
 opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
 teardown fault into a failure. CI runs it that way in the "Linux debug" job.
+
+A fourth, `tst_window`, drives the real window: opening a folder, dropping
+files on the window and on the playlist panel, the keyboard shortcuts, the
+seek bar, the controls fading, deleting the playing item, the remembered
+volume, and that loading files never resizes the window. It needs a display
+and OpenGL, so it is built only with `-DVP_UI_TESTS=ON`; on Linux run it
+under a virtual display:
+
+```sh
+sudo apt install xvfb libgl1-mesa-dri    # Linux only
+cmake -S . -B build -G Ninja -DVP_UI_TESTS=ON
+cmake --build build
+xvfb-run -a ctest --test-dir build --output-on-failure   # plain ctest on Windows/macOS
+```
+
+For a scripted run of the app itself, `--exit-on-end` quits after the last
+file (exit code 1 if any failed) and prints one `Playing n/N: <file>` line per
+file; `--mpv-option=ao=null` silences it. A folder on the command line plays
+all its media:
+
+```sh
+./build/bin/VideoPlayer --exit-on-end --mpv-option=ao=null ~/Videos/samples
+```
+
+On Windows the app is a GUI program: start it with
+`Start-Process -Wait -PassThru` to get its exit code, and read the
+`Playing` lines with a debug-output viewer (they go to the debugger, not the
+console).
 
 ## Continuous integration
 
@@ -117,6 +148,9 @@ on pushes to `main`:
 | macOS | macos-latest (Apple Silicon), builds a universal app and the .dmg, smoke-tests it (also its Intel half, under Rosetta) | install-qt-action 6.10.1, cached | built from source for macOS 13+, cached |
 | macOS 15, Apple Silicon / Intel | macos-15 and macos-15-intel: install the .dmg built above and play sample files | (in the .dmg) | (in the .dmg) |
 | Windows | windows-latest, MSVC 2022, builds the installer, smoke-tests install, playback and uninstall | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
+
+The Linux job also builds and runs the window test (`tst_window`) under
+`xvfb-run`, with Mesa's software OpenGL.
 
 The installers are kept as artifacts of each run; see
 [packaging/README.md](packaging/README.md). In a private repository GitHub

@@ -21,6 +21,9 @@ option(VP_BUILD_TESTS "Build unit tests" ON)
 # Runs the real app window on a short clip (needs a display or Xvfb; best in a
 # Debug build, where Qt's asserts catch teardown faults). See BUILDING.md.
 option(VP_APP_QUIT_TEST "Add a test that plays a clip in the app and checks it quits cleanly" OFF)
+# The window test opens a real window with OpenGL video, so it needs a
+# display (on Linux CI: xvfb-run). Off by default.
+option(VP_UI_TESTS "Build and run the window test (needs a display)" OFF)
 
 # Windows installs flat: VideoPlayer.exe and its DLLs side by side. Qt's
 # deploy step reads this when Qt is found, so it is set before that.

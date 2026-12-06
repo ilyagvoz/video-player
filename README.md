@@ -5,18 +5,27 @@ any video or audio file. Built with Qt 6 and libmpv (mpv's engine, on FFmpeg).
 
 What it does now:
 
-- Opens files from **File > Open**, the command line, or by **dragging files
-  onto the window**; several files play one after another.
-- **Space** plays and pauses.
+- **Playlists without fuss.** Open a whole folder (**File > Open Folder**, or
+  drop it on the window) and every video and audio file in it, subfolders
+  included, plays in name order ("Episode 2" before "Episode 10"). Drop more
+  files while something plays and they join the end of the list. The
+  playlist panel (**L**) shows what is playing; double-click to jump, drag to
+  reorder, **Delete** to remove.
+- **Controls that stay out of the way.** They float over the bottom of the
+  video and fade, with the pointer, after 2 seconds without movement: play,
+  previous/next, a seek bar to click or drag, volume and mute, playlist and
+  fullscreen.
+- **Keyboard**: Space play/pause · Left/Right 5 s · Shift+Left/Right 30 s ·
+  Up/Down volume · M mute · N/P next/previous · L playlist · Enter or
+  double-click fullscreen · Esc leaves fullscreen. The volume is remembered.
 - **Keeps the window size you set.** Loading a file never resizes the window;
   the picture is scaled up or down to fill it.
 
 Coming next:
 
-- A **Fit** button that resizes the window so the video fills as much of the
-  screen as possible with no black bars, and remembering the window size
-  between launches.
-- Playlists (whole folders, a visible list), a seek bar, volume.
+- A **Fit** button (already in the controls) that resizes the window so the
+  video fills as much of the screen as possible with no black bars, and
+  remembering the window size between launches.
 
 ## Install
 
@@ -57,12 +66,13 @@ ctest --test-dir build --output-on-failure
 | Folder | What lives there |
 |---|---|
 | `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. |
-| `src/ui/` | `MainWindow` (menus, drag and drop, wiring) and `ControlBar` (the controls under the video). |
+| `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only). |
 | `src/sizing/` | Window-size rules as pure functions, so they can be unit-tested (placeholder for now). |
-| `src/playlist/` | `Playlist`: the ordered list of files and the current one. |
+| `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. |
 | `tests/` | Qt Test programs and tiny sample media. |
 | `scripts/ci/` | Build helpers (getting libmpv on Windows). |
 | `packaging/` | Installers: Inno Setup script (Windows), libmpv build for older Macs and .dmg scripts (macOS), smoke tests. |
 
 `src/player`, `src/sizing` and `src/playlist` build into the `vp_core`
-library, which has no widgets, so tests link it without a display.
+library, which has no widgets, so tests link it without a display. The
+widgets build into `vp_ui`, which the app and the window test link.

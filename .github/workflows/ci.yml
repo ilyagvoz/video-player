@@ -30,19 +30,22 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
+            xvfb xauth libgl1-mesa-dri
 
       - name: Third-party notices match the build (versions, texts)
         run: python3 packaging/third-party/make-notices.py --check
 
+      # Linux also runs the window test (tst_window) on a virtual display
+      # with software OpenGL.
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_UI_TESTS=ON
 
       - name: Build
         run: cmake --build build
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
 
   linux-debug:
     name: Linux debug (app quits cleanly)

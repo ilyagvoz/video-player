@@ -87,7 +87,8 @@ The app registers for video and audio files in Finder's **Open With** menu
 
 Each installer carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's
 Resources on macOS, next to `VideoPlayer.exe` on Windows), shown by the app
-under **Help > Third-Party Notices**: every library inside, its licence and
+under **Help > Third-Party Notices** on macOS and in the right-click menu
+on Windows: every library inside, its licence and
 source, and the licence texts. How it is made and kept up to date:
 [`third-party/README.md`](third-party/README.md).
 

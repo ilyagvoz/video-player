@@ -3,7 +3,8 @@
 Both installers carry a `THIRD-PARTY-NOTICES.txt`: what software by others is
 inside, its licence, where its source can be had, and the licence texts and
 copyright notices themselves. The app shows it under **Help > Third-Party
-Notices** (`src/ui/Notices.cpp`).
+Notices** on macOS and in the right-click menu on Windows
+(`src/ui/Notices.cpp`).
 
 | File | What |
 |---|---|
