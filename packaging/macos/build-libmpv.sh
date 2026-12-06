@@ -282,10 +282,18 @@ build_libplacebo() {  # mpv's renderer
 }
 
 build_mpv() {
-    local id; id="$(recipe "mpv-$MPV_VER-2" ffmpeg libass libplacebo)"
+    local id; id="$(recipe "mpv-$MPV_VER-3" ffmpeg libass libplacebo)"
     stamp_ok mpv "$id" && return 0
     fetch "https://github.com/mpv-player/mpv/archive/refs/tags/v$MPV_VER.tar.gz" "mpv-$MPV_VER.tar.gz" "$MPV_SHA256"
     unpack "mpv-$MPV_VER.tar.gz" mpv
+    # mpv 0.42 bug: video/out/mac/view.swift uses MetalLayer, which exists
+    # only in builds with Vulkan (we use OpenGL). Guard that use like the
+    # other optional parts are guarded.
+    local view="$SRC/mpv/video/out/mac/view.swift"
+    if grep -q 'layer as? MetalLayer' "$view" && ! grep -q '^#if HAVE_VULKAN' "$view"; then
+        perl -0pi -e 's/(\n)(        if let metalLayer = layer as\? MetalLayer \{\n            return !metalLayer\.isOpaque\n        \}\n)/$1#if HAVE_VULKAN\n$2#endif\n/' "$view"
+        grep -q '^#if HAVE_VULKAN' "$view" || { echo "error: could not patch $view" >&2; exit 1; }
+    fi
     # libmpv is the one shared library; everything under it is static.
     # mpv's macOS code (needed for the OpenGL/VideoToolbox interop) is partly
     # Swift; swiftc gets the minimum macOS as an explicit target.
