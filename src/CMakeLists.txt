@@ -69,6 +69,11 @@ add_library(vp_ui STATIC
 )
 target_link_libraries(vp_ui PUBLIC
     vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+if(WIN32)
+    # WindowSizer asks the desktop window manager which part of the window's
+    # frame shows (Fit keeps all of that on screen).
+    target_link_libraries(vp_ui PRIVATE dwmapi)
+endif()
 
 # ---------------------------------------------------------------------------
 # The application.

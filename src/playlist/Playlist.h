@@ -83,6 +83,8 @@ signals:
     void currentIndexChanged(int index);
     /// The current entry was removed from the list (see remove()).
     void currentRemoved();
+    /// move() is about to move these rows (sorted, as they are now).
+    void rowsAboutToMove(const QList<int> &rows);
 
 private:
     void changeCurrent(int index);

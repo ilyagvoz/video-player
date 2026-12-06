@@ -68,7 +68,7 @@ system title bar, which keeps the Fit rule simple.
 
 | Control | Object name | Icon | Tooltip | Behaviour |
 |---|---|---|---|---|
-| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item |
+| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
 | Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
@@ -154,7 +154,9 @@ and shows **two halves** (`DropZone`), the one under the pointer lit:
   interrupting what plays, and a short message says how many were added.
 
 If nothing is playing (an empty window, or the list has finished), there is
-nothing to choose: the first dropped file starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
+nothing to choose: the first dropped file starts at once. Over a finished
+list the video dims and shows one panel, **Play** ("The playlist has
+finished: this plays now"); the files go to the end of the list. Hold **Shift** (macOS: **Option** works too) while dropping
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
@@ -176,17 +178,24 @@ and dragged) is read on a thread of its own (`FolderScan`), so the window
 keeps answering while a big folder or a slow network drive is read. The
 files join the list in batches, already in their final order: the first
 batch as soon as the first folder with media in it has been read, so its
-first file starts playing at once, then the rest every 100 ms or 500 files.
-The pointer shows a small hourglass meanwhile. What is opened or dropped
-while a folder is being read waits its turn, so everything joins the list
-in the order it was opened; a folder dropped between two rows stays
-together even if rows are dragged around meanwhile. If the list runs out
-before the next files are found, the next one found plays. Opening
-something else in place of the list stops the reading; clearing the list
-stops it too, and Undo brings back the whole folder. Only names are
-judged, so subtitles, pictures and `.nfo` files cost nothing beyond the
-folder listing; hidden files and folders, folders reached twice through a
-link (a loop included) and folders more than 64 levels down are skipped.
+first file starts playing at once, then the rest at most every 100 ms (at
+once when 500 wait), even while the drive is still listing folders with
+nothing to play in them. The pointer shows a small hourglass meanwhile. A
+few files (up to 64, no folder) opened or dropped while a folder is being
+read join the list at once, and "Play now" plays them at once; folders
+wait their turn. Either way everything joins the list in the order it was
+opened: what was opened earlier and is still being read goes before them,
+and plays first if nothing played. A folder dropped between two rows
+stays together even if rows, its own included, are dragged around or
+deleted meanwhile. If the list runs out before the next files are found,
+the next one found plays. Opening something else in place of the list
+stops the reading; clearing the list stops it too, and Undo brings back
+the whole folder, playing on where it was; a folder opened after the
+Clear whose files hadn't come yet goes after it. Only names are judged,
+so subtitles, pictures and `.nfo` files cost nothing beyond the folder
+listing; hidden files and folders (and, on every system, names starting
+with a dot), folders reached twice through a link (a loop included) and
+folders more than 64 levels down are skipped.
 A 2,000-file folder takes about 20 ms on a local disk; `tests/tst_big_folder`
 times it, and the same folder on a simulated slow drive.
 

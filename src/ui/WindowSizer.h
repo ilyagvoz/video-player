@@ -17,7 +17,8 @@ class QWidget;
 ///  1. Keep-size: nothing here ever resizes the window on its own. Loading a
 ///     file changes nothing; mpv scales the picture to the video widget.
 ///  2. fit() (the Fit button) makes the window the largest one whose video
-///     area has the video's exact shape on its screen, so there is no bar.
+///     area has the video's exact shape on its screen, so there is no bar,
+///     with the whole window, frame included, on the screen.
 ///  3. Every size and position the user gives the window is remembered, and
 ///     restore() puts it back at the next start (clamped onto the screens).
 ///  4. After fit() the fitted size is the remembered one.
@@ -84,6 +85,14 @@ public:
     /// and bug reports.
     const sizing::FitResult &lastFit() const { return m_lastFit; }
 
+    /// The window as the user sees it, frame included, without the frame's
+    /// invisible part (sizing::visiblePart()). After a Fit it lies on the
+    /// screen's available area.
+    QRect visibleWindow() const;
+    /// The part of the window's frame that is drawn with nothing: Windows 10
+    /// and 11's invisible resize borders, none elsewhere.
+    QMargins hiddenFrame() const;
+
 signals:
     /// A Fit was applied: the window now has lastFit().geometry.
     void fitted();
@@ -116,6 +125,7 @@ private:
     QElapsedTimer m_waitingSince;   // a Fit waiting for the window to be normal
 
     QMargins m_margins;         // frame margins last measured while normal
+    mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
     bool m_restoredMaximized = false;
