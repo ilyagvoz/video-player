@@ -142,5 +142,9 @@ picture of the whole screen per video clip.
 - `QT_QPA_PLATFORM=offscreen` isn't used: with Ubuntu 24.04's Qt 6.4 the app
   crashes there (its OpenGL video widget gets no context, then Qt's repaint
   crashes). The tests use a real or virtual display.
-- On Windows the app is a GUI program and writes nothing to the console, so
-  its per-clip logs there are empty.
+- The app is started with `QT_FORCE_STDERR_LOGGING=1`: otherwise a Windows
+  GUI program sends its messages to the debugger, and Qt on macOS can send
+  them to the system log, so the per-clip logs (and the checks that read
+  the app's messages) would be empty there. The checks compare only the
+  file's name in the app's messages, since Qt writes paths with / on every
+  system.

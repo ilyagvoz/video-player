@@ -271,7 +271,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=APP_ENV)
         killed = threading.Event()
 
         def watchdog():
@@ -391,7 +391,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     if clip.get("cut_short"):
         # Cut off halfway: it must play up to the cut, and the app must say
         # that the file ended early.
-        if f"Ended early, the file is cut short: {path}" in app_log:
+        if app_says(app_log, "Ended early, the file is cut short: ", path) is not None:
             r["message"] = "ended early: the file is cut short"
         else:
             r["problems"].append("the app did not say that the file ended early")
@@ -445,6 +445,32 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     return r
 
 
+# The app's own messages (qInfo/qWarning) must reach the log on every
+# system. A Windows GUI program sends them to the debugger, and on macOS (and
+# on Linux without a terminal) Qt can send them to the system log instead,
+# unless told to write them to stderr.
+APP_ENV = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
+
+
+def app_says(app_log, prefix, path):
+    """The rest of the app's log line `<prefix><path>: <rest>` (or
+    `<prefix><path>` at the end of the line, giving ""), or None. The app
+    writes the path the way Qt does: absolute, with / on every system, and
+    possibly spelled differently from this script's path (a drive letter's
+    case, macOS's /private/tmp), so only the file's own name is compared."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    for line in app_log.splitlines():
+        if prefix not in line:
+            continue
+        rest = line.split(prefix, 1)[1].replace("\\", "/")
+        if rest.rstrip() == name or rest.rstrip().endswith("/" + name):
+            return ""
+        tail = "/" + name + ": "
+        if tail in rest or rest.startswith(name + ": "):
+            return rest.split(name + ": ", 1)[1].strip()
+    return None
+
+
 # A damaged or unplayable file must be refused within this many seconds.
 REFUSE_WITHIN = 10.0
 
@@ -453,10 +479,9 @@ def refused_verdict(r, clip, path, app_log, killed):
     """A file that can't be played: the app must give up quickly, exit with
     code 1 (--exit-on-end) and tell the user why (the message it shows is
     also written to its log as "Can't play <path>: <reason>")."""
-    marker = f"Can't play {path}: "
-    line = next((l for l in app_log.splitlines() if marker in l), None)
-    if line:
-        r["message"] = line.split(marker, 1)[1].strip()
+    line = app_says(app_log, "Can't play ", path)
+    if line is not None:
+        r["message"] = line
     if killed:
         r["problems"].append("the app hung on it (killed)")
     elif r["seconds"] > REFUSE_WITHIN:
