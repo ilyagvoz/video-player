@@ -7,6 +7,7 @@
 #include "ui/EmptyState.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/WindowSizer.h"
 
 #include <QAction>
 #include <QApplication>
@@ -240,9 +241,11 @@ MainWindow::MainWindow(QWidget *parent)
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
 
-    // First-run size only. This window never resizes itself when a file
-    // loads; see the class comment.
-    resize(960, 600);
+    // The size and place the window had last time (the default size on the
+    // first start). This window never resizes itself when a file loads; only
+    // the Fit button does (WindowSizer, docs/sizing.md).
+    m_sizer = new WindowSizer(this, m_area, m_player);
+    m_sizer->restore();
     updatePictureState();
     updateNavigation();
     updateTitle();
@@ -253,6 +256,7 @@ MainWindow::~MainWindow()
 {
     if (m_saveVolumeTimer->isActive())
         saveVolume();
+    m_sizer->flush();
     qApp->removeEventFilter(this);
     // The render context must be freed before the mpv core is destroyed:
     // delete the video widget now, before the player (a child QObject).
@@ -588,13 +592,19 @@ void MainWindow::togglePlaylist()
     setPlaylistVisible(!m_panel->isVisible());
 }
 
+void MainWindow::showRestored()
+{
+    m_sizer->showRestored();
+}
+
 void MainWindow::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
-    // Placeholder: the window-size work fills this in with the rules in
-    // src/sizing (sizing::fitWindowToVideo). The controls and the playlist
-    // float over the video, so the video widget is the whole central widget.
+    // The controls and the playlist float over the video, so the video area
+    // is the whole window below the title bar: Fit counts only the title bar.
+    m_sizer->fit();
+    showControls();
 }
 
 // ---------------------------------------------------------------------------

@@ -89,8 +89,12 @@ jobs:
           ccache --show-stats
 
       # tst_player, tst_playlist, tst_sizing (the window-size rules),
-      # app_quit_clean (the app plays a clip and exits 0) and tst_window (the
-      # real window, Fit button and kept size) on a virtual display with
-      # Mesa's software OpenGL.
+      # app_quit_clean (the app plays a clip and exits 0), tst_window (the
+      # real window) and tst_window_size (kept size, Fit button) on a virtual
+      # display with Mesa's software OpenGL. VP_REQUIRE_PIXELS:
+      # tst_window_size fails, instead of skipping its pixel checks, if mpv
+      # draws nothing.
       - name: Test
+        env:
+          VP_REQUIRE_PIXELS: '1'
         run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
