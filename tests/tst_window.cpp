@@ -37,6 +37,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <cmath>
 #include <memory>
@@ -1007,6 +1008,31 @@ private slots:
         QTRY_COMPARE(m_window->player()->volume(), 35.0);
         auto *slider = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
         QCOMPARE(slider->value(), 35);
+        m_window->setVolumeLevel(100);
+    }
+
+    // The wheel over the video turns the volume up when moved away from you,
+    // as on the volume slider, also with macOS's natural scrolling, where Qt
+    // reports the same movement with its sign turned round ("inverted").
+    void wheelOverVideoFollowsTheWheel()
+    {
+        m_window->setVolumeLevel(50);
+        auto *slider = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(slider);
+        const QPointF at(m_window->width() / 2.0, m_window->height() / 2.0);
+        auto wheel = [&](int dy, bool inverted) {
+            QWheelEvent e(at, m_window->mapToGlobal(at), QPoint(), QPoint(0, dy), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, inverted);
+            QApplication::sendEvent(m_window.get(), &e);
+        };
+        wheel(120, false);   // away from you
+        QCOMPARE(slider->value(), 55);
+        wheel(-120, true);   // away from you, natural scrolling
+        QCOMPARE(slider->value(), 60);
+        wheel(120, true);    // towards you, natural scrolling
+        QCOMPARE(slider->value(), 55);
+        wheel(-120, false);  // towards you
+        QCOMPARE(slider->value(), 50);
         m_window->setVolumeLevel(100);
     }
 
