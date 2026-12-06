@@ -288,6 +288,7 @@
     "licence": "BSD-3-Clause",
     "source": "https://github.com/rockdaboot/libpsl",
     "platforms": [
+      "macos",
       "windows"
     ],
     "texts": [
@@ -554,6 +555,7 @@
     "licence": "MPL-2.0",
     "source": "http://publicsuffix.org/",
     "platforms": [
+      "macos",
       "windows"
     ],
     "texts": [

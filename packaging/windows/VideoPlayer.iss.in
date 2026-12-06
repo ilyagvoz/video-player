@@ -54,11 +54,23 @@ Name: "{autodesktop}\Video Player"; Filename: "{app}\VideoPlayer.exe"; Tasks: de
 [Registry]
 ; The app appears under "Open with" for the file types below, and in
 ; Settings > Apps > Default apps, where people can choose it. Nothing here
-; changes which app opens a file type by default.
+; changes which app opens a file type by default: no line writes a type's
+; own default value (Software\Classes\.mp4 itself), and Windows keeps the
+; person's choice (UserChoice) out of reach of installers anyway. The
+; uninstaller removes every entry made here (uninsdeletekey on the keys of
+; our own, uninsdeletevalue on our value under each file type);
+; tests/packaging/check_file_types.py checks both.
 Root: HKA; Subkey: "Software\Classes\VideoPlayer.media"; ValueType: string; ValueData: "Media file"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\VideoPlayer.media\DefaultIcon"; ValueType: string; ValueData: """{app}\VideoPlayer.exe"",0"; Tasks: openwith
+; Explorer starts the app once per file it opens; a start that finds the app
+; already open hands its file to that window and ends (src/instance), so
+; several files selected and opened together play in one window, one
+; playlist. MultiSelectModel=Player: Explorer offers "Open" for any number of
+; selected files (without it, for 15 at most).
+Root: HKA; Subkey: "Software\Classes\VideoPlayer.media\shell\open"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\VideoPlayer.media\shell\open\command"; ValueType: string; ValueData: """{app}\VideoPlayer.exe"" ""%1"""; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\VideoPlayer.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Video Player"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\VideoPlayer.exe\shell\open"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"
 Root: HKA; Subkey: "Software\Classes\Applications\VideoPlayer.exe\shell\open\command"; ValueType: string; ValueData: """{app}\VideoPlayer.exe"" ""%1"""
 Root: HKA; Subkey: "Software\VideoPlayer.App"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\VideoPlayer.App\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Video Player"; Tasks: openwith
