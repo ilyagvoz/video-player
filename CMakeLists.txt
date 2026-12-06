@@ -29,6 +29,11 @@ option(VP_UI_TESTS "Build and run the window test (needs a display)" OFF)
 # deploy step reads this when Qt is found, so it is set before that.
 if(WIN32)
     set(CMAKE_INSTALL_BINDIR "." CACHE STRING "Where cmake --install puts the .exe")
+    # windows.h (pulled in by Qt's OpenGL and mpv headers) defines min/max
+    # macros that break std::min/std::max; NOMINMAX turns them off. It also
+    # defines near, far, small, interface, IN, OUT, ERROR and DELETE, which
+    # no switch turns off: don't use those as names in this code.
+    add_compile_definitions(NOMINMAX)
 endif()
 
 set(CMAKE_AUTOMOC ON)

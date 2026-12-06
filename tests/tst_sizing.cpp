@@ -605,8 +605,8 @@ void TestSizing::fitTallPixels()
     // height (480), so at window heights between 480 and 540 the stored
     // height changes which sizes it fills. A small free area puts the
     // window there: 684 x 481 (a frameless window, to keep the numbers plain).
-    const Screen small{QStringLiteral("small"), QRect(0, 0, 684, 481), QRect(0, 0, 684, 481), 1.0, true};
-    const Screens screens{small};
+    const Screen smallScreen{QStringLiteral("small"), QRect(0, 0, 684, 481), QRect(0, 0, 684, 481), 1.0, true};
+    const Screens screens{smallScreen};
     const QSize video(720, 540);
 
     // Told the stored height: 642x481, which the real mpv 0.37 fills.

@@ -259,11 +259,11 @@ bool WindowSizer::isSizeFromBeforeFit() const
     // A window manager restores the size exactly; a pixel or two of slack
     // for one that rounds it (Linux at 150 %: steps of 2 physical pixels).
     // Nobody drags a window to within 2 pixels of one of these by chance.
-    const auto near = [this](const QSize &size) {
+    const auto closeTo = [this](const QSize &size) {
         return size.isValid() && std::abs(m_window->width() - size.width()) <= 2
             && std::abs(m_window->height() - size.height()) <= 2;
     };
-    if (near(m_normalSizeBeforeFit) || near(m_sizeBeforeFit))
+    if (closeTo(m_normalSizeBeforeFit) || closeTo(m_sizeBeforeFit))
         return true;
     // Still the size of a maximised window (some systems drop the maximised
     // state before they shrink the window).

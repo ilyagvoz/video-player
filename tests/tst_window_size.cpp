@@ -414,17 +414,17 @@ private slots:
         // to even physical pixels.)
         const QSize asked(600, 350);
         m_window->resize(asked);
-        const auto near = [](QSize a, QSize b) {
+        const auto closeTo = [](QSize a, QSize b) {
             return qAbs(a.width() - b.width()) <= 2 && qAbs(a.height() - b.height()) <= 2;
         };
-        QTRY_VERIFY_WITH_TIMEOUT(near(m_window->size(), asked), WindowSizer::kVerifyDelayMs);
+        QTRY_VERIFY_WITH_TIMEOUT(closeTo(m_window->size(), asked), WindowSizer::kVerifyDelayMs);
         const qint64 resizedAfter = sinceFit.elapsed();
         qInfo("Resized %lld ms after the Fit", static_cast<long long>(resizedAfter));
         QVERIFY2(resizedAfter < WindowSizer::kVerifyDelayMs - 50, "the resize came too late to test the check");
 
         QTest::qWait(WindowSizer::kVerifyDelayMs + 500);
         const QSize mine = m_window->size();
-        QVERIFY2(near(mine, asked), qPrintable(QStringLiteral("%1x%2").arg(mine.width()).arg(mine.height())));
+        QVERIFY2(closeTo(mine, asked), qPrintable(QStringLiteral("%1x%2").arg(mine.width()).arg(mine.height())));
         QCOMPARE(fitted.count(), 1);   // not fitted again
         QVERIFY(!m_window->isFullScreen() && !m_window->isMaximized());
         QTest::qWait(WindowSizer::kSaveDelayMs + 200);
