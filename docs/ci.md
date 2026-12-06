@@ -43,6 +43,12 @@ up the machine, checking out, and restoring and saving the caches.
 | **Steps in total** | **89 s** | **47 s** |
 | With GitHub's overhead, about | 2 min | 1-1.5 min |
 
+The tests have grown since: `tst_window_size` (about 55 s) and `tst_seek`
+(about 20 s) joined, and `tst_window` takes about 50 s. On GitHub's runner
+on 6 December 2026 the Test step took about 150 s and the whole job 3-4
+minutes, under the 5-minute timeout with less room than before: time any
+new test before adding it.
+
 `formats.yml` (all 48 sample files and 2 controls):
 
 | Step | First run | Typical run |

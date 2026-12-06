@@ -33,6 +33,11 @@ ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1
        -ac 1 -c:a libmp3lame -q:a 6 -write_xing 0 -id3v2_version 3 -metadata title=x \
        vbr_noxing.mp3
 
+# 12 s AVI written to a pipe, so its header is never filled in: it claims
+# 2^30 frames and has no index (FFmpeg says it lasts 76 minutes)
+ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=22050" -t 12 \
+       -c:v mpeg4 -q:v 10 -g 50 -c:a libmp3lame -b:a 32k -ac 1 -f avi pipe:1 > noindex.avi
+
 ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
        -c:a libopus -b:a 16k -ac 1 tone.opus
 
@@ -103,6 +108,7 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
+| noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |

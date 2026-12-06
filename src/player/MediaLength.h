@@ -16,6 +16,13 @@ namespace medialength {
 /// call it off the GUI thread. Nothing if `path` isn't MPEG audio.
 std::optional<double> scanMpegAudio(const QString &path);
 
+/// The length of an AVI file, in seconds, by counting its video frames:
+/// an AVI whose header was never filled in (written to a pipe, or by a
+/// capture that stopped) claims 2^30 frames, and has no index to count.
+/// Reads each chunk's 8-byte header, so call it off the GUI thread. Nothing
+/// if `path` isn't an AVI with a video stream.
+std::optional<double> scanAvi(const QString &path);
+
 /// True if `seconds` can't be the length of a video file of `bytes` bytes:
 /// over a day at under 2 KB a second. An AVI written where the writer
 /// couldn't go back to fill in its header (a capture to a pipe, say) claims

@@ -62,6 +62,9 @@ public:
     /// the time don't jump back to where the picture was before it); after,
     /// where the picture is.
     double position() const { return m_seeking ? m_seekTarget : m_position; }
+    /// Where the picture is, even while a seek runs (then: where it was
+    /// before). Read once a seek is done, it is where the seek landed.
+    double shownPosition() const { return m_position; }
     /// A seek asked for has not finished yet (mpv's playback-restart).
     bool isSeeking() const { return m_seeking; }
     double volume() const { return m_volume; }      ///< 0..100 (mpv allows up to 130)

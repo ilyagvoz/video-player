@@ -246,6 +246,31 @@ private slots:
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
     }
 
+    // An AVI written to a pipe never gets its header filled in: it claims
+    // 2^30 frames, and FFmpeg says 76 minutes for this 12 s file. The
+    // player counts its frames.
+    void aviWithoutHeaderHasItsTrueLength()
+    {
+        const std::optional<double> scanned = medialength::scanAvi(media("noindex.avi"));
+        QVERIFY(scanned);
+        QVERIFY2(std::abs(*scanned - 12.0) < 0.15, qPrintable(QString::number(*scanned)));
+        QVERIFY(!medialength::scanAvi(media("clip_160x90.mp4")));
+        QVERIFY(!medialength::scanAvi(media("not_media.txt")));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(media("noindex.avi"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        // A seek near the end lands there.
+        player.seek(10);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 10) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
     void implausibleLengths()
     {
         // An AVI written to a pipe: 2^30 frames at 25 fps, 370 MB.

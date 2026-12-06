@@ -61,6 +61,10 @@ public:
         auto *video = window->findChild<MpvVideoWidget *>();
         connect(m_player, &MpvPlayer::playbackRestarted, this, [this] {
             m_restartAt = m_clock.elapsed();
+            // Where the seek landed. Not read from mpv at the picture: that
+            // waits for mpv to finish the next seek, which held this thread
+            // (and the input it should be measuring) for 0.2 s at a time.
+            m_restartPos = m_player->shownPosition();
             m_restarted = true;
             ++m_restarts;
         });
@@ -68,7 +72,7 @@ public:
             if (!m_restarted)
                 return;
             m_restarted = false;
-            m_pictures.append({m_clock.elapsed(), timePos(), m_restartAt});
+            m_pictures.append({m_clock.elapsed(), m_restartPos, m_restartAt});
             if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
                 qInfo("picture at %lld ms [%lld] (mpv ready at %lld ms), %.3f s", m_pictures.last().at, QDateTime::currentMSecsSinceEpoch() % 100000,
                       m_restartAt, m_pictures.last().pos);
@@ -128,6 +132,7 @@ private:
     QList<Picture> m_pictures;
     bool m_restarted = false;
     qint64 m_restartAt = -1;
+    double m_restartPos = 0.0;
     int m_restarts = 0;
 };
 
@@ -318,6 +323,17 @@ private:
         return r;
     }
 
+    /// After a burst (a held key, a drag): waits for the exact seek that
+    /// ends it (the key's comes 250 ms after the last press) to finish, and
+    /// then for the pictures to stop. On a slow file that seek decodes for
+    /// seconds without a new picture, so quiet alone doesn't mean done.
+    Picture settle(int quietMs)
+    {
+        QTest::qWait(300);
+        (void)QTest::qWaitFor([&] { return !m_window->player()->isSeeking(); }, 30000);
+        return m_watch->waitSettled(quietMs);
+    }
+
     /// The key held down for `holdMs`, repeating every `repeatMs` as a
     /// keyboard does, then let go.
     Result keyHeld(const QString &name, Qt::Key key, double step, double from, int holdMs,
@@ -364,7 +380,7 @@ private:
             prev = p.at;
         }
         r.maxGapMs = std::max(gap, up - prev);
-        const Picture last = m_watch->waitSettled(800);
+        const Picture last = settle(800);
         r.settleMs = last.at < 0 ? -1 : last.at - up;
         const double dur = m_window->player()->duration();
         const double want = std::clamp(before + presses * step, 0.0, dur);
@@ -438,6 +454,8 @@ private:
             QTest::qWait(16);
         }
         const qint64 up = m_watch->now();
+        if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+            qInfo("drag of %d moves took %lld ms", steps, up - t0);
         const double asked = m_bar->sliderPosition() / 1000.0;
         QTest::mouseRelease(win, Qt::LeftButton, {}, QPoint(m_bar->mapTo(m_window.get(), QPoint(x1, y)).x(), grab.y()));
         QList<Picture> during;
@@ -452,7 +470,7 @@ private:
             prev = p.at;
         }
         r.maxGapMs = std::max(gap, up - prev);
-        const Picture last = m_watch->waitSettled(800);
+        const Picture last = settle(800);
         r.settleMs = last.at < 0 ? -1 : last.at - up;
         // The exact seek on release lands on `asked`.
         r.landErr = last.pos - asked;
@@ -578,7 +596,7 @@ private slots:
         QTest::mousePress(win, Qt::LeftButton, {}, at);
         const double asked = m_bar->sliderPosition() / 1000.0;
         QTest::mouseRelease(win, Qt::LeftButton, {}, at);
-        const Picture last = m_watch->waitSettled(800);
+        const Picture last = settle(800);
         QVERIFY(last.at >= 0);
         QCOMPARE(m_watch->restarts(), 1);   // one exact seek, not one per press and release
         QVERIFY(std::abs(last.pos - asked) < 0.2);

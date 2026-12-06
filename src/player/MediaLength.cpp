@@ -2,6 +2,7 @@
 
 #include <QFile>
 
+#include <algorithm>
 #include <cstring>
 
 #include <array>
@@ -100,6 +101,77 @@ std::optional<double> scanMpegAudio(const QString &path)
     if (frames < 16)
         return std::nullopt;
     return seconds;
+}
+
+std::optional<double> scanAvi(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const qint64 size = file.size();
+    const uchar *data = file.map(0, size);
+    // Reads `n` bytes at `pos` (mapped, or read where mapping fails).
+    uchar buf[64];
+    auto at = [&](qint64 pos, int n) -> const uchar * {
+        if (pos < 0 || pos + n > size)
+            return nullptr;
+        if (data)
+            return data + pos;
+        if (!file.seek(pos) || file.read(reinterpret_cast<char *>(buf), n) != n)
+            return nullptr;
+        return buf;
+    };
+    auto u32 = [](const uchar *p) { return quint32(p[0]) | quint32(p[1]) << 8 | quint32(p[2]) << 16 | quint32(p[3]) << 24; };
+    auto is = [](const uchar *p, const char *id) { return std::memcmp(p, id, 4) == 0; };
+
+    const uchar *head = at(0, 12);
+    if (!head || !is(head, "RIFF") || !is(head + 8, "AVI "))
+        return std::nullopt;
+
+    // Walk the chunks in order, stepping into every list (the header's,
+    // each stream's, `movi`, later `AVIX` parts of a big file): a list's own
+    // size is often wrong in such a file (0xFFFFFFFF here), a chunk's is not.
+    int stream = -1;        // the stream whose `strl` list this is
+    int video = -1;         // the first video stream
+    quint32 scale = 0, rate = 0;
+    quint32 microSecPerFrame = 0;
+    qint64 frames = 0;
+    qint64 pos = 12;
+    while (const uchar *c = at(pos, 12 <= size - pos ? 12 : 8)) {
+        const quint32 bytes = u32(c + 4);
+        if (is(c, "RIFF") || is(c, "LIST")) {
+            if (size - pos >= 12 && is(c + 8, "strl"))
+                ++stream;
+            pos += 12;
+            continue;
+        }
+        // Chunk names are four printable characters; anything else is
+        // damage or the end of what was written.
+        if (!std::all_of(c, c + 4, [](uchar ch) { return ch >= 0x20 && ch <= 0x7E; }))
+            break;
+        if (is(c, "avih")) {
+            if (const uchar *h = at(pos + 8, 4))
+                microSecPerFrame = u32(h);
+        } else if (is(c, "strh")) {
+            const uchar *h = at(pos + 8, 28);
+            if (h && video < 0 && is(h, "vids") && u32(h + 20) > 0 && u32(h + 24) > 0) {
+                video = stream;
+                scale = u32(h + 20);
+                rate = u32(h + 24);
+            }
+        } else if (video >= 0 && video < 100 && c[0] == '0' + video / 10 && c[1] == '0' + video % 10
+                   && c[2] == 'd' && (c[3] == 'c' || c[3] == 'b')) {
+            ++frames;   // one frame each, empty ones too (a repeated frame)
+        }
+        pos += 8 + qint64(bytes) + (bytes & 1);
+    }
+    if (frames < 1)
+        return std::nullopt;
+    if (scale > 0 && rate > 0)
+        return double(frames) * scale / rate;
+    if (microSecPerFrame > 0)
+        return double(frames) * microSecPerFrame / 1e6;
+    return std::nullopt;
 }
 
 bool implausibleVideoLength(double seconds, qint64 bytes)

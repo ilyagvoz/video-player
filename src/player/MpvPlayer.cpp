@@ -564,30 +564,38 @@ void MpvPlayer::checkLength()
         return;   // a URL, or gone
     m_fileBytes = info.size();
     const quint64 generation = m_fileGeneration;
-    // An AVI that claims years: estimate from the bitrate (PropDuration
-    // checks each length mpv reports; this catches the one it already has).
-    if (medialength::implausibleVideoLength(m_duration, m_fileBytes)) {
+    // An AVI that claims years: estimate from the bitrate until its frames
+    // are counted (PropDuration checks each length mpv reports; this
+    // catches the one it already has).
+    if (medialength::implausibleVideoLength(m_duration, m_fileBytes))
         startLengthEstimate(m_duration);
-        return;
-    }
-    // MPEG audio: count its frames, off the GUI thread.
+    // MPEG audio and AVI: count the frames, off the GUI thread (milliseconds
+    // for a song, well under a second for a file of gigabytes). A VBR MP3
+    // without a length header, or an AVI whose header was never filled in,
+    // says a wrong length.
     const QString format = getMpvProperty(QStringLiteral("file-format")).toString();
-    if (!format.contains(QLatin1String("mp3")) && !format.contains(QLatin1String("mp2")))
+    const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
+    const bool avi = format.contains(QLatin1String("avi"));
+    if (!mpegAudio && !avi)
         return;
     QPointer<MpvPlayer> self(this);
     const QString path = m_currentFile;
-    QThreadPool::globalInstance()->start([self, path, generation] {
-        const std::optional<double> seconds = medialength::scanMpegAudio(path);
+    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio] {
+        const std::optional<double> seconds = mpegAudio ? medialength::scanMpegAudio(path)
+                                                        : medialength::scanAvi(path);
         if (!seconds)
             return;
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
             if (!self || self->m_fileGeneration != generation)
                 return;
-            // Only where the header's length is off: a file with a Xing
-            // header already says it to the frame.
-            if (std::abs(s - self->m_duration) > std::max(0.5, self->m_duration * 0.01)) {
+            // Only where the header's length is off (or only estimated): a
+            // file with a Xing header or an index already says it.
+            if (self->m_durationEstimated
+                || std::abs(s - self->m_duration) > std::max(0.5, self->m_duration * 0.01)) {
                 qInfo("mpv: the file says it lasts %.1f s; its frames last %.1f s", self->m_duration, s);
-                self->setDurationOverride(s);
+                self->m_bitrateTimer->stop();
+                // An estimated length stays one: a file still being written grows.
+                self->setDurationOverride(std::max(s, self->m_position));
             }
         }, Qt::QueuedConnection);
     });
@@ -625,6 +633,8 @@ void MpvPlayer::estimateLengthFromBitrate()
     // The bytes mpv has read ahead, over the seconds they hold: the file's
     // own rate, whatever is in it (mpv's video-bitrate is missing for some
     // AVI codecs). The bitrates mpv reports are the fallback.
+    if (m_seeking)
+        return;   // the cache is being refilled: this tick doesn't count
     double bits = 0;
     const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
     const double ahead = getMpvProperty(QStringLiteral("demuxer-cache-duration")).toDouble();

@@ -47,20 +47,26 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   that length when it differs. Seeking itself is exact in those files
   (checked by ear, see below).
 - **An AVI whose header was never filled in** (written to a pipe or by a
-  capture that stopped) claims 2^30 frames: 1035 hours. When a file claims
-  over a day at under 2 KB a second, the player estimates its length from
-  the rate mpv reads it at over its first ten seconds (the bar is off for
-  that first second), and lengthens the estimate if playback passes it.
-  Seeking in such a file works: FFmpeg reads forward to find the target. A
-  merely truncated AVI (an interrupted download) already gets a sensible
-  length from FFmpeg.
+  capture that stopped) claims 2^30 frames and has no index; FFmpeg then
+  says anything from an hour to 1035 hours. The player counts the AVI's
+  video frames in the background (`medialength::scanAvi`: it reads each
+  chunk's 8-byte header, 0.3 s for a 370 MB file read from disk) and uses
+  that length when it differs. Until the count is in, a length that claims
+  over a day at under 2 KB a second is replaced by an estimate from the
+  rate mpv reads the file at. The length grows if playback passes it (a
+  file still being written). Seeking in such a file works: FFmpeg reads
+  forward to the target, so a click far into a big one can take a few
+  seconds. A merely truncated AVI (an interrupted download) already gets a
+  sensible length from FFmpeg.
 
 ## What stays slow
 
 An exact seek must decode every frame from the keyframe before the target.
 In a 4K 10-bit HEVC file with 20 s between keyframes, decoded in software
-on a 4-core machine, that is 2-4 s per press; the bar and time move at once,
-the picture follows when it is decoded. With hardware decoding (the default
+on a 4-core machine, that is 2-4 s per press, and up to 6 s for the exact
+landing after a held key or a drag (the target can be nearly 20 s past the
+keyframe); the bar and time move at once, the picture follows when it is
+decoded. With hardware decoding (the default
 on Windows and macOS) it is several times faster, and ordinary files (a
 keyframe every 1-10 s) take a few hundred milliseconds or less. Showing a
 keyframe's picture first would jump the picture back or forward by up to
@@ -83,7 +89,12 @@ keyboard repeats); five clicks on the bar; a 2 s drag over half the bar.
 It prints one line each: time to the first picture (median and worst),
 pictures shown while a key was held or the handle dragged, the longest
 wait between them, the time from letting go to the last picture, and how
-far from the asked-for place it landed. `VP_SEEK_MPV="name=value ..."` sets
+far from the asked-for place it landed. The time to the last picture
+counts until the exact seek that ends a burst is done, which on a slow file
+can be seconds after the last keyframe picture. The harness reads where a
+seek landed when mpv says it is done, never with a call that waits on mpv:
+such a call waits for the next seek to finish, and held the window, and the
+input being measured, for 0.2 s at a time. `VP_SEEK_MPV="name=value ..."` sets
 mpv options for a run; `VP_SEEK_TRACE=1` prints every picture.
 
 The files we measure with are made with FFmpeg (they are too big for the
@@ -120,10 +131,10 @@ and read the tone's pitch; it matched every asked-for time to 0.3 s.
 
 `tst_seek` without `VP_SEEK_FILES` runs on `tests/data/seek_longgop.mp4`
 (640x360, a keyframe every 20 s, 540 KB), a small stand-in for big files, in
-about 30 s. It checks what can't depend on the machine's speed: a held key
+about 20 s. It checks what can't depend on the machine's speed: a held key
 shows several pictures and then lands exactly, a click seeks once, the bar
 shows the target at once and never jumps back, a drag shows pictures and
 lands on the handle; and, with loose limits, that a single exact press takes
 less than 4 s. `tst_player` checks that exact seeks land in an MPEG-TS
-(`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), and the
-target-while-seeking position.
+(`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
+target-while-seeking position, and the AVI frame count (`noindex.avi`).
