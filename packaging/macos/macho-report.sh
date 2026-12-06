@@ -50,12 +50,15 @@ for f in "${files[@]}"; do
         want==1 && $1=="minos" { print (arch==""?"-":arch), $2; want=0 }
         want==2 && $1=="version" { print (arch==""?"-":arch), $2; want=0 }')
     # Linked libraries that are neither the system's nor inside the bundle.
+    # (A library lists its own install name first; that is not a dependency.)
+    own_id="$(otool -D "$f" | tail -n +2 | head -n1)"
     while read -r dep; do
+        [[ -n "$dep" && "$dep" != "$own_id" ]] || continue
         case "$dep" in
             /System/Library/*|/usr/lib/*|@executable_path/*|@loader_path/*|@rpath/*) ;;
             *) echo "  links outside the system and bundle: $dep  (in $rel)"; bad_links=1 ;;
         esac
-    done < <(otool -arch all -L "$f" | awk 'NR>1 && /^\t/ { print $1 }' | sort -u | grep -vxF "$(otool -D "$f" | tail -n +2 | head -n1)" || true)
+    done < <(otool -arch all -L "$f" | awk 'NR>1 && /^\t/ { print $1 }' | sort -u)
 done
 
 echo

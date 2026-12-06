@@ -230,7 +230,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake --install failed" }
           Get-ChildItem -Recurse stage | ForEach-Object { $_.FullName.Substring((Resolve-Path stage).Path.Length + 1) }
           foreach ($f in 'VideoPlayer.exe', 'libmpv-2.dll', 'Qt6Core.dll', 'Qt6Widgets.dll', 'Qt6OpenGLWidgets.dll',
-                         'opengl32sw.dll', 'vcruntime140.dll', 'msvcp140.dll', 'platforms\qwindows.dll') {
+                         'opengl32sw.dll', 'vcruntime140.dll', 'msvcp140.dll', 'plugins\platforms\qwindows.dll') {
             if (-not (Test-Path "stage\$f")) { throw "missing from the install folder: $f" }
           }
 

@@ -89,7 +89,9 @@ $null = Wait-Exit $p 300 'The uninstaller'
 # The uninstaller hands over to a copy of itself; wait for it to finish.
 for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep 1 }
 if (Test-Path $exe) { throw 'VideoPlayer.exe is still there after uninstalling' }
-if (Test-Path 'HKCU:\Software\Classes\VideoPlayer.media') { throw 'registry entries left after uninstalling' }
+foreach ($key in 'HKCU:\Software\Classes\VideoPlayer.media', 'HKCU:\Software\Classes\Applications\VideoPlayer.exe', 'HKCU:\Software\VideoPlayer.App') {
+    if (Test-Path $key) { throw "registry key left after uninstalling: $key" }
+}
 $progIds = Get-ItemProperty 'HKCU:\Software\Classes\.mp4\OpenWithProgids' -ErrorAction SilentlyContinue
 if ($progIds -and ($progIds.PSObject.Properties.Name -contains 'VideoPlayer.media')) { throw '"Open with" entry left after uninstalling' }
 Write-Host 'ok: uninstalled cleanly'

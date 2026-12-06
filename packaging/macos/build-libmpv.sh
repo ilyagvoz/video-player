@@ -40,15 +40,24 @@ SRC="$OUT/src"
 mkdir -p "$SRC"
 
 # --- versions -------------------------------------------------------------------
-# Bump a version here and that library (and only it) is rebuilt.
+# Bump a version here and that library (and only it) is rebuilt. Each source
+# archive is checked against its SHA-256 below; after a bump, put the new
+# file's hash there (shasum -a 256). libplacebo comes from its git tag.
 FFMPEG_VER=8.0
+FFMPEG_SHA256=b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e
 MPV_VER=0.42.0
+MPV_SHA256=bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd
 LIBPLACEBO_VER=7.387.0   # mpv 0.42 needs 7.387 or newer
 LIBASS_VER=0.17.3
+LIBASS_SHA256=eae425da50f0015c21f7b3a9c7262a910f0218af469e22e2931462fed3c50959
 HARFBUZZ_VER=10.4.0
+HARFBUZZ_SHA256=480b6d25014169300669aa1fc39fb356c142d5028324ea52b3a27648b9beaad8
 FREETYPE_VER=2.13.3
+FREETYPE_SHA256=0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
 FRIBIDI_VER=1.0.16
+FRIBIDI_SHA256=1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c
 DAV1D_VER=1.5.1
+DAV1D_SHA256=401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21
 
 # --- helpers --------------------------------------------------------------------
 log() { printf '\n=== %s\n' "$*"; }
@@ -61,14 +70,20 @@ fresh_dir() {
     mkdir -p "$d"
 }
 
-fetch() {   # fetch <url> <file>: download into $SRC once, print its SHA-256
-    local url="$1" file="$SRC/$2"
+fetch() {   # fetch <url> <file> <sha256>: download into $SRC once, check its SHA-256
+    local url="$1" file="$SRC/$2" want="$3"
     if [[ ! -s "$file" ]]; then
         log "download $url"
         curl -fL --retry 4 --retry-delay 5 -o "$file.part" "$url"
         mv "$file.part" "$file"
     fi
-    shasum -a 256 "$file"
+    local got
+    got="$(shasum -a 256 "$file" | cut -d' ' -f1)"
+    if [[ "$got" != "$want" ]]; then
+        echo "error: $2 has SHA-256 $got, expected $want" >&2
+        rm -f "$file"
+        exit 1
+    fi
 }
 
 unpack() {  # unpack <archive> <dir>: a fresh source tree in $SRC/<dir>
@@ -127,7 +142,18 @@ INI
     fi
 }
 
-# A library is built again only if its recipe id changes.
+# A library is built again only if its recipe id changes. The id includes
+# the ids of the libraries it is built on, so rebuilding one (say FFmpeg
+# after a version bump) also rebuilds everything that links it in statically
+# (libmpv).
+recipe() {  # recipe <own id> <libraries it is built on...>: prints the full id
+    local id="$1" dep; shift
+    for dep in "$@"; do
+        [[ -f "$PREFIX/.stamps/$dep" ]] || { echo "error: $dep must be built before this" >&2; exit 1; }
+        id="$id+[$(cat "$PREFIX/.stamps/$dep")]"
+    done
+    printf '%s' "$id"
+}
 stamp_ok() { [[ -f "$PREFIX/.stamps/$1" ]] && [[ "$(cat "$PREFIX/.stamps/$1")" == "$2" ]]; }
 stamp_set() { printf '%s' "$2" > "$PREFIX/.stamps/$1"; }
 
@@ -148,16 +174,16 @@ meson_build() {  # meson_build <srcdir> <builddir> [meson options...]
 build_dav1d() {   # AV1 decoder (FFmpeg's own AV1 decoder needs hardware support)
     local id="dav1d-$DAV1D_VER-1"
     stamp_ok dav1d "$id" && return 0
-    fetch "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VER/dav1d-$DAV1D_VER.tar.xz" "dav1d-$DAV1D_VER.tar.xz"
+    fetch "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VER/dav1d-$DAV1D_VER.tar.xz" "dav1d-$DAV1D_VER.tar.xz" "$DAV1D_SHA256"
     unpack "dav1d-$DAV1D_VER.tar.xz" dav1d
     meson_build "$SRC/dav1d" "$BUILD/dav1d" -Denable_tools=false -Denable_tests=false
     stamp_set dav1d "$id"
 }
 
 build_ffmpeg() {
-    local id="ffmpeg-$FFMPEG_VER-1"
+    local id; id="$(recipe "ffmpeg-$FFMPEG_VER-1" dav1d)"
     stamp_ok ffmpeg "$id" && return 0
-    fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" "ffmpeg-$FFMPEG_VER.tar.xz"
+    fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" "ffmpeg-$FFMPEG_VER.tar.xz" "$FFMPEG_SHA256"
     unpack "ffmpeg-$FFMPEG_VER.tar.xz" ffmpeg
     local cross=()
     if [[ $CROSS == 1 ]]; then
@@ -187,7 +213,7 @@ build_ffmpeg() {
 build_freetype() {
     local id="freetype-$FREETYPE_VER-1"
     stamp_ok freetype "$id" && return 0
-    fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE_VER.tar.xz" "freetype-$FREETYPE_VER.tar.xz"
+    fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE_VER.tar.xz" "freetype-$FREETYPE_VER.tar.xz" "$FREETYPE_SHA256"
     unpack "freetype-$FREETYPE_VER.tar.xz" freetype
     meson_build "$SRC/freetype" "$BUILD/freetype" \
         -Dbrotli=disabled -Dbzip2=disabled -Dharfbuzz=disabled -Dpng=disabled \
@@ -198,16 +224,16 @@ build_freetype() {
 build_fribidi() {
     local id="fribidi-$FRIBIDI_VER-1"
     stamp_ok fribidi "$id" && return 0
-    fetch "https://github.com/fribidi/fribidi/releases/download/v$FRIBIDI_VER/fribidi-$FRIBIDI_VER.tar.xz" "fribidi-$FRIBIDI_VER.tar.xz"
+    fetch "https://github.com/fribidi/fribidi/releases/download/v$FRIBIDI_VER/fribidi-$FRIBIDI_VER.tar.xz" "fribidi-$FRIBIDI_VER.tar.xz" "$FRIBIDI_SHA256"
     unpack "fribidi-$FRIBIDI_VER.tar.xz" fribidi
     meson_build "$SRC/fribidi" "$BUILD/fribidi" -Ddocs=false -Dbin=false -Dtests=false
     stamp_set fribidi "$id"
 }
 
 build_harfbuzz() {
-    local id="harfbuzz-$HARFBUZZ_VER-1"
+    local id; id="$(recipe "harfbuzz-$HARFBUZZ_VER-1" freetype)"
     stamp_ok harfbuzz "$id" && return 0
-    fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ_VER/harfbuzz-$HARFBUZZ_VER.tar.xz" "harfbuzz-$HARFBUZZ_VER.tar.xz"
+    fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ_VER/harfbuzz-$HARFBUZZ_VER.tar.xz" "harfbuzz-$HARFBUZZ_VER.tar.xz" "$HARFBUZZ_SHA256"
     unpack "harfbuzz-$HARFBUZZ_VER.tar.xz" harfbuzz
     meson_build "$SRC/harfbuzz" "$BUILD/harfbuzz" \
         -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
@@ -217,9 +243,9 @@ build_harfbuzz() {
 }
 
 build_libass() {  # subtitles
-    local id="libass-$LIBASS_VER-1"
+    local id; id="$(recipe "libass-$LIBASS_VER-1" freetype fribidi harfbuzz)"
     stamp_ok libass "$id" && return 0
-    fetch "https://github.com/libass/libass/releases/download/$LIBASS_VER/libass-$LIBASS_VER.tar.xz" "libass-$LIBASS_VER.tar.xz"
+    fetch "https://github.com/libass/libass/releases/download/$LIBASS_VER/libass-$LIBASS_VER.tar.xz" "libass-$LIBASS_VER.tar.xz" "$LIBASS_SHA256"
     unpack "libass-$LIBASS_VER.tar.xz" libass
     local host=()
     [[ $CROSS == 1 ]] && host=(--host="$HOST_TRIPLE")
@@ -256,11 +282,13 @@ build_libplacebo() {  # mpv's renderer
 }
 
 build_mpv() {
-    local id="mpv-$MPV_VER-1"
+    local id; id="$(recipe "mpv-$MPV_VER-2" ffmpeg libass libplacebo)"
     stamp_ok mpv "$id" && return 0
-    fetch "https://github.com/mpv-player/mpv/archive/refs/tags/v$MPV_VER.tar.gz" "mpv-$MPV_VER.tar.gz"
+    fetch "https://github.com/mpv-player/mpv/archive/refs/tags/v$MPV_VER.tar.gz" "mpv-$MPV_VER.tar.gz" "$MPV_SHA256"
     unpack "mpv-$MPV_VER.tar.gz" mpv
     # libmpv is the one shared library; everything under it is static.
+    # mpv's macOS code (needed for the OpenGL/VideoToolbox interop) is partly
+    # Swift; swiftc gets the minimum macOS as an explicit target.
     # The static C++ libraries (harfbuzz, libplacebo) need libc++.
     local saved_ldflags="$LDFLAGS"
     LDFLAGS="$LDFLAGS -lc++"
@@ -269,13 +297,16 @@ build_mpv() {
         -Dlibmpv=true -Dcplayer=false \
         -Dgl=enabled -Dplain-gl=enabled -Dcocoa=enabled -Dgl-cocoa=enabled \
         -Dvideotoolbox-gl=enabled -Dcoreaudio=enabled \
-        -Dswift-build=disabled -Dlua=disabled -Djavascript=disabled \
+        -Dswift-build=enabled -Dswift-flags="-target $ARCH-apple-macos$MIN_MACOS" \
+        -Dmacos-media-player=disabled -Dmacos-touchbar=disabled -Dmacos-cocoa-cb=disabled \
+        -Dlua=disabled -Djavascript=disabled \
         -Dvulkan=disabled -Dmanpage-build=disabled -Dhtml-build=disabled -Dpdf-build=disabled
     LDFLAGS="$saved_ldflags"
     # An absolute install name, so the app links to this exact file and
     # macdeployqt finds it and copies it into the bundle.
     local lib
     lib="$(cd "$PREFIX/lib" && ls libmpv.*.dylib | head -n1)"
+    [[ -n "$lib" ]] || { echo "error: mpv installed no libmpv.*.dylib" >&2; exit 1; }
     install_name_tool -id "$PREFIX/lib/$lib" "$PREFIX/lib/$lib"
     codesign --force --sign - "$PREFIX/lib/$lib"
     stamp_set mpv "$id"
