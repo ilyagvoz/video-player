@@ -202,11 +202,20 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
     connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
-    // Queued: the file manager that started the drag waits for the drop to
-    // return, so read the folders afterwards.
+    // Handled on the next turn of the loop: the file manager that started
+    // the drag waits for the drop to return, so read the folders afterwards.
+    // The row is kept as the entry it was dropped before, taken now: files
+    // of a folder still being read can be added above it in that moment.
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
-        addPaths(paths, false, row, false, FolderScan::Order::AsDrop);
-    }, Qt::QueuedConnection);
+        const bool atEnd = row < 0 || row >= m_playlist->count();
+        const QPersistentModelIndex before = atEnd ? QPersistentModelIndex() : QPersistentModelIndex(m_playlist->index(row));
+        QMetaObject::invokeMethod(this, [this, paths, row, atEnd, before] {
+            // At the end stays at the end. If the entry was removed
+            // meanwhile, the same row number, as dropped.
+            const int at = atEnd ? -1 : before.isValid() ? before.row() : std::min(row, m_playlist->count());
+            addPaths(paths, false, at, false, FolderScan::Order::AsDrop);
+        }, Qt::QueuedConnection);
+    });
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::rowsAboutToMove, this, &MainWindow::onRowsAboutToMove);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
