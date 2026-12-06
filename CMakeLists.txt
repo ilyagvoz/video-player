@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
+# Oldest macOS the app supports (Qt 6.10 itself needs 13). Must be set before
+# project(). libmpv must be built for it too: packaging/macos/build-libmpv.sh.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
+
 project(VideoPlayer
     VERSION 0.1.0
     DESCRIPTION "Cross-platform desktop video player (Qt 6 + libmpv)"
@@ -28,6 +32,7 @@ else()
 endif()
 
 add_subdirectory(src)
+include(Packaging)   # install rules and installer inputs (cmake/Packaging.cmake)
 
 if(VP_BUILD_TESTS)
     enable_testing()

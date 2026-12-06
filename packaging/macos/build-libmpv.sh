@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# Builds libmpv for macOS from source, for a chosen minimum macOS version, so
+# the app bundle runs on Macs older than the build machine.
+#
+# Why: Homebrew's libmpv and its dependencies are built for the macOS version
+# of the machine that installs them (macOS 26 on GitHub's macos-latest), so an
+# app that bundles them refuses to start on older Macs.
+#
+# Result: one self-contained libmpv.2.dylib (FFmpeg, libplacebo, libass and
+# the rest linked in statically, like the Windows libmpv-2.dll) plus headers,
+# in <out>/<arch>/ for each architecture, and in <out>/universal/ one copy
+# holding every architecture built. Configure the app with
+# -DMPV_DIR=<out>/universal.
+#
+# Usage:  packaging/macos/build-libmpv.sh [--out DIR] [--min-macos 13.0] [--arch arm64] [--arch x86_64]
+# Needs:  Xcode command line tools, meson, ninja, pkgconf, nasm (x86_64), git, curl.
+#
+# Each library is rebuilt only when its version or recipe id changes (stamp
+# files in <out>/<arch>/.stamps), so CI can cache <out> and resume.
+set -euo pipefail
+
+OUT="$PWD/deps/macos"
+MIN_MACOS="13.0"
+ARCHS=()
+JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --out) OUT="$2"; shift 2 ;;
+        --min-macos) MIN_MACOS="$2"; shift 2 ;;
+        --arch) ARCHS+=("$2"); shift 2 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+[[ ${#ARCHS[@]} -gt 0 ]] || ARCHS=("$(uname -m)")
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+SRC="$OUT/src"
+mkdir -p "$SRC"
+
+# --- versions -------------------------------------------------------------------
+# Bump a version here and that library (and only it) is rebuilt.
+FFMPEG_VER=8.0
+MPV_VER=0.42.0
+LIBPLACEBO_VER=7.351.0
+LIBASS_VER=0.17.3
+HARFBUZZ_VER=10.4.0
+FREETYPE_VER=2.13.3
+FRIBIDI_VER=1.0.16
+DAV1D_VER=1.5.1
+
+# --- helpers --------------------------------------------------------------------
+log() { printf '\n=== %s\n' "$*"; }
+
+# Removes and recreates a directory below $OUT (refuses anything else).
+fresh_dir() {
+    local d="${1:?}"
+    case "$d" in "$OUT"/?*) ;; *) echo "refusing to clear $d" >&2; exit 1 ;; esac
+    rm -rf "${d:?}"
+    mkdir -p "$d"
+}
+
+fetch() {   # fetch <url> <file>: download into $SRC once, print its SHA-256
+    local url="$1" file="$SRC/$2"
+    if [[ ! -s "$file" ]]; then
+        log "download $url"
+        curl -fL --retry 4 --retry-delay 5 -o "$file.part" "$url"
+        mv "$file.part" "$file"
+    fi
+    shasum -a 256 "$file"
+}
+
+unpack() {  # unpack <archive> <dir>: a fresh source tree in $SRC/<dir>
+    fresh_dir "$SRC/$2"
+    tar -xf "$SRC/$1" -C "$SRC/$2" --strip-components=1
+}
+
+# Per-architecture environment. Nothing from Homebrew's prefix may leak in:
+# pkg-config sees only our prefix, FFmpeg autodetects nothing, and the checks
+# at the end of this script and in make-dmg.sh fail on any library outside
+# the bundle and the system.
+setup_arch() {
+    ARCH="$1"
+    PREFIX="$OUT/$ARCH"
+    BUILD="$OUT/build-$ARCH"
+    mkdir -p "$PREFIX/lib/pkgconfig" "$PREFIX/include" "$PREFIX/.stamps" "$BUILD"
+    export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
+    export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+    unset PKG_CONFIG_PATH
+    local archflags="-arch $ARCH -mmacosx-version-min=$MIN_MACOS"
+    export CC="clang" CXX="clang++" OBJC="clang"
+    export CFLAGS="$archflags -O2 -I$PREFIX/include"
+    export CXXFLAGS="$CFLAGS"
+    export OBJCFLAGS="$CFLAGS"
+    export LDFLAGS="$archflags -L$PREFIX/lib"
+    MESON_CROSS=()
+    HOST_TRIPLE=""
+    CROSS=0
+    if [[ "$ARCH" != "$(uname -m)" ]]; then
+        CROSS=1
+        local cpu_family="$ARCH"
+        [[ "$ARCH" == arm64 ]] && cpu_family=aarch64
+        cat > "$BUILD/cross.ini" <<INI
+[binaries]
+c = ['clang', '-arch', '$ARCH']
+cpp = ['clang++', '-arch', '$ARCH']
+objc = ['clang', '-arch', '$ARCH']
+objcpp = ['clang++', '-arch', '$ARCH']
+ar = 'ar'
+strip = 'strip'
+pkg-config = 'pkg-config'
+
+[properties]
+needs_exe_wrapper = true
+
+[host_machine]
+system = 'darwin'
+subsystem = 'macos'
+kernel = 'xnu'
+cpu_family = '$cpu_family'
+cpu = '$ARCH'
+endian = 'little'
+INI
+        MESON_CROSS=(--cross-file "$BUILD/cross.ini")
+        HOST_TRIPLE="$cpu_family-apple-darwin"
+    fi
+}
+
+# A library is built again only if its recipe id changes.
+stamp_ok() { [[ -f "$PREFIX/.stamps/$1" ]] && [[ "$(cat "$PREFIX/.stamps/$1")" == "$2" ]]; }
+stamp_set() { printf '%s' "$2" > "$PREFIX/.stamps/$1"; }
+
+meson_build() {  # meson_build <srcdir> <builddir> [meson options...]
+    local src="$1" bld="$2"; shift 2
+    fresh_dir "$bld"
+    meson setup "$bld" "$src" ${MESON_CROSS[@]+"${MESON_CROSS[@]}"} \
+        --prefix="$PREFIX" --libdir=lib --buildtype=release \
+        --default-library=static -Dprefer_static=true \
+        -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" -Dobjc_args="$OBJCFLAGS" \
+        -Dc_link_args="$LDFLAGS" -Dcpp_link_args="$LDFLAGS" -Dobjc_link_args="$LDFLAGS" \
+        "$@"
+    meson compile -C "$bld" -j "$JOBS"
+    meson install -C "$bld"
+}
+
+# --- libraries ------------------------------------------------------------------
+build_dav1d() {   # AV1 decoder (FFmpeg's own AV1 decoder needs hardware support)
+    local id="dav1d-$DAV1D_VER-1"
+    stamp_ok dav1d "$id" && return 0
+    fetch "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VER/dav1d-$DAV1D_VER.tar.xz" "dav1d-$DAV1D_VER.tar.xz"
+    unpack "dav1d-$DAV1D_VER.tar.xz" dav1d
+    meson_build "$SRC/dav1d" "$BUILD/dav1d" -Denable_tools=false -Denable_tests=false
+    stamp_set dav1d "$id"
+}
+
+build_ffmpeg() {
+    local id="ffmpeg-$FFMPEG_VER-1"
+    stamp_ok ffmpeg "$id" && return 0
+    fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" "ffmpeg-$FFMPEG_VER.tar.xz"
+    unpack "ffmpeg-$FFMPEG_VER.tar.xz" ffmpeg
+    local cross=()
+    if [[ $CROSS == 1 ]]; then
+        cross=(--enable-cross-compile --target-os=darwin --arch="$ARCH")
+    fi
+    fresh_dir "$BUILD/ffmpeg"
+    # --disable-autodetect: only what is named here, so nothing is picked up
+    # from Homebrew or X11 on the build machine. LGPL build (no --enable-gpl).
+    # Every decoder, demuxer, parser and filter FFmpeg has stays enabled.
+    (cd "$BUILD/ffmpeg" && "$SRC/ffmpeg/configure" \
+        --prefix="$PREFIX" --enable-static --disable-shared --enable-pic \
+        --disable-programs --disable-doc --disable-debug \
+        --disable-autodetect \
+        --enable-zlib --enable-bzlib --enable-iconv \
+        --enable-videotoolbox --enable-audiotoolbox \
+        --enable-libdav1d \
+        --cc="clang -arch $ARCH" --cxx="clang++ -arch $ARCH" \
+        --extra-cflags="-mmacosx-version-min=$MIN_MACOS -I$PREFIX/include" \
+        --extra-ldflags="-mmacosx-version-min=$MIN_MACOS -L$PREFIX/lib" \
+        --pkg-config=pkg-config --pkg-config-flags=--static \
+        ${cross[@]+"${cross[@]}"})
+    make -C "$BUILD/ffmpeg" -j "$JOBS"
+    make -C "$BUILD/ffmpeg" install
+    stamp_set ffmpeg "$id"
+}
+
+build_freetype() {
+    local id="freetype-$FREETYPE_VER-1"
+    stamp_ok freetype "$id" && return 0
+    fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE_VER.tar.xz" "freetype-$FREETYPE_VER.tar.xz"
+    unpack "freetype-$FREETYPE_VER.tar.xz" freetype
+    meson_build "$SRC/freetype" "$BUILD/freetype" \
+        -Dbrotli=disabled -Dbzip2=disabled -Dharfbuzz=disabled -Dpng=disabled \
+        -Dzlib=system -Dtests=disabled
+    stamp_set freetype "$id"
+}
+
+build_fribidi() {
+    local id="fribidi-$FRIBIDI_VER-1"
+    stamp_ok fribidi "$id" && return 0
+    fetch "https://github.com/fribidi/fribidi/releases/download/v$FRIBIDI_VER/fribidi-$FRIBIDI_VER.tar.xz" "fribidi-$FRIBIDI_VER.tar.xz"
+    unpack "fribidi-$FRIBIDI_VER.tar.xz" fribidi
+    meson_build "$SRC/fribidi" "$BUILD/fribidi" -Ddocs=false -Dbin=false -Dtests=false
+    stamp_set fribidi "$id"
+}
+
+build_harfbuzz() {
+    local id="harfbuzz-$HARFBUZZ_VER-1"
+    stamp_ok harfbuzz "$id" && return 0
+    fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ_VER/harfbuzz-$HARFBUZZ_VER.tar.xz" "harfbuzz-$HARFBUZZ_VER.tar.xz"
+    unpack "harfbuzz-$HARFBUZZ_VER.tar.xz" harfbuzz
+    meson_build "$SRC/harfbuzz" "$BUILD/harfbuzz" \
+        -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
+        -Dicu=disabled -Dgraphite2=disabled -Dchafa=disabled \
+        -Dtests=disabled -Ddocs=disabled -Dutilities=disabled -Dintrospection=disabled
+    stamp_set harfbuzz "$id"
+}
+
+build_libass() {  # subtitles
+    local id="libass-$LIBASS_VER-1"
+    stamp_ok libass "$id" && return 0
+    fetch "https://github.com/libass/libass/releases/download/$LIBASS_VER/libass-$LIBASS_VER.tar.xz" "libass-$LIBASS_VER.tar.xz"
+    unpack "libass-$LIBASS_VER.tar.xz" libass
+    local host=()
+    [[ $CROSS == 1 ]] && host=(--host="$HOST_TRIPLE")
+    fresh_dir "$BUILD/libass"
+    (cd "$BUILD/libass" && "$SRC/libass/configure" \
+        --prefix="$PREFIX" --disable-shared --enable-static \
+        --disable-fontconfig --enable-coretext --disable-require-system-font-provider \
+        ${host[@]+"${host[@]}"})
+    make -C "$BUILD/libass" -j "$JOBS"
+    make -C "$BUILD/libass" install
+    stamp_set libass "$id"
+}
+
+build_libplacebo() {  # mpv's renderer
+    local id="libplacebo-$LIBPLACEBO_VER-1"
+    stamp_ok libplacebo "$id" && return 0
+    # Release tarballs lack the bundled submodules (glad, jinja, fast_float).
+    if [[ ! -d "$SRC/libplacebo-$LIBPLACEBO_VER/.git" ]]; then
+        fresh_dir "$SRC/libplacebo-$LIBPLACEBO_VER"
+        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBPLACEBO_VER" \
+            --recurse-submodules --shallow-submodules \
+            https://code.videolan.org/videolan/libplacebo.git "$SRC/libplacebo-$LIBPLACEBO_VER"
+    fi
+    meson_build "$SRC/libplacebo-$LIBPLACEBO_VER" "$BUILD/libplacebo" \
+        -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \
+        -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Dlibdovi=disabled \
+        -Dunwind=disabled -Dxxhash=disabled \
+        -Ddemos=false -Dtests=false
+    stamp_set libplacebo "$id"
+}
+
+build_mpv() {
+    local id="mpv-$MPV_VER-1"
+    stamp_ok mpv "$id" && return 0
+    fetch "https://github.com/mpv-player/mpv/archive/refs/tags/v$MPV_VER.tar.gz" "mpv-$MPV_VER.tar.gz"
+    unpack "mpv-$MPV_VER.tar.gz" mpv
+    # libmpv is the one shared library; everything under it is static.
+    # The static C++ libraries (harfbuzz, libplacebo) need libc++.
+    local saved_ldflags="$LDFLAGS"
+    LDFLAGS="$LDFLAGS -lc++"
+    meson_build "$SRC/mpv" "$BUILD/mpv" \
+        --default-library=shared \
+        -Dlibmpv=true -Dcplayer=false \
+        -Dgl=enabled -Dplain-gl=enabled -Dcocoa=enabled -Dgl-cocoa=enabled \
+        -Dvideotoolbox-gl=enabled -Dcoreaudio=enabled \
+        -Dswift-build=disabled -Dlua=disabled -Djavascript=disabled \
+        -Dvulkan=disabled -Dmanpage-build=disabled -Dhtml-build=disabled -Dpdf-build=disabled
+    LDFLAGS="$saved_ldflags"
+    # An absolute install name, so the app links to this exact file and
+    # macdeployqt finds it and copies it into the bundle.
+    local lib
+    lib="$(cd "$PREFIX/lib" && ls libmpv.*.dylib | head -n1)"
+    install_name_tool -id "$PREFIX/lib/$lib" "$PREFIX/lib/$lib"
+    codesign --force --sign - "$PREFIX/lib/$lib"
+    stamp_set mpv "$id"
+}
+
+# --- main -------------------------------------------------------------------------
+for a in "${ARCHS[@]}"; do
+    log "building libmpv for $a, minimum macOS $MIN_MACOS"
+    setup_arch "$a"
+    build_dav1d
+    build_ffmpeg
+    build_freetype
+    build_fribidi
+    build_harfbuzz
+    build_libass
+    build_libplacebo
+    build_mpv
+done
+
+# One library with every architecture built (a plain copy with one).
+UNI="$OUT/universal"
+fresh_dir "$UNI"
+mkdir -p "$UNI/lib" "$UNI/include"
+cp -R "$OUT/${ARCHS[0]}/include/mpv" "$UNI/include/"
+LIBNAME="$(cd "$OUT/${ARCHS[0]}/lib" && ls libmpv.*.dylib | head -n1)"
+inputs=()
+for a in "${ARCHS[@]}"; do inputs+=("$OUT/$a/lib/$LIBNAME"); done
+lipo -create "${inputs[@]}" -output "$UNI/lib/$LIBNAME"
+install_name_tool -id "$UNI/lib/$LIBNAME" "$UNI/lib/$LIBNAME"
+ln -sf "$LIBNAME" "$UNI/lib/libmpv.dylib"
+codesign --force --sign - "$UNI/lib/$LIBNAME"
+
+log "result: $UNI/lib/$LIBNAME"
+lipo -info "$UNI/lib/$LIBNAME"
+"$(dirname "$0")/macho-report.sh" "$UNI/lib/$LIBNAME"

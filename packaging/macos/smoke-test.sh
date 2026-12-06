@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Installs the app from the .dmg the way a person would (copies it out of the
+# mounted image) and plays media files with it, to prove the bundle is
+# complete: Qt, libmpv and the codecs all load and decode on this Mac.
+#
+# Usage: smoke-test.sh <VideoPlayer.dmg> <media file>...
+#
+# Passes when the app plays every file to the end and exits 0 (--exit-on-end),
+# within the time limit, and mpv's log shows that the video went through the
+# OpenGL renderer and the sound through an audio output. With a universal app
+# and Rosetta present, the Intel half is run too.
+set -euo pipefail
+
+DMG="${1:?usage: smoke-test.sh <dmg> <media>...}"
+shift
+[[ $# -gt 0 ]] || { echo "no media files given" >&2; exit 2; }
+MEDIA=()
+for m in "$@"; do MEDIA+=("$(cd "$(dirname "$m")" && pwd)/$(basename "$m")"); done
+
+WORK="$(mktemp -d)"
+MNT="$WORK/mnt"
+mkdir -p "$MNT" "$WORK/Applications"
+cleanup() { hdiutil detach "$MNT" -quiet -force 2>/dev/null || true; }
+trap cleanup EXIT
+
+sw_vers
+hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT"
+ls -la "$MNT"
+[[ -L "$MNT/Applications" ]] || { echo "the disk image has no Applications link" >&2; exit 1; }
+ditto "$MNT/Video Player.app" "$WORK/Applications/Video Player.app"
+hdiutil detach "$MNT" -quiet
+trap - EXIT
+
+APP="$WORK/Applications/Video Player.app"
+BIN="$APP/Contents/MacOS/VideoPlayer"
+codesign --verify --deep --strict "$APP"
+
+run_once() {   # run_once <label> [arch -x86_64]
+    local label="$1"; shift
+    local log="$WORK/$label.log"
+    echo "== playing ${#MEDIA[@]} files ($label)"
+    # Qt logs to stderr only when asked to (else to the unified log).
+    QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=info \
+        "$@" "$BIN" --exit-on-end --mpv-option ao=null "${MEDIA[@]}" >"$log" 2>&1 &
+    local pid=$! waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( waited >= 120 )); then
+            kill -9 "$pid" 2>/dev/null || true
+            cat "$log"
+            echo "error: the app did not finish within 120 s ($label)" >&2
+            return 1
+        fi
+        sleep 1; waited=$((waited + 1))
+    done
+    local rc=0
+    wait "$pid" || rc=$?
+    cat "$log"
+    if [[ $rc != 0 ]]; then
+        echo "error: the app exited with code $rc ($label)" >&2
+        return 1
+    fi
+    if ! grep -Eq 'VO: \[libmpv\] [0-9]+x[0-9]+' "$log"; then
+        echo "error: no video was drawn through libmpv's OpenGL renderer ($label)" >&2
+        return 1
+    fi
+    if ! grep -Eq 'AO: \[null\]' "$log"; then
+        echo "error: no sound was decoded ($label)" >&2
+        return 1
+    fi
+    echo "ok: $label played everything in ${waited} s"
+}
+
+run_once native
+if lipo -archs "$BIN" | grep -qw x86_64 && [[ "$(uname -m)" == arm64 ]]; then
+    if arch -x86_64 /usr/bin/true 2>/dev/null; then
+        run_once intel-rosetta arch -x86_64
+    else
+        echo "note: Rosetta is not installed here; the Intel half was not run"
+    fi
+fi
+rm -rf "${WORK:?}"

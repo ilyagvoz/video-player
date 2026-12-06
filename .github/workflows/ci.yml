@@ -42,20 +42,60 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   macos:
-    name: macOS (Apple Silicon, Homebrew libmpv)
+    name: macOS (libmpv built for macOS 13+, .dmg)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+      # Oldest macOS the app promises to run on. Everything in the bundle is
+      # checked against it (packaging/macos/macho-report.sh).
+      MIN_MACOS: '13.0'
+      MAC_ARCHS: arm64
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install libmpv and build tools (Homebrew)
+      - name: Install build tools (Homebrew)
+        run: brew install meson ninja pkgconf nasm
+
+      # libmpv and its libraries are built from source for macOS 13+, because
+      # Homebrew's are built for the macOS of this machine. The build takes a
+      # while once; after that the cache has it, and each library is rebuilt
+      # only when its version in build-libmpv.sh changes.
+      - name: Restore libmpv build
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/macos
+          key: libmpv-macos-v1-${{ env.MAC_ARCHS }}-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
+          restore-keys: |
+            libmpv-macos-v1-${{ env.MAC_ARCHS }}-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-
+            libmpv-macos-v1-${{ env.MAC_ARCHS }}-
+
+      - name: Build libmpv for macOS ${{ env.MIN_MACOS }}+
+        id: libmpv
         run: |
-          brew install mpv pkgconf ninja
-          echo "libmpv $(pkg-config --modversion mpv) from $(brew --prefix mpv)"
+          stamps() { cat deps/macos/*/.stamps/* 2>/dev/null | shasum | cut -c1-40; }
+          echo "before=$(stamps)" >> "$GITHUB_OUTPUT"
+          archs=(); for a in $MAC_ARCHS; do archs+=(--arch "$a"); done
+          packaging/macos/build-libmpv.sh --out deps/macos --min-macos "$MIN_MACOS" "${archs[@]}"
+
+      - name: Save libmpv build
+        if: always() && steps.libmpv.outcome != 'skipped'
+        run: |
+          after=$(cat deps/macos/*/.stamps/* 2>/dev/null | shasum | cut -c1-40)
+          if [ "$after" != "${{ steps.libmpv.outputs.before }}" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            rm -rf deps/macos/build-arm64 deps/macos/build-x86_64
+          fi
+        id: libmpv-changed
+
+      - name: Upload libmpv build to the cache
+        if: always() && steps.libmpv-changed.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/macos
+          key: libmpv-macos-v1-${{ env.MAC_ARCHS }}-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -69,7 +109,9 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64
+            -DCMAKE_OSX_ARCHITECTURES="$(echo $MAC_ARCHS | tr ' ' ';')" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
+            -DMPV_DIR="$PWD/deps/macos/universal"
 
       - name: Build
         run: cmake --build build
@@ -77,10 +119,57 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      - name: Make the .dmg
+        run: |
+          version=$(sed -nE 's/^ +VERSION ([0-9.]+)$/\1/p' CMakeLists.txt | head -n1)
+          cmake --install build --prefix stage
+          mkdir -p dist
+          packaging/macos/make-dmg.sh stage "dist/VideoPlayer-$version-macos.dmg" \
+            --min-macos "$MIN_MACOS" 2>&1 | tee dist/macos-bundle-report.txt
+          exit "${PIPESTATUS[0]}"
+
+      - name: Smoke test (install from the .dmg and play)
+        run: |
+          packaging/macos/smoke-test.sh dist/VideoPlayer-*-macos.dmg \
+            tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4
+
+      - name: Upload the .dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoPlayer-macos-dmg
+          path: dist/VideoPlayer-*-macos.dmg
+          if-no-files-found: error
+
+      - name: Upload the bundle report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-bundle-report
+          path: dist/macos-bundle-report.txt
+          if-no-files-found: ignore
+
+  # The same .dmg on an older macOS, as proof it runs there and not only on
+  # the macOS it was built on.
+  macos-older:
+    name: macOS 14 (run the .dmg built above)
+    needs: macos
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: VideoPlayer-macos-dmg
+          path: dist
+      - name: Smoke test (install from the .dmg and play)
+        run: |
+          packaging/macos/smoke-test.sh dist/VideoPlayer-*-macos.dmg \
+            tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4
+
   windows:
-    name: Windows (MSVC, shinchiro libmpv)
+    name: Windows (MSVC, shinchiro libmpv, installer)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
@@ -134,3 +223,36 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      - name: Install into a folder (Qt, libmpv, MSVC runtime)
+        run: |
+          cmake --install build --prefix stage
+          Get-ChildItem -Recurse stage | ForEach-Object { $_.FullName.Substring((Resolve-Path stage).Path.Length + 1) }
+          foreach ($f in 'VideoPlayer.exe', 'libmpv-2.dll', 'Qt6Core.dll', 'Qt6Widgets.dll', 'Qt6OpenGLWidgets.dll',
+                         'opengl32sw.dll', 'vcruntime140.dll', 'msvcp140.dll', 'platforms\qwindows.dll') {
+            if (-not (Test-Path "stage\$f")) { throw "missing from the install folder: $f" }
+          }
+
+      - name: Make the installer (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "could not install Inno Setup" }
+          }
+          & $iscc "/DStageDir=$((Resolve-Path stage).Path)" "/O$PWD\dist" build\packaging\VideoPlayer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem dist
+
+      - name: Smoke test (install, play, uninstall)
+        run: |
+          $setup = (Get-ChildItem dist\VideoPlayer-*-windows-x64-setup.exe).FullName
+          ./packaging/windows/smoke-test.ps1 -Installer $setup `
+            -Media tests/data/clip_160x90.mp4, tests/data/tone.opus, tests/data/rotated_90.mp4
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoPlayer-windows-installer
+          path: dist/VideoPlayer-*-windows-x64-setup.exe
+          if-no-files-found: error
