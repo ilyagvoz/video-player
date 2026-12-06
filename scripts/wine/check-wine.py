@@ -17,7 +17,9 @@ Phases (in this order; --phases picks some):
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
              OpenGL renderer and decode the sound; mid-clip a picture of the
-             window must not be black; a text file named .mp4 must fail
+             window must not be black; a text file named .mp4 must fail;
+             a file the manifest marks expect=refused (damaged, empty, MIDI)
+             must be refused: exit code 1, quickly, with no picture
   window     the window-size rules: the user's window size stays when the
              file changes and the picture fills it keeping its shape; Fit
              makes the window as large as the free screen area allows with
@@ -231,8 +233,9 @@ def play_one(a, exe, clip, clips_dir, outdir):
         os.remove(mpvlog)
     shot = os.path.join(outdir, "window", name + ".png")
     dur = float(clip.get("duration") or 2.0)
+    refused = clip.get("expect") == "refused"
     is_video = clip.get("kind") == "video"
-    has_audio = (clip.get("audio_codec") or "(none)") != "(none)"
+    has_audio = (clip.get("audio_codec") or "(none)") not in ("(none)", "\u2014", "-")
     # Video files play twice (loop-file=1), so the window can be photographed
     # while it shows the picture: Wine starts slower than Windows.
     opts = ["ao=null", "log-file=" + winpath(mpvlog)] + (["loop-file=1"] if is_video else []) + a.mpv_option
@@ -245,7 +248,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
         p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
     picture = None
     tries = []
-    if is_video and clip.get("control") != "unplayable":
+    if is_video and clip.get("control") != "unplayable" and not refused:
         # wait for the first frame to reach the renderer, then photograph the
         # window; try again a few times while it plays (a 4K frame can take a
         # moment longer to appear in software)
@@ -294,6 +297,8 @@ def play_one(a, exe, clip, clips_dir, outdir):
     r["vo"] = m.group(1) if m else None
     m = re.search(r"AO: \[null\] (.+)", text)
     r["ao"] = m.group(1).strip() if m else None
+    if refused:
+        return refused_verdict(r, clip, text, secs)
     if clip.get("control") == "unplayable":
         r["passed"] = rc == 1
         r["problems"] = [] if r["passed"] else [f"expected exit code 1, got {rc}"]
@@ -317,6 +322,41 @@ def play_one(a, exe, clip, clips_dir, outdir):
     return r
 
 
+# A damaged or unplayable file must be refused within this many seconds: the
+# format test's limit (tests/formats/play_clips.py, 10 s) plus the time Wine
+# takes to start the app.
+REFUSE_WITHIN = 20.0
+
+
+def refused_verdict(r, clip, text, secs):
+    """A file the manifest marks expect=refused: the app must give up on its
+    own, quickly, with exit code 1 (--exit-on-end), and draw no picture of
+    it. Playing it, hanging on it or reporting success is a failure. The
+    app's message ("Can't play <file>: <reason>") is checked when it reaches
+    the log; under Wine Qt's warnings often don't, so its absence isn't one."""
+    r["refused"] = True
+    rc = r["exit"]
+    if rc == "timeout":
+        r["problems"].append("the app hung on it (killed)")
+    elif rc == 0:
+        r["problems"].append("the app reported success for a file it should refuse")
+    elif rc != 1:
+        r["problems"].append(f"expected exit code 1, got {rc}")
+    elif secs > REFUSE_WITHIN:
+        r["problems"].append(f"the app took {secs:.0f} s to give up")
+    if r["vo"]:
+        r["problems"].append(f"the app drew a picture of it ({r['vo']})")
+    m = re.search(r"Can't play (.+)", text)
+    r["message"] = m.group(1).strip() if m else None
+    # the reason after "<file>: ": the file's own name may hold the word
+    reason = r["message"].split(clip.get("file", "") + ": ", 1)[-1] if r["message"] else ""
+    want = clip.get("message_has")
+    if r["message"] and want and want.lower() not in reason.lower():
+        r["problems"].append(f"the app's message does not mention \"{want}\": {r['message']}")
+    r["passed"] = not r["problems"]
+    return r
+
+
 def phase_play(a):
     exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
     manifest = json.load(open(os.path.join(a.clips, "manifest.json")))
@@ -334,6 +374,8 @@ def phase_play(a):
         what = f"play {r['name']} ({r['container']}; {r['video'] or '-'} / {r['audio'] or '-'})"
         if clip.get("control"):
             what = f"control {r['name']} must fail ({clip['control']})"
+        elif r.get("refused"):
+            what = f"refuse {r['name']} ({r['container']}) with exit code 1"
         pic = r["picture"]
         detail = f"exit {r['exit']}, {r['seconds']} s"
         if r["vo"]:
@@ -342,12 +384,20 @@ def phase_play(a):
             detail += f", window {pic['size'][0]}x{pic['size'][1]} {int(pic['nonblack'] * 100)}% lit"
             if r["picture_tries"] > 1:
                 detail += f" (picture {r['picture_tries']} tries)"
+        if r.get("refused"):
+            detail += (f", message: {r['message']}" if r["message"]
+                       else ", its message didn't reach the log (usual under Wine)")
         if r["problems"] and (not clip.get("control") or not r["passed"]):
             detail += "; " + "; ".join(r["problems"])
         log(r["passed"], what, detail)
     json.dump(rows, open(os.path.join(outdir, "results.json"), "w"), indent=1)
-    played = [r for r in rows if r["passed"] and not any(c.get("control") and c["name"] == r["name"] for c in clips)]
-    note(f"{len(played)} of {len(manifest['clips'])} clips played")
+    by_name = {c["name"]: c for c in clips}
+    to_play = [c for c in clips if not c.get("control") and c.get("expect") != "refused"]
+    to_refuse = [c for c in clips if c.get("expect") == "refused"]
+    played = [r for r in rows if r["passed"] and not by_name[r["name"]].get("control") and not r.get("refused")]
+    refused = [r for r in rows if r["passed"] and r.get("refused")]
+    note(f"{len(played)} of {len(to_play)} clips played; {len(refused)} of {len(to_refuse)} damaged or "
+         "unplayable files refused as they should be")
 
 
 # ---------------------------------------------------------- window / Fit --

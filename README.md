@@ -3,10 +3,26 @@
 A simple desktop video player for **Windows and macOS** that plays practically
 any video or audio file. Built with Qt 6 and libmpv (mpv's engine, on FFmpeg).
 
-What it does now:
+## Opening files
 
-- **Playlists without fuss.** Open a whole folder (**File > Open Folder**, or
-  drop it on the window) and every video and audio file in it, subfolders
+Drop files or a folder on the window, or:
+
+| | Windows (and Linux) | Mac |
+|---|---|---|
+| Open files | **Ctrl+O**, the start screen's **Open files…** button, or right-click the window > **Open Files…** | **Cmd+O**, the start screen's **Open files…** button, **File > Open Files…**, or Control-click (right-click) the window > **Open Files…** |
+| Open a folder | **Ctrl+Shift+O**, the start screen's **Open folder…** button, or right-click > **Open Folder…** | **Cmd+Shift+O**, the start screen's **Open folder…** button, **File > Open Folder…**, or Control-click > **Open Folder…** |
+| Add to the playlist | right-click > **Add to Playlist…**, or the playlist panel's **+** (Add files…) | **File > Add to Playlist…**, Control-click > **Add to Playlist…**, or the playlist panel's **+** (Add files…) |
+
+On Windows the window has no menu bar: every command is in the right-click
+menu, with its key beside it. On a Mac the same commands are also in the
+menu bar at the top of the screen. The Open dialogs show only video and
+audio files; to open a file with an unusual extension, choose **All files**
+in the dialog's file-type list.
+
+## What it does
+
+- **Playlists without fuss.** Open a whole folder (see above, or drop it on
+  the window) and every video and audio file in it, subfolders
   included, plays in name order ("Episode 2" before "Episode 10"). Dragging
   in a bunch of files puts them in name order too, and any folders in the
   same drag come after those files, also by name, whatever order the file
@@ -15,7 +31,8 @@ What it does now:
   list fills in as the folder is read. Drop more files while
   something plays and they join the end of the list. The
   playlist panel (**L**) shows what is playing; double-click to jump, drag to
-  reorder, **Delete** to remove.
+  reorder, **Delete** to remove. A file that can't be played stays in the
+  list, dimmed with a warning mark; hold the pointer over it to see why.
 - **MIDI music too.** MIDI files (.mid, .midi, .kar, .rmi) hold notes, not
   sound; the player plays them with its own synthesizer and built-in General
   MIDI instrument sounds (TimGM6mb, see
@@ -47,11 +64,13 @@ What it does now:
 
 ## Install
 
-The installers are built on the owner's own Windows PC and Mac, not in
-GitHub Actions (which runs Linux checks only; [docs/ci.md](docs/ci.md));
-[packaging/README.md](packaging/README.md) has the steps, and
-[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) one command
-on each that runs them all:
+There is no download page: you make the installer yourself, on your own
+Windows PC or Mac, with one command that builds, installs and checks it.
+[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) has that
+command, what to install first, and where the finished installer is saved
+(the `dist` folder inside the project). GitHub Actions runs Linux checks
+only ([docs/ci.md](docs/ci.md)); [packaging/README.md](packaging/README.md)
+has the individual steps. What you get:
 
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in

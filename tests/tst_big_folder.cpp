@@ -103,6 +103,13 @@ public:
         m_open = true;
         m_changed.notify_all();
     }
+    /// Lets the reading go on past `folder` alone.
+    void release(const QString &folder)
+    {
+        const std::lock_guard<std::mutex> lock(m_lock);
+        m_held.remove(folder);
+        m_changed.notify_all();
+    }
     /// Waits (without running the window's event loop) until a reading
     /// stops at `folder`. True if it did within `ms`.
     bool waitUntilHeldAt(const QString &folder, int ms = 10000)
@@ -119,7 +126,7 @@ private:
             return;
         m_waiting.insert(folder);
         m_changed.notify_all();
-        m_changed.wait(lock, [&] { return m_open; });
+        m_changed.wait(lock, [&] { return m_open || !m_held.contains(folder); });
         m_waiting.remove(folder);
     }
 
@@ -391,9 +398,10 @@ private slots:
 
     void filesFoundAreNotHeldBackByFoldersWithNothingToPlay()
     {
-        // A file found just after the first, then folders with only
-        // pictures on a drive that takes its time: the file shows within
-        // a moment, not when the next file to play is found.
+        // A file found just after the first ones went to the list, then
+        // folders with only pictures on a drive that takes its time: the
+        // file shows within a moment (the next batch, 100 ms on), not when
+        // the next file to play is found.
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const QString root = tmp.path() + QStringLiteral("/Photos and clips");
@@ -404,9 +412,17 @@ private slots:
         for (int i = 1; i <= 20; ++i)
             QVERIFY(makeFile(root + QStringLiteral("/p%1/poster.jpg").arg(i, 2, 10, QLatin1Char('0'))));
         DriveGate gate;
+        const QString b = root + QStringLiteral("/b");
         const QString hung = root + QStringLiteral("/p03");
+        gate.hold(b);
         gate.hold(hung);
         m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(b));
+        QCoreApplication::sendPostedEvents();   // the first batch: 1.mp4 alone
+        QCOMPARE(m_window->playlist()->files(), QStringList({one}));
+        // 2.mp4 is found a moment after the first batch went, so it waits
+        // for the next; then the drive hangs.
+        gate.release(b);
         QVERIFY(gate.waitUntilHeldAt(hung));
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({one, two}), 2000);
         QVERIFY(m_window->isReadingFolders());
@@ -602,34 +618,102 @@ private slots:
     void filesDroppedWhileReadingJoinAtOnce()
     {
         // A plays; the big folder is added and its reading hangs. A file
-        // dropped on "Add to playlist" shows at once, and one dropped on
-        // "Play now" plays at once; the folder still lands in one piece,
-        // before the file added after it.
+        // dropped on "Play now" plays at once, right after A, whether the
+        // folder has shown anything yet or not; one dropped on "Add to
+        // playlist" shows at once. The folder still lands in one piece,
+        // after what plays now and before the file added after it.
         const QString a = kData + QStringLiteral("/clip_30s.mp4");
         const QString added = kData + QStringLiteral("/tone.opus");
         const QString now = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString now2 = kData + QStringLiteral("/color_160x90.mp4");
         m_window->openFiles({a});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         DriveGate gate;
         const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(m_tree.root);
         gate.hold(extras);
         m_window->addFiles({m_tree.root});
-        QVERIFY(gate.waitUntilHeldAt(extras));
-        QTRY_COMPARE(m_window->playlist()->count(), 1 + 13);
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
 
-        dropAt({added}, 0.75);   // right half: "Add to playlist"
-        QTRY_COMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected.mid(0, 13) + QStringList({added}));
-        QCOMPARE(m_window->player()->currentFile(), a);
-
+        // Nothing of the folder shows yet.
         dropAt({now}, 0.25);     // left half: "Play now"
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), now, 10000);
-        QCOMPARE(m_window->playlist()->fileAt(1), now);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}));
+        gate.release(m_tree.root);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}) + m_tree.expected.mid(0, 13));
+
+        dropAt({added}, 0.75);   // right half: "Add to playlist"
+        QTRY_COMPARE(m_window->playlist()->files(),
+                     QStringList({a, now}) + m_tree.expected.mid(0, 13) + QStringList({added}));
+        QCOMPARE(m_window->player()->currentFile(), now);
+
+        // Its first files show now.
+        dropAt({now2}, 0.25);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), now2, 10000);
+        QCOMPARE(m_window->playlist()->fileAt(2), now2);
         QVERIFY(m_window->isReadingFolders());
 
         gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
-        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}) + m_tree.expected + QStringList({added}));
-        QCOMPARE(m_window->playlist()->current(), now);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now, now2}) + m_tree.expected + QStringList({added}));
+        QCOMPARE(m_window->playlist()->current(), now2);
+    }
+
+    void filesAddedBeforeAFolderShowsKeepTheOrderMade()
+    {
+        // A plays, B is next. The big folder is dropped between them and
+        // its reading hangs before anything shows; x, then y, are dropped
+        // at the same place: they go after the folder, in the order made.
+        // Then x is dragged to the top: the folder stays where it was
+        // dropped, and doesn't follow x.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        const QString y = kData + QStringLiteral("/tone.flac");
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        emit m_window->playlistPanel()->pathsDropped({x}, 1);
+        QTRY_COMPARE(m_window->playlist()->count(), 3);
+        emit m_window->playlistPanel()->pathsDropped({y}, 2);
+        QTRY_COMPARE(m_window->playlist()->files(), QStringList({a, x, y, b}));
+        m_window->playlist()->move({1}, 0);
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({x, a}) + m_tree.expected + QStringList({y, b}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void undoAfterOpeningAFolderAndAddingAFileKeepsTheFolderWhole()
+    {
+        // Clear, open the big folder, which shows its first files and
+        // hangs; add a file; Undo. The list comes back in front, the folder
+        // stays whole and plays on, and the file stays after it.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a});
+        m_window->clearPlaylist();
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        m_window->openFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 13);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), m_tree.expected.first(), 10000);
+        m_window->addFiles({x});
+        QCOMPARE(m_window->playlist()->count(), 14);
+        m_window->undoClear();
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + QStringList({x}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QCOMPARE(m_window->player()->currentFile(), m_tree.expected.first());
     }
 
 private:

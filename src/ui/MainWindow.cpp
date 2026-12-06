@@ -586,17 +586,31 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst);
     if (!started && earlierFirst && nothingLoaded() && !m_heldStart.isValid())
         m_heldStart = QPersistentModelIndex(m_playlist->index(first));
-    if (row >= 0 || request.replace)
+    // "Play now" goes right after the playing file, ahead of anything still
+    // to come, as it does once a folder's first files show.
+    if (request.replace || request.playNow)
         return;
-    // It went to the end: opens made before it that are still to come go
-    // before it, as they would have had they come first.
+    // Opens made before it that are still to come, and were to go to the
+    // same place (the end, or the same row), go before it, as they would
+    // have had they come first.
     const QPersistentModelIndex at(m_playlist->index(first));
-    if (m_scan && !m_scan->request.before.isValid())
-        m_scan->request.before = at;
-    for (size_t i = 0; i < ahead; ++i) {
-        if (!m_queue[i].before.isValid())
-            m_queue[i].before = at;
+    const auto goesAfter = [&](AddRequest &earlier) {
+        if (earlier.before == request.before)
+            earlier.later.push_back(at);
+    };
+    if (m_scan)
+        goesAfter(m_scan->request);
+    for (size_t i = 0; i < ahead; ++i)
+        goesAfter(m_queue[i]);
+}
+
+QPersistentModelIndex MainWindow::placeBefore(const AddRequest &request)
+{
+    for (const QPersistentModelIndex &index : request.later) {
+        if (index.isValid())
+            return index;
     }
+    return request.before;
 }
 
 void MainWindow::runQuickWaiting()
@@ -670,15 +684,17 @@ void MainWindow::onScanFiles(const QStringList &files)
         // The first files: in place of the list, or where they were
         // dropped; the first one starts if nothing plays (or "Play now").
         // How many were added is said once all are read.
-        const int row = job.request.before.isValid() ? job.request.before.row() : -1;
+        const QPersistentModelIndex before = placeBefore(job.request);
+        const int row = before.isValid() ? before.row() : -1;
         firstRow = addFound(files, job.request.replace, row, job.request.playNow, false, &job.playing);
     } else {
         // The rest go right after what it added so far (where it was to go
         // if all of that was removed meanwhile).
         const QPersistentModelIndex after = placeAfter(job.recent);
-        firstRow = after.isValid()              ? after.row() + 1
-                   : job.request.before.isValid() ? job.request.before.row()
-                                                  : m_playlist->count();
+        const QPersistentModelIndex before = placeBefore(job.request);
+        firstRow = after.isValid()    ? after.row() + 1
+                   : before.isValid() ? before.row()
+                                      : m_playlist->count();
         // The list may have run out before these were found (a very short
         // or broken file): go on with the next one.
         const bool goOn = m_waitingForMore && m_playlist->currentIndex() == firstRow - 1;
@@ -699,8 +715,19 @@ void MainWindow::onScanFiles(const QStringList &files)
 
 void MainWindow::onRowsAboutToMove(const QList<int> &rows)
 {
+    // A file added after an open still to come, and dragged away, no
+    // longer marks where that open goes: it stays where it was opened.
+    const auto moved = [&rows](const QPersistentModelIndex &index) {
+        return index.isValid() && std::binary_search(rows.cbegin(), rows.cend(), index.row());
+    };
+    const auto forgetMoved = [&](AddRequest &request) {
+        request.later.erase(std::remove_if(request.later.begin(), request.later.end(), moved), request.later.end());
+    };
+    for (AddRequest &request : m_queue)
+        forgetMoved(request);
     if (!m_scan)
         return;
+    forgetMoved(m_scan->request);
     std::deque<QPersistentModelIndex> &recent = m_scan->recent;
     std::deque<QPersistentModelIndex> staying;
     size_t valid = 0;
@@ -750,7 +777,7 @@ void MainWindow::playHeldStart()
         return;
     }
     // Still something to come before it, that may play first.
-    if (m_scan && m_scan->added == 0 && (m_scan->request.before == m_heldStart || replacePending()))
+    if (m_scan && m_scan->added == 0 && (placeBefore(m_scan->request) == m_heldStart || replacePending()))
         return;
     const int row = m_heldStart.row();
     m_heldStart = QPersistentModelIndex();
@@ -804,12 +831,29 @@ void MainWindow::reportNothingToPlay(const QStringList &asked)
     }
 }
 
+QString MainWindow::mediaDialogFilters()
+{
+    // Video and audio first, from the folder reader's own list, so the
+    // dialog shows what plays; "All files" second, for a rare format with an
+    // unusual extension. Windows and macOS match the patterns in any case;
+    // elsewhere Qt's own dialog does not, so upper case is added there.
+    QStringList patterns = media::mediaNamePatterns();
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+    const QStringList lower = patterns;
+    for (const QString &pattern : lower)
+        patterns.append(pattern.toUpper());
+#endif
+    return tr("Video and audio files (%1)").arg(patterns.join(QLatin1Char(' ')))
+           + QStringLiteral(";;") + tr("All files (*)");
+}
+
 void MainWindow::showOpenDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, mediaDialogFilters(),
+                                                            nullptr, QFileDialog::HideNameFilterDetails);
     openDropped(files);   // the dialog gives the order of clicks
 }
 
@@ -828,7 +872,8 @@ void MainWindow::showAddDialog()
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, mediaDialogFilters(),
+                                                            nullptr, QFileDialog::HideNameFilterDetails);
     addDropped(files);
 }
 
@@ -996,7 +1041,8 @@ void MainWindow::clearPlaylist()
     if (m_scan) {
         ClearedList::Resume r;
         r.request = m_scan->request;
-        r.beforeRow = r.request.before.isValid() ? r.request.before.row() : -1;
+        const QPersistentModelIndex before = placeBefore(r.request);
+        r.beforeRow = before.isValid() ? before.row() : -1;
         if (m_scan->added > 0) {
             r.request.skip = m_scan->added;
             const QPersistentModelIndex after = placeAfter(m_scan->recent);
@@ -1007,7 +1053,8 @@ void MainWindow::clearPlaylist()
     for (const AddRequest &request : m_queue) {
         ClearedList::Resume r;
         r.request = request;
-        r.beforeRow = request.before.isValid() ? request.before.row() : -1;
+        const QPersistentModelIndex before = placeBefore(request);
+        r.beforeRow = before.isValid() ? before.row() : -1;
         resume.push_back(r);
     }
     stopScans();
@@ -1037,7 +1084,6 @@ void MainWindow::undoClear()
     m_actUndo->setEnabled(false);
     m_controls->hideUndo();
     // Whatever was opened since goes after the list that comes back.
-    const QStringList since = m_playlist->files();
     const bool sincePlaying = !nothingLoaded();
     const int sinceCurrent = m_playlist->currentIndex();
     // A folder opened since whose first files haven't come yet would
@@ -1053,7 +1099,10 @@ void MainWindow::undoClear()
         m_scan->scan->deleteLater();
         m_scan.reset();
     }
-    m_playlist->setFiles(cleared.files + since);
+    // Put back in front of what was opened since, rather than replacing
+    // it all: a folder opened since and still being read keeps its place
+    // (the files it added, files added after it), so it stays whole.
+    m_playlist->insert(0, cleared.files);
     // A folder that was still being read when the list was cleared: read
     // the rest of it (and what waited for it), before anything opened since.
     std::deque<AddRequest> resume;
@@ -1061,6 +1110,7 @@ void MainWindow::undoClear()
         AddRequest request = r.request;
         request.replace = false;
         request.before = r.beforeRow >= 0 ? QPersistentModelIndex(m_playlist->index(r.beforeRow)) : QPersistentModelIndex();
+        request.later.clear();
         request.after = r.afterRow >= 0 ? QPersistentModelIndex(m_playlist->index(r.afterRow)) : QPersistentModelIndex();
         request.playNow = false;   // Undo brings back what played, below
         resume.push_back(request);
@@ -1143,6 +1193,7 @@ void MainWindow::advanceOrFinish()
 void MainWindow::onFileLoaded(const QString &path)
 {
     m_loadPending = false;
+    m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
     if (m_resumeAt > 0 && path == m_resumePath)
@@ -1187,7 +1238,8 @@ void MainWindow::updateNowPlaying()
     const QString name = QFileInfo(path).fileName().isEmpty() ? path : QFileInfo(path).fileName();
     m_controls->setNowPlaying(m_playlist->count() > 1
                                   ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
-                                  : name);
+                                  : name,
+                              name);
 }
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
@@ -1211,6 +1263,7 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
     m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
+    m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
 }
 
