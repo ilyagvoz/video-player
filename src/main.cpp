@@ -50,8 +50,13 @@ int main(int argc, char *argv[])
     QFile qss(QStringLiteral(":/style/style.qss"));
     if (qss.open(QIODevice::ReadOnly))
         app.setStyleSheet(QString::fromUtf8(qss.readAll()));
+#ifndef Q_OS_MACOS
+    // Not on macOS: there the app's icon is the Dock's, and setting one here
+    // would swap the bundle's icon.icns (with Apple's margins) for this
+    // full-bleed picture while the app runs.
     if (QFile::exists(QStringLiteral(":/icons/app.png")))
         QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
+#endif
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Plays video and audio files."));
