@@ -182,16 +182,21 @@ first file starts playing at once, then the rest at most every 100 ms (at
 once when 500 wait), even while the drive is still listing folders with
 nothing to play in them. The pointer shows a small hourglass meanwhile. A
 few files (up to 64, no folder) opened or dropped while a folder is being
-read join the list at once, and "Play now" plays them at once; folders
-wait their turn. Either way everything joins the list in the order it was
-opened: what was opened earlier and is still being read goes before them,
-and plays first if nothing played. A folder dropped between two rows
-stays together even if rows, its own included, are dragged around or
-deleted meanwhile. If the list runs out before the next files are found,
+read join the list at once, and "Play now" plays them at once, right
+after the playing file, whether the folder has shown anything yet or not;
+folders wait their turn. Either way everything joins the list in the order
+it was opened: what was opened earlier and is still being read goes before
+files added later at the same place (the end, or the same row), and plays
+first if nothing played. A folder stays where it was opened even if a file
+added after it is dragged elsewhere before the folder shows, and a folder
+dropped between two rows stays together even if rows, its own included,
+are dragged around or deleted meanwhile; a drag inside the list moves the
+rows picked up, even if the folder adds rows above them during the drag. If the list runs out before the next files are found,
 the next one found plays. Opening something else in place of the list
 stops the reading; clearing the list stops it too, and Undo brings back
 the whole folder, playing on where it was; a folder opened after the
-Clear whose files hadn't come yet goes after it. Only names are judged,
+Clear whose files hadn't come yet goes after it, and one that is showing
+already plays on, whole, with files added after it still after it. Only names are judged,
 so subtitles, pictures and `.nfo` files cost nothing beyond the folder
 listing; hidden files and folders (and, on every system, names starting
 with a dot), folders reached twice through a link (a loop included) and
