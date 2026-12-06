@@ -85,6 +85,25 @@ QString baseName(const QString &path)
 
 std::atomic<int> g_folderDelayMs{0};
 
+// Tests only (see setFolderHookForTests(), setHiddenCheckForTests()). Set
+// while no folder is read, so read without a lock.
+std::function<void(const QString &)> &folderHook()
+{
+    static auto &f = *new std::function<void(const QString &)>;   // never destroyed, as above
+    return f;
+}
+std::function<bool(const QFileInfo &)> &hiddenCheck()
+{
+    static auto &f = *new std::function<bool(const QFileInfo &)>;
+    return f;
+}
+
+bool isHidden(const QFileInfo &entry)
+{
+    const auto &check = hiddenCheck();
+    return check ? check(entry) : entry.isHidden();
+}
+
 /// One folder to read: its path and how far below the opened folder it is.
 struct Folder
 {
@@ -139,6 +158,8 @@ struct Scan
         --foldersLeft;
         if (const int ms = g_folderDelayMs.load())
             QThread::msleep(ms);
+        if (const auto &hook = folderHook())
+            hook(folder.path);
 
         // Names are judged first, so a subtitle, picture or .nfo costs no
         // look at the disk beyond the folder listing itself (on a network
@@ -157,9 +178,9 @@ struct Scan
             if (name.startsWith(QLatin1Char('.')))
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
             if (hasMediaExtension(name) && entry.isFile()) {
-                if (!entry.isHidden())
+                if (!isHidden(entry))
                     files.emplace_back(name, entry.absoluteFilePath());
-            } else if (entry.isDir() && !entry.isHidden()
+            } else if (entry.isDir() && !isHidden(entry)
                        // An iMovie or Final Cut library is a folder full of
                        // render files, not the user's.
                        && !entry.isBundle()) {
@@ -298,6 +319,16 @@ QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
 void setFolderDelayForTests(int ms)
 {
     g_folderDelayMs.store(ms);
+}
+
+void setFolderHookForTests(std::function<void(const QString &folder)> hook)
+{
+    folderHook() = std::move(hook);
+}
+
+void setHiddenCheckForTests(std::function<bool(const QFileInfo &entry)> isHidden)
+{
+    hiddenCheck() = std::move(isHidden);
 }
 
 QStringList orderDroppedItems(const QStringList &paths)

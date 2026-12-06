@@ -152,8 +152,10 @@ private:
     /// and starts the first if asked to or if nothing plays. Returns the row
     /// of the first; `started` tells whether it started. With `announce`, a
     /// message says how many were added if none started.
+    /// `idleStarts` false: it doesn't start just because nothing plays
+    /// (something opened before it, and not found yet, plays first).
     int addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                 bool *started = nullptr);
+                 bool *started = nullptr, bool idleStarts = true);
 
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
@@ -170,6 +172,18 @@ private:
     };
     /// Adds it now, or starts reading its folders.
     void runRequest(const AddRequest &request);
+    /// A few files, no folder: quick to look at, so added at once, even
+    /// while folders are being read.
+    static bool isQuick(const AddRequest &request);
+    /// Adds a quick request now. Opens still to come that were made before
+    /// it (the folder being read, and the first `ahead` that wait) go
+    /// before it if it went to the end.
+    void runQuick(const AddRequest &request, size_t ahead);
+    /// Runs the quick requests that wait, once the list they join is known.
+    void runQuickWaiting();
+    /// The folder being read will replace the list, and nothing of it has
+    /// come yet.
+    bool replacePending() const;
     /// Runs the requests that waited, up to the next folder to read.
     void runQueue();
     void onScanFiles(const QStringList &files);
@@ -242,7 +256,9 @@ private:
         AddRequest request;
         int added = 0;               // files added so far
         bool playing = false;        // its first file was started
-        QPersistentModelIndex last;  // the last file it added: the next go after it
+        // The last files it added, newest last: the next go after the
+        // newest that is still in place (see placeAfter()).
+        std::deque<QPersistentModelIndex> recent;
     };
     std::optional<ScanJob> m_scan;
     std::deque<AddRequest> m_queue;   // opens and drops waiting for it
