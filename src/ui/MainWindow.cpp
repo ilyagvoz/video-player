@@ -291,6 +291,8 @@ void MainWindow::createActions()
     const auto make = [this](const QString &text, auto slot, const QList<QKeySequence> &keys = {}) {
         auto *action = new QAction(text, this);
         action->setShortcuts(keys);
+        // macOS hides keys in right-click menus unless asked.
+        action->setShortcutVisibleInContextMenu(true);
         connect(action, &QAction::triggered, this, slot);
         // Shortcuts only fire for actions that belong to a visible widget;
         // adding each to the window keeps them working with no menu bar and
@@ -467,8 +469,10 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
     if (files.isEmpty()) {
         const QFileInfo one(paths.first());
         const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
-        m_controls->showMessage(paths.size() == 1 && one.isDir() ? tr("No video or audio files in %1").arg(name)
-                                                                 : tr("Nothing to play: no video or audio files"));
+        if (paths.size() == 1 && one.isDir())
+            m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name);
+        else
+            m_controls->showMessage(tr("Nothing to play: no video or audio files"));
         // A scripted run (--exit-on-end) with nothing to play must not wait
         // forever: quit as failed.
         if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty()) {
@@ -488,15 +492,18 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
     // "Nothing playing" includes the moment between asking for a file and
     // mpv starting it, so a drop right after opening doesn't take over. A
     // file held on its last frame has finished: what is added plays.
-    const bool nothingPlaying = nothingLoaded() || m_player->isAtEnd();
+    const bool nothingPlaying = nothingLoaded() || listFinished();
     const int first = m_playlist->insert(insertRow, files);
     if (nothingPlaying || playNow) {
         m_anyFailed = false;
         m_playlist->setCurrentIndex(first);
         playCurrent();
     } else {
-        m_controls->showMessage(files.size() == 1 ? tr("Added %1 to the playlist").arg(QFileInfo(files.first()).fileName())
-                                                  : tr("Added %1 files to the playlist").arg(files.size()));
+        const QString name = QFileInfo(files.first()).fileName();
+        if (files.size() == 1)
+            m_controls->showMessage(tr("Added %1 to the playlist").arg(name), ControlBar::kMessageMs, name);
+        else
+            m_controls->showMessage(tr("Added %1 files to the playlist").arg(files.size()));
     }
 }
 
@@ -533,9 +540,11 @@ void MainWindow::togglePlayPause()
     // Within this of the end, paused, Play starts the file again: a seek
     // past the end while paused stops on the last frame without mpv calling
     // it the end, and there is nothing left to play.
+    // Only the last file is held there: paused this close to the end of any
+    // other, Play plays on and the next file follows.
     constexpr double kEndSlack = 0.25;
     const bool atEnd = m_player->isAtEnd()
-        || (m_player->isPaused() && m_player->duration() > 0
+        || (!m_playlist->hasNext() && m_player->isPaused() && m_player->duration() > 0
             && m_player->duration() - m_player->position() < kEndSlack);
     if (!m_player->isIdle() && atEnd) {
         // The last file ended and waits on its last frame: play it again.
@@ -569,6 +578,18 @@ void MainWindow::playPrevious()
 {
     showControls();
     const bool loaded = !m_player->isIdle();
+    if (listFinished()) {
+        // The list has finished on the last file's last frame: Previous
+        // plays the file before it at once, as it would have while that
+        // file played its last seconds. A single file plays again.
+        if (m_playlist->previous()) {
+            playCurrent();
+        } else {
+            m_player->seek(0);
+            m_player->play();
+        }
+        return;
+    }
     if (loaded && m_player->position() > kRestartThreshold) {
         m_player->seek(0);
         return;
@@ -712,6 +733,7 @@ void MainWindow::undoClear()
         return;
     m_anyFailed = false;
     m_resumeAt = cleared.position;
+    m_resumePath = m_playlist->current();
     playCurrent();
     if (cleared.paused)
         m_player->pause();
@@ -727,7 +749,7 @@ void MainWindow::fitWindowToVideo()
     if (!hasPicture())
         return;
     // The controls and the playlist float over the video, so the video area
-    // is the whole window below the title bar: Fit counts only the title bar.
+    // is the whole client area: Fit counts only the window's frame.
     m_sizer->fit();
     showControls();
 }
@@ -760,12 +782,15 @@ void MainWindow::advanceOrFinish()
         QApplication::exit(m_anyFailed ? 1 : 0);
 }
 
-void MainWindow::onFileLoaded(const QString & /*path*/)
+void MainWindow::onFileLoaded(const QString &path)
 {
     m_loadPending = false;
-    if (m_resumeAt > 0)
-        m_player->seek(m_resumeAt);   // Undo of a cleared list: where it was
+    // Undo of a cleared list: back where it was, in that file only (not in
+    // the next one, if it failed to load or Next was pressed meanwhile).
+    if (m_resumeAt > 0 && path == m_resumePath)
+        m_player->seek(m_resumeAt);
     m_resumeAt = -1;
+    m_resumePath.clear();
     m_pictureTimer->start();
     updateTitle();
     updatePictureState();
@@ -822,7 +847,8 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
 {
     m_anyFailed = true;
     const QString name = QFileInfo(path).fileName();
-    m_controls->showMessage(tr("Can't play %1: %2").arg(name.isEmpty() ? path : name, message));
+    const QString shown = name.isEmpty() ? path : name;
+    m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
 }
 
@@ -865,6 +891,12 @@ void MainWindow::updateNavigation()
 bool MainWindow::nothingLoaded() const
 {
     return m_player->isIdle() && !m_loadPending;
+}
+
+bool MainWindow::listFinished() const
+{
+    // The last file played to its end and is held on its last frame.
+    return !m_player->isIdle() && !m_loadPending && m_player->isAtEnd();
 }
 
 bool MainWindow::hasPicture() const
@@ -1056,6 +1088,9 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
         return;
     }
     // Over a video: "Play now" or "Add to playlist", by where it is dropped.
+    // Once the list has finished, what is dropped plays whichever half it
+    // lands on (addPaths()): one panel then, "Play".
+    m_dropZone->setSingle(listFinished());
     m_dropZone->setPointer(m_dropZone->mapFrom(this, event->position().toPoint()));
     showDropZone(true);
 }

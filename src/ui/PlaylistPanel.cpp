@@ -22,6 +22,10 @@ namespace {
 
 bool isListKey(const QKeyEvent *key)
 {
+    // With Alt, Ctrl or Cmd held it is a window command (Alt+Enter is full
+    // screen); Shift still extends the selection.
+    if (key->modifiers() & (Qt::AltModifier | Qt::ControlModifier | Qt::MetaModifier))
+        return false;
     switch (key->key()) {
     case Qt::Key_Up:
     case Qt::Key_Down:

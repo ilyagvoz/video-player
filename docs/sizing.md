@@ -19,11 +19,16 @@ All sizes are Qt *logical* pixels (what `QWidget::geometry()` and
 `QScreen::availableGeometry()` use) unless they say *physical*: logical times
 the screen's scaling (1.5 at 150 %, 2 on a Retina display).
 
-**What counts as the window.** Only the client area and the title bar must be
-on screen. The side and bottom borders may reach past a screen's edge: on
-Windows 10 and 11 they are mostly an invisible 7-8 px resize area, and a window
-snapped to half the screen already has them past the edge. macOS windows have
-no borders. `visiblePart()` gives this rectangle.
+**What counts as the window.** Everything of it that shows: the client area,
+the title bar and the borders. Fit keeps all of that on screen. Only a part of
+the frame that is drawn with nothing may reach past a screen's edge: on
+Windows 10 and 11 the side and bottom borders Qt reports are 8 px, of which a
+1 px line shows and the rest is an invisible resize area (`WindowSizer` asks
+Windows' desktop window manager for the visible bounds; under Wine, or with no
+such answer, all of the frame counts). Linux window managers draw all of their
+frame, and macOS windows have only a title bar. `visiblePart()` gives this
+rectangle. (Remembered placements, rule 3, still need only the client area and
+title bar on screen: a window the user snapped half off the edge stays there.)
 
 ## Rule 1: keep-size (the default)
 
@@ -59,9 +64,9 @@ has exactly the video's shape, so the picture fills it to the last pixel.
 - **Which screen:** the one the window is mostly on (largest overlap; on a
   tie, the one holding the window's centre; off every screen, the nearest).
 - **Free space:** that screen's available area (without the taskbar, Dock or
-  menu bar), minus the title bar's height, minus any part of the window that
-  is not video (a menu bar inside the window, a docked control bar). Controls
-  that overlay the video take no space.
+  menu bar), minus the frame that shows (title bar and borders), minus any
+  part of the window that is not video (a menu bar inside the window, a
+  docked control bar). Controls that overlay the video take no space.
 - **Size:** the video's shape decides which side limits. A video relatively
   wider than the free space gets the full width; a taller one the full
   height. That side is made as long as possible; the other follows from the
@@ -105,22 +110,28 @@ levels (100 % to 300 %):
 
 ### Fit, in numbers
 
-1920 x 1080 screen at 100 %, 40 px taskbar, Windows 31 px title bar (free
-space for the video 1920 x 1009):
+1920 x 1080 screen at 100 %, 40 px taskbar, Windows 31 px title bar and 1 px
+visible borders (free space for the video 1918 x 1008):
 
 | Video | Video area | Why |
 |---|---|---|
-| 1920 x 1080 (16:9) | 1793 x 1009 | height limits; mpv shrinks to 1009 / 1080 x 1920 = 1793.8, truncated to 1793 |
-| 1280 x 720 (16:9) | 1794 x 1009 | enlarged: mpv computes the height from the width (1009.1, truncated to 1009) |
-| 1440 x 1080 (4:3) | 1345 x 1009 | |
-| 2560 x 1080 (21:9) | 1920 x 810 | width limits |
-| 1920 x 804 (2.39:1) | 1920 x 804 | |
-| 1080 x 1920 (9:16) | 567 x 1009 | portrait |
-| 3840 x 400 | 1920 x 200 | very wide |
+| 1920 x 1080 (16:9) | 1792 x 1008 | height limits; 1008 / 1080 x 1920 = 1792 exactly |
+| 1280 x 720 (16:9) | 1792 x 1008 | |
+| 1440 x 1080 (4:3) | 1344 x 1008 | |
+| 640 x 480 (4:3) | 1345 x 1008 | enlarged: at 1344 mpv draws 1007 high, a 1 px bar |
+| 2560 x 1080 (21:9) | 1917 x 809 | width limits; at 1918 mpv draws 1917 wide |
+| 1920 x 804 (2.39:1) | 1917 x 803 | the window, borders included, spans x 0 to 1918 |
+| 1080 x 1920 (9:16) | 567 x 1008 | portrait |
+| 3840 x 400 | 1910 x 199 | very wide; the first bar-free size 8 px in |
+
+Under Wine or on Linux, with a frame drawn in full (say 1 px borders and a 24
+px title bar), the 1920 x 804 clip gets the same 1917 x 803 and the window
+spans x 0 to 1918; before, it was 1920 wide and its borders sat 1 px past
+each edge of the screen.
 
 2560 x 1440 screen at 150 % (1707 x 960 logical, 48 px taskbar): 16:9 gives
-1567 x 881 logical = 2351 x 1322 physical; 4:3 gives 1175 x 881; 21:9 gives
-1707 x 720.
+1565 x 880 logical = 2348 x 1320 physical; 4:3 gives 1173 x 880; 21:9 gives
+1701 x 718.
 
 MacBook Pro 14" Retina (1512 x 982 points, 38 pt menu bar, 28 pt title bar):
 16:9 gives 1510 x 849 points (3020 x 1698 physical). The full 1512 or 1511
@@ -189,9 +200,9 @@ only creates it and calls it. It never resizes the window when a file loads
   never reported: Windows leaving full screen, Linux without a window
   manager), the change is unconfirmed: the placement is not saved and a Fit
   waits.
-- **Fit** (the control bar's button, **F**, the right-click and macOS menus):
-  - Only the title bar counts as chrome: the controls and the playlist float
-    over the video. Chrome is measured as whatever the window holds around
+- **Fit** (the control bar's button, **W**, the right-click and macOS menus):
+  - Nothing inside the window counts as chrome: the controls and the
+    playlist float over the video. Chrome is measured as whatever the window holds around
     the video area, so a menu bar or a docked panel would be counted.
   - `sourceHeight` comes from mpv's `video-out-params` (`h`, or `w` when the
     video is turned by 90 or 270 degrees): what the video output uses.

@@ -12,10 +12,6 @@ command on each. That command:
   copy, and checks the window-size rules in real windows,
 - prints **PASS** or **FAIL**, with one line per step.
 
-> **For now:** until the pull request that adds these scripts is merged, type
-> `git checkout claude/local-installers` once after getting the project (step
-> 4 below), so the scripts are there. After the merge, `main` has them.
-
 Everything it downloads or builds stays inside the project folder. Nothing is
 installed elsewhere, except the tools in "Before the first run" and, on
 Windows, a test install that is removed again.
@@ -160,12 +156,15 @@ branch is put in `work/` inside the project folder; your own folder stays as
 it is.
 
 ```sh
-scripts/local/build-macos.sh --branch claude/hwdec-fast-fallback      # Mac
+scripts/local/build-macos.sh --branch BRANCH-NAME      # Mac
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch claude/size-lock-fit   # Windows
+powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch BRANCH-NAME   # Windows
 ```
+
+Put the branch's name, as the pull request on GitHub shows it, in place of
+`BRANCH-NAME`.
 
 A branch that doesn't have the installer files yet is still built and tested;
 the installer steps then show SKIPPED.

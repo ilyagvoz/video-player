@@ -14,6 +14,7 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <dwmapi.h>
 #endif
 
 namespace {
@@ -275,6 +276,54 @@ bool WindowSizer::isSizeFromBeforeFit() const
     return false;
 }
 
+QMargins WindowSizer::hiddenFrame() const
+{
+#ifdef Q_OS_WIN
+    // Windows 10 and 11 draw a 1 px line of the side and bottom borders; the
+    // rest of the frame Qt reports there is invisible resize area. The
+    // desktop window manager knows where the visible window ends (its
+    // extended frame bounds): everything between that and the client area
+    // shows, the rest of Qt's frame doesn't. Without it (Wine, or Windows
+    // with the window manager off), all of the frame counts as shown.
+    if (!m_window->isVisible() || !isNormal())
+        return m_hidden;
+    const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    RECT bounds{};
+    RECT client{};
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof bounds))
+        || !GetClientRect(hwnd, &client))
+        return QMargins();
+    POINT topLeft{client.left, client.top};
+    POINT bottomRight{client.right, client.bottom};
+    if (!ClientToScreen(hwnd, &topLeft) || !ClientToScreen(hwnd, &bottomRight))
+        return QMargins();
+    const qreal dpr = m_window->devicePixelRatioF() > 0 ? m_window->devicePixelRatioF() : 1.0;
+    // Physical pixels of frame that show on each side, in logical pixels,
+    // rounded up: a part pixel that shows counts.
+    const auto logical = [dpr](long physical) { return int(std::ceil(std::max(0L, physical) / dpr)); };
+    const QMargins shown(logical(topLeft.x - bounds.left), logical(topLeft.y - bounds.top),
+                         logical(bounds.right - bottomRight.x), logical(bounds.bottom - bottomRight.y));
+    const QMargins frame = measuredMargins();
+    const QMargins hidden(std::max(0, frame.left() - shown.left()), std::max(0, frame.top() - shown.top()),
+                          std::max(0, frame.right() - shown.right()), std::max(0, frame.bottom() - shown.bottom()));
+    // Like the frame itself, a reading of none just after a state change is
+    // a passing moment: keep the one measured before.
+    if (frame.isNull())
+        return m_hidden;
+    m_hidden = hidden;
+    return hidden;
+#else
+    // Linux window managers draw all of the frame they report, and macOS
+    // has only its title bar: all of it shows.
+    return QMargins();
+#endif
+}
+
+QRect WindowSizer::visibleWindow() const
+{
+    return sizing::visiblePart(m_window->geometry(), measuredMargins(), hiddenFrame());
+}
+
 QMargins WindowSizer::marginsForFit() const
 {
     if (isNormal() && m_window->isVisible()) {
@@ -333,6 +382,7 @@ void WindowSizer::applyFit(bool afterStateChange)
     request.sourceHeight = m_fitSourceHeight;
     request.frameGeometry = m_window->frameGeometry();
     request.frameMargins = marginsForFit();
+    request.hiddenFrame = hiddenFrame();
     request.chrome = chrome();
     request.minimumSize = minimumClientSize(request.frameMargins);
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
@@ -342,10 +392,13 @@ void WindowSizer::applyFit(bool afterStateChange)
         return;
     }
 
-    qInfo("Fit: %dx%d video -> window %d,%d %dx%d on %s (picture %dx%d physical pixels, %s)",
+    const QMargins shown = sizing::visibleFrame(request.frameMargins, request.hiddenFrame);
+    qInfo("Fit: %dx%d video -> window %d,%d %dx%d on %s (picture %dx%d physical pixels, %s; frame shown "
+          "%d,%d,%d,%d)",
           m_fitVideo.width(), m_fitVideo.height(), fit.geometry.x(), fit.geometry.y(), fit.geometry.width(),
           fit.geometry.height(), qPrintable(fit.screenName), fit.framebuffer.width(), fit.framebuffer.height(),
-          fit.exact ? "no bars" : "with a thin bar or, for a very thin video, bars at the sides");
+          fit.exact ? "no bars" : "with a thin bar or, for a very thin video, bars at the sides", shown.left(),
+          shown.top(), shown.right(), shown.bottom());
     m_checkFramebuffer = true;
     m_window->setGeometry(fit.geometry);
     // Rule 4: the fitted size is the one remembered. (The move and resize
