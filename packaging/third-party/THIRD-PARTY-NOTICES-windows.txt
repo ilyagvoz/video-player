@@ -15,9 +15,11 @@ licensed under the GNU General Public License, version 3 or later.
 
 That package was built by the recipe at
 https://github.com/shinchiro/mpv-winbuild-cmake (commit 75033c1e5b207aee88d0c44a5839331ba64dfb5d, 2026-12-03),
-which takes each library from the source repository named below as it stood
-on the day of the build (2026-12-04), unless a version is given. The list
-below is the recipe's set of libraries that libmpv is built from.
+which takes each library from the source repository named below (from its
+default branch unless a branch is named) as it stood on the day of the build
+(2026-12-04), unless a version or commit is given. The package records no
+commit for most of them. The list below is the recipe's set of libraries
+that libmpv is built from, with the Rust code that one of them brings in.
 
 The user interface uses Qt 6.10.1, under the GNU Lesser General Public
 License, version 3. Qt's libraries are included unmodified, as separate DLLs
@@ -130,7 +132,8 @@ Video engine (libmpv-2.dll)
              https://lame.sourceforge.io)
 
  20. Opus (as of the 2026-12-04 build)
-    What:    Opus audio codec
+    What:    Opus audio codec, with its neural network model data (opus_data,
+             under the same licence)
     Licence: BSD-3-Clause
     Source:  https://github.com/xiph/opus
 
@@ -172,7 +175,7 @@ Video engine (libmpv-2.dll)
  28. Rubber Band Library (as of the 2026-12-04 build)
     What:    Audio time-stretching
     Licence: GPL-2.0-or-later
-    Source:  https://github.com/breakfastquay/rubberband
+    Source:  https://github.com/breakfastquay/rubberband (branch default)
 
  29. libsamplerate (as of the 2026-12-04 build)
     What:    Audio resampling for Rubber Band
@@ -237,223 +240,244 @@ Video engine (libmpv-2.dll)
     Licence: GPL-2.0-or-later and LGPL-2.0-or-later (per file, see text)
     Source:  https://github.com/zapping-vbi/zvbi
 
- 41. subrandr (as of the 2026-12-04 build)
-    What:    Subtitle rendering
+ 41. subrandr commit d73d44a65e318580e60f153fa84be5a90dde72df (last before the build)
+    What:    Subtitle rendering (written in Rust)
     Licence: MPL-2.0
     Source:  https://github.com/afishhh/subrandr
 
- 42. uchardet (as of the 2026-12-04 build)
+ 42. Rust standard library (as used by the build)
+    What:    Linked into subrandr by the Rust compiler
+    Licence: MIT OR Apache-2.0 (MIT chosen)
+    Source:  https://github.com/rust-lang/rust
+
+ 43. Rust crates used by subrandr from subrandr's Cargo.lock
+    What:    35 crates (ICU4X, quick-xml, the windows crates and others), each
+             named in part 2
+    Licence: MIT, MIT OR Apache-2.0, Unicode-3.0 (per crate, see text)
+    Source:  https://crates.io
+
+ 44. uchardet (as of the 2026-12-04 build)
     What:    Subtitle text encoding detection
     Licence: MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later (MPL-1.1 text
              included)
     Source:  https://gitlab.freedesktop.org/uchardet/uchardet
 
- 43. GNU libiconv 1.19.1
+ 45. GNU libiconv 1.19.1
     What:    Text encoding conversion
     Licence: LGPL-2.1-or-later
     Source:  https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz
 
- 44. libxml2 (as of the 2026-12-04 build)
+ 46. libxml2 (as of the 2026-12-04 build)
     What:    XML parsing
     Licence: MIT
     Source:  https://github.com/GNOME/libxml2
 
- 45. libplacebo (as of the 2026-12-04 build)
+ 47. libplacebo (as of the 2026-12-04 build)
     What:    Video rendering
     Licence: LGPL-2.1-or-later
     Source:  https://github.com/haasn/libplacebo
 
- 46. glad (as of the 2026-12-04 build)
+ 48. glad (as of the 2026-12-04 build)
     What:    OpenGL/Vulkan loader generator
     Licence: MIT AND Apache-2.0
     Source:  https://github.com/Dav1dde/glad (branch glad2)
 
- 47. fast_float (as of the 2026-12-04 build)
+ 49. fast_float (as of the 2026-12-04 build)
     What:    Number parsing
     Licence: MIT (chosen from MIT OR Apache-2.0 OR BSL-1.0)
     Source:  https://github.com/fastfloat/fast_float
 
- 48. xxHash (as of the 2026-12-04 build)
+ 50. xxHash (as of the 2026-12-04 build)
     What:    Hashing
     Licence: BSD-2-Clause
-    Source:  https://github.com/Cyan4973/xxHash
+    Source:  https://github.com/Cyan4973/xxHash (branch dev)
 
- 49. Vulkan Loader (as of the 2026-12-04 build)
+ 51. Vulkan Loader (as of the 2026-12-04 build)
     What:    Vulkan API loader
     Licence: Apache-2.0
     Source:  https://github.com/KhronosGroup/Vulkan-Loader
 
- 50. shaderc (as of the 2026-12-04 build)
+ 52. Vulkan-Headers (as of the 2026-12-04 build)
+    What:    Vulkan API headers
+    Licence: Apache-2.0 OR MIT (see text)
+    Source:  https://github.com/KhronosGroup/Vulkan-Headers
+
+ 53. shaderc (as of the 2026-12-04 build)
     What:    Shader compiler
     Licence: Apache-2.0
     Source:  https://github.com/google/shaderc
 
- 51. glslang (as of the 2026-12-04 build)
+ 54. glslang (as of the 2026-12-04 build)
     What:    GLSL/HLSL front end for shaderc
     Licence: BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0 and others (see text)
     Source:  https://github.com/KhronosGroup/glslang
 
- 52. SPIRV-Tools (as of the 2026-12-04 build)
+ 55. SPIRV-Tools (as of the 2026-12-04 build)
     What:    SPIR-V tools for shaderc
     Licence: Apache-2.0
     Source:  https://github.com/KhronosGroup/SPIRV-Tools
 
- 53. SPIRV-Headers (as of the 2026-12-04 build)
+ 56. SPIRV-Headers (as of the 2026-12-04 build)
     What:    SPIR-V headers
     Licence: MIT-style (Khronos, see text)
     Source:  https://github.com/KhronosGroup/SPIRV-Headers
 
- 54. SPIRV-Cross (as of the 2026-12-04 build)
+ 57. SPIRV-Cross (as of the 2026-12-04 build)
     What:    Shader cross-compiler
     Licence: Apache-2.0
     Source:  https://github.com/KhronosGroup/SPIRV-Cross
 
- 55. ANGLE (EGL and KHR headers only) (as of the 2026-12-04 build)
+ 58. ANGLE (EGL and KHR headers only) (as of the 2026-12-04 build)
     What:    OpenGL ES on Direct3D headers
     Licence: BSD-3-Clause; Khronos headers Apache-2.0
     Source:  https://github.com/google/angle
 
- 56. libarchive (as of the 2026-12-04 build)
+ 59. libarchive (as of the 2026-12-04 build)
     What:    Playing media inside archives
     Licence: BSD-2-Clause (see text)
     Source:  https://github.com/libarchive/libarchive
 
- 57. bzip2 (as of the 2026-12-04 build)
+ 60. bzip2 (as of the 2026-12-04 build)
     What:    Compression
     Licence: bzip2-1.0.6
     Source:  https://gitlab.com/bzip2/bzip2
 
- 58. XZ Utils (liblzma) (as of the 2026-12-04 build)
+ 61. XZ Utils (liblzma) (as of the 2026-12-04 build)
     What:    Compression
     Licence: 0BSD
     Source:  https://github.com/tukaani-project/xz
 
- 59. Zstandard (as of the 2026-12-04 build)
+ 62. Zstandard (as of the 2026-12-04 build)
     What:    Compression
     Licence: BSD-3-Clause (chosen from BSD-3-Clause OR GPL-2.0)
-    Source:  https://github.com/facebook/zstd
+    Source:  https://github.com/facebook/zstd (branch dev)
 
- 60. zlib-ng (as of the 2026-12-04 build)
+ 63. zlib-ng (as of the 2026-12-04 build)
     What:    Compression
     Licence: Zlib
-    Source:  https://github.com/zlib-ng/zlib-ng
+    Source:  https://github.com/zlib-ng/zlib-ng (branch develop)
 
- 61. LZO 2.10
+ 64. LZO 2.10
     What:    Compression
     Licence: GPL-2.0-or-later
     Source:  https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz
 
- 62. Brotli (as of the 2026-12-04 build)
+ 65. Brotli (as of the 2026-12-04 build)
     What:    Compression
     Licence: MIT
     Source:  https://github.com/google/brotli
 
- 63. libbluray (as of the 2026-12-04 build)
+ 66. libbluray (as of the 2026-12-04 build)
     What:    Blu-ray playback
     Licence: LGPL-2.1-or-later
     Source:  https://code.videolan.org/videolan/libbluray
 
- 64. libudfread (as of the 2026-12-04 build)
+ 67. libudfread (as of the 2026-12-04 build)
     What:    UDF file system reading (Blu-ray)
     Licence: LGPL-2.1-or-later
     Source:  https://code.videolan.org/videolan/libudfread
 
- 65. libdvdnav (as of the 2026-12-04 build)
+ 68. libdvdnav (as of the 2026-12-04 build)
     What:    DVD navigation
     Licence: GPL-2.0-or-later
     Source:  https://code.videolan.org/videolan/libdvdnav
 
- 66. libdvdread (as of the 2026-12-04 build)
+ 69. libdvdcss (as of the 2026-12-04 build)
+    What:    Reading encrypted DVDs (CSS)
+    Licence: GPL-2.0-or-later
+    Source:  https://code.videolan.org/videolan/libdvdcss
+
+ 70. libdvdread (as of the 2026-12-04 build)
     What:    DVD reading
     Licence: GPL-2.0-or-later
     Source:  https://code.videolan.org/videolan/libdvdread
 
- 67. curl (as of the 2026-12-04 build)
+ 71. curl (as of the 2026-12-04 build)
     What:    Network streams (HTTP and others)
     Licence: curl (MIT-style)
     Source:  https://github.com/curl/curl
 
- 68. OpenSSL (as of the 2026-12-04 build)
+ 72. OpenSSL (as of the 2026-12-04 build)
     What:    Encryption for network streams
     Licence: Apache-2.0
     Source:  https://github.com/openssl/openssl
 
- 69. libssh (as of the 2026-12-04 build)
+ 73. libssh (as of the 2026-12-04 build)
     What:    SFTP streams
     Licence: LGPL-2.1-or-later
     Source:  https://gitlab.com/libssh/libssh-mirror
 
- 70. SRT (as of the 2026-12-04 build)
+ 74. SRT (as of the 2026-12-04 build)
     What:    SRT streams
     Licence: MPL-2.0
     Source:  https://github.com/Haivision/srt
 
- 71. c-ares (as of the 2026-12-04 build)
+ 75. c-ares (as of the 2026-12-04 build)
     What:    DNS lookups for curl
     Licence: MIT
     Source:  https://github.com/c-ares/c-ares
 
- 72. nghttp2 (as of the 2026-12-04 build)
+ 76. nghttp2 (as of the 2026-12-04 build)
     What:    HTTP/2 for curl
     Licence: MIT
     Source:  https://github.com/nghttp2/nghttp2
 
- 73. nghttp3 (as of the 2026-12-04 build)
+ 77. nghttp3 (as of the 2026-12-04 build)
     What:    HTTP/3 for curl
     Licence: MIT
     Source:  https://github.com/ngtcp2/nghttp3
 
- 74. ngtcp2 (as of the 2026-12-04 build)
+ 78. ngtcp2 (as of the 2026-12-04 build)
     What:    QUIC for curl
     Licence: MIT
     Source:  https://github.com/ngtcp2/ngtcp2
 
- 75. libpsl (as of the 2026-12-04 build)
-    What:    Public Suffix List for curl
-    Licence: MIT
+ 79. libpsl (as of the 2026-12-04 build)
+    What:    Public Suffix List for curl, with the list built in
+    Licence: MIT; built-in list data MPL-2.0; parts BSD-3-Clause (Chromium)
     Source:  https://github.com/rockdaboot/libpsl
 
- 76. LuaJIT (OpenResty branch) (as of the 2026-12-04 build)
+ 80. LuaJIT (OpenResty branch) (as of the 2026-12-04 build)
     What:    Lua scripting
     Licence: MIT
-    Source:  https://github.com/openresty/luajit2
+    Source:  https://github.com/openresty/luajit2 (branch v2.1-agentzh)
 
- 77. MuJS (as of the 2026-12-04 build)
+ 81. MuJS (as of the 2026-12-04 build)
     What:    JavaScript scripting
     Licence: ISC
     Source:  https://codeberg.org/ccxvii/mujs
 
- 78. libsixel (as of the 2026-12-04 build)
+ 82. libsixel commit af12e5bc6f3f69ad83479da85ddb371420da9b17
     What:    Sixel graphics output
     Licence: MIT (with parts under other permissive licences, see text)
     Source:  https://github.com/saitoha/libsixel
 
- 79. oneVPL dispatcher (libvpl) (as of the 2026-12-04 build)
+ 83. oneVPL dispatcher (libvpl) (as of the 2026-12-04 build)
     What:    Intel Quick Sync hardware decoding
     Licence: MIT
     Source:  https://github.com/intel/libvpl
 
- 80. libva (as of the 2026-12-04 build)
+ 84. libva (as of the 2026-12-04 build)
     What:    VA-API hardware decoding
     Licence: MIT
     Source:  https://github.com/intel/libva
 
- 81. AMD AMF headers (as of the 2026-12-04 build)
+ 85. AMD AMF headers (as of the 2026-12-04 build)
     What:    AMD hardware decoding
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/AMF
 
- 82. nv-codec-headers (as of the 2026-12-04 build)
+ 86. nv-codec-headers (as of the 2026-12-04 build)
     What:    NVIDIA hardware decoding
     Licence: MIT
     Source:  https://github.com/FFmpeg/nv-codec-headers
 
- 83. AviSynth+ (C interface header) (as of the 2026-12-04 build)
+ 87. AviSynth+ (C interface header) commit 21fdc997f9724b994896ba5520ddf64d677976b3
     What:    AviSynth scripts (loaded at run time if installed)
     Licence: GPL-2.0-or-later with a linking exception
     Source:  https://github.com/AviSynth/AviSynthPlus
 
- 84. VapourSynth (headers) (as of the 2026-12-04 build)
+ 88. VapourSynth (headers) R72, commit e46204429041e95a881b61eedddd46c08f9a307c
     What:    VapourSynth scripts (loaded at run time if installed)
     Licence: LGPL-2.1-or-later
     Source:  https://github.com/vapoursynth/vapoursynth
@@ -461,7 +485,7 @@ Video engine (libmpv-2.dll)
 User interface: Qt 6.10.1 and the third-party code inside it
 ------------------------------------------------------------------------------
 
- 85. Qt 6.10.1
+ 89. Qt 6.10.1
     What:    Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG
              and Qt Network (Qt6*.dll) and their plug-ins (plugins folder).
     Licence: LGPL-3.0-only
@@ -469,240 +493,240 @@ User interface: Qt 6.10.1 and the third-party code inside it
 
      Third-party code inside these Qt libraries and plug-ins:
 
- 86. Adobe Glyph List For New Fonts 1.7
+ 90. Adobe Glyph List For New Fonts 1.7
     What:    Used by PDF generator to make it easier for reader applications
              to resolve the original contents of rendered text.
     Licence: BSD-3-Clause
     Source:  https://github.com/adobe-type-tools/agl-aglfn
 
- 87. Anti-aliasing rasterizer from FreeType 2
+ 91. Anti-aliasing rasterizer from FreeType 2
     What:    Used in Qt GUI.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 88. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
+ 92. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
     What:    Qt Core uses a copy of the Apache Tika MimeType Definitions if
              shared-mime-info isn't installed on the system.
     Licence: Apache-2.0
     Source:  https://github.com/apache/tika/tree/main/tika-core/src/main/resources/org/apache/tika/mime
 
- 89. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
+ 93. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0 OR Apache-2.0
     Source:  https://blake2.net/
 
- 90. D3D12 Memory Allocator f128d39b7a95b4235bd228d231646278dc6c24b2
+ 94. D3D12 Memory Allocator f128d39b7a95b4235bd228d231646278dc6c24b2
     What:    Memory management for the D3D12 backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator
 
- 91. Data Compression Library (zlib) 1.3.1
+ 95. Data Compression Library (zlib) 1.3.1
     What:    Optionally used in Qt Core and development tools.
     Licence: Zlib
     Source:  https://zlib.net/
 
- 92. Easing Equations by Robert Penner
+ 96. Easing Equations by Robert Penner
     What:    Used in Qt Core (QEasingCurve).
     Licence: BSD-3-Clause
     Source:  http://robertpenner.com/easing/
 
- 93. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
+ 97. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
     What:    Used in Qt Core.
     Licence: BSD-3-Clause
     Source:  https://github.com/google/double-conversion
 
- 94. Emoji Segmenter 0.4.0
+ 98. Emoji Segmenter 0.4.0
     What:    Used in QtGui for parsing complex emoji sequences.
     Licence: Apache-2.0
     Source:  https://github.com/google/emoji-segmenter
 
- 95. Freetype 2 2.14.1
+ 99. Freetype 2 2.14.1
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 96. Freetype 2 - Bitmap Distribution Format (BDF) support
+100. Freetype 2 - Bitmap Distribution Format (BDF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT
     Source:  http://www.freetype.org
 
- 97. Freetype 2 - Portable Compiled Format (PCF) support
+101. Freetype 2 - Portable Compiled Format (PCF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT AND MIT-open-group
     Source:  http://www.freetype.org
 
- 98. Freetype 2 - zlib
+102. Freetype 2 - zlib
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: Zlib
     Source:  http://www.freetype.org
 
- 99. HarfBuzz-NG 12.2.0
+103. HarfBuzz-NG 12.2.0
     What:    Optionally used in Qt GUI.
     Licence: MIT
     Source:  http://harfbuzz.org
 
-100. LibJPEG-turbo 3.1.2
+104. LibJPEG-turbo 3.1.2
     What:    Used in the qjpeg image plugin.
     Licence: IJG AND BSD-3-Clause
     Source:  http://libjpeg-turbo.virtualgl.org/
 
-101. LibPNG 1.6.50
+105. LibPNG 1.6.50
     What:    Used in the qpng image plugin.
     Licence: Libpng AND libpng-2.0
     Source:  http://www.libpng.org/pub/png/libpng.html
 
-102. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
+106. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
     What:    Used to compress the embedded copy of publicsuffix list and to
              lookup entries in it.
     Licence: BSD-3-Clause
     Source:  https://github.com/rockdaboot/libpsl
 
-103. MD4
+107. MD4
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
-104. MD4C 0.5.2
+108. MD4C 0.5.2
     What:    Optionally used in QTextDocument if configured with
              textmarkdownreader.
     Licence: MIT
     Source:  https://github.com/mity/md4c
 
-105. MD5
+109. MD5
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
-106. Mipmap generator for D3D12 0aa79bad78992da0b6a8279ddb9002c1753cb849
+110. Mipmap generator for D3D12 0aa79bad78992da0b6a8279ddb9002c1753cb849
     What:    Compute shader for mipmap generation with Direct 3D 12.
     Licence: MIT
     Source:  https://github.com/microsoft/DirectX-Graphics-Samples
 
-107. OpenGL ES 2 Headers Revision 27673
+111. OpenGL ES 2 Headers Revision 27673
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
-108. OpenGL Headers Revision 27684
+112. OpenGL Headers Revision 27684
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
-109. PCRE2 10.47
+113. PCRE2 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception
     Source:  http://www.pcre.org/
 
-110. PCRE2 - Stack-less Just-In-Time Compiler 10.47
+114. PCRE2 - Stack-less Just-In-Time Compiler 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: BSD-2-Clause
     Source:  http://www.pcre.org/
 
-111. Secure Hash Algorithm SHA-1
+115. Secure Hash Algorithm SHA-1
     What:    Used in Qt Core (QCryptographicHash).
     Licence: LicenseRef-SHA1-Public-Domain
     Source:  http://www.dominik-reichl.de/projects/csha1/
 
-112. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
+116. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
     What:    Used in Qt Core (QCryptographicHash).
     Licence: BSD-2-Clause
 
-113. Secure Hash Algorithm SHA-3 - Keccak 3.2
+117. Secure Hash Algorithm SHA-3 - Keccak 3.2
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
-114. Secure Hash Algorithms SHA-384 and SHA-512
+118. Secure Hash Algorithms SHA-384 and SHA-512
     What:    Used in Qt Core (QCryptographicHash and
              QMessageAuthenticationCode).
     Licence: BSD-3-Clause
 
-115. SipHash Algorithm
+119. SipHash Algorithm
     What:    Used in Qt Core (QHash).
     Licence: CC0-1.0
     Source:  https://131002.net/siphash/
 
-116. Smooth Scaling Algorithm
+120. Smooth Scaling Algorithm
     What:    Used in Qt Gui (QImage::transformed() functions).
     Licence: BSD-2-Clause AND Imlib2
 
-117. sRGB color profile icc file
+121. sRGB color profile icc file
     What:    Used in Qt Gui (Embedded into PDF/A-1b files generated by
              QPrinter/QPdfWriter).
     Licence: LicenseRef-ICC-License
     Source:  http://www.color.org/
 
-118. The Public Suffix List 2025-06-16_09-45-02_UTC
+122. The Public Suffix List 2025-06-16_09-45-02_UTC
     What:    Used in Qt Network to avoid setting "supercookies" in the cookie
              jar supported by Qt (by the QNetworkCookieJar class).
     Licence: MPL-2.0
     Source:  http://publicsuffix.org/
 
-119. TinyCBOR 0.6.1
+123. TinyCBOR 0.6.1
     What:    Used for QCborStreamReader and QCborStreamWriter.
     Licence: MIT
     Source:  https://github.com/intel/tinycbor
 
-120. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
+124. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
     What:    Available as a private type in all Qt modules.
     Licence: CC0-1.0
     Source:  https://github.com/TartanLlama/expected/
 
-121. Unicode Character Database (UCD) 34
+125. Unicode Character Database (UCD) 34
     What:    Qt Core uses data obtained from UCD files for working with
              characters and strings.
     Licence: Unicode-3.0
     Source:  https://www.unicode.org/ucd/
 
-122. Unicode Common Locale Data Repository (CLDR) v47
+126. Unicode Common Locale Data Repository (CLDR) v47
     What:    Used in Qt Core (QTimeZone, QLocale).
     Licence: Unicode-3.0
     Source:  https://cldr.unicode.org/
 
-123. Vulkan API Registry 1.4.308
+127. Vulkan API Registry 1.4.308
     What:    Used to dynamically generate the sources for the
              QVulkan(Device)Functions classes.
     Licence: Apache-2.0 OR MIT
     Source:  https://www.khronos.org/
 
-124. Vulkan Memory Allocator 3.2.1
+128. Vulkan Memory Allocator 3.2.1
     What:    Memory management for the Vulkan backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
 
-125. WebGradients
+129. WebGradients
     What:    Used in Qt GUI to provide presets for QGradient.
     Licence: MIT
     Source:  https://webgradients.com/
 
-126. Wintab API
+130. Wintab API
     What:    Used in the Qt platform plugin for Windows.
     Licence: LicenseRef-Lcs-Telegraphics
 
-127. X Server helper
+131. X Server helper
     What:    Used in Qt GUI (QRegion).
     Licence: X11 AND HPND
     Source:  https://www.x.org/
 
-128. XSVG
+132. XSVG
     What:    Used in the Qt SVG library.
     Licence: HPND-sell-variant
 
 Other files in the install folder
 ------------------------------------------------------------------------------
 
-129. Mesa 3D (llvmpipe), as opengl32sw.dll (as shipped with Qt 6.10.1)
+133. Mesa 3D (llvmpipe), as opengl32sw.dll (as shipped with Qt 6.10.1)
     What:    Software OpenGL for PCs without OpenGL 2 drivers, built by The Qt
              Company
     Licence: MIT; includes LLVM (Apache-2.0 WITH LLVM-exception)
     Source:  https://gitlab.freedesktop.org/mesa/mesa and
              https://github.com/llvm/llvm-project
 
-130. DirectX Shader Compiler (dxcompiler.dll) (as shipped with Qt 6.10.1)
+134. DirectX Shader Compiler (dxcompiler.dll) (as shipped with Qt 6.10.1)
     What:    Shader compiler used by Qt's Direct3D 12 back end
     Licence: NCSA AND Apache-2.0 WITH LLVM-exception (see text)
     Source:  https://github.com/microsoft/DirectXShaderCompiler
 
-131. ICU common library (icuuc.dll) (as deployed)
+135. ICU common library (icuuc.dll) (as deployed)
     What:    Unicode support, deployed by Qt's windeployqt
     Licence: Unicode-3.0 (ICU licence)
     Source:  https://github.com/unicode-org/icu
@@ -2337,6 +2361,63 @@ the library -- shall not be considered to be derivative works of the examples.
 
 2. If building with pffft.c, see the licence embedded in that file.
 
+/* https://bitbucket.org/jpommier/pffft/raw/483453d8f7661058e74aa4e7cf5c27bcd7887e7a/pffft.c
+ * with minor changes for libsoxr. */
+
+/* Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+
+   Based on original fortran 77 code from FFTPACKv4 from NETLIB
+   (http://www.netlib.org/fftpack), authored by Dr Paul Swarztrauber
+   of NCAR, in 1985.
+
+   As confirmed by the NCAR fftpack software curators, the following
+   FFTPACKv5 license applies to FFTPACKv4 sources. My changes are
+   released under the same terms.
+
+   FFTPACK license:
+
+   http://www.cisl.ucar.edu/css/software/fftpack5/ftpk.html
+
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved. Developed by NCAR's
+   Computational and Information Systems Laboratory, UCAR,
+   www.cisl.ucar.edu.
+
+   Redistribution and use of the Software in source and binary forms,
+   with or without modification, is permitted provided that the
+   following conditions are met:
+
+   - Neither the names of NCAR's Computational and Information Systems
+   Laboratory, the University Corporation for Atmospheric Research,
+   nor the names of its sponsors or contributors may be used to
+   endorse or promote products derived from this Software without
+   specific prior written permission.
+
+   - Redistributions of source code must retain the above copyright
+   notices, this list of conditions, and the disclaimer below.
+
+   - Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions, and the disclaimer below in the
+   documentation and/or other materials provided with the
+   distribution.
+
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT. IN NO EVENT SHALL THE CONTRIBUTORS OR COPYRIGHT
+   HOLDERS BE LIABLE FOR ANY CLAIM, INDIRECT, INCIDENTAL, SPECIAL,
+   EXEMPLARY, OR CONSEQUENTIAL DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+   SOFTWARE.
+
+
+   PFFFT : a Pretty Fast FFT.
+
+   This file is largerly based on the original FFTPACK implementation, modified in
+   order to take advantage of SIMD instructions of modern CPUs.
+*/
+
 Licensed under the terms of: GNU Lesser General Public License, version 2.1.
 Full text in part 3.
 
@@ -2869,6 +2950,256 @@ Legal Terms
 
 
 --- end of FTL.TXT ---
+
+                  FreeType font driver for BDF fonts
+
+                       Francesco Zappa Nardelli
+                  <francesco.zappa.nardelli@ens.fr>
+
+
+Introduction
+************
+
+BDF (Bitmap Distribution Format) is a bitmap font format defined by Adobe,
+which is intended to be easily understood by both humans and computers.
+This code implements a BDF driver for the FreeType library, following the
+Adobe Specification V 2.2.  The specification of the BDF font format is
+available from Adobe's web site:
+
+  https://adobe-type-tools.github.io/font-tech-notes/pdfs/5005.BDF_Spec.pdf
+
+Many good bitmap fonts in bdf format come with XFree86 (www.XFree86.org).
+They do not define vertical metrics, because the X Consortium BDF
+specification has removed them.
+
+
+Encodings
+*********
+
+[This section is out of date, retained for historical reasons.  BDF
+ properties can be retrieved with `FT_Get_BDF_Property`, character set ID
+ values with `FT_Get_BDF_Charset_ID`.]
+
+The variety of encodings that accompanies bdf fonts appears to encompass the
+small set defined in freetype.h.  On the other hand, two properties that
+specify encoding and registry are usually defined in bdf fonts.
+
+I decided to make these two properties directly accessible, leaving to the
+client application the work of interpreting them.  For instance:
+
+
+  #include FT_INTERNAL_BDF_TYPES_H
+
+  FT_Face          face;
+  BDF_Public_Face  bdfface;
+
+
+  FT_New_Face( library, ..., &face );
+
+  bdfface = (BDF_Public_Face)face;
+
+  if ( ( bdfface->charset_registry == "ISO10646" ) &&
+       ( bdfface->charset_encoding == "1" )        )
+    [..]
+
+
+Thus the driver always exports `ft_encoding_none' as face->charmap.encoding.
+FT_Get_Char_Index's behavior is unmodified, that is, it converts the ULong
+value given as argument into the corresponding glyph number.
+
+If the two properties are not available, Adobe Standard Encoding should be
+assumed.
+
+
+Anti-Aliased Bitmaps
+********************
+
+The driver supports an extension to the BDF format as used in Mark Leisher's
+xmbdfed bitmap font editor.  Microsoft's SBIT tool expects bitmap fonts in
+that format for adding anti-aliased them to TrueType fonts.  It introduces a
+fourth field to the `SIZE' keyword which gives the bpp value (bits per
+pixel) of the glyph data in the font.  Possible values are 1 (the default),
+2 (four gray levels), 4 (16 gray levels), and 8 (256 gray levels).  The
+driver returns either a bitmap with 1 bit per pixel or a pixmap with 8bits
+per pixel (using 4, 16, and 256 gray levels, respectively).
+
+
+Known problems
+**************
+
+- A font is entirely loaded into memory.  Obviously, this is not the Right
+  Thing(TM).  If you have big fonts I suggest you convert them into PCF
+  format (using the bdftopcf utility): the PCF font drive of FreeType can
+  perform incremental glyph loading.
+
+When I have some time, I will implement on-demand glyph parsing.
+
+- Except for encodings properties, client applications have no visibility of
+  the PCF_Face object.  This means that applications cannot directly access
+  font tables and must trust FreeType.
+
+- Currently, glyph names are ignored.
+
+  I plan to give full visibility of the BDF_Face object in an upcoming
+  revision of the driver, thus implementing also glyph names.
+
+- As I have never seen a BDF font that defines vertical metrics, vertical
+  metrics are (parsed and) discarded.  If you own a BDF font that defines
+  vertical metrics, please let me know (I will implement them in 5-10
+  minutes).
+
+
+License
+*******
+
+Copyright (C) 2001-2002 by Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+*** Portions of the driver (that is, bdflib.c and bdf.h):
+
+Copyright 2000 Computing Research Labs, New Mexico State University
+Copyright 2001-2002, 2011 Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE COMPUTING RESEARCH LAB OR NEW MEXICO STATE UNIVERSITY BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT
+OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+Credits
+*******
+
+This driver is based on excellent Mark Leisher's bdf library.  If you
+find something good in this driver you should probably thank him, not
+me.
+
+                  FreeType font driver for PCF fonts
+
+                       Francesco Zappa Nardelli
+                  <francesco.zappa.nardelli@ens.fr>
+
+
+Introduction
+************
+
+PCF (Portable Compiled Format) is a binary bitmap font format, largely used
+in X world. This code implements a PCF driver for the FreeType library.
+Glyph images are loaded into memory only on demand, thus leading to a small
+memory footprint.
+
+Information on the PCF font format can only be worked out from
+`pcfread.c', and `pcfwrite.c', to be found, for instance, in the XFree86
+(www.xfree86.org) source tree (xc/lib/font/bitmap/).
+
+Many good bitmap fonts in bdf format come with XFree86: they can be
+compiled into the pcf format using the `bdftopcf' utility.
+
+
+Supported hardware
+******************
+
+The driver has been tested on linux/x86 and sunos5.5/sparc.  In both
+cases the compiler was gcc.  When back in Paris, I will test it also
+on linux/alpha.
+
+
+Encodings
+*********
+
+Use `FT_Get_BDF_Charset_ID' to access the encoding and registry.
+
+The driver always exports `ft_encoding_none' as face->charmap.encoding.
+FT_Get_Char_Index() behavior is unmodified, that is, it converts the ULong
+value given as argument into the corresponding glyph number.
+
+
+Known problems
+**************
+
+- dealing explicitly with encodings breaks the uniformity of FreeType 2
+  API.
+
+- except for encodings properties, client applications have no
+  visibility of the PCF_Face object.  This means that applications
+  cannot directly access font tables and are obliged to trust
+  FreeType.
+
+- currently, glyph names and ink_metrics are ignored.
+
+I plan to give full visibility of the PCF_Face object in the next
+release of the driver, thus implementing also glyph names and
+ink_metrics.
+
+- height is defined as (ascent - descent).  Is this correct?
+
+- if unable to read size information from the font, PCF_Init_Face
+  sets available_size->width and available_size->height to 12.
+
+- too many english grammar errors in the readme file :-(
+
+
+License
+*******
+
+Copyright (C) 2000 by Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+Credits
+*******
+
+Keith Packard wrote the pcf driver found in XFree86.  His work is at
+the same time the specification and the sample implementation of the
+PCF format.  Undoubtedly, this driver is inspired from his work.
 
 ------------------------------------------------------------------------------
 GNU FriBidi
@@ -4632,11 +4963,637 @@ Licensed under the terms of: GNU General Public License, version 2; GNU
 Library General Public License, version 2. Full texts in part 3.
 
 ------------------------------------------------------------------------------
-subrandr
+subrandr commit d73d44a65e318580e60f153fa84be5a90dde72df (last before the build)
 ------------------------------------------------------------------------------
 
 Licensed under the terms of: Mozilla Public License, version 2.0. Full text in
 part 3.
+
+------------------------------------------------------------------------------
+Rust standard library
+------------------------------------------------------------------------------
+
+The Rust standard library (core, alloc, std and their dependencies), linked
+into subrandr by the Rust compiler. Source: https://github.com/rust-lang/rust
+
+Copyrights in the Rust project are retained by their contributors. No
+copyright assignment is required to contribute to the Rust project.
+
+Licensed under the Apache License, Version 2.0 or the MIT license, at your
+option; used here under the MIT license:
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+Rust crates used by subrandr from subrandr's Cargo.lock
+------------------------------------------------------------------------------
+
+Rust crates linked into subrandr (its normal, non-build-time dependencies for
+x86_64-pc-windows-gnu, from its Cargo.lock at commit d73d44a65e318580e60f153fa84be5a90dde72df,
+the last commit before the 2026-12-04 build). Source: https://crates.io/crates/<name>/<version>.
+
+----------------------------------------
+core_maths 0.1.1 (MIT; used under MIT)
+
+MIT License
+
+Copyright (c) 2024 Robert Bastian
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------
+hashbrown 0.15.2 (MIT OR Apache-2.0; used under MIT)
+
+Copyright (c) 2016 Amanieu d'Antras
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+icu_collections 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+icu_locale 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+icu_locale_core 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+icu_locale_data 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+icu_properties 2.0.2 (Unicode-3.0; used under Unicode-3.0)
+icu_properties_data 2.0.1 (Unicode-3.0; used under Unicode-3.0)
+icu_provider 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+icu_segmenter 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+icu_segmenter_data 2.0.0 (Unicode-3.0; used under Unicode-3.0)
+litemap 0.8.0 (Unicode-3.0; used under Unicode-3.0)
+potential_utf 0.1.2 (Unicode-3.0; used under Unicode-3.0)
+tinystr 0.8.1 (Unicode-3.0; used under Unicode-3.0)
+writeable 0.6.1 (Unicode-3.0; used under Unicode-3.0)
+yoke 0.8.0 (Unicode-3.0; used under Unicode-3.0)
+zerofrom 0.1.6 (Unicode-3.0; used under Unicode-3.0)
+zerotrie 0.2.2 (Unicode-3.0; used under Unicode-3.0)
+zerovec 0.11.2 (Unicode-3.0; used under Unicode-3.0)
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2020-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+—
+
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+
+----------------------------------------
+libm 0.2.13 (MIT; used under MIT)
+
+rust-lang/libm as a whole is available for use under the MIT license:
+
+------------------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+------------------------------------------------------------------------------
+
+As a contributor, you agree that your code can be used under either the MIT
+license or the Apache-2.0 license:
+
+------------------------------------------------------------------------------
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+------------------------------------------------------------------------------
+
+This Rust library contains the following copyrights:
+
+    Copyright (c) 2018 Jorge Aparicio
+
+Portions of this software are derived from third-party works licensed under
+terms compatible with the above MIT license:
+
+* musl libc https://www.musl-libc.org/. This library contains the following
+  copyright:
+
+      Copyright © 2005-2020 Rich Felker, et al.
+
+* The CORE-MATH project https://core-math.gitlabpages.inria.fr/. CORE-MATH
+  routines are available under the MIT license on a per-file basis.
+
+The musl libc COPYRIGHT file also includes the following notice relevant to
+math portions of the library:
+
+------------------------------------------------------------------------------
+Much of the math library code (src/math/* and src/complex/*) is
+Copyright © 1993,2004 Sun Microsystems or
+Copyright © 2003-2011 David Schultz or
+Copyright © 2003-2009 Steven G. Kargl or
+Copyright © 2003-2009 Bruce D. Evans or
+Copyright © 2008 Stephen L. Moshier or
+Copyright © 2017-2018 Arm Limited
+and labelled as such in comments in the individual source files. All
+have been licensed under extremely permissive terms.
+------------------------------------------------------------------------------
+
+Copyright notices are retained in src/* files where relevant.
+
+----------------------------------------
+memchr 2.7.4 (Unlicense OR MIT; used under MIT)
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+----------------------------------------
+once_cell 1.21.3 (MIT OR Apache-2.0; used under MIT)
+thiserror 1.0.63 (MIT OR Apache-2.0; used under MIT)
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+quick-xml 0.36.2 (MIT; used under MIT)
+
+The MIT License (MIT)
+
+Copyright (c) 2016 Johann Tuffe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+----------------------------------------
+stable_deref_trait 1.2.0 (MIT/Apache-2.0; used under MIT)
+
+Copyright (c) 2017 Robert Grosse
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+unicode-bidi 0.3.18 (MIT OR Apache-2.0; used under MIT)
+
+Copyright (c) 2015 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+utf8_iter 1.0.4 (Apache-2.0 OR MIT; used under MIT)
+
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+windows 0.61.1 (MIT OR Apache-2.0; used under MIT)
+windows-collections 0.2.0 (MIT OR Apache-2.0; used under MIT)
+windows-core 0.61.0 (MIT OR Apache-2.0; used under MIT)
+windows-future 0.2.0 (MIT OR Apache-2.0; used under MIT)
+windows-link 0.1.1 (MIT OR Apache-2.0; used under MIT)
+windows-numerics 0.2.0 (MIT OR Apache-2.0; used under MIT)
+windows-result 0.3.2 (MIT OR Apache-2.0; used under MIT)
+windows-strings 0.4.0 (MIT OR Apache-2.0; used under MIT)
+
+MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
 
 ------------------------------------------------------------------------------
 uchardet
@@ -6346,6 +7303,32 @@ Any license deviations from Apache 2.0 are "more permissive" licenses.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+Licensed under the terms of: Apache License, version 2.0. Full text in part 3.
+
+------------------------------------------------------------------------------
+Vulkan-Headers
+------------------------------------------------------------------------------
+
+Copyright 2015-2026 The Khronos Group Inc.
+
+Files in this repository fall under one of these licenses:
+
+- `Apache-2.0`
+- `MIT`
+
+Note: With the exception of `parse_dependency.py`, which is based on an
+external file, files using the `MIT` license also fall under `Apache-2.0`.
+Example:
+
+```
+SPDX-License-Identifier: Apache-2.0 OR MIT
+```
+
+Full license text of these licenses is available at:
+
+  * Apache-2.0: https://opensource.org/licenses/Apache-2.0
+  * MIT: https://opensource.org/licenses/MIT
 
 Licensed under the terms of: Apache License, version 2.0. Full text in part 3.
 
@@ -8245,6 +9228,13 @@ Licensed under the terms of: GNU General Public License, version 2. Full text
 in part 3.
 
 ------------------------------------------------------------------------------
+libdvdcss
+------------------------------------------------------------------------------
+
+Licensed under the terms of: GNU General Public License, version 2. Full text
+in part 3.
+
+------------------------------------------------------------------------------
 libdvdread
 ------------------------------------------------------------------------------
 
@@ -8434,6 +9424,40 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+* The following License is for the source code files
+  psl-make-dafsa and lookup_string_in_fixed_set.c.
+
+// Copyright 2015 The Chromium Authors. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//    * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//    * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//    * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Licensed under the terms of: Mozilla Public License, version 2.0. Full text in
+part 3.
+
 ------------------------------------------------------------------------------
 LuaJIT (OpenResty branch)
 ------------------------------------------------------------------------------
@@ -8576,7 +9600,7 @@ License: MIT-Old
  for any purpose. It is provided "as is" without express or implied warranty.
 
 ------------------------------------------------------------------------------
-libsixel
+libsixel commit af12e5bc6f3f69ad83479da85ddb371420da9b17
 ------------------------------------------------------------------------------
 
 Copyright (c) 2014-2016 Hayaki Saito
@@ -8706,6 +9730,30 @@ SOFTWARE.
 libva
 ------------------------------------------------------------------------------
 
+
+Copyright (c) 2007-2009 Intel Corporation. All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sub license, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice (including the
+next paragraph) shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+IN NO EVENT SHALL INTEL AND/OR ITS SUPPLIERS BE LIABLE FOR
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+/
+
     Permission is hereby granted, free of charge, to any person obtaining a
     copy of this software and associated documentation files (the
     "Software"), to deal in the Software without restriction, including
@@ -8792,7 +9840,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-AviSynth+ (C interface header)
+AviSynth+ (C interface header) commit 21fdc997f9724b994896ba5520ddf64d677976b3
 ------------------------------------------------------------------------------
 
 Avisynth C Interface Version 0.20
@@ -8835,7 +9883,7 @@ Licensed under the terms of: GNU General Public License, version 2. Full text
 in part 3.
 
 ------------------------------------------------------------------------------
-VapourSynth (headers)
+VapourSynth (headers) R72, commit e46204429041e95a881b61eedddd46c08f9a307c
 ------------------------------------------------------------------------------
 
 Licensed under the terms of: GNU Lesser General Public License, version 2.1.

@@ -148,7 +148,9 @@
     "group": "engine",
     "texts": [
       "freetype/LICENSE.TXT",
-      "freetype/FTL.TXT"
+      "freetype/FTL.TXT",
+      "freetype/bdf-README",
+      "freetype/pcf-README"
     ],
     "common": [],
     "note": "Portions of this software are copyright (C) 2024 The FreeType Project (https://freetype.org). All rights reserved."
@@ -493,7 +495,7 @@
   {
     "id": "win-opus",
     "name": "Opus",
-    "what": "Opus audio codec",
+    "what": "Opus audio codec, with its neural network model data (opus_data, under the same licence)",
     "version": "as of the 2026-12-04 build",
     "licence": "BSD-3-Clause",
     "source": "https://github.com/xiph/opus",
@@ -598,7 +600,8 @@
     ],
     "group": "engine",
     "texts": [
-      "win-libsoxr/LICENCE"
+      "win-libsoxr/LICENCE",
+      "win-libsoxr/pffft-notice.txt"
     ],
     "common": [
       "LGPL-2.1"
@@ -626,7 +629,7 @@
     "what": "Audio time-stretching",
     "version": "as of the 2026-12-04 build",
     "licence": "GPL-2.0-or-later",
-    "source": "https://github.com/breakfastquay/rubberband",
+    "source": "https://github.com/breakfastquay/rubberband (branch default)",
     "platforms": [
       "windows"
     ],
@@ -750,7 +753,9 @@
     "group": "engine",
     "texts": [
       "win-freetype/LICENSE.TXT",
-      "win-freetype/FTL.TXT"
+      "win-freetype/FTL.TXT",
+      "win-freetype/bdf-README",
+      "win-freetype/pcf-README"
     ],
     "common": [],
     "note": "Portions of this software are copyright (C) The FreeType Project (https://freetype.org). All rights reserved."
@@ -841,8 +846,8 @@
   {
     "id": "win-subrandr",
     "name": "subrandr",
-    "what": "Subtitle rendering",
-    "version": "as of the 2026-12-04 build",
+    "what": "Subtitle rendering (written in Rust)",
+    "version": "commit d73d44a65e318580e60f153fa84be5a90dde72df (last before the build)",
     "licence": "MPL-2.0",
     "source": "https://github.com/afishhh/subrandr",
     "platforms": [
@@ -853,6 +858,38 @@
     "common": [
       "MPL-2.0"
     ]
+  },
+  {
+    "id": "win-rust-std",
+    "name": "Rust standard library",
+    "what": "Linked into subrandr by the Rust compiler",
+    "version": "as used by the build",
+    "licence": "MIT OR Apache-2.0 (MIT chosen)",
+    "source": "https://github.com/rust-lang/rust",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-rust-std/rust-std-notice.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "win-subrandr-crates",
+    "name": "Rust crates used by subrandr",
+    "what": "35 crates (ICU4X, quick-xml, the windows crates and others), each named in part 2",
+    "version": "from subrandr's Cargo.lock",
+    "licence": "MIT, MIT OR Apache-2.0, Unicode-3.0 (per crate, see text)",
+    "source": "https://crates.io",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-subrandr-crates/subrandr-crates.txt"
+    ],
+    "common": []
   },
   {
     "id": "win-uchardet",
@@ -958,7 +995,7 @@
     "what": "Hashing",
     "version": "as of the 2026-12-04 build",
     "licence": "BSD-2-Clause",
-    "source": "https://github.com/Cyan4973/xxHash",
+    "source": "https://github.com/Cyan4973/xxHash (branch dev)",
     "platforms": [
       "windows"
     ],
@@ -981,6 +1018,24 @@
     "group": "engine",
     "texts": [
       "win-vulkan-loader/LICENSE.txt"
+    ],
+    "common": [
+      "Apache-2.0"
+    ]
+  },
+  {
+    "id": "win-vulkan-headers",
+    "name": "Vulkan-Headers",
+    "what": "Vulkan API headers",
+    "version": "as of the 2026-12-04 build",
+    "licence": "Apache-2.0 OR MIT (see text)",
+    "source": "https://github.com/KhronosGroup/Vulkan-Headers",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-vulkan-headers/LICENSE.md"
     ],
     "common": [
       "Apache-2.0"
@@ -1139,7 +1194,7 @@
     "what": "Compression",
     "version": "as of the 2026-12-04 build",
     "licence": "BSD-3-Clause (chosen from BSD-3-Clause OR GPL-2.0)",
-    "source": "https://github.com/facebook/zstd",
+    "source": "https://github.com/facebook/zstd (branch dev)",
     "platforms": [
       "windows"
     ],
@@ -1155,7 +1210,7 @@
     "what": "Compression",
     "version": "as of the 2026-12-04 build",
     "licence": "Zlib",
-    "source": "https://github.com/zlib-ng/zlib-ng",
+    "source": "https://github.com/zlib-ng/zlib-ng (branch develop)",
     "platforms": [
       "windows"
     ],
@@ -1236,6 +1291,22 @@
     "version": "as of the 2026-12-04 build",
     "licence": "GPL-2.0-or-later",
     "source": "https://code.videolan.org/videolan/libdvdnav",
+    "platforms": [
+      "windows"
+    ],
+    "group": "engine",
+    "texts": [],
+    "common": [
+      "GPL-2.0"
+    ]
+  },
+  {
+    "id": "win-libdvdcss",
+    "name": "libdvdcss",
+    "what": "Reading encrypted DVDs (CSS)",
+    "version": "as of the 2026-12-04 build",
+    "licence": "GPL-2.0-or-later",
+    "source": "https://code.videolan.org/videolan/libdvdcss",
     "platforms": [
       "windows"
     ],
@@ -1392,18 +1463,21 @@
   {
     "id": "win-libpsl",
     "name": "libpsl",
-    "what": "Public Suffix List for curl",
+    "what": "Public Suffix List for curl, with the list built in",
     "version": "as of the 2026-12-04 build",
-    "licence": "MIT",
+    "licence": "MIT; built-in list data MPL-2.0; parts BSD-3-Clause (Chromium)",
     "source": "https://github.com/rockdaboot/libpsl",
     "platforms": [
       "windows"
     ],
     "group": "engine",
     "texts": [
-      "win-libpsl/LICENSE"
+      "win-libpsl/LICENSE",
+      "win-libpsl/LICENSE.chromium"
     ],
-    "common": []
+    "common": [
+      "MPL-2.0"
+    ]
   },
   {
     "id": "win-luajit",
@@ -1411,7 +1485,7 @@
     "what": "Lua scripting",
     "version": "as of the 2026-12-04 build",
     "licence": "MIT",
-    "source": "https://github.com/openresty/luajit2",
+    "source": "https://github.com/openresty/luajit2 (branch v2.1-agentzh)",
     "platforms": [
       "windows"
     ],
@@ -1441,7 +1515,7 @@
     "id": "win-libsixel",
     "name": "libsixel",
     "what": "Sixel graphics output",
-    "version": "as of the 2026-12-04 build",
+    "version": "commit af12e5bc6f3f69ad83479da85ddb371420da9b17",
     "licence": "MIT (with parts under other permissive licences, see text)",
     "source": "https://github.com/saitoha/libsixel",
     "platforms": [
@@ -1484,6 +1558,7 @@
     ],
     "group": "engine",
     "texts": [
+      "win-libva/va-h-notice.txt",
       "win-libva/COPYING"
     ],
     "common": []
@@ -1524,7 +1599,7 @@
     "id": "win-avisynth-headers",
     "name": "AviSynth+ (C interface header)",
     "what": "AviSynth scripts (loaded at run time if installed)",
-    "version": "as of the 2026-12-04 build",
+    "version": "commit 21fdc997f9724b994896ba5520ddf64d677976b3",
     "licence": "GPL-2.0-or-later with a linking exception",
     "source": "https://github.com/AviSynth/AviSynthPlus",
     "platforms": [
@@ -1542,7 +1617,7 @@
     "id": "win-vapoursynth-headers",
     "name": "VapourSynth (headers)",
     "what": "VapourSynth scripts (loaded at run time if installed)",
-    "version": "as of the 2026-12-04 build",
+    "version": "R72, commit e46204429041e95a881b61eedddd46c08f9a307c",
     "licence": "LGPL-2.1-or-later",
     "source": "https://github.com/vapoursynth/vapoursynth",
     "platforms": [

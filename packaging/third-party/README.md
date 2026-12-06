@@ -39,7 +39,9 @@ and that the app finds it (`VideoPlayer --notices-path`).
   and `WIN_RECIPE` in `make-notices.py`. If the new build adds or drops
   libraries, update the `win-*` entries: the set is mpv's dependencies in
   `packages/*.cmake` of [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)
-  at the commit the build was made from.
+  at the commit the build was made from, plus the Rust crates of subrandr
+  (`cargo tree --target x86_64-pc-windows-gnu -e normal,no-proc-macro -p subrandr`
+  in a subrandr checkout of the build's date).
 - **Qt** (`QT_VERSION`): clone qtbase and qtsvg at the new tag and run
   `tools/import-qt.py` (its header shows how), then update `QT_VERSION` in
   `make-notices.py`. If more Qt modules or plug-ins get deployed, add their
@@ -49,9 +51,10 @@ Then run `make-notices.py` and commit the result.
 
 ## What the licences mean for distributing the app
 
-The video engine is GPL as built on both systems: GPL 2 or later on macOS
-(mpv's `gpl` option is on), GPL 3 or later on Windows (the prebuilt libmpv's
-FFmpeg is built with `--enable-gpl --enable-version3`). An app that links it
+The video engine is GPL as built on both systems, GPL 3 or later: on macOS
+mpv's `gpl` option is on (GPL 2 or later), and FreeType (FreeType License)
+and glad (Apache 2.0) can only be combined with it under GPL 3; on Windows
+the prebuilt libmpv's FFmpeg is built with `--enable-gpl --enable-version3`. An app that links it
 and is given to others has to be distributed under GPL-compatible terms,
 with its complete source code (the app's own code and these build scripts)
 available to those who receive it. Qt is used under the LGPL 3, as

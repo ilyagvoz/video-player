@@ -69,9 +69,12 @@ texts of the licences that several parts share (part 3).
 The video engine is one library inside the app,
 Contents/Frameworks/libmpv.2.dylib: mpv, built together with FFmpeg,
 libplacebo, libass and the other libraries listed under "Video engine". mpv
-is built with its "gpl" option on, so this library as a whole is licensed
-under the GNU General Public License, version 2 or later. FFmpeg in it is
-built without its GPL parts (LGPL 2.1 or later).
+is built with its "gpl" option on (GNU General Public License, version 2 or
+later). The library also contains FreeType, used under the FreeType License,
+and glad code under the Apache License 2.0, which the GPL version 3 allows
+and version 2 does not, so this library as a whole is licensed under the GNU
+General Public License, version 3 or later. FFmpeg in it is built without its
+GPL parts (LGPL 2.1 or later).
 
 Each part of the video engine is built from the exact source release named
 below, checked by its SHA-256 checksum or git commit, by the script
@@ -98,9 +101,11 @@ licensed under the GNU General Public License, version 3 or later.
 
 That package was built by the recipe at
 {WIN_RECIPE},
-which takes each library from the source repository named below as it stood
-on the day of the build (2026-12-04), unless a version is given. The list
-below is the recipe's set of libraries that libmpv is built from.
+which takes each library from the source repository named below (from its
+default branch unless a branch is named) as it stood on the day of the build
+(2026-12-04), unless a version or commit is given. The package records no
+commit for most of them. The list below is the recipe's set of libraries
+that libmpv is built from, with the Rust code that one of them brings in.
 
 The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
 License, version 3. Qt's libraries are included unmodified, as separate DLLs
@@ -237,6 +242,9 @@ def check_versions(comps):
     sh = read(os.path.join(REPO, "packaging", "macos", "build-libmpv.sh"))
     by_id = {c["id"]: c for c in comps}
     for cid, names in MAC_VERSION_VARS.items():
+        if cid not in by_id:
+            problems.append(f"components.json has no entry {cid!r} (named in MAC_VERSION_VARS)")
+            continue
         for var in names:
             m = re.search(rf"^{var}=(\S+)", sh, re.M)
             if not m:

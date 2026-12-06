@@ -60,9 +60,6 @@ else()
     install(FILES "${MPV_RUNTIME_DLL}" DESTINATION .)
     install(FILES "${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-windows.txt"
             DESTINATION . RENAME THIRD-PARTY-NOTICES.txt)
-    # Beside the .exe in the build tree too, for the Help menu in dev runs.
-    configure_file("${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-windows.txt"
-                   "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/THIRD-PARTY-NOTICES.txt" COPYONLY)
     # The MSVC runtime (msvcp140.dll, vcruntime140*.dll) goes next to the
     # .exe, so no separate "Visual C++ Redistributable" install is needed.
     # The Universal CRT is part of Windows 10 and later.

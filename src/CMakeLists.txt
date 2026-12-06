@@ -41,6 +41,15 @@ set_target_properties(VideoPlayer PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 vp_copy_mpv_runtime(VideoPlayer)
+if(WIN32)
+    # Third-party notices beside the .exe in the build tree too (the
+    # installer gets them from cmake/Packaging.cmake), for the Help menu in
+    # dev runs.
+    add_custom_command(TARGET VideoPlayer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${PROJECT_SOURCE_DIR}/packaging/third-party/THIRD-PARTY-NOTICES-windows.txt"
+                "$<TARGET_FILE_DIR:VideoPlayer>/THIRD-PARTY-NOTICES.txt")
+endif()
 
 # App icon, stylesheet and control icons (cmake/AppResources.cmake).
 include(AppResources)

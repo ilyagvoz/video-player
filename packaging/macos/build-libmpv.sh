@@ -267,14 +267,12 @@ build_libass() {  # subtitles
 # submodule at the commit that this commit records for it, and nothing
 # changed or added. A commit id covers the whole tree, the recorded submodule
 # commits included, so this pins every file that goes into the build.
-check_libplacebo_src() {  # check_libplacebo_src <dir>: exits on any mismatch
+check_libplacebo_src() {  # check_libplacebo_src <dir>: returns 1 on any mismatch
     local dir="$1" head bad
     head="$(git -C "$dir" rev-parse HEAD)"
     if [[ "$head" != "$LIBPLACEBO_COMMIT" ]]; then
         echo "error: libplacebo source is at commit $head, expected $LIBPLACEBO_COMMIT (tag v$LIBPLACEBO_VER)" >&2
-        echo "       the tag may have been moved upstream; check before changing LIBPLACEBO_COMMIT" >&2
-        rm -rf "${dir:?}"
-        exit 1
+        return 1
     fi
     # ' ' = checked out at the recorded commit; '-' missing, '+' other commit,
     # 'U' conflicted.
@@ -282,8 +280,7 @@ check_libplacebo_src() {  # check_libplacebo_src <dir>: exits on any mismatch
     if [[ -n "$bad" ]]; then
         echo "error: libplacebo submodules are not at the commits $LIBPLACEBO_COMMIT records:" >&2
         echo "$bad" >&2
-        rm -rf "${dir:?}"
-        exit 1
+        return 1
     fi
     # Changed or added files, in the tree and in its submodules. Python's
     # byte-code caches (from libplacebo's code generators, run by an earlier
@@ -294,29 +291,43 @@ check_libplacebo_src() {  # check_libplacebo_src <dir>: exits on any mismatch
     if [[ -n "$bad" ]]; then
         echo "error: libplacebo source tree has local changes:" >&2
         echo "$bad" >&2
-        rm -rf "${dir:?}"
-        exit 1
+        return 1
     fi
     echo "libplacebo source: commit $head (v$LIBPLACEBO_VER), submodules:"
     git -C "$dir" submodule status --recursive
+}
+
+clone_libplacebo() {  # clone_libplacebo <dir>: a fresh clone of tag v$LIBPLACEBO_VER
+    local dir="$1" repo=https://code.videolan.org/videolan/libplacebo.git
+    fresh_dir "$dir"
+    if ! git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBPLACEBO_VER" \
+            --recurse-submodules --shallow-submodules "$repo" "$dir"; then
+        echo "error: no tag v$LIBPLACEBO_VER in $repo; its newest tags:" >&2
+        git ls-remote --tags --refs "$repo" | awk -F/ '{ print $NF }' | sort -V | tail -n 8 >&2
+        exit 1
+    fi
 }
 
 build_libplacebo() {  # mpv's renderer
     local id="libplacebo-$LIBPLACEBO_VER-$LIBPLACEBO_COMMIT-1"
     stamp_ok libplacebo "$id" && return 0
     local dir="$SRC/libplacebo-$LIBPLACEBO_VER"
+    # Checked on every build. A tree kept from an earlier build (the CI
+    # cache) that fails the check is cloned again once; a fresh clone that
+    # fails it stops the build (the tag no longer names the pinned commit).
+    if [[ -d "$dir/.git" ]] && ! check_libplacebo_src "$dir"; then
+        echo "the kept libplacebo tree does not match the pin; cloning it again" >&2
+        rm -rf "${dir:?}"
+    fi
     if [[ ! -d "$dir/.git" ]]; then
-        fresh_dir "$dir"
-        local repo=https://code.videolan.org/videolan/libplacebo.git
-        if ! git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBPLACEBO_VER" \
-                --recurse-submodules --shallow-submodules "$repo" "$dir"; then
-            echo "error: no tag v$LIBPLACEBO_VER in $repo; its newest tags:" >&2
-            git ls-remote --tags --refs "$repo" | awk -F/ '{ print $NF }' | sort -V | tail -n 8 >&2
+        clone_libplacebo "$dir"
+        if ! check_libplacebo_src "$dir"; then
+            echo "error: a fresh clone of tag v$LIBPLACEBO_VER does not match LIBPLACEBO_COMMIT;" >&2
+            echo "       the tag may have been moved upstream: check before changing the pin" >&2
+            rm -rf "${dir:?}"
             exit 1
         fi
     fi
-    # Checked on every build, also when the source comes from the CI cache.
-    check_libplacebo_src "$dir"
     PYTHONDONTWRITEBYTECODE=1 meson_build "$dir" "$BUILD/libplacebo" \
         -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \
         -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Dlibdovi=disabled \

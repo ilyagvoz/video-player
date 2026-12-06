@@ -74,7 +74,8 @@ def main(roots):
     found = {}
     for root in roots:
         for dirpath, _, files in os.walk(root):
-            if "qt_attribution.json" not in files or "/tests/" in dirpath + "/":
+            rel = os.path.relpath(dirpath, root).split(os.sep)
+            if "qt_attribution.json" not in files or "tests" in rel:
                 continue
             data = json.loads(read(os.path.join(dirpath, "qt_attribution.json")), strict=False)
             for e in data if isinstance(data, list) else [data]:
