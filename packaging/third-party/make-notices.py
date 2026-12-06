@@ -55,7 +55,7 @@ COMMON = {
 }
 
 QT_MODULES = {
-    "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt D-Bus "
+    "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network and Qt D-Bus "
              "(frameworks in Contents/Frameworks) and their plug-ins (Contents/PlugIns)",
     "windows": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt Network "
                "(Qt6*.dll) and their plug-ins (plugins folder)",

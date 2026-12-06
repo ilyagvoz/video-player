@@ -202,11 +202,20 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
     connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
-    // Queued: the file manager that started the drag waits for the drop to
-    // return, so read the folders afterwards.
+    // Handled on the next turn of the loop: the file manager that started
+    // the drag waits for the drop to return, so read the folders afterwards.
+    // The row is kept as the entry it was dropped before, taken now: files
+    // of a folder still being read can be added above it in that moment.
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
-        addPaths(paths, false, row, false, FolderScan::Order::AsDrop);
-    }, Qt::QueuedConnection);
+        const bool atEnd = row < 0 || row >= m_playlist->count();
+        const QPersistentModelIndex before = atEnd ? QPersistentModelIndex() : QPersistentModelIndex(m_playlist->index(row));
+        QMetaObject::invokeMethod(this, [this, paths, row, atEnd, before] {
+            // At the end stays at the end. If the entry was removed
+            // meanwhile, the same row number, as dropped.
+            const int at = atEnd ? -1 : before.isValid() ? before.row() : std::min(row, m_playlist->count());
+            addPaths(paths, false, at, false, FolderScan::Order::AsDrop);
+        }, Qt::QueuedConnection);
+    });
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::rowsAboutToMove, this, &MainWindow::onRowsAboutToMove);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
@@ -484,6 +493,31 @@ void MainWindow::openDropped(const QStringList &paths)
 void MainWindow::addDropped(const QStringList &paths)
 {
     addPaths(paths, false, -1, false, FolderScan::Order::AsDrop);
+}
+
+void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order order)
+{
+    if (paths.isEmpty())
+        return;
+    const bool empty = m_playlist->count() == 0 && m_pendingPaths.isEmpty() && !isReadingFolders();
+    const int current = m_playlist->currentIndex();
+    if (empty)
+        addPaths(paths, true, -1, false, order);
+    else if (current >= 0)
+        addPaths(paths, false, current + 1, true, order);
+    else
+        addPaths(paths, false, -1, true, order);
+}
+
+void MainWindow::bringToFront()
+{
+    if (!isVisible())
+        return;   // not shown yet: it comes up in front anyway
+    if (isMinimized())
+        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    show();
+    raise();
+    activateWindow();
 }
 
 void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,

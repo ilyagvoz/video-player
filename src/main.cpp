@@ -1,3 +1,5 @@
+#include "instance/SingleInstance.h"
+#include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 #include "ui/Notices.h"
 
@@ -6,51 +8,25 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
-#include <QFileOpenEvent>
 #include <QIcon>
 #include <QTextStream>
 #include <QSurfaceFormat>
-#include <QTimer>
 
-#include <utility>
+#include <memory>
 
 namespace {
 
-/// macOS delivers files opened from Finder ("Open With", double-click,
-/// dropping on the Dock icon) as QFileOpenEvents, one per file. Collect the
-/// ones that arrive together and open them as one playlist, in the same fixed
-/// order as a drop (Finder sends them in its own order).
-class FileOpenCollector : public QObject
+/// Runs that a script drives (format tests, install checks) open a window of
+/// their own and never hand their files to a player the person has open.
+/// VP_INSTANCE_KEY turns the hand-off on anyway, under that key (tests).
+bool isScriptedRun(const QCommandLineParser &parser, const QStringList &options)
 {
-public:
-    explicit FileOpenCollector(MainWindow *window)
-        : QObject(window)
-        , m_window(window)
-    {
-        m_timer.setSingleShot(true);
-        m_timer.setInterval(150);
-        connect(&m_timer, &QTimer::timeout, this, [this] {
-            m_window->openDropped(std::exchange(m_files, {}));
-        });
-    }
-
-protected:
-    bool eventFilter(QObject *watched, QEvent *event) override
-    {
-        if (event->type() == QEvent::FileOpen) {
-            auto *open = static_cast<QFileOpenEvent *>(event);
-            m_files.append(open->file().isEmpty() ? open->url().toString() : open->file());
-            m_timer.start();
+    for (const QString &name : options) {
+        if (parser.isSet(name))
             return true;
-        }
-        return QObject::eventFilter(watched, event);
     }
-
-private:
-    MainWindow *m_window;
-    QStringList m_files;
-    QTimer m_timer;
-};
+    return false;
+}
 
 } // namespace
 
@@ -103,12 +79,42 @@ int main(int argc, char *argv[])
         QStringLiteral("Print where the third-party notices file is; exit code 1 if it is missing "
                        "(for install checks)."));
     parser.addOption(noticesPath);
+    const QCommandLineOption newInstance(
+        QStringLiteral("new-instance"),
+        QStringLiteral("Open a window of its own, even if Video Player is already open."));
+    parser.addOption(newInstance);
     parser.process(app);
 
     if (parser.isSet(noticesPath)) {
         const QString path = Notices::installedPath();
         QTextStream(stdout) << QDir::toNativeSeparators(path) << Qt::endl;
         return !path.isEmpty() && QFileInfo(path).isFile() ? 0 : 1;
+    }
+
+    QStringList files;
+    for (const QString &arg : parser.positionalArguments()) {
+        const QFileInfo info(arg);
+        files.append(info.exists() ? info.absoluteFilePath() : arg);
+    }
+
+    // One window for all opens: if Video Player already runs, it plays
+    // these files (SingleInstance), and this start ends here.
+    std::unique_ptr<SingleInstance> instance;
+    const QString testKey = qEnvironmentVariable("VP_INSTANCE_KEY");
+    const bool scripted = isScriptedRun(parser, {QStringLiteral("exit-on-end"), QStringLiteral("mpv-option"),
+                                                 QStringLiteral("test-hooks"), QStringLiteral("new-instance")});
+    if (!testKey.isEmpty() || !scripted) {
+        instance = std::make_unique<SingleInstance>(testKey.isEmpty() ? SingleInstance::defaultKey() : testKey);
+        switch (instance->start(files)) {
+        case SingleInstance::Role::Sent:
+            return 0;
+        case SingleInstance::Role::Primary:
+            break;
+        case SingleInstance::Role::Standalone:
+            qWarning("Opening a window of its own: %s", qPrintable(instance->errorString()));
+            instance.reset();
+            break;
+        }
     }
 
     MainWindow window;
@@ -123,15 +129,20 @@ int main(int argc, char *argv[])
         }
         window.player()->setMpvProperty(opt.left(eq), opt.mid(eq + 1));
     }
-    app.installEventFilter(new FileOpenCollector(&window));
+    // Files from Finder (macOS) and from later starts of the app.
+    auto *external = new ExternalOpen(&window);
+    app.installEventFilter(external);
     window.showRestored();   // the size and place it had last time
 
-    QStringList files;
-    for (const QString &arg : parser.positionalArguments()) {
-        const QFileInfo info(arg);
-        files.append(info.exists() ? info.absoluteFilePath() : arg);
+    if (instance) {
+        QObject::connect(instance.get(), &SingleInstance::filesReceived,
+                         external, &ExternalOpen::addFromOtherStart);
+        // With the files of starts that come right after this one: Explorer
+        // starts the app once per selected file.
+        external->add(files);
+    } else {
+        window.openFiles(files);   // waits for the video surface if needed
     }
-    window.openFiles(files);   // waits for the video surface if needed
 
     return app.exec();
 }
