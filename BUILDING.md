@@ -121,7 +121,9 @@ built only with `-DVP_UI_TESTS=ON`:
   one Fit gave it, come back after a restart; the Fit button (and F, and from
   full screen) gives a window as large as the screen allows, and in the
   pixels mpv drew there is no black row or column at any edge (solid-colour
-  clips, so a bar would show).
+  clips, so a bar would show). Where mpv draws nothing (no usable OpenGL),
+  the pixel checks are skipped with a warning; set `VP_REQUIRE_PIXELS=1` to
+  make that a failure, as CI does.
 
 On Linux run them under a virtual display:
 
@@ -164,8 +166,10 @@ The Linux job also builds and runs the window tests (`tst_window`,
 real title bar and full screen really covers the screen, at 100 % and at
 150 % scaling. The macOS and Windows jobs build the window tests too and run
 `tst_window_size` on the real desktop of GitHub's machines, with the real
-title bar, taskbar or Dock; `tst_window`, which depends on keyboard focus,
-runs on Linux only.
+title bar, taskbar or Dock, with its output shown in the log;
+`tst_window`, which depends on keyboard focus, runs on Linux only. If the
+window test crashes on macOS, the job prints the system's crash report and a
+backtrace from a second run under lldb.
 
 There is no Intel macOS job: in a private repository GitHub bills macOS
 minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job

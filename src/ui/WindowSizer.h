@@ -24,6 +24,12 @@ class QWidget;
 ///
 /// It watches the window's own events (move, resize, state changes, close)
 /// to remember the placement, so MainWindow needs no code for that.
+///
+/// Window states: when the program asks for full screen, maximised or
+/// normal, Qt records the new state at once, but the window system may take
+/// a while to get there (macOS animates full screen). Until the system
+/// reports the state, or kStateChangeTimeoutMs passes, the change counts as
+/// unconfirmed: the window's geometry is not saved, and a Fit waits.
 class WindowSizer : public QObject
 {
     Q_OBJECT
@@ -40,10 +46,16 @@ public:
     static constexpr QSize kMinimumVideoArea{160, 90};
     /// Changes are written this long after the window stops moving.
     static constexpr int kSaveDelayMs = 400;
-    /// Leaving full screen or maximised before a Fit: how long to wait for
-    /// the system to report that the window is back to normal (macOS
-    /// animates leaving full screen) before fitting anyway.
+    /// How long a state change the program asked for (full screen, maximised,
+    /// normal) may take before it counts as done anyway: the window system
+    /// reports most changes, but not all (Windows, leaving full screen; Linux
+    /// without a window manager). macOS animates full screen, so it gets
+    /// longer.
+#ifdef Q_OS_MACOS
     static constexpr int kStateChangeTimeoutMs = 2000;
+#else
+    static constexpr int kStateChangeTimeoutMs = 300;
+#endif
 
     /// Rule 3, before the window is first shown: sets its geometry to the
     /// remembered one (or the default size, centred on the primary screen).
@@ -51,9 +63,11 @@ public:
     /// Shows the window the way restore() found it: maximised if it was.
     void showRestored();
 
-    /// Rules 2 and 4: the Fit button. Does nothing without a picture. From
-    /// maximised or full screen, the window goes back to normal first and is
-    /// fitted once the system reports that it is.
+    /// Rules 2 and 4: the Fit button, for the video showing now. Does nothing
+    /// without a picture. From maximised or full screen the window goes back
+    /// to normal first, and is fitted once the system has got there. If the
+    /// video changes meanwhile, the Fit is dropped (a new file never resizes
+    /// the window).
     void fit();
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
@@ -68,16 +82,18 @@ public:
     const sizing::FitResult &lastFit() const { return m_lastFit; }
 
 signals:
-    /// A Fit was applied: the window now has `fit.geometry`.
-    void fitted(const sizing::FitResult &fit);
+    /// A Fit was applied: the window now has lastFit().geometry.
+    void fitted();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void applyFit();
-    void onWindowStateChanged(Qt::WindowStates oldState);
+    void applyFit(bool afterStateChange);
+    void cancelFit(const char *why);
+    void onWindowStateChanged(const QEvent *event);
     void onSystemStateReported();
+    void confirmState(const char *how);
     void save();
     void checkFramebuffer();
     QMargins measuredMargins() const;
@@ -91,16 +107,19 @@ private:
     MpvPlayer *m_player;
 
     QTimer m_saveTimer;
-    QTimer m_stateTimeout;      // fallback for a Fit waiting on a state change
+    QTimer m_stateTimeout;      // ends an unconfirmed state change
     QTimer m_verifyTimer;       // checks a Fit once the platform has applied it
     QElapsedTimer m_waitingSince;   // a Fit waiting for the window to be normal
 
     QMargins m_margins;         // frame margins last measured while normal
-    bool m_marginsMeasured = false;
+    Qt::WindowStates m_requestedState;   // of an unconfirmed change
+    bool m_stateUnconfirmed = false;
     bool m_restoredMaximized = false;
     bool m_maximizedBeforeFullScreen = false;
     bool m_fitPending = false;
     bool m_fitRetried = false;
     bool m_checkFramebuffer = false;
+    QSize m_fitVideo;           // the video Fit was pressed for
+    int m_fitSourceHeight = 0;
     sizing::FitResult m_lastFit;
 };

@@ -10,7 +10,8 @@
 //
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). CI runs it on Linux, macOS and Windows. Sound goes nowhere
-// (ao=null).
+// (ao=null). With VP_REQUIRE_PIXELS=1 in the environment (as on CI), a
+// machine where mpv draws nothing fails instead of skipping the pixel checks.
 
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -77,6 +78,11 @@ QString describe(const EdgeBars &e)
         .arg(e.top).arg(e.bottom).arg(e.left).arg(e.right);
 }
 
+QString describe(const QRect &r)
+{
+    return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+}
+
 /// The window's client area plus its title bar: what Fit keeps on screen.
 QRect visiblePart(const QWidget *w)
 {
@@ -84,7 +90,21 @@ QRect visiblePart(const QWidget *w)
     return g.adjusted(0, -(g.top() - w->frameGeometry().top()), 0, 0);
 }
 
+bool pixelsRequired()
+{
+    return qEnvironmentVariableIntValue("VP_REQUIRE_PIXELS") != 0;
+}
+
 } // namespace
+
+/// Runs a helper and ends the test function if the helper failed or skipped
+/// (QVERIFY and QSKIP inside a helper only leave the helper).
+#define STEP(...)                                                                                  \
+    do {                                                                                           \
+        __VA_ARGS__;                                                                               \
+        if (QTest::currentTestFailed() || m_stopped)                                               \
+            return;                                                                                \
+    } while (false)
 
 class TestWindowSize : public QObject
 {
@@ -99,28 +119,34 @@ private slots:
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
 #endif
+        QGuiApplication::setQuitOnLastWindowClosed(false);   // a test closes the window
         QStandardPaths::setTestModeEnabled(true);
         QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
         QCoreApplication::setApplicationName(QStringLiteral("tst_window_size"));
         QSettings().clear();
         const QScreen *screen = QGuiApplication::primaryScreen();
         QVERIFY(screen);
-        qInfo("Screen %s: %dx%d, available %d,%d %dx%d, scaling %.2f, platform %s", qPrintable(screen->name()),
-              screen->geometry().width(), screen->geometry().height(), screen->availableGeometry().x(),
-              screen->availableGeometry().y(), screen->availableGeometry().width(),
-              screen->availableGeometry().height(), screen->devicePixelRatio(),
+        qInfo("Screen %s: %dx%d, available %s, scaling %.2f, platform %s", qPrintable(screen->name()),
+              screen->geometry().width(), screen->geometry().height(),
+              qPrintable(describe(screen->availableGeometry())), screen->devicePixelRatio(),
               qPrintable(QGuiApplication::platformName()));
+    }
+
+    void init()
+    {
+        m_stopped = false;
     }
 
     void cleanup()
     {
+        m_video = nullptr;
         m_window.reset();
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
     }
 
     void firstStartGetsTheDefaultSize()
     {
-        openWindow();
+        STEP(openWindow());
         const QRect available = m_window->screen()->availableGeometry();
         if (available.width() >= 1000 && available.height() >= 700)
             QCOMPARE(m_window->size(), WindowSizer::kDefaultSize);
@@ -131,23 +157,21 @@ private slots:
     // window; the picture is scaled to it, larger or smaller than the video.
     void loadingVideosKeepsTheWindowSize()
     {
-        openWindow();
-        setUserGeometry();
+        STEP(openWindow());
+        STEP(setUserGeometry());
         const QRect before = m_window->geometry();
 
-        struct Clip { const char *file; QSize video; bool solid; };
+        struct Clip { const char *file; QSize video; };
         const Clip clips[] = {
-            {"color_3840x2160.mp4", {3840, 2160}, true},     // 4K: shrunk into the window
-            {"clip_160x90.mp4", {160, 90}, false},           // tiny: enlarged
-            {"color_720x1280.mp4", {720, 1280}, true},       // portrait
-            {"color_1920x804.mp4", {1920, 804}, true},       // wider than the window
-            {"rotated_90.mp4", {90, 160}, false},            // turned by its metadata
-            {"color_720x480_tallpixels.mp4", {720, 540}, true},
+            {"color_3840x2160.mp4", {3840, 2160}},          // 4K: shrunk into the window
+            {"color_160x90.mp4", {160, 90}},                // tiny: enlarged
+            {"color_720x1280.mp4", {720, 1280}},            // portrait
+            {"color_1920x804.mp4", {1920, 804}},            // wider than the window
+            {"color_160x90_rotated90.mp4", {90, 160}},      // turned by its metadata
+            {"color_720x480_tallpixels.mp4", {720, 540}},   // 480 lines shown as 540
         };
         for (const Clip &clip : clips) {
-            play(clip.file, clip.video);
-            if (QTest::currentTestFailed())
-                return;
+            STEP(play(clip.file, clip.video));
             QTest::qWait(150);   // anything that would resize has had its chance
             QCOMPARE(m_window->geometry(), before);
             // The picture is the largest one with the video's shape that fits
@@ -155,22 +179,18 @@ private slots:
             QCOMPARE(m_video->size(), m_window->size());
             const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
             const QRect picture = sizing::mpvPictureRect(clip.video, fb, m_window->player()->videoSourceHeight());
-            const double scale = double(picture.width()) / clip.video.width();
             qInfo("%s: %dx%d shown at %dx%d (x%.2f) in a %dx%d window", clip.file, clip.video.width(),
-                  clip.video.height(), picture.width(), picture.height(), scale, m_window->width(),
-                  m_window->height());
-            QVERIFY(picture.width() == fb.width() || picture.height() == fb.height());
-            if (clip.solid && m_rendering)
-                checkPictureDrawnAt(picture, fb);
-            if (QTest::currentTestFailed())
-                return;
+                  clip.video.height(), picture.width(), picture.height(),
+                  double(picture.width()) / clip.video.width(), m_window->width(), m_window->height());
+            if (m_rendering)
+                STEP(checkPictureDrawnAt(picture, fb));
         }
 
         // The next file of a playlist, and audio, change nothing either.
         m_window->openFiles({data("color_1920x804.mp4"), data("color_3840x2160.mp4"), data("tone.opus")});
-        waitForPicture("color_1920x804.mp4", {1920, 804});
+        STEP(waitForPicture("color_1920x804.mp4", {1920, 804}));
         m_window->playNext();
-        waitForPicture("color_3840x2160.mp4", {3840, 2160});
+        STEP(waitForPicture("color_3840x2160.mp4", {3840, 2160}));
         m_window->playNext();
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("tone.opus"), 10000);
         QTest::qWait(700);
@@ -182,31 +202,30 @@ private slots:
     {
         QTest::addColumn<QString>("file");
         QTest::addColumn<QSize>("video");
-        QTest::addColumn<bool>("solid");
-        QTest::newRow("4K 16:9, larger than the screen") << "color_3840x2160.mp4" << QSize(3840, 2160) << true;
-        QTest::newRow("2.39:1 film") << "color_1920x804.mp4" << QSize(1920, 804) << true;
-        QTest::newRow("portrait phone video") << "color_720x1280.mp4" << QSize(720, 1280) << true;
-        QTest::newRow("DVD with tall pixels") << "color_720x480_tallpixels.mp4" << QSize(720, 540) << true;
-        QTest::newRow("tiny 16:9, enlarged") << "clip_160x90.mp4" << QSize(160, 90) << false;
-        QTest::newRow("turned by its metadata") << "rotated_90.mp4" << QSize(90, 160) << false;
+        QTest::newRow("4K 16:9, larger than the screen") << "color_3840x2160.mp4" << QSize(3840, 2160);
+        QTest::newRow("2.39:1 film") << "color_1920x804.mp4" << QSize(1920, 804);
+        QTest::newRow("portrait phone video") << "color_720x1280.mp4" << QSize(720, 1280);
+        QTest::newRow("DVD with tall pixels") << "color_720x480_tallpixels.mp4" << QSize(720, 540);
+        QTest::newRow("tiny 16:9, enlarged") << "color_160x90.mp4" << QSize(160, 90);
+        QTest::newRow("turned by its metadata") << "color_160x90_rotated90.mp4" << QSize(90, 160);
     }
 
     void fitGivesABarFreeWindow()
     {
         QFETCH(QString, file);
         QFETCH(QSize, video);
-        QFETCH(bool, solid);
-        openWindow();
-        setUserGeometry();
-        play(file, video);
-        if (QTest::currentTestFailed())
-            return;
-        if (m_window->player()->videoSize() == QSize(720, 540))
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(file, video));
+        if (video == QSize(720, 540))
             QCOMPARE(m_window->player()->videoSourceHeight(), 480);   // tall pixels: 480 lines shown as 540
 
-        // Before: the user's size doesn't match the video, so there are bars.
-        if (solid && m_rendering) {
-            const EdgeBars bars = blackEdges(grabPicture());
+        // Before: the user's size doesn't match the video, so there are bars
+        // around a picture.
+        if (m_rendering) {
+            const QImage before = grabPicture();
+            const EdgeBars bars = blackEdges(before);
+            QVERIFY2(!isBlack(before.pixel(before.width() / 2, before.height() / 2)), "a picture before Fit");
             QVERIFY2(bars.total() > 0, qPrintable(QStringLiteral("expected bars before Fit; ") + describe(bars)));
         }
 
@@ -223,6 +242,8 @@ private slots:
         QTRY_COMPARE(fitted.count(), 1);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
+        // Rule 4: remembered at once, not only when the window next moves.
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, fit.geometry);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
         QCOMPARE(m_video->size(), fit.videoArea);
 
@@ -231,9 +252,8 @@ private slots:
         const QRect available = m_window->screen()->availableGeometry();
         const QRect visible = visiblePart(m_window.get());
         QVERIFY2(available.contains(visible),
-                 qPrintable(QStringLiteral("window %1,%2 %3x%4 not inside the free area %5,%6 %7x%8")
-                                .arg(visible.x()).arg(visible.y()).arg(visible.width()).arg(visible.height())
-                                .arg(available.x()).arg(available.y()).arg(available.width()).arg(available.height())));
+                 qPrintable(QStringLiteral("window %1 not inside the free area %2")
+                                .arg(describe(visible), describe(available))));
         const int slackW = available.width() - visible.width();
         const int slackH = available.height() - visible.height();
         QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange,
@@ -249,8 +269,6 @@ private slots:
               m_window->height(), fb.width(), fb.height());
 
         // ... and in the pixels mpv drew: no black row or column at any edge.
-        if (!solid)
-            return;
         if (!m_rendering)
             QSKIP("No OpenGL picture on this machine: the window checks passed, the pixel check can't run");
         QImage img;
@@ -263,6 +281,7 @@ private slots:
         }, 3000);
         QVERIFY2(img.size() == fb, "the drawn picture has the fitted size");
         QVERIFY2(clean, qPrintable(describe(bars)));
+        QVERIFY2(!isBlack(img.pixel(img.width() / 2, img.height() / 2)), "a picture after Fit");
     }
 
     // A very thin strip of video still gets a usable window, one the window
@@ -270,12 +289,12 @@ private slots:
     // buttons); the picture then has bars at the sides.
     void fitKeepsAUsableWindowForAStrip()
     {
-        openWindow();
-        setUserGeometry();
-        play("color_40x3200.mp4", {40, 3200});
-        if (QTest::currentTestFailed())
-            return;
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_40x3200.mp4", {40, 3200}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 1);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QVERIFY(!fit.exact);
@@ -288,11 +307,9 @@ private slots:
 
     void fitKeyFitsToo()
     {
-        openWindow();
-        setUserGeometry();
-        play("color_3840x2160.mp4", {3840, 2160});
-        if (QTest::currentTestFailed())
-            return;
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_3840x2160.mp4", {3840, 2160}));
         m_window->activateWindow();
         if (!QTest::qWaitForWindowActive(m_window.get()))
             QSKIP("The window can't be made active here, so window shortcuts don't fire");
@@ -304,11 +321,13 @@ private slots:
 
     void fitDoesNothingWithoutAPicture()
     {
-        openWindow();
-        setUserGeometry();
+        STEP(openWindow());
+        STEP(setUserGeometry());
         const QRect before = m_window->geometry();
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(button);
         QVERIFY(!button->isEnabled());   // nothing loaded
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
         m_window->sizer()->fit();
         QTest::qWait(100);
@@ -322,15 +341,14 @@ private slots:
         m_window->sizer()->fit();
         QTest::qWait(100);
         QCOMPARE(m_window->geometry(), before);
+        QCOMPARE(fitted.count(), 0);
     }
 
     void fitFromFullScreen()
     {
-        openWindow();
-        setUserGeometry();
-        play("color_1920x804.mp4", {1920, 804});
-        if (QTest::currentTestFailed())
-            return;
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
         m_window->toggleFullscreen();
         QTRY_VERIFY(m_window->isFullScreen());
         // Let a full-screen animation (macOS) finish; without a window
@@ -351,42 +369,43 @@ private slots:
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
     {
-        openWindow();
-        setUserGeometry(QPoint(37, 61), QSize(700, 430));
+        STEP(openWindow());
+        STEP(setUserGeometry(QPoint(37, 61), QSize(700, 430)));
         const QRect chosen = m_window->geometry();
-        m_window.reset();   // quit
+        // Closed before the save delay has passed: closing saves it.
+        m_window->close();
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, chosen);
+        cleanupWindow();   // quit
 
-        openWindow();
+        STEP(openWindow());
         QCOMPARE(m_window->geometry(), chosen);
-        play("color_3840x2160.mp4", {3840, 2160});
+        STEP(play("color_3840x2160.mp4", {3840, 2160}));
         QTest::qWait(150);
         QCOMPARE(m_window->geometry(), chosen);
 
         // Resized again while playing: that size is the one remembered.
-        setUserGeometry(QPoint(90, 75), QSize(640, 470));
+        STEP(setUserGeometry(QPoint(90, 75), QSize(640, 470)));
         const QRect second = m_window->geometry();
         QTest::qWait(WindowSizer::kSaveDelayMs + 200);   // saved without quitting
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry, second);
-        m_window.reset();
-        openWindow();
+        cleanupWindow();
+        STEP(openWindow());
         QCOMPARE(m_window->geometry(), second);
     }
 
     // Rule 4: after Fit, the fitted size is the remembered one.
     void fitIsRememberedAcrossRestarts()
     {
-        openWindow();
-        setUserGeometry();
-        play("color_720x1280.mp4", {720, 1280});
-        if (QTest::currentTestFailed())
-            return;
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_720x1280.mp4", {720, 1280}));
         m_window->fitWindowToVideo();
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
-        m_window.reset();
+        cleanupWindow();
 
-        openWindow();
+        STEP(openWindow());
         const QRect restored = m_window->geometry();
         if (fit.frameMargins.isNull()) {
             // No window manager (a bare virtual display): the window had no
@@ -403,12 +422,22 @@ private slots:
             QCOMPARE(restored, fit.geometry);
         }
         // And the next video, of another shape, keeps it (rule 1 again).
-        play("color_1920x804.mp4", {1920, 804});
+        STEP(play("color_1920x804.mp4", {1920, 804}));
         QTest::qWait(150);
         QCOMPARE(m_window->geometry(), restored);
     }
 
 private:
+    /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
+    /// test function too.
+    void stop() { m_stopped = true; }
+
+    void cleanupWindow()
+    {
+        m_video = nullptr;
+        m_window.reset();
+    }
+
     void openWindow()
     {
         m_window = std::make_unique<MainWindow>();
@@ -423,8 +452,12 @@ private:
         m_video = m_window->findChild<MpvVideoWidget *>();
         QVERIFY(m_video);
         QTRY_VERIFY_WITH_TIMEOUT(m_video->isReady() || m_video->hasFailed(), 10000);
-        if (!m_video->isReady())
+        if (!m_video->isReady()) {
+            stop();
+            if (pixelsRequired())
+                QFAIL("No OpenGL here, and VP_REQUIRE_PIXELS is set");
             QSKIP("No OpenGL here: the window can't show video, so its size rules can't be tried");
+        }
     }
 
     /// Moves and resizes the window as a user would, and waits until the
@@ -454,16 +487,22 @@ private:
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), file, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->videoSize(), video, 10000);
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(button);
         QTRY_VERIFY(button->isEnabled());
         // Is anything drawn? A solid-colour picture is not black in the middle.
-        if (!m_renderChecked && file.startsWith(QLatin1String("color_"))) {
+        if (!m_renderChecked) {
             m_renderChecked = true;
             m_rendering = QTest::qWaitFor([&] {
                 const QImage img = grabPicture();
                 return !img.isNull() && !isBlack(img.pixel(img.width() / 2, img.height() / 2));
             }, 5000);
-            if (!m_rendering)
+            if (!m_rendering) {
+                if (pixelsRequired()) {
+                    stop();
+                    QFAIL("mpv draws no picture here, and VP_REQUIRE_PIXELS is set");
+                }
                 qWarning("mpv draws no picture here (software OpenGL?): pixel checks are skipped");
+            }
         }
     }
 
@@ -472,40 +511,55 @@ private:
         return m_video->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
     }
 
-    /// The solid-colour picture is drawn exactly in `picture`, with black
-    /// around it.
+    /// The solid-colour picture is drawn exactly in `picture`, in physical
+    /// pixels: at the middle of each side, the edge pixel is the picture's
+    /// and the next one out is black (unless that is outside the frame).
     void checkPictureDrawnAt(const QRect &picture, const QSize &framebuffer)
     {
         QImage img;
+        QString why;
         const auto matches = [&] {
             img = grabPicture();
-            if (img.size() != framebuffer)
+            if (img.size() != framebuffer) {
+                why = QStringLiteral("frame is %1x%2").arg(img.width()).arg(img.height());
                 return false;
-            const int inset = 3;
-            const QRect in = picture.adjusted(inset, inset, -inset, -inset);
-            for (const QPoint p : {in.topLeft(), in.topRight(), in.bottomLeft(), in.bottomRight(), in.center()}) {
-                if (isBlack(img.pixel(p)))
-                    return false;
             }
-            const QRect out = picture.adjusted(-inset, -inset, inset, inset);
             const QPoint mid = picture.center();
-            for (const QPoint p : {QPoint(out.left(), mid.y()), QPoint(out.right(), mid.y()),
-                                   QPoint(mid.x(), out.top()), QPoint(mid.x(), out.bottom())}) {
-                if (img.rect().contains(p) && !isBlack(img.pixel(p)))
+            const struct { QPoint edge, out; const char *side; } sides[] = {
+                {{picture.left(), mid.y()}, {picture.left() - 1, mid.y()}, "left"},
+                {{picture.right(), mid.y()}, {picture.right() + 1, mid.y()}, "right"},
+                {{mid.x(), picture.top()}, {mid.x(), picture.top() - 1}, "top"},
+                {{mid.x(), picture.bottom()}, {mid.x(), picture.bottom() + 1}, "bottom"},
+            };
+            if (isBlack(img.pixel(mid))) {
+                why = QStringLiteral("no picture in the middle");
+                return false;
+            }
+            for (const auto &s : sides) {
+                if (isBlack(img.pixel(s.edge))) {
+                    why = QStringLiteral("%1 edge pixel is black").arg(QLatin1String(s.side));
                     return false;
+                }
+                if (img.rect().contains(s.out) && !isBlack(img.pixel(s.out))) {
+                    why = QStringLiteral("picture goes past its %1 edge").arg(QLatin1String(s.side));
+                    return false;
+                }
             }
             return true;
         };
-        QVERIFY2(QTest::qWaitFor(matches, 3000),
-                 qPrintable(QStringLiteral("picture not drawn at %1,%2 %3x%4 in a %5x%6 frame")
-                                .arg(picture.x()).arg(picture.y()).arg(picture.width()).arg(picture.height())
-                                .arg(img.width()).arg(img.height())));
+        const bool ok = QTest::qWaitFor(matches, 3000);
+        if (!ok)
+            stop();
+        QVERIFY2(ok, qPrintable(QStringLiteral("picture not drawn at %1 in a %2x%3 frame: %4")
+                                    .arg(describe(picture)).arg(framebuffer.width())
+                                    .arg(framebuffer.height()).arg(why)));
     }
 
     std::unique_ptr<MainWindow> m_window;
     MpvVideoWidget *m_video = nullptr;
     bool m_renderChecked = false;
     bool m_rendering = false;
+    bool m_stopped = false;
 };
 
 QTEST_MAIN(TestWindowSize)

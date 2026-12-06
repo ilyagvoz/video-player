@@ -75,7 +75,7 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   than the window's minimum size, the window takes the minimum on that side
   and the picture gets bars there (`FitResult::exact` is false).
 - **Tall-pixel and cropped video:** mpv compares with the height the video is
-  stored at, so pass it as `sourceHeight`: mpv's `video-params/h` (its `w`
+  stored at, so pass it as `sourceHeight`: mpv's `video-out-params/h` (its `w`
   when the video is turned 90 or 270 degrees), the height before any crop.
   It differs from the shown height for DVD video with tall pixels (480 lines
   shown as 540) and for cropped video (a crop in the file, or `--video-crop`).
@@ -172,6 +172,13 @@ only creates it and calls it. It never resizes the window when a file loads
   window is destroyed. A minimised window is not saved. In full screen it
   saves the size the window had before, and whether it was maximised. The
   frame margins are measured only while the window is normal.
+- **State changes the program asks for** (full screen, maximised, normal):
+  Qt records the new state at once, but the window system may take a while
+  to get there (macOS animates full screen). Until the system reports the
+  state, or 2 s pass on macOS (0.3 s elsewhere, where some changes are
+  never reported: Windows leaving full screen, Linux without a window
+  manager), the change is unconfirmed: the placement is not saved and a Fit
+  waits.
 - **Fit** (the control bar's button, **F**, the right-click and macOS menus):
   - Only the title bar counts as chrome: the controls and the playlist float
     over the video. Chrome is measured as whatever the window holds around
@@ -182,12 +189,15 @@ only creates it and calls it. It never resizes the window when a file loads
     160 x 90 video area (`WindowSizer::kMinimumVideoArea`), and on Windows
     the smallest window the system allows. So a very thin strip of video
     gets a usable window that Windows accepts, with bars at its sides.
-  - From maximised or full screen the window goes back to normal first. Fit
-    waits until the window system reports it normal (on macOS, leaving full
-    screen is an animation), at most 2 s, then fits.
-  - The fitted placement is saved at once (rule 4). If the system changes
-    the size within 0.4 s afterwards (an animation finishing), Fit is
-    applied once more.
+  - From maximised or full screen the window goes back to normal first, and
+    Fit runs once that change is confirmed (above). If another file starts
+    meanwhile, with a video of another size, the Fit is dropped: a new file
+    never resizes the window.
+  - The fitted placement is saved at once (rule 4). After a Fit that
+    followed leaving full screen or maximised, if the window's size is not
+    the fitted one 0.4 s later (an animation finishing, a window manager
+    restoring its own size), Fit is applied once more. Only once, and only
+    for a size change: a move then is the user's.
   - Each Fit logs the video size, the window chosen, the screen and whether
     there is a bar, and warns if the video area's physical size differs from
     the one Fit computed.
@@ -215,7 +225,7 @@ placed.maximized ? showMaximized() : show();
 // full screen is animated and finishes later).
 sizing::FitRequest req;
 req.video = player->videoSize();          // empty for audio: Fit does nothing
-req.sourceHeight = /* mpv video-params/h (w if turned 90/270), optional */ 0;
+req.sourceHeight = /* mpv video-out-params/h (w if turned 90/270), optional */ 0;
 req.frameGeometry = frameGeometry();
 req.frameMargins = QMargins(geometry().left() - frameGeometry().left(),
                             geometry().top() - frameGeometry().top(),
