@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QMimeData>
+#include <QPersistentModelIndex>
 #include <QUrl>
 
 #include <algorithm>
@@ -11,6 +12,15 @@
 #include <vector>
 
 namespace {
+
+// A drag of rows also knows the entries themselves, so the drop moves them
+// wherever rows added meanwhile have pushed them. Inside the app the drop
+// gets this very object; anything else reads the row numbers.
+class RowsMimeData : public QMimeData
+{
+public:
+    QList<QPersistentModelIndex> entries;
+};
 
 QString displayName(const QString &path)
 {
@@ -325,7 +335,31 @@ QMimeData *Playlist::mimeData(const QModelIndexList &indexes) const
     sorted = validSortedRows(sorted, count());
     for (int row : sorted)
         rows.append(QString::number(row));
-    auto *mime = new QMimeData;
+    auto *mime = new RowsMimeData;
     mime->setData(rowsMimeType(), rows.join(QLatin1Char(',')).toLatin1());
+    for (int row : sorted)
+        mime->entries.append(QPersistentModelIndex(index(row)));
     return mime;
+}
+
+QList<int> Playlist::draggedRows(const QMimeData *mime) const
+{
+    QList<int> rows;
+    if (!mime)
+        return rows;
+    if (const auto *ours = dynamic_cast<const RowsMimeData *>(mime)) {
+        for (const QPersistentModelIndex &entry : ours->entries) {
+            if (entry.isValid() && entry.model() == this)
+                rows.append(entry.row());
+        }
+        return validSortedRows(rows, count());
+    }
+    const QList<QByteArray> parts = mime->data(rowsMimeType()).split(',');
+    for (const QByteArray &part : parts) {
+        bool ok = false;
+        const int r = part.toInt(&ok);
+        if (ok)
+            rows.append(r);
+    }
+    return validSortedRows(rows, count());
 }
