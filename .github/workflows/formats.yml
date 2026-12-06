@@ -1,0 +1,207 @@
+name: Format playback
+
+# Proves the player plays the formats people actually have: FFmpeg makes ~40
+# short sample files (video in many containers and codecs, plus audio-only),
+# then the real app plays each one on Linux, macOS and Windows. See
+# tests/formats/README.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formats-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: '6.10.1'   # keep in step with ci.yml
+
+jobs:
+  clips:
+    name: Make sample clips (FFmpeg)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+      - name: Generate clips
+        run: python3 tests/formats/generate_clips.py clips
+      - uses: actions/upload-artifact@v4
+        with:
+          name: format-clips
+          path: clips/
+          retention-days: 7
+
+  linux:
+    name: Play formats on Linux
+    needs: clips
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Qt 6, libmpv, Ninja, a virtual display
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
+            xvfb libgl1-mesa-dri python3-pil
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF
+          cmake --build build --target VideoPlayer
+      - uses: actions/download-artifact@v4
+        with:
+          name: format-clips
+          path: clips
+      - name: Play every clip in the app
+        # Software OpenGL (Mesa llvmpipe) on a virtual display: mpv needs
+        # gpu-dumb-mode there or frames come out black.
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
+              --clips clips --out results --label Linux --screen-grab \
+              --mpv-option gpu-dumb-mode=yes
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: format-results-linux
+          path: results/
+          retention-days: 14
+
+  macos:
+    name: Play formats on macOS
+    needs: clips
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install libmpv and build tools (Homebrew)
+        run: brew install mpv pkgconf ninja
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet pillow
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVP_BUILD_TESTS=OFF
+          cmake --build build --target VideoPlayer
+      - uses: actions/download-artifact@v4
+        with:
+          name: format-clips
+          path: clips
+      - name: Play every clip in the app
+        run: |
+          python tests/formats/play_clips.py \
+            --app build/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer \
+            --clips clips --out results --label macOS --screen-grab
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: format-results-macos
+          path: results/
+          retention-days: 14
+
+  windows:
+    name: Play formats on Windows
+    needs: clips
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet pillow ninja
+      - name: Find libmpv package
+        id: mpv
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/ci/get-libmpv-windows.ps1 -ResolveOnly
+      - name: Cache libmpv
+        id: mpv-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/mpv
+          key: libmpv-win64-${{ steps.mpv.outputs.asset }}
+      - name: Download libmpv
+        if: steps.mpv-cache.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MPV_DEV_ASSET: ${{ steps.mpv.outputs.asset }}
+        run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv" -DVP_BUILD_TESTS=OFF
+          cmake --build build --target VideoPlayer
+      - uses: actions/download-artifact@v4
+        with:
+          name: format-clips
+          path: clips
+      - name: Play every clip in the app
+        run: |
+          python tests/formats/play_clips.py --app build/bin/VideoPlayer.exe `
+            --clips clips --out results --label Windows --screen-grab
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: format-results-windows
+          path: results/
+          retention-days: 14
+
+  summary:
+    name: Format results table
+    needs: [linux, macos, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: format-results-*
+          path: all-results
+      - name: Combine results
+        run: |
+          python3 tests/formats/summarize.py all-results --out format-results.md \
+            --expect Linux,macOS,Windows
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: format-results-table
+          path: format-results.md
+          retention-days: 30
