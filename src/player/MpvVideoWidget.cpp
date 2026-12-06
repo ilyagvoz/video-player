@@ -1,0 +1,128 @@
+#include "MpvVideoWidget.h"
+
+#include "player/MpvPlayer.h"
+
+#include <mpv/render_gl.h>
+
+#include <QMetaObject>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+
+namespace {
+
+void *getProcAddress(void * /*ctx*/, const char *name)
+{
+    QOpenGLContext *glctx = QOpenGLContext::currentContext();
+    if (!glctx)
+        return nullptr;
+    return reinterpret_cast<void *>(glctx->getProcAddress(QByteArray(name)));
+}
+
+} // namespace
+
+MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
+    : QOpenGLWidget(parent)
+    , m_player(player)
+{
+    Q_ASSERT(player && player->mode() == MpvPlayer::Mode::Render);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    // mpv stops drawing when there is no video (nothing loaded, or an audio
+    // file); repaint then so the last picture does not linger.
+    connect(player, &MpvPlayer::videoSizeChanged, this, qOverload<>(&QWidget::update));
+    connect(player, &MpvPlayer::idleChanged, this, qOverload<>(&QWidget::update));
+}
+
+MpvVideoWidget::~MpvVideoWidget()
+{
+    // ~QOpenGLWidget destroys the context after this destructor has run, and
+    // the context then emits aboutToBeDestroyed. Drop the connection first, so
+    // the slot never runs on a half-destroyed widget (debug builds abort,
+    // release builds are undefined behaviour). The render context is freed
+    // below anyway.
+    if (QOpenGLContext *ctx = context())
+        disconnect(ctx, nullptr, this, nullptr);
+    makeCurrent();
+    destroyRenderContext();
+    doneCurrent();
+}
+
+void MpvVideoWidget::initializeGL()
+{
+    // initializeGL runs again if Qt recreates the GL context (e.g. after the
+    // widget moves to another top-level window); free the old one first.
+    destroyRenderContext();
+
+    mpv_opengl_init_params glInit{};
+    glInit.get_proc_address = &getProcAddress;
+
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+
+    const int err = mpv_render_context_create(&m_ctx, m_player->handle(), params);
+    if (err < 0) {
+        m_ctx = nullptr;
+        m_failed = true;
+        qWarning("mpv: could not create the OpenGL render context: %s", mpv_error_string(err));
+        emit failed(QString::fromUtf8(mpv_error_string(err)));
+        return;
+    }
+    m_failed = false;
+
+    // Called from mpv's render thread whenever a new frame is due.
+    mpv_render_context_set_update_callback(m_ctx, [](void *ctx) {
+        auto *self = static_cast<MpvVideoWidget *>(ctx);
+        QMetaObject::invokeMethod(self, [self] { self->update(); }, Qt::QueuedConnection);
+    }, this);
+
+    connect(context(), &QOpenGLContext::aboutToBeDestroyed,
+            this, &MpvVideoWidget::onContextAboutToBeDestroyed, Qt::UniqueConnection);
+
+    emit ready();
+}
+
+void MpvVideoWidget::paintGL()
+{
+    if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
+        QOpenGLFunctions *f = context()->functions();
+        f->glClearColor(0.f, 0.f, 0.f, 1.f);
+        f->glClear(GL_COLOR_BUFFER_BIT);
+        return;
+    }
+
+    const qreal dpr = devicePixelRatioF();
+    mpv_opengl_fbo fbo{};
+    fbo.fbo = int(defaultFramebufferObject());
+    fbo.w = qRound(width() * dpr);
+    fbo.h = qRound(height() * dpr);
+    int flipY = 1;
+
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+        {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    mpv_render_context_render(m_ctx, params);
+}
+
+// Note: freeing the render context while a file plays makes mpv drop that
+// file's video for good (render.h); the next file shows video again. This
+// only happens if the widget is moved to another top-level window.
+void MpvVideoWidget::onContextAboutToBeDestroyed()
+{
+    makeCurrent();
+    destroyRenderContext();
+    doneCurrent();
+}
+
+void MpvVideoWidget::destroyRenderContext()
+{
+    if (!m_ctx)
+        return;
+    mpv_render_context_set_update_callback(m_ctx, nullptr, nullptr);
+    mpv_render_context_free(m_ctx);
+    m_ctx = nullptr;
+}

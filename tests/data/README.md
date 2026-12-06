@@ -1,0 +1,26 @@
+# Test media
+
+Tiny files (a few KB) so the tests run anywhere without downloads.
+Regenerate with ffmpeg:
+
+```sh
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=2" \
+       -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=2" \
+       -c:v libx264 -preset veryslow -crf 40 -g 5 -pix_fmt yuv420p \
+       -c:a aac -b:a 24k -ac 1 -shortest -movflags +faststart clip_160x90.mp4
+
+ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
+       -c:a libopus -b:a 16k -ac 1 tone.opus
+
+# 160x90 stored, tagged to be shown rotated by 90 degrees (so 90x160)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
+       -c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -an plain.mp4
+ffmpeg -display_rotation 90 -i plain.mp4 -c copy rotated_90.mp4
+```
+
+| File | Content |
+|---|---|
+| clip_160x90.mp4 | H.264 160x90 + AAC mono, 2 s, a keyframe every 0.2 s |
+| tone.opus | Opus audio only, 2 s |
+| rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
+| not_media.txt | plain text, must fail to play |

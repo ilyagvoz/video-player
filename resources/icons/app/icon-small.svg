@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Video Player app icon, small-size variant for 16-32 px: same tile, two
+     bold corners and a larger play mark so it stays legible. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2B3040"/>
+      <stop offset="1" stop-color="#111319"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FF6B3D"/>
+      <stop offset="1" stop-color="#FFB547"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="200" fill="url(#tile)"/>
+  <g fill="none" stroke="url(#accent)" stroke-width="112"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M168 400 V200 H368"/>
+    <path d="M856 624 V824 H656"/>
+  </g>
+  <path d="M410 330 L410 694 L716 512 Z" fill="#F5F2EC"
+        stroke="#F5F2EC" stroke-width="72" stroke-linejoin="round"/>
+</svg>

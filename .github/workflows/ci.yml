@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 6.9.2+ is needed on macOS 26 / Xcode 26: Qt 6.8.3 links the AGL
+  # framework, which that SDK no longer has (QTBUG-137687).
+  QT_VERSION: '6.10.1'
+
+jobs:
+  linux:
+    name: Linux (Ubuntu, system Qt + libmpv)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Qt 6, libmpv, Ninja
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  linux-debug:
+    name: Linux debug (app quits cleanly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Qt 6, libmpv, Ninja, Xvfb
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
+            xvfb xauth libgl1-mesa-dri
+
+      - name: Configure (Debug, Qt asserts on)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVP_APP_QUIT_TEST=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test, with the app run on a clip under Xvfb
+        run: xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build --output-on-failure
+
+  macos:
+    name: macOS (Apple Silicon, Homebrew libmpv)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install libmpv and build tools (Homebrew)
+        run: |
+          brew install mpv pkgconf ninja
+          echo "libmpv $(pkg-config --modversion mpv) from $(brew --prefix mpv)"
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  windows:
+    name: Windows (MSVC, shinchiro libmpv)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Install Ninja
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { pip install ninja }
+          ninja --version
+
+      - name: Find the pinned libmpv package
+        id: mpv
+        run: ./scripts/ci/get-libmpv-windows.ps1 -ResolveOnly
+
+      - name: Cache libmpv
+        id: mpv-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/mpv
+          key: libmpv-win64-${{ steps.mpv.outputs.asset }}-${{ steps.mpv.outputs.sha256 }}
+
+      - name: Download libmpv and check its SHA-256
+        if: steps.mpv-cache.outputs.cache-hit != 'true'
+        run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

@@ -1,0 +1,19 @@
+# Build output
+/build*/
+/out/
+/deps/
+CMakeUserPresets.json
+CMakeLists.txt.user*
+compile_commands.json
+
+# Editors / OS
+.vscode/
+.idea/
+.cache/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Tools for scripts/design (npm install playwright)
+node_modules/
+package-lock.json
