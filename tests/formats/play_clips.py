@@ -177,6 +177,19 @@ def window_stats(png):
         return out
 
 
+def window_problems(png, clip):
+    """What is wrong with the app's picture of its video area (empty: fine)."""
+    ws = window_stats(png)
+    if ws["bbox"] is None or ws["mean"] < 20 or ws["stddev"] < 8:
+        return ["app window shows a black or blank picture "
+                f"(brightness {ws['mean']:.0f}, contrast {ws['stddev']:.0f})"]
+    bw, bh = ws["bbox"][2], ws["bbox"][3]
+    ew, eh = clip["display_w"], clip["display_h"]
+    if ew and eh and abs((bw / bh) / (ew / eh) - 1) > WINDOW_SHAPE_TOLERANCE:
+        return [f"app window shows a {bw}x{bh} picture, expected the shape of {ew}x{eh}"]
+    return []
+
+
 def frame_stats(png):
     from PIL import Image, ImageStat  # imported here so --help works without Pillow
     with Image.open(png) as im:
@@ -187,6 +200,19 @@ def frame_stats(png):
 
 
 SCREEN_GRAB = False
+
+
+def wait_for_grab(ipc, path, timeout):
+    """Wait for the app's "vp-test-grab-done <path> ok|failed" message."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for ev in ipc.events:
+            args = ev.get("args") or []
+            if ev.get("event") == "client-message" and args[:2] == ["vp-test-grab-done", path]:
+                return args[2] if len(args) > 2 else "?"
+        ipc.get("pause")      # reads, and so collects, pending events
+        time.sleep(0.05)
+    return None
 
 
 def grab_screen(dest, r):
@@ -272,17 +298,37 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         and pos >= min(0.3, clip["duration"] * 0.25) and ipc.get("video-params"):
                     vp = ipc.get("video-params") or {}
                     r["video_params"] = {k: vp.get(k) for k in ("w", "h", "dw", "dh", "rotate", "pixelformat", "hw-pixelformat") if k in vp}
-                    # First ask the app for a picture of what its video area
-                    # shows (needs --test-hooks); the app saves it from its
-                    # own event loop while we take mpv's decoded frame.
-                    ipc.command("script-message", "vp-test-grab", window_png)
-                    window_asked = time.monotonic()
+                    # Pause, so the picture stays up while it is captured
+                    # (a short clip on a slow machine could otherwise end
+                    # first, and an idle player draws black).
+                    ipc.command("set_property", "pause", True)
+                    # Ask the app for a picture of what its video area shows
+                    # (needs --test-hooks) and wait for its answer.
+                    # If the first picture is wrong, ask again a few times
+                    # (still paused): the user sees the picture once it is
+                    # right, and a first grab can catch a frame not yet
+                    # drawn. A player that never draws it still fails.
+                    r["window_attempts"] = []
+                    for attempt in range(4):
+                        if attempt:
+                            time.sleep(0.3)
+                        if os.path.exists(window_png):
+                            os.remove(window_png)
+                        ipc.events.clear()
+                        ipc.command("script-message", "vp-test-grab", window_png)
+                        window_asked = time.monotonic()
+                        r["window_reply"] = wait_for_grab(ipc, window_png, 15)
+                        verdict = window_problems(window_png, clip) if os.path.exists(window_png) else ["no picture"]
+                        r["window_attempts"].append("; ".join(verdict) or "ok")
+                        if not verdict:
+                            break
                     reply = ipc.command("screenshot-to-file", frame, "video")
                     shot_taken = True
                     if reply.get("error") != "success":
                         r["problems"].append(f"screenshot failed: {reply.get('error')}")
                     if SCREEN_GRAB:
                         grab_screen(os.path.join(out_dir, "screens", name + ".jpg"), r)
+                    ipc.command("set_property", "pause", False)
                 time.sleep(0.03)
         except IpcError as e:
             # Normal end: the app quit at the end of the file and closed the
@@ -338,21 +384,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # What the user sees: the app's own video area.
         if os.path.exists(window_png):
             try:
-                ws = window_stats(window_png)
-                r["window"] = ws
-                if ws["bbox"] is None or ws["mean"] < 20 or ws["stddev"] < 8:
-                    r["problems"].append("app window shows a black or blank picture "
-                                         f"(brightness {ws['mean']:.0f}, contrast {ws['stddev']:.0f})")
-                else:
-                    bw, bh = ws["bbox"][2], ws["bbox"][3]
-                    ew, eh = clip["display_w"], clip["display_h"]
-                    if ew and eh and abs((bw / bh) / (ew / eh) - 1) > WINDOW_SHAPE_TOLERANCE:
-                        r["problems"].append(f"app window shows a {bw}x{bh} picture, "
-                                             f"expected the shape of {ew}x{eh}")
+                r["window"] = window_stats(window_png)
+                r["problems"] += window_problems(window_png, clip)
             except Exception as e:
                 r["problems"].append(f"app window picture unreadable: {e}")
         elif window_asked is not None:
-            r["problems"].append("the app saved no picture of its video area (is it built with --test-hooks?)")
+            r["problems"].append("the app saved no picture of its video area "
+                                 f"(its answer: {r.get('window_reply') or 'none'})")
         if os.path.exists(frame):
             try:
                 w, h, mean, sd = frame_stats(frame)
@@ -391,6 +429,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 def add_warnings(r):
     """Not failures: things worth a look."""
     r["warnings"] = []
+    tries = r.get("window_attempts") or []
+    if len(tries) > 1 and tries[-1] == "ok":
+        r["warnings"].append(f"window picture right only on try {len(tries)} (first: {tries[0]})")
     if r["seconds"] > r["duration"] * 5 + 5:
         r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
 
@@ -416,7 +457,7 @@ def markdown(results, label, skipped, meta):
                 shown = f"{ws['bbox'][2]}x{ws['bbox'][3]} picture in {ws['w']}x{ws['h']}, brightness {ws['mean']:.0f}"
             else:
                 shown = f"black ({ws['w']}x{ws['h']})"
-        took = f"{r['seconds']:.1f} s" + (" ⚠️ slow" if r.get("warnings") else "")
+        took = f"{r['seconds']:.1f} s" + (" ⚠️ slow" if any(w.startswith("slow") for w in r.get("warnings", [])) else "")
         pic = "—"
         if r.get("frame"):
             f = r["frame"]
@@ -434,7 +475,8 @@ def markdown(results, label, skipped, meta):
         lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
             r["file"], r["container"], r["video_codec"] or "—", r["audio_codec"] or "—",
             verdict, played, took, shown, pic,
-            dec.replace("|", "/"), "; ".join(r["problems"]).replace("|", "/") or ""))
+            dec.replace("|", "/"),
+            "; ".join(r["problems"] + ["⚠️ " + w for w in r.get("warnings", [])]).replace("|", "/") or ""))
     if skipped:
         lines += ["", "Not generated (this FFmpeg could not encode them):", ""]
         lines += [f"- {s['name']}: {s['reason']}" for s in skipped]
