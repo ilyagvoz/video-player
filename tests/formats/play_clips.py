@@ -14,6 +14,9 @@ app's own player while it plays: how far it got, which decoder it used, and a
 black and must have the clip's display shape (catches lost rotation or pixel
 aspect).
 
+Controls in the manifest (a black video, a text file named .mp4) must FAIL,
+for the expected reason; that proves on every machine that the checks bite.
+
 A clip passes when all of these hold:
   * the app exits by itself with code 0 (it reached the end, no error),
   * it played at least --min-played (default 75%) of the clip,
@@ -78,9 +81,10 @@ class MpvIpc:
         self.buf = b""
         self.next_id = 1
         self.events = []
+        self.f = None
+        self.sock = None
         if IS_WINDOWS:
             self.f = open(path, "r+b", buffering=0)
-            self.sock = None
         else:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.settimeout(10)
@@ -90,7 +94,7 @@ class MpvIpc:
         try:
             if self.sock:
                 self.sock.close()
-            else:
+            if self.f:
                 self.f.close()
         except OSError:
             pass
@@ -125,7 +129,7 @@ class MpvIpc:
                 if "event" in msg:
                     self.events.append(msg)
                     continue
-                if msg.get("request_id") == rid and "error" in msg:
+                if msg.get("request_id") == rid:
                     return msg
         except (OSError, ValueError) as e:
             raise IpcError(str(e))
@@ -307,13 +311,31 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 r["problems"].append(f"frame unreadable: {e}")
         elif not any(p.startswith("screenshot failed") for p in r["problems"]):
             r["problems"].append("no frame captured")
-    r["passed"] = not r["problems"]
+    if clip.get("control"):
+        # A control must fail, and for the expected reason.
+        r["control"] = clip["control"]
+        text = " ".join(r["problems"])
+        if clip["control"] == "black":
+            r["passed"] = "black" in text
+        else:
+            r["passed"] = "exit code" in text or "playback ended with" in text
+        r["problems"] = (["(expected) " + p for p in r["problems"]] if r["passed"]
+                         else [f"control did not fail as expected ({clip['control']}): "
+                               + (text or "it passed")])
+    else:
+        r["passed"] = not r["problems"]
     return r
 
 
 def markdown(results, label, skipped, meta):
-    n_pass = sum(r["passed"] for r in results)
-    lines = [f"### Format playback: {label} — {n_pass} of {len(results)} passed", ""]
+    formats = [r for r in results if not r.get("control")]
+    controls = [r for r in results if r.get("control")]
+    n_pass = sum(r["passed"] for r in formats)
+    lines = [f"### Format playback: {label} — {n_pass} of {len(formats)} formats passed", ""]
+    if controls:
+        ok = sum(r["passed"] for r in controls)
+        lines += [f"Controls (files that must fail, to prove the checks work): {ok} of "
+                  f"{len(controls)} failed as expected.", ""]
     if meta:
         lines += [meta, ""]
     lines += ["| Clip | Container | Video | Audio | Result | Played | Picture | Decoders | Problem |",
@@ -329,9 +351,13 @@ def markdown(results, label, skipped, meta):
         played = f"{r['played']:.2f} of {r['duration']:.1f} s"
         if r.get("reached_end"):
             played += ", to the end"
+        if r.get("control"):
+            verdict = "✅ failed as expected (control)" if r["passed"] else "❌ CONTROL DID NOT FAIL"
+        else:
+            verdict = "✅ pass" if r["passed"] else "❌ FAIL"
         lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
             r["file"], r["container"], r["video_codec"] or "—", r["audio_codec"] or "—",
-            "✅ pass" if r["passed"] else "❌ FAIL", played, pic,
+            verdict, played, pic,
             dec.replace("|", "/"), "; ".join(r["problems"]).replace("|", "/") or ""))
     if skipped:
         lines += ["", "Not generated (this FFmpeg could not encode them):", ""]
@@ -364,12 +390,16 @@ def main():
     only = {n for n in args.only.split(",") if n}
 
     results = []
-    for clip in manifest["clips"]:
+    for clip in manifest["clips"] + manifest.get("controls", []):
         if only and clip["name"] not in only:
             continue
         r = play_one(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
         results.append(r)
-        status = "pass" if r["passed"] else "FAIL: " + "; ".join(r["problems"])
+        if clip.get("control"):
+            status = ("failed as expected (control)" if r["passed"]
+                      else "CONTROL DID NOT FAIL: " + "; ".join(r["problems"]))
+        else:
+            status = "pass" if r["passed"] else "FAIL: " + "; ".join(r["problems"])
         print(f"{clip['file']:28s} {r['seconds']:6.2f}s  {status}", flush=True)
 
     meta = (f"App: `{os.path.basename(args.app)}` · extra mpv options: "
@@ -385,8 +415,17 @@ def main():
         with open(summary, "a", encoding="utf-8") as f:
             f.write(md + "\n")
     failed = [r["file"] for r in results if not r["passed"]]
-    print(f"\n{len(results) - len(failed)} of {len(results)} clips passed" +
+    n_formats = sum(1 for r in results if not r.get("control"))
+    n_fmt_fail = sum(1 for r in results if not r.get("control") and not r["passed"])
+    print(f"\n{n_formats - n_fmt_fail} of {n_formats} clips passed" +
           (f"; failed: {', '.join(failed)}" if failed else ""))
+    # On CI, show one video clip's app log (renderer and mpv warnings) and
+    # the log of every failure, since artifacts are a download away.
+    first_video = next((r for r in results if r["kind"] == "video" and not r.get("control")), None)
+    for r in ([first_video] if first_video else []) + [r for r in results if not r["passed"]]:
+        print(f"\n---- app log: {r['file']} ----")
+        with open(os.path.join(args.out, "logs", r["name"] + ".log"), encoding="utf-8", errors="replace") as f:
+            print(f.read()[-4000:])
     return 1 if failed or not results else 0
 
 

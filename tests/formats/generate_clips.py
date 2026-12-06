@@ -8,6 +8,7 @@ the clips describes each one for play_clips.py:
     {"clips": [{"name", "file", "kind": "video"|"audio", "container",
                 "video_codec", "audio_codec", "display_w", "display_h",
                 "duration", "note"}],
+     "controls": [same fields + "control": "black"|"unplayable"],
      "skipped": [{"name", "reason"}]}
 
 display_w/display_h are the size the picture should be shown at (after
@@ -45,7 +46,9 @@ X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
 
-# name, file, kind, container, video codec, audio codec, display w, h, args, note
+# Fields: name, file, container, vc/ac (video/audio codec as shown in the
+# report), kind ("audio" for audio-only), size (display w, h), dur (seconds,
+# default 2.0; must match the durations in args), args.
 # `args` are FFmpeg arguments between "-y" and the output file. Inputs come
 # first (video then audio); -shortest keeps the streams the same length.
 CLIPS = [
@@ -60,7 +63,7 @@ CLIPS = [
          size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p"] + AAC),
     dict(name="mov_h264_aac", file="mov_h264_aac.mov", container="QuickTime MOV", vc="H.264", ac="AAC",
          size=(640, 360), args=vsrc(640, 360) + asrc() + X264 + AAC),
-    dict(name="mov_prores_pcm", file="mov_prores_pcm.mov", container="QuickTime MOV", vc="Apple ProRes 422", ac="PCM 16-bit",
+    dict(name="mov_prores_pcm", dur=1.0, file="mov_prores_pcm.mov", container="QuickTime MOV", vc="Apple ProRes 422", ac="PCM 16-bit",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "prores_ks", "-profile:v", "2", "-c:a", "pcm_s16le"]),
     dict(name="mkv_vp9_opus", file="mkv_vp9_opus.mkv", container="Matroska MKV", vc="VP9", ac="Opus",
          size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-c:a", "libopus", "-b:a", "48k"]),
@@ -76,7 +79,7 @@ CLIPS = [
          size=(333, 187), args=vsrc(334, 188) + asrc() + ["-vf", "scale=333:187","-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k", "-c:a", "libopus", "-b:a", "48k"]),
     dict(name="avi_mpeg4_mp3", file="avi_mpeg4_mp3.avi", container="AVI", vc="MPEG-4 Part 2 (XviD tag)", ac="MP3",
          size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "mpeg4", "-q:v", "6", "-vtag", "XVID", "-c:a", "libmp3lame", "-b:a", "96k"]),
-    dict(name="avi_mjpeg_pcm", file="avi_mjpeg_pcm.avi", container="AVI", vc="Motion JPEG", ac="PCM 16-bit",
+    dict(name="avi_mjpeg_pcm", dur=1.0, file="avi_mjpeg_pcm.avi", container="AVI", vc="Motion JPEG", ac="PCM 16-bit",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"]),
     dict(name="wmv_wmv2_wma", file="wmv_wmv2_wma.wmv", container="Windows Media (ASF)", vc="WMV 8 (wmv2)", ac="WMA 2",
          size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "wmv2", "-b:v", "500k", "-c:a", "wmav2", "-b:a", "64k"]),
@@ -98,9 +101,9 @@ CLIPS = [
          size=(360, 640), args=vsrc(360, 640, rate=30) + asrc() + X264 + AAC),
     dict(name="mp4_h264_rotated90", file="mp4_h264_rotated90.mp4", container="MP4", vc="H.264, 640x360 stored, rotated 90° by metadata", ac="AAC",
          size=(360, 640), pre="rotate", args=vsrc(640, 360) + asrc() + X264 + AAC),
-    dict(name="mp4_h264_4k60", file="mp4_h264_4k60.mp4", container="MP4", vc="H.264, 4K 3840x2160 60 fps", ac="AAC",
+    dict(name="mp4_h264_4k60", dur=1.0, file="mp4_h264_4k60.mp4", container="MP4", vc="H.264, 4K 3840x2160 60 fps", ac="AAC",
          size=(3840, 2160), args=vsrc(3840, 2160, rate=60, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "40", "-pix_fmt", "yuv420p"] + AAC),
-    dict(name="mkv_hevc_4k", file="mkv_hevc_4k.mkv", container="Matroska MKV", vc="HEVC, 4K 3840x2160 10-bit", ac="Opus",
+    dict(name="mkv_hevc_4k", dur=1.0, file="mkv_hevc_4k.mkv", container="Matroska MKV", vc="HEVC, 4K 3840x2160 10-bit", ac="Opus",
          size=(3840, 2160), args=vsrc(3840, 2160, rate=24, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
     dict(name="mp4_h264_noaudio", file="mp4_h264_noaudio.mp4", container="MP4", vc="H.264, no sound track", ac="(none)",
          size=(640, 360), args=vsrc(640, 360) + X264 + ["-an"]),
@@ -133,6 +136,17 @@ CLIPS = [
          args=asrc() + ["-c:a", "libopus", "-b:a", "64k"]),
 ]
 
+# Controls: files that MUST fail, so every run also proves its checks can
+# fail on that machine. play_clips.py counts a control as passed only when it
+# fails for the expected reason ("black" or "unplayable").
+CONTROLS = [
+    dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
+         vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
+         args=["-f", "lavfi", "-i", "color=c=black:size=640x360:rate=25:duration=2"] + asrc() + X264 + AAC),
+    dict(name="control_not_media", file="control_not_media.mp4", container="(text file named .mp4)",
+         vc="—", ac="—", expect="unplayable", text="This is not a video file.\n"),
+]
+
 
 def run(cmd, log):
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -158,18 +172,22 @@ def main():
 
     os.makedirs(args.out_dir, exist_ok=True)
     only = {n for n in args.only.split(",") if n}
-    clips, skipped = [], []
+    clips, controls, skipped = [], [], []
     log_path = os.path.join(args.out_dir, "generate.log")
     with open(log_path, "w", encoding="utf-8") as log:
         ver = run([args.ffmpeg, "-hide_banner", "-version"], log).stdout.splitlines()
         print(ver[0] if ver else "ffmpeg: version unknown")
-        for c in CLIPS:
+        for c in CLIPS + CONTROLS:
             if only and c["name"] not in only:
                 continue
             kind = c.get("kind", "video")
             out = os.path.join(args.out_dir, c["file"])
             base = [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
-            if c.get("pre") == "rotate":
+            if "text" in c:
+                with open(out, "w", encoding="utf-8") as f:
+                    f.write(c["text"])
+                p = subprocess.CompletedProcess([], 0, "")
+            elif c.get("pre") == "rotate":
                 # Encode upright, then copy into a new file whose display
                 # matrix says "rotate 90°" (what phones write).
                 plain = out + ".plain.mp4"
@@ -188,19 +206,25 @@ def main():
                     os.remove(out)
                 continue
             w, h = c.get("size", (0, 0))
-            dur = 1.0 if "duration=1.0" in " ".join(c["args"]) else 2.0
-            clips.append({
+            dur = c.get("dur", 2.0)
+            entry = {
                 "name": c["name"], "file": c["file"], "kind": kind,
                 "container": c["container"], "video_codec": c.get("vc", ""),
                 "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
                 "duration": dur, "bytes": os.path.getsize(out),
-            })
+            }
+            if "expect" in c:
+                entry["control"] = c["expect"]
+                controls.append(entry)
+            else:
+                clips.append(entry)
             print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
 
     with open(os.path.join(args.out_dir, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump({"clips": clips, "skipped": skipped}, f, indent=2)
+        json.dump({"clips": clips, "controls": controls, "skipped": skipped}, f, indent=2)
     nv = sum(1 for c in clips if c["kind"] == "video")
-    print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), {len(skipped)} skipped")
+    print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), "
+          f"{len(controls)} controls, {len(skipped)} skipped")
     if len(clips) < args.min_clips:
         print(f"error: fewer than {args.min_clips} clips were made", file=sys.stderr)
         return 1

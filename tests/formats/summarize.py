@@ -8,7 +8,8 @@ Each RESULTS_DIR holds a results.json written by play_clips.py (searched
 recursively, so a folder of downloaded CI artifacts works). Writes a Markdown
 table with one row per clip and one column per machine, and appends it to the
 GitHub job summary when GITHUB_STEP_SUMMARY is set. Exit code 1 if any clip
-failed anywhere or a machine has no results.
+failed anywhere, a machine has no results, or a machine skipped a clip
+that another one played.
 """
 
 import argparse
@@ -32,7 +33,9 @@ def main():
                 runs.append(json.load(f))
     runs.sort(key=lambda r: r["label"])
     labels = [r["label"] for r in runs]
-    missing = [l for l in args.expect.split(",") if l and l not in labels]
+    # A machine counts as missing if it has no results file or played nothing.
+    missing = [l for l in args.expect.split(",")
+               if l and not any(r["label"] == l and r["results"] for r in runs)]
 
     order, info = [], {}
     for run in runs:
@@ -44,15 +47,20 @@ def main():
 
     totals = []
     for run in runs:
-        n = len(run["results"])
-        p = sum(r["passed"] for r in run["results"])
-        totals.append(f"{run['label']}: {p} of {n}")
-    n_video = sum(1 for n in order if info[n]["kind"] == "video")
+        fmts = [r for r in run["results"] if not r.get("control")]
+        p = sum(r["passed"] for r in fmts)
+        totals.append(f"{run['label']}: {p} of {len(fmts)}")
+    fmt_names = [n for n in order if not info[n].get("control")]
+    n_ctrl = len(order) - len(fmt_names)
+    n_video = sum(1 for n in fmt_names if info[n]["kind"] == "video")
     lines = ["## Format playback on every system", "",
-             f"{len(order)} sample files ({n_video} video, {len(order) - n_video} audio-only), "
+             f"{len(fmt_names)} sample files ({n_video} video, {len(fmt_names) - n_video} audio-only), "
              "each played to the end in the real app. " + " · ".join(totals), ""]
+    if n_ctrl:
+        lines += [f"Plus {n_ctrl} controls (a black video, a text file named .mp4) that must fail; "
+                  "✅ on a control row means it failed as expected, proving the checks work.", ""]
     if missing:
-        lines += [f"**No results from: {', '.join(missing)}** (that job failed before playing anything).", ""]
+        lines += [f"**No results from: {', '.join(missing)}** (that job failed before playing anything, or played no clip).", ""]
     lines += ["| File | Container | Video | Audio | " + " | ".join(labels) + " |",
               "|---|---|---|---|" + "---|" * len(labels)]
     any_fail = bool(missing) or not runs
@@ -62,15 +70,24 @@ def main():
         for l in labels:
             r = by.get((l, name))
             if r is None:
-                cells.append("—")
+                any_fail = True   # this machine didn't play this clip
+                cells.append("❌ not played")
             elif r["passed"]:
-                cells.append("✅")
+                cells.append("✅ failed as expected" if r.get("control") else "✅")
             else:
                 any_fail = True
                 cells.append("❌ " + "; ".join(r["problems"]).replace("|", "/"))
-        lines.append(f"| {i['file']} | {i['container']} | {i['video_codec'] or '—'} | "
+        label = f"{i['file']} (control)" if i.get("control") else i["file"]
+        lines.append(f"| {label} | {i['container']} | {i['video_codec'] or '—'} | "
                      f"{i['audio_codec'] or '—'} | " + " | ".join(cells) + " |")
-    skipped = runs[0].get("skipped", []) if runs else []
+    # Every OS plays the same generated clips, so this is normally one list;
+    # merge them anyway in case runs were made from different clip sets.
+    skipped, seen = [], set()
+    for run in runs:
+        for sk in run.get("skipped", []):
+            if sk["name"] not in seen:
+                seen.add(sk["name"])
+                skipped.append(sk)
     if skipped:
         lines += ["", "Not generated (the CI machine's FFmpeg could not encode them):", ""]
         lines += [f"- {s['name']}: {s['reason']}" for s in skipped]

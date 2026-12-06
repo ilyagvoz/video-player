@@ -18,6 +18,10 @@ ships for. CI runs it on each pull request (`.github/workflows/formats.yml`):
    (exit code 0, mpv reported end of file), an audio decoder ran (when the
    file has sound), and for video a decoder ran and a captured frame is not
    black and has the right shape (so lost rotation or pixel aspect fails).
+   Two **controls** must fail every time: an all-black video (must fail the
+   black check) and a text file named `.mp4` (the app must report it can't
+   play it). If a control passes, the run fails: the checks would not catch
+   a real fault on that machine.
 4. **Report.** A Markdown table per system goes into the job summary and the
    `format-results-<os>` artifact (with logs, the captured frames and, as
    evidence, a picture of the screen during playback). The **Format results
