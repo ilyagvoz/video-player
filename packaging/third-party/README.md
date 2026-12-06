@@ -1,0 +1,64 @@
+# Third-party notices
+
+Both installers carry a `THIRD-PARTY-NOTICES.txt`: what software by others is
+inside, its licence, where its source can be had, and the licence texts and
+copyright notices themselves. The app shows it under **Help > Third-Party
+Notices** on macOS and in the right-click menu on Windows
+(`src/ui/Notices.cpp`).
+
+| File | What |
+|---|---|
+| `THIRD-PARTY-NOTICES-macos.txt` | Installed as `Video Player.app/Contents/Resources/THIRD-PARTY-NOTICES.txt` |
+| `THIRD-PARTY-NOTICES-windows.txt` | Installed as `THIRD-PARTY-NOTICES.txt` next to `VideoPlayer.exe` |
+| `components.json` | The libraries inside each installer: name, version, licence, source, licence files |
+| `qt-attributions.json`, `texts/qt/` | The third-party code inside the shipped Qt modules, imported from Qt's own `qt_attribution.json` files by `tools/import-qt.py` |
+| `texts/<part>/` | Licence and copyright files, verbatim from each project's sources |
+| `texts/common/` | Licences that several parts share (GNU GPL 2 and 3, LGPL 2.0, 2.1 and 3, Apache 2.0, MPL 2.0), once |
+| `make-notices.py` | Writes the two notices files from the above |
+
+The two notices files are generated but committed, so a review sees exactly
+the text that ships. Don't edit them by hand: change the inputs and run
+
+```sh
+python3 packaging/third-party/make-notices.py
+```
+
+CI runs `make-notices.py --check` (Linux job). It fails when a notices file
+is stale, and when the versions it describes no longer match the build: the
+library versions and the libplacebo commit in
+`packaging/macos/build-libmpv.sh` and the Windows libmpv package in
+`scripts/ci/get-libmpv-windows.ps1`. `QT_VERSION` in `make-notices.py` must
+match the Qt the installers are built with; CI no longer builds them, so it
+can't check that.
+The smoke tests check that each installed app has the file, byte for byte,
+and that the app finds it (`VideoPlayer --notices-path`).
+
+## After a version bump
+
+- **A macOS library** (`build-libmpv.sh`): update its `version` and `source`
+  in `components.json`; if its licence file changed, replace the file under
+  `texts/<part>/` with the new release's.
+- **Windows libmpv** (`get-libmpv-windows.ps1`): update `WIN_LIBMPV_ASSET`
+  and `WIN_RECIPE` in `make-notices.py`. If the new build adds or drops
+  libraries, update the `win-*` entries: the set is mpv's dependencies in
+  `packages/*.cmake` of [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)
+  at the commit the build was made from, plus the Rust crates of subrandr
+  (`cargo tree --target x86_64-pc-windows-gnu -e normal,no-proc-macro -p subrandr`
+  in a subrandr checkout of the build's date).
+- **Qt** (`QT_VERSION`): clone qtbase and qtsvg at the new tag and run
+  `tools/import-qt.py` (its header shows how), then update `QT_VERSION` in
+  `make-notices.py`. If more Qt modules or plug-ins get deployed, add their
+  parts to `QT_PARTS` in that script.
+
+Then run `make-notices.py` and commit the result.
+
+## What the licences mean for distributing the app
+
+The video engine is GPL as built on both systems, GPL 3 or later: on macOS
+mpv's `gpl` option is on (GPL 2 or later), and FreeType (FreeType License)
+and glad (Apache 2.0) can only be combined with it under GPL 3; on Windows
+the prebuilt libmpv's FFmpeg is built with `--enable-gpl --enable-version3`. An app that links it
+and is given to others has to be distributed under GPL-compatible terms,
+with its complete source code (the app's own code and these build scripts)
+available to those who receive it. Qt is used under the LGPL 3, as
+unmodified shared libraries.

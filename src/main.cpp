@@ -1,11 +1,14 @@
 #include "ui/MainWindow.h"
+#include "ui/Notices.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDir>
 #include <QFileInfo>
 #include <QFile>
 #include <QFileOpenEvent>
 #include <QIcon>
+#include <QTextStream>
 #include <QSurfaceFormat>
 #include <QTimer>
 
@@ -89,7 +92,18 @@ int main(int argc, char *argv[])
         QStringLiteral("Set an mpv property before playing, e.g. ao=null (repeatable; for testing)."),
         QStringLiteral("name=value"));
     parser.addOption(mpvOption);
+    const QCommandLineOption noticesPath(
+        QStringLiteral("notices-path"),
+        QStringLiteral("Print where the third-party notices file is; exit code 1 if it is missing "
+                       "(for install checks)."));
+    parser.addOption(noticesPath);
     parser.process(app);
+
+    if (parser.isSet(noticesPath)) {
+        const QString path = Notices::installedPath();
+        QTextStream(stdout) << QDir::toNativeSeparators(path) << Qt::endl;
+        return !path.isEmpty() && QFileInfo(path).isFile() ? 0 : 1;
+    }
 
     MainWindow window;
     window.setExitOnEnd(parser.isSet(exitOnEnd));
