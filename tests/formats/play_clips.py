@@ -384,6 +384,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):
         r["problems"].append(f"playback ended with '{r['end_reason']}' {r.get('end_error', '')}".strip())
+    elif clip.get("one_frame") and r["exit_code"] == 0 and not killed.is_set():
+        # A single frame has no playing time to measure (mpv's position stays
+        # at 0), and the app can quit before mpv's end-of-file report reaches
+        # this script. The app's exit code 0 says it played the file to its
+        # end without a failure; the picture is checked below.
+        pass
     elif not r["reached_end"] and r["played"] < clip["duration"] * min_played:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
     if want_audio and not r["decoder_audio"]:
