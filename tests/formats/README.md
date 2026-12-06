@@ -97,13 +97,21 @@ picture of the whole screen per video clip.
   the buffers (`ao-null-buffer`, `audio-buffer`) and counts mpv's own
   end-of-file report as proof of reaching the end. This is a test-only
   effect: in normal use mpv plays out the buffer.
-- Linux CI has no GPU: Mesa's software OpenGL on Xvfb, with mpv's
-  `gpu-dumb-mode=yes` (otherwise frames render black). Windows CI has no GPU
-  either: Qt falls back to its Mesa software OpenGL (`opengl32sw.dll`).
+- No CI machine has a GPU. Linux: Mesa's software OpenGL on Xvfb. macOS:
+  the VM's OpenGL is "Apple Software Renderer". On both, mpv's full renderer
+  draws some clips black or only partly (VP8, MJPEG and Sorenson on macOS),
+  though they decode fine, so both runs use mpv's `gpu-dumb-mode=yes`, which
+  draws them correctly. Windows: Qt falls back to its Mesa software OpenGL
+  (`opengl32sw.dll`), and the full renderer works there. A real GPU is not
+  tested. The macOS job's diagnostic step keeps showing the full renderer's
+  result on those clips, for information.
+- ProRes on macOS CI: with the app's default `hwdec=auto-safe`, mpv first
+  tries Apple's VideoToolbox, which fails on the CI VM ("output image buffer
+  is null: -19092"), twice, before decoding in software: a 1 s clip takes
+  about 30 s. With `hwdec=no` it takes about 3 s. Whether real Macs hit this
+  isn't tested here (their VideoToolbox normally decodes ProRes).
 - `QT_QPA_PLATFORM=offscreen` isn't used: with Ubuntu 24.04's Qt 6.4 the app
   crashes there (its OpenGL video widget gets no context, then Qt's repaint
   crashes). The tests use a real or virtual display.
 - On Windows the app is a GUI program and writes nothing to the console, so
   its per-clip logs there are empty.
-- The macOS job also times the ProRes clip with and without hardware
-  decoding (information only, it never fails the job).
