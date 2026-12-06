@@ -9,9 +9,10 @@
 // clips: a bar is a black row or column at the picture's edge.
 //
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
-// under xvfb-run). CI runs it on Linux, macOS and Windows. Sound goes nowhere
-// (ao=null). With VP_REQUIRE_PIXELS=1 in the environment (as on CI), a
-// machine where mpv draws nothing fails instead of skipping the pixel checks.
+// under xvfb-run, as CI does; on Windows and macOS it runs on the real
+// desktop). Sound goes nowhere (ao=null). With VP_REQUIRE_PIXELS=1 in the
+// environment (as on CI), a machine where mpv draws nothing fails instead of
+// skipping the pixel checks.
 
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"

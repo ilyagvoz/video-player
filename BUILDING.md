@@ -134,6 +134,20 @@ cmake --build build
 xvfb-run -a ctest --test-dir build --output-on-failure   # plain ctest on Windows/macOS
 ```
 
+A bare virtual display has no window manager, so the window has no title bar
+and full screen changes nothing. To try the window-size rules with both, and
+at 150 % scaling, run `tst_window_size` under openbox
+(`sudo apt install openbox`):
+
+```sh
+QT_SCALE_FACTOR=1.5 xvfb-run -a -s "-screen 0 1920x1080x24" \
+  sh -c 'openbox --sm-disable & sleep 2; exec ./build/bin/tst_window_size'
+```
+
+On Windows and macOS, `tst_window_size` runs on the real desktop (title bar,
+taskbar or Dock): `ctest --test-dir build -V -R tst_window_size`.
+`tst_window` depends on keyboard focus and is meant for Linux.
+
 For a scripted run of the app itself, `--exit-on-end` quits after the last
 file (exit code 1 if any failed) and prints one `Playing n/N: <file>` line per
 file; `--mpv-option=ao=null` silences it. A folder on the command line plays
@@ -161,15 +175,7 @@ on pushes to `main`:
 | Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
 
 The Linux job also builds and runs the window tests (`tst_window`,
-`tst_window_size`) under `xvfb-run`, with Mesa's software OpenGL, and then
-`tst_window_size` again with a window manager (openbox), so the window has a
-real title bar and full screen really covers the screen, at 100 % and at
-150 % scaling. The macOS and Windows jobs build the window tests too and run
-`tst_window_size` on the real desktop of GitHub's machines, with the real
-title bar, taskbar or Dock, with its output shown in the log;
-`tst_window`, which depends on keyboard focus, runs on Linux only. If the
-window test crashes on macOS, the job prints the system's crash report and a
-backtrace from a second run under lldb.
+`tst_window_size`) under `xvfb-run`, with Mesa's software OpenGL.
 
 There is no Intel macOS job: in a private repository GitHub bills macOS
 minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job

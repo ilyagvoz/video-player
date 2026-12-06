@@ -202,8 +202,9 @@ only creates it and calls it. It never resizes the window when a file loads
     there is a bar, and warns if the video area's physical size differs from
     the one Fit computed.
 
-`tests/tst_window_size.cpp` tests all this in the real window, on Windows,
-macOS and Linux (BUILDING.md, "Tests").
+`tests/tst_window_size.cpp` tests all this in the real window: on Linux
+under a virtual display (CI does), and on Windows and macOS on the real
+desktop (BUILDING.md, "Tests").
 
 ## Calling the rules directly
 

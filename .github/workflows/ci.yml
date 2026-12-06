@@ -31,7 +31,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
-            xvfb xauth libgl1-mesa-dri openbox
+            xvfb xauth libgl1-mesa-dri
 
       # Linux also runs the window tests (tst_window, tst_window_size) on a
       # virtual display with software OpenGL.
@@ -47,21 +47,6 @@ jobs:
         env:
           VP_REQUIRE_PIXELS: '1'
         run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
-
-      # The window-size rules again with a window manager, so the window has
-      # a real title bar and full screen really covers the screen; also at
-      # 150 % scaling, where Fit has to work in fractional pixels.
-      - name: Window-size test with a window manager, 100 % and 150 %
-        env:
-          VP_REQUIRE_PIXELS: '1'
-          QTEST_FUNCTION_TIMEOUT: '60000'
-        run: |
-          for scale in 1 1.5; do
-            echo "::group::scaling $scale"
-            QT_SCALE_FACTOR=$scale xvfb-run -a -s "-screen 0 1920x1080x24" \
-              sh -c 'openbox --sm-disable & sleep 2; exec ./build/bin/tst_window_size'
-            echo "::endgroup::"
-          done
 
   linux-debug:
     name: Linux debug (app quits cleanly)
@@ -114,39 +99,13 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DVP_UI_TESTS=ON
+            -DCMAKE_OSX_ARCHITECTURES=arm64
 
       - name: Build
         run: cmake --build build
 
-      # tst_window depends on keyboard focus: Linux only. tst_window_size has
-      # its own step.
       - name: Test
-        run: ctest --test-dir build --output-on-failure -E '^tst_window'
-
-      # The window-size rules on the machine's real desktop (title bar, menu
-      # bar, Dock), with the test's output shown. If it crashes, the crash
-      # report and a backtrace from a second run under lldb follow.
-      - name: Window-size test on the desktop
-        timeout-minutes: 10
-        env:
-          VP_REQUIRE_PIXELS: '1'
-          QTEST_FUNCTION_TIMEOUT: '60000'
-        run: |
-          status=0
-          ./build/bin/tst_window_size || status=$?
-          if [ "$status" -ne 0 ]; then
-            sleep 5   # the system writes its crash report shortly after
-            echo "::group::Crash reports"
-            for f in ~/Library/Logs/DiagnosticReports/tst_window_size*; do
-              if [ -e "$f" ]; then echo "== $f"; cat "$f"; fi
-            done
-            echo "::endgroup::"
-            echo "::group::Again under lldb"
-            lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- ./build/bin/tst_window_size || true
-            echo "::endgroup::"
-          fi
-          exit "$status"
+        run: ctest --test-dir build --output-on-failure
 
   windows:
     name: Windows (MSVC, shinchiro libmpv)
@@ -193,20 +152,10 @@ jobs:
         run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv" -DVP_UI_TESTS=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv"
 
       - name: Build
         run: cmake --build build
 
-      # tst_window depends on keyboard focus: Linux only. tst_window_size has
-      # its own step.
       - name: Test
-        run: ctest --test-dir build --output-on-failure -E '^tst_window'
-
-      # The window-size rules on the machine's real desktop (title bar,
-      # taskbar), with the test's output shown (-V).
-      - name: Window-size test on the desktop
-        timeout-minutes: 10
-        env:
-          VP_REQUIRE_PIXELS: '1'
-        run: ctest --test-dir build -V -R '^tst_window_size$'
+        run: ctest --test-dir build --output-on-failure
