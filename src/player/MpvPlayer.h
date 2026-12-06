@@ -48,6 +48,9 @@ public:
     QString currentFile() const { return m_currentFile; }
     bool isPaused() const { return m_paused; }
     bool isIdle() const { return m_idle; }
+    /// The file played to its end and is held there, paused on its last
+    /// frame (only with setHoldAtEnd(true); mpv's eof-reached).
+    bool isAtEnd() const { return m_atEnd; }
     double duration() const { return m_duration; }  ///< seconds, 0 if unknown
     double position() const { return m_position; }  ///< seconds
     double volume() const { return m_volume; }      ///< 0..100 (mpv allows up to 130)
@@ -87,6 +90,10 @@ public slots:
     void seekRelative(double seconds, bool exact = false);
     void setVolume(double volume);
     void setMuted(bool muted);
+    /// When on, a file that plays to its end stays loaded, paused on its
+    /// last frame, and reachedEnd() is emitted in place of endOfFile(Eof)
+    /// (mpv's keep-open). The seek bar keeps working there. Off by default.
+    void setHoldAtEnd(bool hold);
 
 signals:
     void fileLoaded(const QString &path);
@@ -100,6 +107,8 @@ signals:
     void positionChanged(double seconds);
     void pausedChanged(bool paused);
     void idleChanged(bool idle);
+    /// The file reached its end and is held there (see setHoldAtEnd()).
+    void reachedEnd();
     void volumeChanged(double volume);
     void mutedChanged(bool muted);
     /// The file played without sound because no audio device could be opened.
@@ -134,6 +143,8 @@ private:
     QString m_currentFile;
     bool m_paused = false;
     bool m_idle = true;
+    bool m_atEnd = false;
+    bool m_holdAtEnd = false;
     double m_duration = 0.0;
     double m_position = 0.0;
     double m_volume = 100.0;

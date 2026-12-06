@@ -4,6 +4,7 @@
 #include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
+#include "ui/DropZone.h"
 #include "ui/EmptyState.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
@@ -33,6 +34,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -75,6 +77,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_empty(new EmptyState(m_area))
     , m_controls(new ControlBar(m_area))
     , m_panel(new PlaylistPanel(m_playlist, m_area))
+    , m_dropZone(new DropZone(m_area))
     , m_hideTimer(new QTimer(this))
     , m_clickTimer(new QTimer(this))
     , m_pictureTimer(new QTimer(this))
@@ -82,6 +85,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_saveVolumeTimer(new QTimer(this))
     , m_fadeEffect(new QGraphicsOpacityEffect(m_controls))
     , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", this))
+    , m_undoTimer(new QTimer(this))
 {
     setAcceptDrops(true);
 
@@ -90,6 +94,7 @@ MainWindow::MainWindow(QWidget *parent)
     setCentralWidget(m_area);
     m_empty->raise();
     m_controls->raise();
+    m_dropZone->raise();
     m_panel->raise();
     m_panel->hide();
     m_area->installEventFilter(this);   // lays the overlays out on resize
@@ -136,6 +141,7 @@ MainWindow::MainWindow(QWidget *parent)
         updatePictureState();
         updateNavigation();
         updateTitle();
+        updateNowPlaying();
         showControls();
     });
 
@@ -166,10 +172,13 @@ MainWindow::MainWindow(QWidget *parent)
     // --- playlist panel ---------------------------------------------------
     connect(m_panel, &PlaylistPanel::playRequested, this, &MainWindow::playRow);
     connect(m_panel, &PlaylistPanel::addRequested, this, &MainWindow::showAddDialog);
-    connect(m_panel, &PlaylistPanel::clearRequested, this, [this] {
-        m_loadPending = false;
-        m_playlist->clear();
-        m_player->stop();
+    connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
+    connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
+    m_undoTimer->setSingleShot(true);
+    m_undoTimer->setInterval(ControlBar::kUndoMs);
+    connect(m_undoTimer, &QTimer::timeout, this, [this] {
+        m_cleared = {};
+        m_actUndo->setEnabled(false);
     });
     connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
     connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
@@ -181,6 +190,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
     connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNavigation);
+    connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNowPlaying);
+    connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNowPlaying);
 
     // --- empty screen -----------------------------------------------------
     connect(m_empty, &EmptyState::openFilesClicked, this, &MainWindow::showOpenDialog);
@@ -205,6 +216,7 @@ MainWindow::MainWindow(QWidget *parent)
         updatePictureState();
         updateNavigation();
         updateTitle();
+        updateNowPlaying();
         showControls();
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
@@ -218,6 +230,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
+    connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
     connect(m_player, &MpvPlayer::logMessage, this, [](const QString &level, const QString &text) {
         if (level == QLatin1String("error") || level == QLatin1String("fatal") || level == QLatin1String("warn"))
@@ -290,7 +303,14 @@ void MainWindow::createActions()
     QAction *openFolder = make(tr("Open &Folder…"), &MainWindow::showOpenFolderDialog,
                                {QKeySequence(QStringLiteral("Ctrl+Shift+O"))});
     QAction *add = make(tr("&Add to Playlist…"), &MainWindow::showAddDialog);
-    QAction *quit = make(tr("&Quit"), [] { QApplication::quit(); }, {QKeySequence::Quit});
+    // Qt's standard Quit key is Cmd+Q on a Mac but none at all on Windows,
+    // so name Ctrl+Q there (and on Linux) explicitly.
+    QAction *quit = make(tr("&Quit"), [] { QApplication::quit(); },
+#ifdef Q_OS_MACOS
+                         {QKeySequence::Quit});
+#else
+                         {QKeySequence(Qt::CTRL | Qt::Key_Q)});
+#endif
     quit->setMenuRole(QAction::QuitRole);
     m_fileActions = {open, openFolder, add, nullptr, quit};
 
@@ -307,11 +327,24 @@ void MainWindow::createActions()
     QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); }, {Qt::Key_Down});
     m_actMute = make(tr("Mute"), &MainWindow::toggleMute, {Qt::Key_M});
     m_actMute->setCheckable(true);
+    m_actUndo = make(tr("Undo Clear Playlist"), &MainWindow::undoClear, {QKeySequence::Undo});
+    m_actUndo->setEnabled(false);
     m_playbackActions = {playPause, m_actPrevious, m_actNext, nullptr, back, forward, backLong,
                          forwardLong, nullptr, volUp, volDown, m_actMute};
 
-    m_actFit = make(tr("Fit Window to Video"), &MainWindow::fitWindowToVideo, {Qt::Key_F});
-    m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen, {Qt::Key_Return, Qt::Key_Enter});
+    // F is full screen, as in most players; Fit has W ("window"), which no
+    // common player or system uses. F11 and Alt+Enter are Windows' usual
+    // full-screen keys, Ctrl+Cmd+F the Mac's (Qt::META is the Control key
+    // there). The first key of each is the one menus and tooltips show.
+    m_actFit = make(tr("Fit Window to Video"), &MainWindow::fitWindowToVideo, {Qt::Key_W});
+    m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen,
+                           {Qt::Key_F, Qt::Key_F11, Qt::Key_Return, Qt::Key_Enter,
+#ifdef Q_OS_MACOS
+                            QKeySequence(Qt::META | Qt::CTRL | Qt::Key_F),
+#else
+                            QKeySequence(Qt::ALT | Qt::Key_Return), QKeySequence(Qt::ALT | Qt::Key_Enter),
+#endif
+                           });
     m_actFullscreen->setCheckable(true);
     m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_L});
     m_actPlaylist->setCheckable(true);
@@ -409,7 +442,7 @@ void MainWindow::addFiles(const QStringList &paths)
     addPaths(paths, false);
 }
 
-void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
+void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow)
 {
     if (paths.isEmpty())
         return;
@@ -453,10 +486,11 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
     }
 
     // "Nothing playing" includes the moment between asking for a file and
-    // mpv starting it, so a drop right after opening doesn't take over.
-    const bool nothingPlaying = nothingLoaded();
+    // mpv starting it, so a drop right after opening doesn't take over. A
+    // file held on its last frame has finished: what is added plays.
+    const bool nothingPlaying = nothingLoaded() || m_player->isAtEnd();
     const int first = m_playlist->insert(insertRow, files);
-    if (nothingPlaying) {
+    if (nothingPlaying || playNow) {
         m_anyFailed = false;
         m_playlist->setCurrentIndex(first);
         playCurrent();
@@ -496,6 +530,19 @@ void MainWindow::showAddDialog()
 
 void MainWindow::togglePlayPause()
 {
+    // Within this of the end, paused, Play starts the file again: a seek
+    // past the end while paused stops on the last frame without mpv calling
+    // it the end, and there is nothing left to play.
+    constexpr double kEndSlack = 0.25;
+    const bool atEnd = m_player->isAtEnd()
+        || (m_player->isPaused() && m_player->duration() > 0
+            && m_player->duration() - m_player->position() < kEndSlack);
+    if (!m_player->isIdle() && atEnd) {
+        // The last file ended and waits on its last frame: play it again.
+        m_player->seek(0);
+        m_player->play();
+        return;
+    }
     if (!nothingLoaded()) {
         m_player->togglePause();
         return;
@@ -546,7 +593,9 @@ void MainWindow::seekBy(double seconds)
 {
     if (m_player->isIdle())
         return;
-    m_player->seekRelative(seconds);
+    // Exact, so 5 seconds is 5 seconds: a keyframe seek can jump 10 s or
+    // more on ordinary movie files, or not move at all.
+    m_player->seekRelative(seconds, true);
     showControls();
 }
 
@@ -571,12 +620,15 @@ void MainWindow::changeVolume(double delta)
     // From the level last asked for, not the one mpv last reported, so quick
     // repeated steps all count.
     setVolumeLevel(m_volume + delta);
+    m_controls->showMessage(tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
     showControls();
 }
 
 void MainWindow::toggleMute()
 {
-    m_player->setMuted(!m_player->isMuted());
+    const bool mute = !m_player->isMuted();
+    m_player->setMuted(mute);
+    m_controls->showMessage(mute ? tr("Muted") : tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
     showControls();
 }
 
@@ -619,6 +671,52 @@ void MainWindow::togglePlaylist()
     setPlaylistVisible(!m_panel->isVisible());
 }
 
+void MainWindow::clearPlaylist()
+{
+    if (m_playlist->isEmpty())
+        return;
+    const bool loaded = !nothingLoaded();
+    m_cleared.files = m_playlist->files();
+    m_cleared.current = m_playlist->currentIndex();
+    m_cleared.loaded = loaded;
+    m_cleared.position = loaded && !m_player->isIdle() ? m_player->position() : 0.0;
+    m_cleared.paused = loaded && m_player->isPaused();
+    m_loadPending = false;
+    m_playlist->clear();
+    m_player->stop();
+    m_controls->showUndo(tr("Playlist cleared"));
+    m_actUndo->setEnabled(true);
+    m_undoTimer->start();
+}
+
+void MainWindow::undoClear()
+{
+    if (m_cleared.files.isEmpty())
+        return;
+    const ClearedList cleared = std::exchange(m_cleared, {});
+    m_undoTimer->stop();
+    m_actUndo->setEnabled(false);
+    m_controls->hideUndo();
+    // Whatever was opened since goes after the list that comes back.
+    const QStringList since = m_playlist->files();
+    const bool sincePlaying = !nothingLoaded();
+    const int sinceCurrent = m_playlist->currentIndex();
+    m_playlist->setFiles(cleared.files + since);
+    if (sincePlaying && sinceCurrent >= 0) {
+        // Something new plays already: leave it playing.
+        m_playlist->setCurrentIndex(int(cleared.files.size()) + sinceCurrent);
+        return;
+    }
+    m_playlist->setCurrentIndex(std::max(0, cleared.current));
+    if (!cleared.loaded)
+        return;
+    m_anyFailed = false;
+    m_resumeAt = cleared.position;
+    playCurrent();
+    if (cleared.paused)
+        m_player->pause();
+}
+
 void MainWindow::showRestored()
 {
     m_sizer->showRestored();
@@ -649,6 +747,7 @@ void MainWindow::playCurrent()
     m_player->load(path);
     m_player->play();
     updateNavigation();
+    updateNowPlaying();
 }
 
 void MainWindow::advanceOrFinish()
@@ -664,9 +763,44 @@ void MainWindow::advanceOrFinish()
 void MainWindow::onFileLoaded(const QString & /*path*/)
 {
     m_loadPending = false;
+    if (m_resumeAt > 0)
+        m_player->seek(m_resumeAt);   // Undo of a cleared list: where it was
+    m_resumeAt = -1;
     m_pictureTimer->start();
     updateTitle();
     updatePictureState();
+    updateNowPlaying();
+    // The controls, with the new file's name, show for a moment: in full
+    // screen that is the only place the name appears.
+    showControls();
+}
+
+void MainWindow::onReachedEnd()
+{
+    // The file played to its end and stays on its last frame (MpvPlayer's
+    // hold at end, set for the last file of the list): files may have been
+    // added after it since.
+    if (m_playlist->hasNext() && m_player->currentFile() == m_playlist->current()) {
+        advanceOrFinish();
+        return;
+    }
+    updateNavigation();
+    showControls();
+    if (m_exitOnEnd)
+        QApplication::exit(m_anyFailed ? 1 : 0);
+}
+
+void MainWindow::updateNowPlaying()
+{
+    if (nothingLoaded() || m_playlist->currentIndex() < 0) {
+        m_controls->setNowPlaying(QString());
+        return;
+    }
+    const QString path = m_playlist->current();
+    const QString name = QFileInfo(path).fileName().isEmpty() ? path : QFileInfo(path).fileName();
+    m_controls->setNowPlaying(m_playlist->count() > 1
+                                  ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
+                                  : name);
 }
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
@@ -722,6 +856,10 @@ void MainWindow::updateNavigation()
     m_controls->setHasPrevious(loaded || m_playlist->hasPrevious());
     m_actNext->setEnabled(m_playlist->hasNext());
     m_actPrevious->setEnabled(loaded || m_playlist->hasPrevious());
+    // The last file of the list stops on its last frame instead of going
+    // back to the start screen, so the ending can be seen again. Scripted
+    // runs (--exit-on-end) let mpv finish it as before.
+    m_player->setHoldAtEnd(!m_exitOnEnd && !m_playlist->hasNext());
 }
 
 bool MainWindow::nothingLoaded() const
@@ -774,6 +912,7 @@ void MainWindow::layoutOverlays()
                              barUnderPanel ? std::max(0, r.height() - barHeight) : r.height());
     m_controls->setGeometry(0, r.height() - barHeight, barUnderPanel ? r.width() : r.width() - panelWidth, barHeight);
     m_empty->setGeometry(0, 0, r.width() - panelWidth, std::max(0, r.height() - barHeight));
+    m_dropZone->setGeometry(0, 0, r.width() - panelWidth, r.height());
 }
 
 void MainWindow::showControls()
@@ -897,35 +1036,74 @@ void MainWindow::wheelEvent(QWheelEvent *event)
     event->accept();
 }
 
+void MainWindow::showDropZone(bool show)
+{
+    m_dropZone->setVisible(show);
+    if (show)
+        m_dropZone->raise();
+    m_panel->raise();   // the panel takes its own drops
+}
+
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
-    if (!localPaths(event->mimeData()).isEmpty()) {
-        event->setDropAction(Qt::CopyAction);
-        event->accept();
+    if (localPaths(event->mimeData()).isEmpty())
+        return;
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    if (nothingLoaded()) {
+        // Nothing to choose: the files will play.
         m_empty->setDragHighlight(true);
+        return;
     }
+    // Over a video: "Play now" or "Add to playlist", by where it is dropped.
+    m_dropZone->setPointer(m_dropZone->mapFrom(this, event->position().toPoint()));
+    showDropZone(true);
+}
+
+void MainWindow::dragMoveEvent(QDragMoveEvent *event)
+{
+    if (localPaths(event->mimeData()).isEmpty())
+        return;
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    if (m_dropZone->isVisible())
+        m_dropZone->setPointer(m_dropZone->mapFrom(this, event->position().toPoint()));
 }
 
 void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
 {
     m_empty->setDragHighlight(false);
+    showDropZone(false);
     QMainWindow::dragLeaveEvent(event);
 }
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
+    const bool zone = m_dropZone->isVisible();
+    const DropZone::Choice choice = m_dropZone->choiceAt(m_dropZone->mapFrom(this, event->position().toPoint()));
     m_empty->setDragHighlight(false);
+    showDropZone(false);
     const QStringList paths = localPaths(event->mimeData());
     if (paths.isEmpty())
         return;
     event->setDropAction(Qt::CopyAction);
     event->accept();
-    // Dropping adds to the playlist (and plays if nothing is playing).
-    // Holding Shift (or Option on a Mac) replaces the playlist instead.
+    // With nothing playing the files play. Over a video, the half it lands
+    // on decides: "Play now" puts them right after the current file and
+    // plays the first (the rest of the list stays), "Add to playlist" adds
+    // them at the end. Holding Shift (or Option on a Mac) replaces the
+    // playlist, as before.
     const bool replace = event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier);
+    const bool playNow = zone && choice == DropZone::Choice::PlayNow;
     activateWindow();
     // The file manager that started the drag waits for the drop to return
     // (Windows): read the folders afterwards. Loose files play in name order,
     // whichever one the drag started from.
-    QTimer::singleShot(0, this, [this, paths, replace] { addPaths(media::sortLooseFiles(paths), replace); });
+    QTimer::singleShot(0, this, [this, paths, replace, playNow] {
+        const QStringList sorted = media::sortLooseFiles(paths);
+        if (playNow && !replace && m_playlist->currentIndex() >= 0)
+            addPaths(sorted, false, m_playlist->currentIndex() + 1, true);
+        else
+            addPaths(sorted, replace);
+    });
 }

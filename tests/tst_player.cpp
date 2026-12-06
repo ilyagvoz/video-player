@@ -72,6 +72,38 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(idle.count() >= 2 && player.isIdle(), kTimeoutMs);
     }
 
+    void holdsTheLastFrameAtTheEnd()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy reached(&player, &MpvPlayer::reachedEnd);
+        player.setHoldAtEnd(true);
+        player.load(media("clip_160x90.mp4"));
+        player.play();
+        QVERIFY(reached.wait(kTimeoutMs));
+        QVERIFY(player.isAtEnd());
+        QVERIFY(!player.isIdle());
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QCOMPARE(player.currentFile(), media("clip_160x90.mp4"));
+        QVERIFY(ended.isEmpty());   // still loaded
+
+        // Seeking back leaves the end; playing on reaches it again.
+        player.seek(0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isAtEnd() && qAbs(player.position() - 0.5) < 0.1, kTimeoutMs);
+        player.play();
+        QVERIFY(reached.wait(kTimeoutMs));
+        QCOMPARE(reached.count(), 2);
+
+        // Turned off, the next end unloads the file as before.
+        player.setHoldAtEnd(false);
+        player.load(media("clip_160x90.mp4"));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty() && ended.last().at(0).value<MpvPlayer::EndReason>()
+                                     == MpvPlayer::EndReason::Eof, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
+    }
+
     void rotatedVideoReportsDisplaySize()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);

@@ -13,7 +13,11 @@ class SeekSlider;
 /// The controls, overlaid on the bottom of the video (docs/design.md, 3):
 ///
 ///   [seek bar ───────────────────●─────────────────────────────────]
-///   [⏮] [⏯] [⏭]  [🔊 ──●──]  12:41 / 33:20   message    [Fit] [☰] [⛶]
+///   [⏮] [⏯] [⏭]  [🔊 ──●──]  12:41 / 33:20  2 of 8 · name  [▣ Fit] [☰] [⛶]
+///
+/// The spot after the time shows what plays ("2 of 8 · name", or just the
+/// name for a single file); a short message (an error, the volume, "Undo")
+/// takes its place for a moment.
 ///
 /// It only shows state and reports clicks; MainWindow decides what they do.
 /// Every button is Qt::NoFocus, so Space and the arrow keys always reach the
@@ -35,10 +39,22 @@ public:
     void setFitEnabled(bool enabled);
     void setPlaylistVisible(bool visible);
     void setFullscreen(bool fullscreen);
-    /// Shows a short message (e.g. a file that could not be played) for a
-    /// few seconds.
-    void showMessage(const QString &text);
+    /// Shows a short message (e.g. a file that could not be played) for
+    /// `ms` milliseconds, in place of what plays.
+    void showMessage(const QString &text, int ms = kMessageMs);
     QString message() const;
+    /// A message with an Undo button beside it, for `ms` milliseconds;
+    /// undoClicked() if it is pressed.
+    void showUndo(const QString &text, int ms = kUndoMs);
+    /// Takes the Undo button (and its message) away now.
+    void hideUndo();
+    bool isUndoShown() const;
+    /// What plays: "2 of 8 · name", or the name alone; empty with nothing.
+    void setNowPlaying(const QString &text);
+    QString nowPlaying() const { return m_nowPlayingText; }
+
+    static constexpr int kMessageMs = 6000;
+    static constexpr int kUndoMs = 8000;
 
     /// True while the user drags the seek or volume slider.
     bool isInteracting() const;
@@ -63,10 +79,12 @@ signals:
     void fitClicked();
     void playlistClicked();
     void fullscreenClicked();
+    void undoClicked();
     /// Something the user should see appeared (a message).
     void attentionNeeded();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -80,6 +98,8 @@ private:
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
     void updateTime();
     void updateVolumeIcon();
+    void updateInfo();
+    void clearMessage();
 
     SeekSlider *m_seek;
     QToolButton *m_previous;
@@ -89,6 +109,9 @@ private:
     JumpSlider *m_volume;
     QLabel *m_time;
     QLabel *m_message;
+    QLabel *m_nowPlaying;
+    QToolButton *m_undo;
+    QString m_nowPlayingText;
     QToolButton *m_fit;
     QToolButton *m_playlist;
     QToolButton *m_fullscreen;

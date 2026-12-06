@@ -33,6 +33,7 @@ ControlBar::ControlBar(QWidget *parent)
     , m_volume(new JumpSlider(this))
     , m_time(new QLabel(this))
     , m_message(new QLabel(this))
+    , m_nowPlaying(new QLabel(this))
     , m_messageTimer(new QTimer(this))
 {
     setObjectName(QStringLiteral("ControlBar"));
@@ -42,13 +43,21 @@ ControlBar::ControlBar(QWidget *parent)
     m_playPause = addButton(QStringLiteral("PlayPauseButton"), tr("Play/Pause (%1)").arg(shortcutText("Space")));
     m_next = addButton(QStringLiteral("NextButton"), tr("Next (%1)").arg(shortcutText("N")));
     m_mute = addButton(QStringLiteral("MuteButton"), tr("Mute (%1)").arg(shortcutText("M")));
-    m_fit = addButton(QStringLiteral("FitButton"), tr("Fit window to video (%1)").arg(shortcutText("F")));
+    m_fit = addButton(QStringLiteral("FitButton"), tr("Fit window to video (%1)").arg(shortcutText("W")));
     m_playlist = addButton(QStringLiteral("PlaylistButton"), tr("Playlist (%1)").arg(shortcutText("L")));
-    m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("Return")));
+    m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("F")));
+    m_undo = addButton(QStringLiteral("UndoButton"), tr("Undo (%1)").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
+    m_undo->setText(tr("Undo"));
+    m_undo->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_undo->hide();
 
     m_previous->setIcon(vpIcon(QStringLiteral("previous"), QStyle::SP_MediaSkipBackward));
     m_next->setIcon(vpIcon(QStringLiteral("next"), QStyle::SP_MediaSkipForward));
     m_fit->setIcon(vpIcon(QStringLiteral("fit"), QStyle::SP_TitleBarNormalButton));
+    // A word beside the icon: Fit is one of the player's two main features,
+    // and an icon alone did not say what it does.
+    m_fit->setText(tr("Fit"));
+    m_fit->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_playlist->setIcon(vpIcon(QStringLiteral("playlist"), QStyle::SP_FileDialogListView));
     m_playlist->setCheckable(true);
 
@@ -64,6 +73,10 @@ ControlBar::ControlBar(QWidget *parent)
         emit playlistClicked();
     });
     connect(m_fullscreen, &QToolButton::clicked, this, &ControlBar::fullscreenClicked);
+    connect(m_undo, &QToolButton::clicked, this, [this] {
+        hideUndo();
+        emit undoClicked();
+    });
 
     // Seek bar: drag scrubs with fast seeks, letting go lands exactly.
     m_seek->setObjectName(QStringLiteral("SeekSlider"));
@@ -102,9 +115,14 @@ ControlBar::ControlBar(QWidget *parent)
     // Long messages must never widen the window: let the label be clipped.
     m_message->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_message->setTextFormat(Qt::PlainText);
+    m_message->hide();
     m_messageTimer->setSingleShot(true);
-    m_messageTimer->setInterval(6000);
-    connect(m_messageTimer, &QTimer::timeout, m_message, &QLabel::clear);
+    connect(m_messageTimer, &QTimer::timeout, this, &ControlBar::clearMessage);
+
+    m_nowPlaying->setObjectName(QStringLiteral("NowPlayingLabel"));
+    m_nowPlaying->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_nowPlaying->setTextFormat(Qt::PlainText);
+    m_nowPlaying->installEventFilter(this);   // elides the name on resize
 
     auto *buttons = m_buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 0, 0, 0);
@@ -123,7 +141,9 @@ ControlBar::ControlBar(QWidget *parent)
     buttons->addItem(m_gapAfterVolume);
     buttons->addWidget(m_time);
     buttons->addItem(m_gapAfterTime);
+    buttons->addWidget(m_nowPlaying, 1);
     buttons->addWidget(m_message, 1);
+    buttons->addWidget(m_undo);
     buttons->addWidget(m_fit);
     buttons->addWidget(m_playlist);
     buttons->addWidget(m_fullscreen);
@@ -238,15 +258,68 @@ void ControlBar::setFullscreen(bool fullscreen)
     m_fullscreen->setIcon(fullscreen ? vpIcon(QStringLiteral("fullscreen-exit"), QStyle::SP_TitleBarNormalButton)
                                      : vpIcon(QStringLiteral("fullscreen"), QStyle::SP_TitleBarMaxButton));
     m_fullscreen->setToolTip(fullscreen ? tr("Leave fullscreen (%1)").arg(shortcutText("Esc"))
-                                        : tr("Fullscreen (%1)").arg(shortcutText("Return")));
+                                        : tr("Fullscreen (%1)").arg(shortcutText("F")));
 }
 
-void ControlBar::showMessage(const QString &text)
+void ControlBar::showMessage(const QString &text, int ms)
 {
+    m_undo->hide();
     m_message->setText(text);
     m_message->setToolTip(text);
-    m_messageTimer->start();
+    m_messageTimer->start(ms);
+    updateInfo();
     emit attentionNeeded();
+}
+
+void ControlBar::showUndo(const QString &text, int ms)
+{
+    showMessage(text, ms);
+    m_undo->show();
+}
+
+void ControlBar::hideUndo()
+{
+    if (!m_undo->isVisibleTo(this))
+        return;
+    clearMessage();
+}
+
+bool ControlBar::isUndoShown() const
+{
+    return m_undo->isVisibleTo(this);
+}
+
+void ControlBar::clearMessage()
+{
+    m_messageTimer->stop();
+    m_message->clear();
+    m_message->setToolTip(QString());
+    m_undo->hide();
+    updateInfo();
+}
+
+void ControlBar::setNowPlaying(const QString &text)
+{
+    m_nowPlayingText = text;
+    m_nowPlaying->setToolTip(text);
+    updateInfo();
+}
+
+void ControlBar::updateInfo()
+{
+    // A message takes the spot of what plays while it shows.
+    const bool message = !m_message->text().isEmpty();
+    m_message->setVisible(message);
+    m_nowPlaying->setVisible(!message);
+    const int room = std::max(0, m_nowPlaying->contentsRect().width());
+    m_nowPlaying->setText(m_nowPlaying->fontMetrics().elidedText(m_nowPlayingText, Qt::ElideMiddle, room));
+}
+
+bool ControlBar::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_nowPlaying && event->type() == QEvent::Resize)
+        updateInfo();
+    return QWidget::eventFilter(watched, event);
 }
 
 QString ControlBar::message() const
