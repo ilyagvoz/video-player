@@ -18,7 +18,7 @@ def track(events):
         out+=vlq(tick-t)+data; t=tick
     out+=vlq(0)+b"\xff\x2f\x00"
     return b"MTrk"+struct.pack(">I",len(out))+out
-TPB=480; bars=int(sys.argv[2]) if len(sys.argv)>2 else 8
+TPB=480; bars=int(sys.argv[2]) if len(sys.argv)>2 else 1
 tempo=[(0,b"\xff\x51\x03"+struct.pack(">I",500000)[1:])]
 piano=[(0,b"\xc0\x00"),(0,b"\xb0\x07\x64")]
 chords=[(60,64,67),(57,60,64),(53,57,60),(55,59,62)]

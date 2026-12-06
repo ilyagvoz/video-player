@@ -103,8 +103,11 @@ qint64 frameOfMs(quint32 ms)
 
 void setUpChannels(tsf *synth)
 {
-    // General MIDI: channel 10 (9 from 0) is the drum kit, bank 128.
-    tsf_channel_set_bank_preset(synth, 9, 128, 0);
+    // General MIDI: channel 10 (9 from 0) is the drum kit, bank 128. A
+    // SoundFont without that bank (one given by VP_SOUNDFONT) gets TSF's own
+    // fallback for drums.
+    if (!tsf_channel_set_bank_preset(synth, 9, 128, 0))
+        tsf_channel_set_presetnumber(synth, 9, 0, 1);
 }
 
 tsf *loadFont(const QString &path)
@@ -126,6 +129,7 @@ struct FontCache {
     std::mutex lock;
     QString path;
     bool tried = false;
+    bool failed = false;   // the last try found no usable SoundFont
     tsf *master = nullptr;
 };
 
@@ -141,9 +145,12 @@ tsf *copyOfFont()
 {
     FontCache &c = fontCache();
     std::lock_guard<std::mutex> guard(c.lock);
-    if (!c.tried) {
+    // Tried again at each MIDI file until it loads: the file may have been
+    // restored meanwhile.
+    if (!c.master) {
         c.tried = true;
         c.master = loadFont(c.path);
+        c.failed = !c.master;
     }
     return c.master ? tsf_copy(c.master) : nullptr;
 }
@@ -345,7 +352,7 @@ int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
     quint32 lengthMs = 0;
     tml_message *first = loadSong(file.readAll(), &notes, &lengthMs);
     if (!first)
-        return MPV_ERROR_UNKNOWN_FORMAT;
+        return MPV_ERROR_LOADING_FAILED;   // the only failure stream_cb.h allows
     tsf *synth = copyOfFont();
     if (!synth) {
         tml_free(first);
@@ -396,12 +403,19 @@ QString findSoundFont()
     return QString();
 }
 
+bool soundFontUnusable()
+{
+    FontCache &c = fontCache();
+    std::lock_guard<std::mutex> guard(c.lock);
+    return c.failed;
+}
+
 bool registerProtocol(mpv_handle *mpv)
 {
     {
         FontCache &c = fontCache();
         std::lock_guard<std::mutex> guard(c.lock);
-        if (!c.tried)
+        if (!c.master)
             c.path = findSoundFont();
     }
     return mpv_stream_cb_add_ro(mpv, kProtocol, nullptr, streamOpen) >= 0;

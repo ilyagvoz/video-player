@@ -32,14 +32,26 @@ target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui mpv::mpv)
 # The General MIDI instrument set that MIDI files play with
 # (player/MidiStream.h): TimGM6mb, GPL-2.0, see resources/soundfonts/README.md.
 # The app finds it beside its executable (Windows, Linux) or in its bundle's
-# Resources (macOS, cmake/Packaging.cmake). vp_copy_soundfont() puts a copy
-# beside an executable of the build tree, for dev runs and the tests.
+# Resources (macOS, cmake/Packaging.cmake). In the build tree one target copies
+# it into the shared output folder, beside the app and the tests (a POST_BUILD
+# copy per executable would make parallel links race on the same file, as
+# cmake/Mpv.cmake says for libmpv's DLL).
 set(VP_SOUNDFONT "${PROJECT_SOURCE_DIR}/resources/soundfonts/TimGM6mb.sf2"
     CACHE INTERNAL "The instrument set for MIDI files")
+get_property(_vp_sf_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_vp_sf_multi_config)
+    set(_vp_sf_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>")
+else()
+    set(_vp_sf_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+endif()
+add_custom_target(vp_soundfont
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_vp_sf_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VP_SOUNDFONT}" "${_vp_sf_dir}"
+    COMMENT "Copying the MIDI instrument sounds"
+    VERBATIM)
+# Makes sure TimGM6mb.sf2 sits beside `target` in the build tree.
 function(vp_copy_soundfont target)
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${VP_SOUNDFONT}" "$<TARGET_FILE_DIR:${target}>/TimGM6mb.sf2")
+    add_dependencies(${target} vp_soundfont)
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -97,11 +109,8 @@ set_target_properties(VideoPlayer PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 vp_copy_mpv_runtime(VideoPlayer)
-if(NOT APPLE)
-    # (In the macOS bundle it is a resource, cmake/Packaging.cmake: nothing
-    # but code may go in Contents/MacOS.)
-    vp_copy_soundfont(VideoPlayer)
-endif()
+# (In the macOS bundle it is a resource instead, cmake/Packaging.cmake.)
+vp_copy_soundfont(VideoPlayer)
 if(WIN32)
     # Third-party notices beside the .exe in the build tree too (the
     # installer gets them from cmake/Packaging.cmake), for the Help menu in

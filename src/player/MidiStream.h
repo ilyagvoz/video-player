@@ -41,6 +41,10 @@ bool isMidiFileName(const QString &path);
 /// (macOS), else a system copy of TimGM6mb (Linux packages). Empty if none.
 QString findSoundFont();
 
+/// True when the last MIDI file found no instrument set it could load (none
+/// found, or the file is not a SoundFont): MIDI can't play until it is back.
+bool soundFontUnusable();
+
 /// Registers the "vpmidi" protocol on this mpv core (call once, from the
 /// thread that owns it; the instrument set is looked for now and loaded at
 /// the first MIDI file). False if libmpv refused.

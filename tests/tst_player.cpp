@@ -217,12 +217,14 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString song = dir.filePath(QStringLiteral("song.mid"));
-        QFile::copy(media("tune.mid"), song);
+        QVERIFY(QFile::copy(media("tune.mid"), song));
         qputenv("VP_SOUNDFONT", dir.filePath(QStringLiteral("gone.sf2")).toUtf8());
         const QString reason = MpvPlayer::describeLoadError(song, MPV_ERROR_LOADING_FAILED);
         qunsetenv("VP_SOUNDFONT");
         QVERIFY2(reason.contains(QLatin1String("instrument sounds")), qPrintable(reason));
         QVERIFY2(reason.contains(midi::soundFontFileName()), qPrintable(reason));
+        // A sound device that fails is not blamed on the MIDI file.
+        QVERIFY(!MpvPlayer::describeLoadError(song, MPV_ERROR_AO_INIT_FAILED).contains(QLatin1String("MIDI")));
     }
 
     void holdsTheLastFrameAtTheEnd()

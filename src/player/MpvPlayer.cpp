@@ -409,10 +409,13 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
     // A local MIDI file that didn't play: either the instrument sounds are
     // missing from this installation, or the file itself is broken. (A MIDI
     // link that failed to load, a network error, keeps that reason.)
-    if (!path.contains(QLatin1String("://")) && midi::isMidiFileName(path)) {
-        if (midi::findSoundFont().isEmpty()) {
+    // Other failures, like a sound device that can't be opened, keep theirs.
+    if ((mpvError == MPV_ERROR_LOADING_FAILED || mpvError == MPV_ERROR_UNKNOWN_FORMAT)
+        && !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)) {
+        if (midi::findSoundFont().isEmpty() || midi::soundFontUnusable()) {
             return tr("MIDI music needs the player's instrument sounds (%1), and they are "
-                      "missing from this installation; installing the player again brings them back")
+                      "missing or damaged in this installation; installing the player again "
+                      "brings them back")
                 .arg(midi::soundFontFileName());
         }
         return tr("it is a MIDI file, but it is damaged or has no notes to play");
