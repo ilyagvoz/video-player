@@ -36,6 +36,10 @@ vp_add_test(tst_player)     # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
+# backgroundScanGivesTheSameListInBatches expects the window's thread to take
+# the first files before the background scan ends. Beside the window tests
+# (ctest -j on CI's 2 cores) it once didn't, so it runs alone.
+set_tests_properties(tst_playlist PROPERTIES RUN_SERIAL TRUE)
 
 # The whole app on a short clip: it must play it, quit on its own and exit 0.
 # A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
@@ -64,6 +68,12 @@ if(VP_UI_TESTS)
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
         target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
+        # QTEST_FUNCTION_TIMEOUT is meant per test function, but Qt 6.4.2
+        # (Ubuntu 24.04, the CI machine) never restarts its watchdog between
+        # functions, so it caps the whole run: with 20 s, tst_window stops
+        # after 21 s in a function that took 1 s. These two run about a
+        # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
+        # hung run.
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^tst_window")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
@@ -72,13 +82,13 @@ if(VP_UI_TESTS)
                                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
                                  ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
                 set_tests_properties(${test} PROPERTIES
-                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
                     TIMEOUT 300 COST 100)
             endforeach()
         else()
             add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
             set_tests_properties(${name} PROPERTIES
-                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
                 TIMEOUT 300 COST 100)
         endif()
         vp_copy_mpv_runtime(${name})

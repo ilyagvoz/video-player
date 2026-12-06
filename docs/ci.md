@@ -16,7 +16,7 @@ it (a commit message with `[skip ci]` starts nothing).
 
 | Workflow | Job | What it proves |
 |---|---|---|
-| `ci.yml` | Linux (build, tests, window test, app quits cleanly) | the notices match the build; one Debug build; `tst_player`, `tst_playlist`, `tst_sizing` (the window-size rules), `app_quit_clean` (the app plays a clip, quits and exits 0, with Debug asserts on), `tst_window` (the real window), `tst_window_size` (the kept size and the Fit button, with `VP_REQUIRE_PIXELS=1` so a blank picture fails) and `tst_big_folder` (a 2,000-file folder opens in order without freezing the window, also on a simulated slow drive, about 12 s) on a virtual display with Mesa's software OpenGL |
+| `ci.yml` | Linux (build, tests, window test, app quits cleanly) | the notices match the build; one Debug build; `tst_player`, `tst_playlist`, `tst_sizing` (the window-size rules), `app_quit_clean` (the app plays a clip, quits and exits 0, with Debug asserts on), `tst_window` (the real window), `tst_window_size` (the kept size and the Fit button, with `VP_REQUIRE_PIXELS=1` so a blank picture fails) and `tst_big_folder` (a 2,000-file folder opens in order without freezing the window, also on a simulated slow drive, and what happens while a folder is still being read, about 16 s) on a virtual display with Mesa's software OpenGL |
 | `formats.yml` (with the format test) | Play formats on Linux | FFmpeg makes ~50 sample files in 20+ containers and codecs plus two controls that must fail; the real app plays each to the end |
 
 Both run on pushes to `main`, on pull requests, and by hand (Actions tab →
@@ -26,52 +26,55 @@ cancels the older run on the same branch.
 
 ## How long a run takes
 
-Measured on 6 December 2026 on a 2-core Ubuntu 24.04 machine, the size of
-GitHub's standard Linux runner for a private repository, running each
-workflow's own `run:` steps. GitHub adds roughly 15-30 s per job for setting
-up the machine, checking out, and restoring and saving the caches.
+Measured on GitHub on 6 December 2026 (pull request 23, before the newest
+tests from `main` were merged into it), job time from start to end. Before
+that change, the same workflows took 3 min 21 s-3 min 56 s (CI) and
+2 min 36 s-3 min 52 s (Format playback).
 
-`ci.yml`:
+| Step | CI, first run | CI, caches warm | Formats, first run | Formats, caches warm |
+|---|---|---|---|---|
+| apt install | 35-48 s | 29 s | 40-43 s | 33 s |
+| Configure and build (formats: also make the clips) | 15-25 s | 5 s | 15-25 s | 11 s |
+| Tests (CI) / play every clip (formats) | 33-36 s | 30 s | 56-60 s | 55 s |
+| **Whole job** | **1 min 46 s-1 min 58 s** | **1 min 17 s** | **2 min 7 s-2 min 26 s** | **1 min 51 s** |
 
-| Step | First run (no caches) | Typical run (caches warm) |
-|---|---|---|
-| Notices check | 0.1 s | 0.1 s |
-| apt install (Qt 6, libmpv, Ninja, Xvfb, ccache) | 30 s | 12 s |
-| Configure | 0.6 s | 0.7 s |
-| Build (Debug, with tests) | 26 s | 3 s |
-| Tests (5, under Xvfb; `tst_window` is 26 s of it) | 32 s | 32 s |
-| **Steps in total** | **89 s** | **47 s** |
-| With GitHub's overhead, about | 2 min | 1-1.5 min |
+"First run" is a run whose apt cache key is new (the workflow file or
+`scripts/ci/apt-install.sh` changed), so apt also updates its package lists.
 
-`formats.yml` (all 99 sample files and 2 controls):
+How the time is kept down, all inside the one job:
 
-| Step | A run | Another run |
-|---|---|---|
-| apt install (as above, plus FFmpeg) | 31 s | 45 s |
-| Generate clips | 15 s | 12 s |
-| Build the app (Release) | 24 s | 19 s |
-| Play every clip, in two halves at once | 110 s | 106 s |
-| **Steps in total** | **180 s** | **182 s** |
-| With GitHub's overhead | 3 min 16 s | 3 min 25 s |
-
-(Measured on pull request 16, which added 51 rarer and damaged files of
-1 s each.)
-
-Playing the clips one after another takes ~200 s: playback is real-time, so
-the machine is mostly idle, and the workflow plays two halves of the list at
-once on two virtual displays and joins their results.
+- **CI tests run side by side** (`ctest -j 12`). Every test that opens a
+  window gets a virtual display of its own (`tests/tools/with-xvfb.sh`,
+  `-DVP_TEST_OWN_DISPLAY=ON`). `tst_window` and `tst_window_size`, mostly
+  real-time waits, run as two processes each that share out their test
+  functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=2`), each with
+  its own home folder so saved settings stay apart; together they run every
+  function. `tst_playlist` runs alone (its background-scan test expects the
+  window's thread to keep up). One after another the tests take ~130 s.
+- **The clips play in four lanes** (`tests/formats/play_lanes.py`), each on
+  its own display; the step fails unless every clip has exactly one result.
+  One after another they take ~200 s; six lanes on two cores slowed each clip
+  down, so four it is. FFmpeg makes the clips while the app builds.
+- **apt installs from the cache alone** when it can (below).
 
 ## Caches
 
-- **apt**: the downloaded `.deb` files, so apt only unpacks them. The key
-  changes with the workflow file (where the package list is).
+- **apt**: the downloaded `.deb` files and the package lists that chose
+  them (`~/apt-cache`, see `scripts/ci/apt-install.sh`). With both cached,
+  apt installs without `apt-get update` and without downloading; without
+  them, or for a package new to the list, it updates and installs as before.
+  The key changes with the workflow file (where the package list is) and the
+  install script. The runner's own package lists can't be used: they are
+  older than the cached files.
 - **ccache**: the compiler cache, saved after every run and restored from the
-  newest one. A pull request's cache is visible only to that pull request;
-  `main`'s to all.
+  newest one. A pull request's caches are visible only to that pull request
+  (a run started by hand on its branch doesn't see them); `main`'s to all.
 
 ## Adding to a workflow
 
-Add steps to the existing job rather than a new job. Time the new step on a
-2-core Linux machine first and keep the run under 4 minutes of steps, which
+Add steps to the existing job rather than a new job, and new tests to the
+existing `ctest` run, which runs them side by side. A new test program that
+opens a window needs `${VP_DISPLAY_LAUNCHER}` in front of its command (see
+`tests/CMakeLists.txt`). Time the new step on a 2-core Linux machine first and keep the run under 4 minutes of steps, which
 leaves room for GitHub's overhead under the 5-minute timeout. Anything that
 needs Windows or macOS goes into the scripts run on the owner's computers.

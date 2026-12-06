@@ -22,6 +22,10 @@ namespace {
 
 bool isListKey(const QKeyEvent *key)
 {
+    // With Alt, Ctrl or Cmd held it is a window command (Alt+Enter is full
+    // screen); Shift still extends the selection.
+    if (key->modifiers() & (Qt::AltModifier | Qt::ControlModifier | Qt::MetaModifier))
+        return false;
     switch (key->key()) {
     case Qt::Key_Up:
     case Qt::Key_Down:
@@ -49,6 +53,29 @@ QStringList localPaths(const QMimeData *mime)
             paths.append(url.toLocalFile());
     }
     return paths;
+}
+
+/// The mark of a file that could not be played: a white "!" on an amber
+/// disc (the colour of the bar's messages), drawn here so it needs no file.
+QIcon failedIcon()
+{
+    QIcon icon;
+    for (const qreal ratio : {1.0, 2.0}) {
+        QPixmap pixmap(QSize(16, 16) * ratio);
+        pixmap.setDevicePixelRatio(ratio);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xFF, 0xB5, 0x47));
+        p.drawEllipse(QRectF(1.5, 1.5, 13, 13));
+        p.setBrush(QColor(0x1A, 0x1C, 0x20));
+        p.drawRoundedRect(QRectF(7, 4, 2, 5.5), 1, 1);
+        p.drawEllipse(QRectF(7, 10.5, 2, 2));
+        p.end();
+        icon.addPixmap(pixmap);
+    }
+    return icon;
 }
 
 } // namespace
@@ -202,15 +229,10 @@ void PlaylistView::dropEvent(QDropEvent *event)
     const int row = dropRow(pos);
     const QMimeData *mime = event->mimeData();
     if (event->source() == this && mime->hasFormat(Playlist::rowsMimeType())) {
-        QList<int> rows;
-        const QList<QByteArray> parts = mime->data(Playlist::rowsMimeType()).split(',');
-        for (const QByteArray &part : parts) {
-            bool ok = false;
-            const int r = part.toInt(&ok);
-            if (ok)
-                rows.append(r);
-        }
         auto *playlist = qobject_cast<Playlist *>(model());
+        // The rows as they are now: a folder still being read may have
+        // added rows above them since the drag started.
+        const QList<int> rows = playlist ? playlist->draggedRows(mime) : QList<int>();
         if (playlist && !rows.isEmpty()) {
             const int first = playlist->move(rows, row);
             if (first >= 0) {
@@ -295,6 +317,9 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     blank.fill(Qt::transparent);
     playlist->setOtherIcon(QIcon(blank));
     playlist->setCurrentStyle(vpIcon(QStringLiteral("now-playing"), QStyle::SP_MediaPlay), QColor(0xFF, 0x8A, 0x3D));
+    // A file that could not be played: dimmed, with a warning mark; its
+    // tooltip says why.
+    playlist->setFailedStyle(failedIcon(), QColor(0x7A, 0x80, 0x8A));
 
     m_hint->setObjectName(QStringLiteral("PlaylistDropHint"));
     m_hint->setWordWrap(true);

@@ -21,8 +21,19 @@ DropZone::DropZone(QWidget *parent)
     hide();
 }
 
+void DropZone::setSingle(bool single)
+{
+    if (single == m_single)
+        return;
+    m_single = single;
+    m_choice = single ? Choice::Play : Choice::AddToPlaylist;
+    update();
+}
+
 DropZone::Choice DropZone::choiceAt(const QPoint &pos) const
 {
+    if (m_single)
+        return Choice::Play;
     return pos.x() < width() / 2 ? Choice::PlayNow : Choice::AddToPlaylist;
 }
 
@@ -38,6 +49,8 @@ void DropZone::setPointer(const QPoint &pos)
 QRect DropZone::halfRect(Choice choice) const
 {
     const QRect inner = rect().adjusted(kMargin, kMargin, -kMargin, -kMargin);
+    if (choice == Choice::Play)
+        return inner;
     const int half = (inner.width() - kGap) / 2;
     if (choice == Choice::PlayNow)
         return QRect(inner.left(), inner.top(), half, inner.height());
@@ -57,7 +70,9 @@ void DropZone::paintEvent(QPaintEvent * /*event*/)
     QFont hintFont = font();
     hintFont.setPixelSize(std::max(11, std::min(14, height() / 22)));
 
-    for (Choice choice : {Choice::PlayNow, Choice::AddToPlaylist}) {
+    const QList<Choice> choices = m_single ? QList<Choice>{Choice::Play}
+                                           : QList<Choice>{Choice::PlayNow, Choice::AddToPlaylist};
+    for (Choice choice : choices) {
         const QRectF r = QRectF(halfRect(choice)).adjusted(1, 1, -1, -1);
         const bool lit = choice == m_choice;
         QColor line = accent;
@@ -66,9 +81,23 @@ void DropZone::paintEvent(QPaintEvent * /*event*/)
         p.setBrush(lit ? QColor(255, 138, 61, 46) : QColor(255, 255, 255, 10));
         p.drawRoundedRect(r, 14, 14);
 
-        const QString title = choice == Choice::PlayNow ? tr("Play now") : tr("Add to playlist");
-        const QString hint = choice == Choice::PlayNow ? tr("The playlist stays")
-                                                       : tr("Plays after the rest");
+        QString title, hint;
+        switch (choice) {
+        case Choice::PlayNow:
+            title = tr("Play now");
+            hint = tr("The playlist stays");
+            break;
+        case Choice::AddToPlaylist:
+            title = tr("Add to playlist");
+            hint = tr("Plays after the rest");
+            break;
+        case Choice::Play:
+            // The list has finished: what is dropped goes at its end and
+            // plays at once, wherever it lands.
+            title = tr("Play");
+            hint = tr("The playlist has finished: this plays now");
+            break;
+        }
         const QFontMetrics tm(titleFont);
         const QFontMetrics hm(hintFont);
         const int block = tm.height() + 6 + hm.height();

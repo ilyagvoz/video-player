@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QMimeData>
+#include <QPersistentModelIndex>
 #include <QUrl>
 
 #include <algorithm>
@@ -11,6 +12,15 @@
 #include <vector>
 
 namespace {
+
+// A drag of rows also knows the entries themselves, so the drop moves them
+// wherever rows added meanwhile have pushed them. Inside the app the drop
+// gets this very object; anything else reads the row numbers.
+class RowsMimeData : public QMimeData
+{
+public:
+    QList<QPersistentModelIndex> entries;
+};
 
 QString displayName(const QString &path)
 {
@@ -145,6 +155,7 @@ int Playlist::move(const QList<int> &rows, int destination)
         same = same && rest[size_t(i)] == i;
     if (same)
         return destInRest;
+    emit rowsAboutToMove(sorted);
 
     // A layout change, not a reset: rows that others keep track of (the
     // panel's selection, where a folder still being read adds its files)
@@ -241,6 +252,35 @@ void Playlist::setOtherIcon(const QIcon &icon)
         emit dataChanged(index(0), index(count() - 1), {Qt::DecorationRole});
 }
 
+void Playlist::setFailedStyle(const QIcon &icon, const QColor &color)
+{
+    m_failedIcon = icon;
+    m_failedColor = color;
+    if (!m_failed.isEmpty() && count() > 0)
+        emit dataChanged(index(0), index(count() - 1));
+}
+
+void Playlist::setFailed(const QString &path, const QString &reason)
+{
+    if (path.isEmpty() || m_failed.value(path) == reason)
+        return;
+    m_failed.insert(path, reason);
+    for (int row = 0; row < count(); ++row) {
+        if (m_files.at(row) == path)
+            emitRowChanged(row);
+    }
+}
+
+void Playlist::clearFailed(const QString &path)
+{
+    if (m_failed.remove(path) == 0)
+        return;
+    for (int row = 0; row < count(); ++row) {
+        if (m_files.at(row) == path)
+            emitRowChanged(row);
+    }
+}
+
 int Playlist::rowCount(const QModelIndex &parent) const
 {
     return parent.isValid() ? 0 : count();
@@ -252,10 +292,16 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         return {};
     const QString &path = m_files.at(index.row());
     const bool isCurrent = index.row() == m_current;
+    // A file that could not be played: nothing plays from it, so its mark
+    // shows even on the current row (which stays bold).
+    const auto failed = m_failed.constFind(path);
+    const bool isFailed = failed != m_failed.constEnd();
     switch (role) {
     case Qt::DisplayRole:
         return displayName(path);
     case Qt::ToolTipRole:
+        if (isFailed)
+            return tr("%1\nCan't play: %2").arg(QDir::toNativeSeparators(path), failed.value());
         return QDir::toNativeSeparators(path);
     case PathRole:
         return path;
@@ -269,10 +315,14 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         }
         return {};
     case Qt::ForegroundRole:
+        if (isFailed && m_failedColor.isValid())
+            return m_failedColor;
         if (isCurrent && m_currentColor.isValid())
             return m_currentColor;
         return {};
     case Qt::DecorationRole:
+        if (isFailed && !m_failedIcon.isNull())
+            return m_failedIcon;
         if (isCurrent && !m_currentIcon.isNull())
             return m_currentIcon;
         if (!m_otherIcon.isNull())
@@ -324,7 +374,31 @@ QMimeData *Playlist::mimeData(const QModelIndexList &indexes) const
     sorted = validSortedRows(sorted, count());
     for (int row : sorted)
         rows.append(QString::number(row));
-    auto *mime = new QMimeData;
+    auto *mime = new RowsMimeData;
     mime->setData(rowsMimeType(), rows.join(QLatin1Char(',')).toLatin1());
+    for (int row : sorted)
+        mime->entries.append(QPersistentModelIndex(index(row)));
     return mime;
+}
+
+QList<int> Playlist::draggedRows(const QMimeData *mime) const
+{
+    QList<int> rows;
+    if (!mime)
+        return rows;
+    if (const auto *ours = dynamic_cast<const RowsMimeData *>(mime)) {
+        for (const QPersistentModelIndex &entry : ours->entries) {
+            if (entry.isValid() && entry.model() == this)
+                rows.append(entry.row());
+        }
+        return validSortedRows(rows, count());
+    }
+    const QList<QByteArray> parts = mime->data(rowsMimeType()).split(',');
+    for (const QByteArray &part : parts) {
+        bool ok = false;
+        const int r = part.toInt(&ok);
+        if (ok)
+            rows.append(r);
+    }
+    return validSortedRows(rows, count());
 }

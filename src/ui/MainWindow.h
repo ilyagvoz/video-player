@@ -10,6 +10,7 @@
 
 #include <deque>
 #include <optional>
+#include <vector>
 
 class ControlBar;
 class DropZone;
@@ -68,6 +69,10 @@ public:
     /// Seconds the previous button/key rewinds within before it goes to the
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
+
+    /// The Open and Add dialogs' filters: "Video and audio files" (the
+    /// folder reader's extensions) first, then "All files".
+    static QString mediaDialogFilters();
 
     /// For automated tests (--test-hooks): a test client connected to mpv's
     /// IPC can send `script-message vp-test-grab <file.png>`, and the app
@@ -152,8 +157,10 @@ private:
     /// and starts the first if asked to or if nothing plays. Returns the row
     /// of the first; `started` tells whether it started. With `announce`, a
     /// message says how many were added if none started.
+    /// `idleStarts` false: it doesn't start just because nothing plays
+    /// (something opened before it, and not found yet, plays first).
     int addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                 bool *started = nullptr);
+                 bool *started = nullptr, bool idleStarts = true);
 
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
@@ -163,6 +170,11 @@ private:
         bool replace = false;
         bool playNow = false;
         QPersistentModelIndex before;   // insert before this entry; none: at the end
+        // Files added at the same place after it, while it was still to
+        // come, newest last: it goes before the first of them still there.
+        // One dragged elsewhere is forgotten (onRowsAboutToMove()), so the
+        // folder stays where it was opened rather than following it.
+        std::vector<QPersistentModelIndex> later;
         // Undo of a Clear while a folder was being read: read it again,
         // leave out the files already back, and go on after this entry.
         int skip = 0;
@@ -170,10 +182,32 @@ private:
     };
     /// Adds it now, or starts reading its folders.
     void runRequest(const AddRequest &request);
+    /// A few files, no folder: quick to look at, so added at once, even
+    /// while folders are being read.
+    static bool isQuick(const AddRequest &request);
+    /// Adds a quick request now. Opens still to come that were made before
+    /// it (the folder being read, and the first `ahead` that wait) and
+    /// were to go to the same place go before it; "Play now" goes before
+    /// them, right after the playing file.
+    void runQuick(const AddRequest &request, size_t ahead);
+    /// Where a request still to come puts its files: before the first file
+    /// added later at its place that is still there, else at its place.
+    static QPersistentModelIndex placeBefore(const AddRequest &request);
+    /// Runs the quick requests that wait, once the list they join is known.
+    void runQuickWaiting();
+    /// The folder being read will replace the list, and nothing of it has
+    /// come yet.
+    bool replacePending() const;
     /// Runs the requests that waited, up to the next folder to read.
     void runQueue();
     void onScanFiles(const QStringList &files);
+    /// Files of the folder being read that are dragged away from the rest
+    /// of it no longer mark where the rest goes.
+    void onRowsAboutToMove(const QList<int> &rows);
     void onScanFinished();
+    /// Plays the files held back by runQuick() if what came before them
+    /// turned out to have nothing to play.
+    void playHeldStart();
     /// Stops reading and forgets the requests that wait (the list is
     /// replaced or cleared).
     void stopScans();
@@ -199,6 +233,8 @@ private:
     void saveVolume();
     /// Idle, and no file asked for: really nothing playing.
     bool nothingLoaded() const;
+    /// The last file has ended and waits on its last frame.
+    bool listFinished() const;
     void onMouseMoved(const QPoint &globalPos);
 
     MpvPlayer *m_player;
@@ -242,7 +278,10 @@ private:
         AddRequest request;
         int added = 0;               // files added so far
         bool playing = false;        // its first file was started
-        QPersistentModelIndex last;  // the last file it added: the next go after it
+        // The last files it added, newest last: the next go after the
+        // newest still there. One dragged away from the others is
+        // forgotten (onRowsAboutToMove()).
+        std::deque<QPersistentModelIndex> recent;
     };
     std::optional<ScanJob> m_scan;
     std::deque<AddRequest> m_queue;   // opens and drops waiting for it
@@ -250,6 +289,9 @@ private:
     // The list ran out while folders were still being read: the next file
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
+    // Files added while something opened before them was still to come, and
+    // not started for that reason: they play if that turns out empty.
+    QPersistentModelIndex m_heldStart;
 
     QStringList m_pendingPaths;   // opened before the video surface was ready
     bool m_pendingReplace = true;
@@ -277,5 +319,6 @@ private:
     };
     ClearedList m_cleared;
     QTimer *m_undoTimer;          // Undo is offered this long
-    double m_resumeAt = -1;       // seek here once the next file loads (Undo)
+    double m_resumeAt = -1;       // seek here once m_resumePath loads (Undo)
+    QString m_resumePath;
 };

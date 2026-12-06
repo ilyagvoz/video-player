@@ -2,6 +2,7 @@
 
 #include <QAbstractListModel>
 #include <QColor>
+#include <QHash>
 #include <QIcon>
 #include <QList>
 #include <QStringList>
@@ -10,7 +11,9 @@
 ///
 /// It is also the model of the playlist panel: one row per file, showing the
 /// file name; the current row is bold, in the accent colour, with the
-/// "now playing" icon (the stylesheet can't tell which row plays).
+/// "now playing" icon (the stylesheet can't tell which row plays). A file
+/// that could not be played is marked too: dimmed, with a warning icon and
+/// the reason in its tooltip, until it plays.
 ///
 /// The current entry is tracked by position, not by name, so the same file
 /// may appear twice. Moving and removing rows keep the current entry where
@@ -65,6 +68,17 @@ public:
     /// Icon for the other rows: a transparent one of the same size keeps the
     /// names lined up.
     void setOtherIcon(const QIcon &icon);
+    /// Look of a file that could not be played (set by the UI).
+    void setFailedStyle(const QIcon &icon, const QColor &color);
+
+    /// Marks every entry of `path` as one that could not be played, with
+    /// `reason` (plain words) in its tooltip. Kept by path, so the mark
+    /// follows the file when rows move, and comes back if it is added again.
+    void setFailed(const QString &path, const QString &reason);
+    /// Takes the mark away (the file played after all).
+    void clearFailed(const QString &path);
+    /// Why `path` could not be played; empty if it is not marked.
+    QString failureOf(const QString &path) const { return m_failed.value(path); }
 
     // QAbstractItemModel
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -77,12 +91,18 @@ public:
 
     /// MIME type of a drag of rows inside the panel (row numbers as text).
     static QString rowsMimeType();
+    /// The rows a drag of mimeData() carries, as they are now: rows added
+    /// or removed above them during the drag (a folder still being read)
+    /// don't shift them. Sorted; empty if none.
+    QList<int> draggedRows(const QMimeData *mime) const;
 
 signals:
     void filesChanged();
     void currentIndexChanged(int index);
     /// The current entry was removed from the list (see remove()).
     void currentRemoved();
+    /// move() is about to move these rows (sorted, as they are now).
+    void rowsAboutToMove(const QList<int> &rows);
 
 private:
     void changeCurrent(int index);
@@ -93,4 +113,7 @@ private:
     QIcon m_currentIcon;
     QIcon m_otherIcon;
     QColor m_currentColor;
+    QIcon m_failedIcon;
+    QColor m_failedColor;
+    QHash<QString, QString> m_failed;   // path -> why it could not be played
 };

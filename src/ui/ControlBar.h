@@ -1,9 +1,11 @@
 #pragma once
 
+#include <QDeadlineTimer>
 #include <QWidget>
 
 class JumpSlider;
 class QHBoxLayout;
+class QFontMetrics;
 class QLabel;
 class QSpacerItem;
 class QTimer;
@@ -40,17 +42,26 @@ public:
     void setPlaylistVisible(bool visible);
     void setFullscreen(bool fullscreen);
     /// Shows a short message (e.g. a file that could not be played) for
-    /// `ms` milliseconds, in place of what plays.
-    void showMessage(const QString &text, int ms = kMessageMs);
+    /// `ms` milliseconds, in place of what plays. If `name` (a file name) is
+    /// part of `text`, a message too long for the bar shortens the name and
+    /// keeps the rest whole. Shown over an Undo offer, it leaves the Undo
+    /// button in place, and the offer's message returns after it.
+    void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString());
+    /// The whole message showing now (the short one, else the Undo offer's);
+    /// empty with none.
     QString message() const;
+    /// The text the bar draws for it now, shortened to fit if need be.
+    QString shownMessage() const;
     /// A message with an Undo button beside it, for `ms` milliseconds;
-    /// undoClicked() if it is pressed.
+    /// undoClicked() if it is pressed. Later short messages don't hide it.
     void showUndo(const QString &text, int ms = kUndoMs);
     /// Takes the Undo button (and its message) away now.
     void hideUndo();
     bool isUndoShown() const;
     /// What plays: "2 of 8 · name", or the name alone; empty with nothing.
-    void setNowPlaying(const QString &text);
+    /// If `name` (the file name) is part of `text`, a bar too narrow for it
+    /// all shortens the name only and keeps "2 of 8 · " whole.
+    void setNowPlaying(const QString &text, const QString &name = QString());
     QString nowPlaying() const { return m_nowPlayingText; }
 
     static constexpr int kMessageMs = 6000;
@@ -65,6 +76,10 @@ public:
     int essentialWidth() const;
 
     static QString formatTime(double seconds);
+    /// `text` shortened to `room` pixels in `fm`: if `name` is part of it,
+    /// the name is shortened in the middle and the rest kept whole (while a
+    /// few letters of the name still fit); otherwise the end is cut.
+    static QString fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room);
 
 signals:
     void playPauseClicked();
@@ -112,6 +127,7 @@ private:
     QLabel *m_nowPlaying;
     QToolButton *m_undo;
     QString m_nowPlayingText;
+    QString m_nowPlayingName;   // the file name within it
     QToolButton *m_fit;
     QToolButton *m_playlist;
     QToolButton *m_fullscreen;
@@ -120,6 +136,14 @@ private:
     QSpacerItem *m_gapAfterVolume = nullptr; // before the time
     QSpacerItem *m_gapAfterTime = nullptr;
     QTimer *m_messageTimer;
+    QTimer *m_undoTimer;
+    QString m_messageText;      // the short message, while it shows
+    QString m_messageName;      // the file name in it, shortened first
+    QString m_undoText;         // the Undo offer's message, while offered
+    QString m_heldText;         // a longer message a brief one interrupted
+    QString m_heldName;
+    QDeadlineTimer m_heldUntil; // when it would have ended
+    int m_messageRoom = 0;      // room made for the message showing
     double m_duration = 0.0;
     double m_position = 0.0;
     double m_volumeLevel = 100.0;

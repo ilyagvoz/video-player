@@ -13,12 +13,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 
 constexpr int kGapAfterNext = 10;
 constexpr int kGapAfterVolume = 10;
 constexpr int kGapAfterTime = 8;
+// While a message shows, the bar makes up to this much room for it by
+// hiding its least needed controls for that moment (the volume slider, then
+// the time), so a message reads in a narrow window too.
+constexpr int kMessageRoom = 260;
 
 QString shortcutText(const QString &key)
 {
@@ -35,6 +40,7 @@ ControlBar::ControlBar(QWidget *parent)
     , m_message(new QLabel(this))
     , m_nowPlaying(new QLabel(this))
     , m_messageTimer(new QTimer(this))
+    , m_undoTimer(new QTimer(this))
 {
     setObjectName(QStringLiteral("ControlBar"));
     setAttribute(Qt::WA_StyledBackground);   // paints the stylesheet's gradient
@@ -118,6 +124,9 @@ ControlBar::ControlBar(QWidget *parent)
     m_message->hide();
     m_messageTimer->setSingleShot(true);
     connect(m_messageTimer, &QTimer::timeout, this, &ControlBar::clearMessage);
+    m_message->installEventFilter(this);   // fits the message on resize
+    m_undoTimer->setSingleShot(true);
+    connect(m_undoTimer, &QTimer::timeout, this, &ControlBar::hideUndo);
 
     m_nowPlaying->setObjectName(QStringLiteral("NowPlayingLabel"));
     m_nowPlaying->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -261,11 +270,24 @@ void ControlBar::setFullscreen(bool fullscreen)
                                         : tr("Fullscreen (%1)").arg(shortcutText("F")));
 }
 
-void ControlBar::showMessage(const QString &text, int ms)
+void ControlBar::showMessage(const QString &text, int ms, const QString &name)
 {
-    m_undo->hide();
-    m_message->setText(text);
-    m_message->setToolTip(text);
+    // A short message shows over an Undo offer without taking it away: the
+    // Undo button stays, and its message comes back when this one ends.
+    // A brief message (the volume) over a longer one (a file that can't be
+    // played) doesn't cut it short: the longer one comes back for the rest
+    // of its time.
+    const int left = m_messageTimer->isActive() ? m_messageTimer->remainingTime() : 0;
+    if (!m_messageText.isEmpty() && m_messageText != text && left > ms) {
+        m_heldText = m_messageText;
+        m_heldName = m_messageName;
+        m_heldUntil.setRemainingTime(left);
+    } else if (m_heldText == text || m_heldUntil.remainingTime() <= ms) {
+        m_heldText.clear();   // it would end before this one anyway
+        m_heldName.clear();
+    }
+    m_messageText = text;
+    m_messageName = name;
     m_messageTimer->start(ms);
     updateInfo();
     emit attentionNeeded();
@@ -273,15 +295,25 @@ void ControlBar::showMessage(const QString &text, int ms)
 
 void ControlBar::showUndo(const QString &text, int ms)
 {
-    showMessage(text, ms);
-    m_undo->show();
+    // The newest message: anything shown before makes way for it.
+    m_messageTimer->stop();
+    m_messageText.clear();
+    m_messageName.clear();
+    m_heldText.clear();
+    m_heldName.clear();
+    m_undoText = text;
+    m_undoTimer->start(ms);
+    updateInfo();
+    emit attentionNeeded();
 }
 
 void ControlBar::hideUndo()
 {
-    if (!m_undo->isVisibleTo(this))
+    if (m_undoText.isEmpty())
         return;
-    clearMessage();
+    m_undoTimer->stop();
+    m_undoText.clear();
+    updateInfo();
 }
 
 bool ControlBar::isUndoShown() const
@@ -292,39 +324,93 @@ bool ControlBar::isUndoShown() const
 void ControlBar::clearMessage()
 {
     m_messageTimer->stop();
-    m_message->clear();
-    m_message->setToolTip(QString());
-    m_undo->hide();
+    m_messageText = std::exchange(m_heldText, QString());
+    m_messageName = std::exchange(m_heldName, QString());
+    const qint64 left = m_heldUntil.remainingTime();
+    if (!m_messageText.isEmpty() && left > 0) {
+        m_messageTimer->start(int(left));
+    } else {
+        m_messageText.clear();
+        m_messageName.clear();
+    }
     updateInfo();
 }
 
-void ControlBar::setNowPlaying(const QString &text)
+void ControlBar::setNowPlaying(const QString &text, const QString &name)
 {
     m_nowPlayingText = text;
+    m_nowPlayingName = name;
     m_nowPlaying->setToolTip(text);
     updateInfo();
 }
 
 void ControlBar::updateInfo()
 {
-    // A message takes the spot of what plays while it shows.
-    const bool message = !m_message->text().isEmpty();
+    // A message takes the spot of what plays while it shows; a short one
+    // shows over the Undo offer's, which comes back after it.
+    const bool shortMessage = !m_messageText.isEmpty();
+    const QString text = shortMessage ? m_messageText : m_undoText;
+    const QString name = shortMessage ? m_messageName : QString();
+    const bool message = !text.isEmpty();
+    m_undo->setVisible(!m_undoText.isEmpty());
     m_message->setVisible(message);
     m_nowPlaying->setVisible(!message);
-    const int room = std::max(0, m_nowPlaying->contentsRect().width());
-    m_nowPlaying->setText(m_nowPlaying->fontMetrics().elidedText(m_nowPlayingText, Qt::ElideMiddle, room));
+    m_message->setToolTip(text);
+    // Room for the message: what it needs, up to kMessageRoom.
+    const int room = message ? std::min(kMessageRoom, m_message->fontMetrics().horizontalAdvance(text) + 4) : 0;
+    if (room != m_messageRoom) {
+        m_messageRoom = room;
+        fitControlsToWidth();
+        m_buttons->activate();   // the label gets its new width now
+    }
+    m_message->setText(fitText(m_message->fontMetrics(), text, name,
+                               std::max(0, m_message->contentsRect().width())));
+    // "5 of 6 · name": the place in the list stays whole, the name shortens.
+    m_nowPlaying->setText(fitText(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName,
+                                  std::max(0, m_nowPlaying->contentsRect().width())));
+}
+
+QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room)
+{
+    // Before the first layout the label has no width yet: the resize that
+    // follows fits the text.
+    if (room <= 0 || fm.horizontalAdvance(text) <= room)
+        return text;
+    // Text about a file ("Added <name> to the playlist", "5 of 6 · <name>")
+    // keeps its words whole and shortens the name in the middle, so it
+    // still reads as a sentence and the extension shows; the tooltip has it
+    // all.
+    // A name at the end is that one ("5 of 6 · 6" has a "6" before it too).
+    const qsizetype at = name.isEmpty()         ? -1
+                         : text.endsWith(name) ? text.size() - name.size()
+                                               : text.indexOf(name);
+    if (at >= 0) {
+        const QString before = text.left(at);
+        const QString after = text.mid(at + name.size());
+        const int rest = fm.horizontalAdvance(before) + fm.horizontalAdvance(after);
+        const QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
+        // At least a letter or two of the name besides the ellipsis.
+        if (shortName.size() >= 3)
+            return before + shortName + after;
+    }
+    return fm.elidedText(text, Qt::ElideRight, room);
 }
 
 bool ControlBar::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_nowPlaying && event->type() == QEvent::Resize)
+    if ((watched == m_nowPlaying || watched == m_message) && event->type() == QEvent::Resize)
         updateInfo();
     return QWidget::eventFilter(watched, event);
 }
 
 QString ControlBar::message() const
 {
-    return m_message->text();
+    return m_messageText.isEmpty() ? m_undoText : m_messageText;
+}
+
+QString ControlBar::shownMessage() const
+{
+    return m_message->isVisibleTo(this) ? m_message->text() : QString();
 }
 
 bool ControlBar::isInteracting() const
@@ -371,7 +457,8 @@ int ControlBar::essentialWidth() const
 void ControlBar::fitControlsToWidth()
 {
     // Most needed first; the first one that doesn't fit is hidden with all
-    // after it, so the order of what goes is always the same.
+    // after it, so the order of what goes is always the same. A message
+    // showing counts as wanting m_messageRoom more.
     const QList<QWidget *> optional = {m_fullscreen, m_playlist, m_mute, m_fit, m_time, m_volume};
     const auto updateGaps = [this] {
         m_gapAfterNext->changeSize(m_mute->isVisibleTo(this) || m_volume->isVisibleTo(this) ? kGapAfterNext : 0, 0,
@@ -391,7 +478,7 @@ void ControlBar::fitControlsToWidth()
     for (QWidget *w : optional) {
         w->setVisible(true);
         updateGaps();
-        if (layout()->minimumSize().width() > width()) {
+        if (layout()->minimumSize().width() + m_messageRoom > width()) {
             w->setVisible(false);
             break;
         }
