@@ -114,24 +114,33 @@ jobs:
           python tests/formats/play_clips.py \
             --app build/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer \
             --clips clips --out results --label macOS --screen-grab
-      - name: "Diagnose: ProRes with and without hardware decoding"
-        # A 1 s ProRes clip took ~30 s here in earlier runs. Time it with the
-        # app's default (hwdec=auto-safe: VideoToolbox) and with software
-        # decoding, with mpv's verbose log, to tell a CI-VM effect from a
-        # real stall. Information only: never fails the job.
+      - name: "Diagnose: ProRes decoding, and clips whose window stays black"
+        # Information only, never fails the job.
+        # 1. A 1 s ProRes clip takes ~30 s with the app's default
+        #    hwdec=auto-safe: VideoToolbox fails on this VM, mpv falls back.
+        # 2. A few software-decoded clips (VP8, MJPEG, Sorenson, ProRes with
+        #    hwdec=no) decode fine but the app's window shows black or a
+        #    partial picture here; try mpv options that change how frames
+        #    reach OpenGL, to find the cause.
         if: always()
         continue-on-error: true
         env:
           VP_MPV_LOG: v
         run: |
-          for hw in auto-safe no; do
-            python tests/formats/play_clips.py \
-              --app build/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer \
-              --clips clips --out "diag-hwdec-$hw" --label "macOS hwdec=$hw" \
-              --only mov_prores_pcm,mp4_h264_aac --mpv-option "hwdec=$hw" > "diag-$hw.txt" 2>&1 || true
-            echo "== hwdec=$hw"; grep -E "^(mov_prores|mp4_h264)" "diag-$hw.txt"
-            grep -iE "hwdec|videotoolbox|Using |decoder|dropped|frame" "diag-hwdec-$hw/logs/mov_prores_pcm.log" | head -40
+          APP=build/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer
+          CLIPS=mov_prores_pcm,webm_vp8_vorbis,avi_mjpeg_pcm,flv_flv1_mp3,mp4_h264_aac
+          i=0
+          for opts in "hwdec=auto-safe" "hwdec=no" "hwdec=no vd-lavc-dr=no" "hwdec=no gpu-dumb-mode=yes" "hwdec=no opengl-pbo=no"; do
+            i=$((i+1)); args=()
+            for o in $opts; do args+=(--mpv-option "$o"); done
+            python tests/formats/play_clips.py --app "$APP" --clips clips --out "diag-$i" \
+              --label "macOS $opts" --only "$CLIPS" "${args[@]}" > "diag-$i.txt" 2>&1 || true
+            echo "== $opts"; grep -E "^(mov_|webm_|avi_|flv_|mp4_)\S+ +[0-9.]+s" "diag-$i.txt"
           done
+          echo "== mpv log, ProRes with hwdec=auto-safe"
+          grep -iE "hwdec|videotoolbox|decoder|software" diag-1/logs/mov_prores_pcm.log | head -30
+          echo "== mpv log, VP8 with hwdec=no"
+          grep -iE "dr|pbo|texture|upload|format|VO:|error|warn" diag-2/logs/webm_vp8_vorbis.log | head -40
       - uses: actions/upload-artifact@v4
         if: always()
         with:
