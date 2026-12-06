@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <!-- Stand-in "video frame" for the mockup: an original illustration of a
+       harbour at dusk. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B2A4A"/>
+      <stop offset="0.45" stop-color="#5B4A72"/>
+      <stop offset="0.75" stop-color="#E0866A"/>
+      <stop offset="1" stop-color="#F6C27A"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#C9876F"/>
+      <stop offset="0.25" stop-color="#5A4E6E"/>
+      <stop offset="1" stop-color="#141A2C"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFF4D6"/>
+      <stop offset="0.6" stop-color="#FFD58A"/>
+      <stop offset="1" stop-color="#FFD58A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <circle cx="1040" cy="540" r="150" fill="url(#sun)"/>
+  <circle cx="1040" cy="560" r="58" fill="#FFF1CF"/>
+  <path d="M0 520 L140 470 L260 500 L420 430 L560 490 L700 455 L820 515 L1600 540 L1600 600 L0 600 Z" fill="#3A3150" opacity="0.85"/>
+  <path d="M1080 560 L1220 500 L1330 530 L1460 470 L1600 510 L1600 600 L1080 600 Z" fill="#2E2843"/>
+  <rect y="590" width="1600" height="310" fill="url(#sea)"/>
+  <g fill="#FFE2A8" opacity="0.55">
+    <rect x="990" y="610" width="100" height="4" rx="2"/>
+    <rect x="960" y="640" width="160" height="4" rx="2"/>
+    <rect x="1000" y="675" width="80" height="3" rx="1.5"/>
+    <rect x="930" y="712" width="220" height="4" rx="2"/>
+    <rect x="985" y="760" width="110" height="3" rx="1.5"/>
+  </g>
+  <!-- harbour wall, lamp posts and boats in silhouette -->
+  <path d="M0 700 L520 680 L520 720 L0 760 Z" fill="#0E1220"/>
+  <g fill="#0E1220">
+    <rect x="120" y="600" width="6" height="100"/><circle cx="123" cy="598" r="9" fill="#FFCF7A"/>
+    <rect x="330" y="610" width="6" height="80"/><circle cx="333" cy="608" r="8" fill="#FFCF7A"/>
+    <path d="M610 760 L760 760 L735 790 L630 790 Z"/>
+    <rect x="680" y="640" width="5" height="120"/>
+    <path d="M685 645 L740 745 L685 745 Z" opacity="0.9"/>
+    <path d="M1240 800 L1430 800 L1400 836 L1270 836 Z"/>
+    <rect x="1330" y="660" width="6" height="140"/>
+    <path d="M1336 668 L1405 790 L1336 790 Z" opacity="0.9"/>
+  </g>
+  <g stroke="#0E1220" stroke-width="3" fill="none" opacity="0.6">
+    <path d="M300 300 q12 -10 24 0 q12 -10 24 0"/>
+    <path d="M370 270 q9 -8 18 0 q9 -8 18 0"/>
+  </g>
+</svg>
