@@ -5,6 +5,7 @@
 
 #include "instance/SingleInstance.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -219,7 +220,8 @@ private slots:
         QVERIFY(!next.errorString().isEmpty());
     }
 
-    // Two user accounts never share a window (nor see each other's files).
+    // Two user accounts never share a window (nor see each other's files),
+    // also where the environment names no user.
     void keyIsPerUser()
     {
         const QString key = SingleInstance::defaultKey();
@@ -232,6 +234,17 @@ private slots:
         qputenv("USER", user);
         qputenv("USERNAME", userName);
         QVERIFY(other != key);
+#ifdef Q_OS_UNIX
+        // No user name at all: the user id and home folder still tell
+        // accounts apart, so the key is not one shared by everybody.
+        qunsetenv("USER");
+        qunsetenv("USERNAME");
+        const QString nameless = SingleInstance::defaultKey();
+        qputenv("USER", user);
+        qputenv("USERNAME", userName);
+        const QByteArray emptyHash = QCryptographicHash::hash(QByteArray(), QCryptographicHash::Sha256).toHex();
+        QVERIFY(nameless != QStringLiteral("VideoPlayer-") + QString::fromLatin1(emptyHash.left(16)));
+#endif
     }
 };
 

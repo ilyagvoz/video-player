@@ -41,9 +41,9 @@ public:
     explicit SingleInstance(const QString &key, QObject *parent = nullptr);
     ~SingleInstance() override;
 
-    /// "VideoPlayer-" and a hash of the user name: one instance per user
-    /// account, also where several accounts share /tmp or a named-pipe
-    /// namespace.
+    /// "VideoPlayer-" and a hash of the user account (name, home folder,
+    /// and user id on Linux and macOS): one instance per account, also where
+    /// several accounts share /tmp or a named-pipe namespace.
     static QString defaultKey();
 
     /// Becomes the primary instance, or hands `files` to the one that runs

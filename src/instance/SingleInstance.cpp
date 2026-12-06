@@ -8,12 +8,14 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
-#include <QPointer>
 #include <QThread>
 #include <QTimer>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#endif
+#ifdef Q_OS_UNIX
+#include <unistd.h>
 #endif
 
 namespace {
@@ -41,9 +43,16 @@ SingleInstance::~SingleInstance()
 
 QString SingleInstance::defaultKey()
 {
+    // Who this is: the user name, the home folder and, on Linux and macOS,
+    // the user id, which is there even where the environment names nobody
+    // (some containers), so two accounts never share a key.
     QString user = qEnvironmentVariable("USER");
     if (user.isEmpty())
         user = qEnvironmentVariable("USERNAME");
+    user += QLatin1Char('\n') + QDir::homePath();
+#ifdef Q_OS_UNIX
+    user += QLatin1Char('\n') + QString::number(::getuid());
+#endif
     const QByteArray hash = QCryptographicHash::hash(user.toUtf8(), QCryptographicHash::Sha256).toHex();
     return QStringLiteral("VideoPlayer-") + QString::fromLatin1(hash.left(16));
 }
@@ -132,8 +141,7 @@ SingleInstance::Send SingleInstance::sendTo(const QStringList &files)
     // This start was launched by Explorer, so it is in front: pass that on.
     AllowSetForegroundWindow(ASFW_ANY);
 #endif
-    socket.write(encode(files));
-    if (!socket.waitForBytesWritten(kAnswerMs))
+    if (socket.write(encode(files)) < 0 || !socket.waitForBytesWritten(kAnswerMs))
         return Send::NoAnswer;
     QByteArray answer;
     QElapsedTimer timer;
