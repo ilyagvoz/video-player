@@ -388,7 +388,7 @@ def check_picture():
     mean = sum(ImageStat.Stat(b).mean) / 3
     if diff is None:
         fault("picture frozen while playing", path=os.path.basename(path0), pos=state["pos"])
-        keep = screenshot("frozen")
+        screenshot("frozen")
     if mean < 8 and "black" not in path0:
         fault("black picture while a video plays", path=os.path.basename(path0), pos=state["pos"])
         screenshot("black")
@@ -865,7 +865,10 @@ def leakloop():
         time.sleep(20)
         act_drop([os.path.join(M, "series", "Show - Episode 1.mkv")], "play")
         time.sleep(25)
-        s = proc_sample(app.proc.pid)
+        s = proc_sample(app.proc.pid) if app.alive() else None
+        if s is None:
+            fault("app gone or unreadable at the end of a pass", n=i + 1)
+            continue
         ev("pass", n=i + 1, rss=s["rss"], hwm=s["hwm"], fds=s["fds"], threads=s["threads"], loads=state["loads"])
     stop.set()
     quit_app("leakloop")
