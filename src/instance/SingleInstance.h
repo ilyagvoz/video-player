@@ -7,9 +7,13 @@
 #include <memory>
 #include <optional>
 
-class QLocalServer;
 class QLocalSocket;
 class QLockFile;
+class QThread;
+
+namespace SingleInstanceDetail {
+class Server;
+}
 
 /// One window for all opens: the first start of the app becomes the
 /// "primary" instance and listens on a local socket (a named pipe on
@@ -24,6 +28,20 @@ class QLockFile;
 /// over (QLockFile does that check), and the primary then removes any
 /// leftover socket before it listens. So a crash never blocks the next
 /// start.
+///
+/// The primary answers on a thread of its own, so a later start is answered
+/// at once even while the first start is still building its window (a cold
+/// start can take seconds, and Explorer starts the app once per selected
+/// file). Received files reach the main thread once its event loop runs.
+/// After that, an answer waits for the main thread, so a player that is
+/// hung doesn't take files it can't play: the later start opens a window of
+/// its own instead. A start that gave up never has its files played by the
+/// primary too: the primary plays them only after the start confirms it
+/// got the answer.
+///
+/// A later start hands its files only to a player run by the same user
+/// account, so another account can't take them by listening first under
+/// the (predictable) key.
 ///
 /// The key names both the lock and the socket. defaultKey() is one per user
 /// account; tests use their own, so they never reach a player the user has
@@ -52,31 +70,43 @@ public:
     /// call it once, before the window is made.
     Role start(const QStringList &files, int timeoutMs = 5000);
 
+    /// How long a later start waits for the running one to answer once it
+    /// has reached it (default 5 s). For tests.
+    void setAnswerTimeout(int ms) { m_answerMs = ms; }
+
     QString key() const { return m_key; }
     QString lockFilePath() const;
     /// Why start() returned Standalone.
     QString errorString() const { return m_error; }
 
-    /// Wire format (one message per connection): the line "VP1", then the
+    /// Wire format (one message per connection): the line "VP2", then the
     /// files as a JSON array of strings on one line. The primary answers
-    /// "OK". Public for tests.
+    /// "OK"; the later start confirms with "ACK" and only then do the files
+    /// count as delivered (a start that gave up sends no "ACK", and its files
+    /// are dropped by the primary). "VP1" (no confirmation; the files count
+    /// on "OK") is still read, from a start of an older version. Public for
+    /// tests.
     static QByteArray encode(const QStringList &files);
     /// The files of a complete message, or nothing if it isn't one yet.
-    /// `complete` is set when `data` holds a whole message, valid or not.
-    static std::optional<QStringList> decode(const QByteArray &data, bool *complete);
+    /// `complete` is set when `data` holds a whole message, valid or not;
+    /// `confirms` (if given) whether its sender confirms with "ACK" (VP2).
+    static std::optional<QStringList> decode(const QByteArray &data, bool *complete, bool *confirms = nullptr);
 
 signals:
     /// Primary only: another start sent these files (maybe none).
     void filesReceived(const QStringList &files);
 
 private:
-    enum class Send { NotRunning, Delivered, NoAnswer };
+    friend class SingleInstanceDetail::Server;
+    enum class Send { NotRunning, Delivered, NoAnswer, OtherAccount };
     Send sendTo(const QStringList &files);
     bool listen();
-    void onNewConnection();
+    void stopServer();
 
     QString m_key;
     QString m_error;
+    int m_answerMs = 5000;
     std::unique_ptr<QLockFile> m_lock;
-    QLocalServer *m_server = nullptr;
+    QThread *m_thread = nullptr;
+    SingleInstanceDetail::Server *m_server = nullptr;   // lives on m_thread
 };

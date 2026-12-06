@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QLocalServer>
+#include <QLocalSocket>
 #include <QLockFile>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -87,6 +88,64 @@ private slots:
         QVERIFY(complete);
         QCOMPARE(SingleInstance::decode("VP1\n{\"a\":1}\n", &complete), std::nullopt);
         QCOMPARE(SingleInstance::decode("VP1\n[1]\n", &complete), std::nullopt);
+        // This version's starts confirm; an older version's ("VP1") don't.
+        bool confirms = false;
+        QVERIFY(wire.startsWith("VP2\n"));
+        QCOMPARE(SingleInstance::decode(wire, &complete, &confirms), files);
+        QVERIFY(confirms);
+        QCOMPARE(SingleInstance::decode("VP1\n[\"/o.mp4\"]\n", &complete, &confirms),
+                 QStringList{QStringLiteral("/o.mp4")});
+        QVERIFY(!confirms);
+    }
+
+    // The files of a start count only once it confirms that it got the
+    // answer: one that reads "OK" too late has already opened its own
+    // window, and leaves without confirming. A start of an older version
+    // never confirms: its files count on the answer.
+    void filesCountOnlyOnceConfirmed()
+    {
+        const QString key = freshKey();
+        SingleInstance first(key);
+        QCOMPARE(first.start({}), Role::Primary);
+        QSignalSpy received(&first, &SingleInstance::filesReceived);
+
+        auto talk = [key](const QByteArray &message, bool confirm) {
+            return std::async(std::launch::async, [key, message, confirm] {
+                QLocalSocket socket;
+                socket.connectToServer(key);
+                if (!socket.waitForConnected(2000) || socket.write(message) < 0 || !socket.waitForBytesWritten(2000))
+                    return QByteArray("no connection");
+                QByteArray answer;
+                while (!answer.contains('\n') && socket.waitForReadyRead(2000))
+                    answer += socket.readAll();
+                if (confirm) {
+                    socket.write("ACK\n");
+                    socket.waitForBytesWritten(2000);
+                    socket.waitForDisconnected(2000);
+                }
+                return answer;
+            });
+        };
+        auto wait = [](std::future<QByteArray> &f) {
+            while (f.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                QTest::qWait(5);
+            return f.get();
+        };
+
+        auto gaveUp = talk(SingleInstance::encode({QStringLiteral("/gave-up.mp4")}), false);
+        QCOMPARE(wait(gaveUp), QByteArray("OK\n"));
+        QTest::qWait(100);
+        QCOMPARE(received.size(), 0);
+
+        auto confirmed = talk(SingleInstance::encode({QStringLiteral("/confirmed.mp4")}), true);
+        QCOMPARE(wait(confirmed), QByteArray("OK\n"));
+        QTRY_COMPARE(received.size(), 1);
+        QCOMPARE(received.at(0).at(0).toStringList(), QStringList{QStringLiteral("/confirmed.mp4")});
+
+        auto older = talk("VP1\n[\"/older.mp4\"]\n", false);
+        QCOMPARE(wait(older), QByteArray("OK\n"));
+        QTRY_COMPARE(received.size(), 2);
+        QCOMPARE(received.at(1).at(0).toStringList(), QStringList{QStringLiteral("/older.mp4")});
     }
 
     // The first start owns the window; a second one hands over its files,
@@ -199,6 +258,75 @@ private slots:
         QCOMPARE(primaries, 1);
         QCOMPARE(sent, kStarts - 1);
         QVERIFY2(primaryReport.contains("received " + QByteArray::number(kStarts - 1)), primaryReport.constData());
+    }
+
+    // Explorer starts the app once per selected file. The first one may take
+    // seconds to build its window (a cold start on a slow PC) before its
+    // event loop runs: the others must still reach it, at once, and not
+    // give up and open windows of their own. Here the primary's thread is
+    // kept busy (no events) for up to 7 s, longer than a start waits for an
+    // answer; the hand-off must finish while it is busy.
+    void slowStartingPrimaryStillGetsEveryFile()
+    {
+        const QString key = freshKey();
+        SingleInstance first(key);
+        QCOMPARE(first.start({QStringLiteral("/first.mp4")}), Role::Primary);
+        QSignalSpy received(&first, &SingleInstance::filesReceived);
+
+        auto later = [key](const QString &file) {
+            return std::async(std::launch::async, [key, file] {
+                SingleInstance other(key);
+                return other.start({file});
+            });
+        };
+        auto second = later(QStringLiteral("/second.mp4"));
+        auto third = later(QStringLiteral("/third.mp4"));
+        // "Building the window": this thread runs no events meanwhile.
+        QElapsedTimer busy;
+        busy.start();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(7);
+        QCOMPARE(second.wait_until(deadline), std::future_status::ready);
+        QCOMPARE(third.wait_until(deadline), std::future_status::ready);
+        QCOMPARE(second.get(), Role::Sent);
+        QCOMPARE(third.get(), Role::Sent);
+        QVERIFY2(busy.elapsed() < 3000, "the later starts must not wait for the window");
+
+        // Once the window is up, both files arrive, each once.
+        QTRY_COMPARE(received.size(), 2);
+        QStringList got{received.at(0).at(0).toStringList().value(0), received.at(1).at(0).toStringList().value(0)};
+        got.sort();
+        QCOMPARE(got, (QStringList{QStringLiteral("/second.mp4"), QStringLiteral("/third.mp4")}));
+        QTest::qWait(100);
+        QCOMPARE(received.size(), 2);
+    }
+
+    // A running player that is busy (not answering) for longer than a later
+    // start waits: that start opens a window of its own with its file, and
+    // the busy player must not also play it once it is free again. Either
+    // window gets the file, never both.
+    void busyPrimaryNeverGetsAFileTwice()
+    {
+        const QString key = freshKey();
+        SingleInstance first(key);
+        QCOMPARE(first.start({}), Role::Primary);
+        QSignalSpy received(&first, &SingleInstance::filesReceived);
+        QTest::qWait(20);   // its event loop has run: it is up and playing
+
+        auto later = std::async(std::launch::async, [key] {
+            SingleInstance other(key);
+            other.setAnswerTimeout(300);
+            return other.start({QStringLiteral("/late.mp4")});
+        });
+        // Busy (no events) for longer than the later start waits.
+        QCOMPARE(later.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        QCOMPARE(later.get(), Role::Standalone);
+        QTest::qWait(300);   // free again
+        QCOMPARE(received.size(), 0);
+
+        // And it still takes the next start's files.
+        QCOMPARE(startOther(key, {QStringLiteral("/next.mp4")}), Role::Sent);
+        QTRY_COMPARE(received.size(), 1);
+        QCOMPARE(received.at(0).at(0).toStringList(), QStringList{QStringLiteral("/next.mp4")});
     }
 
     // A primary that holds the lock but never answers (hung) must not keep
