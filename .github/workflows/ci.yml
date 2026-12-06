@@ -1,342 +1,96 @@
 name: CI
 
-# Actions minutes are scarce: Mac minutes count 10x and Windows 2x against
-# the allowance, and each job is rounded up to a whole minute. So Linux runs
-# on every push; Windows and one Mac (installers and their smoke tests) run
-# on pull requests that aren't drafts, on main, and by hand; the extra Macs
-# when the Mac packaging changes, or by hand. The plan job decides. docs/ci.md explains it, and
-# how to run more from the Actions tab.
+# Linux only, one job, about 2 minutes. The owner's rule for this repository:
+# no macOS or Windows runners (that work is done on the owner's own
+# computers, see packaging/README.md), and no workflow run may take more than
+# 4-5 minutes in total across its jobs. One job, because GitHub bills each
+# job rounded up to a whole minute. The job's timeout is the hard cap.
+# docs/ci.md explains what runs and how long each step takes.
 
 on:
   push:
     branches: [main]
-    paths-ignore:   # keep in step with is_doc in scripts/ci/plan-checks.sh
+    paths-ignore:
       - '*.md'
       - 'docs/**'
       - '**/README.md'
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '*.md'
       - 'docs/**'
       - '**/README.md'
   workflow_dispatch:
-    inputs:
-      desktop:
-        description: 'Windows and one Mac: build, tests, installers, smoke tests'
-        type: boolean
-        default: true
-      wide:
-        description: 'Also try the .dmg on the extra Macs (macOS 15 on Apple Silicon and Intel)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  checks: read   # the plan job reads the previous head's checks
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  # 6.9.2+ is needed on macOS 26 / Xcode 26: Qt 6.8.3 links the AGL
-  # framework, which that SDK no longer has (QTBUG-137687).
-  QT_VERSION: '6.10.1'
+  cancel-in-progress: true   # a newer push stops the older run
 
 jobs:
-  plan:
-    uses: ./.github/workflows/plan.yml
-    permissions:
-      contents: read
-      checks: read
-
   linux:
-    name: Linux (Ubuntu, system Qt + libmpv)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Linux (build, tests, window test, app quits cleanly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      APT_PACKAGES: >-
+        qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+        xvfb xauth libgl1-mesa-dri ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 200M
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Qt 6, libmpv, Ninja
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends \
-            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
-            xvfb xauth libgl1-mesa-dri
-
+      # A few seconds, needs nothing installed.
       - name: Third-party notices match the build (versions, texts)
         run: python3 packaging/third-party/make-notices.py --check
 
-      # A few seconds: the plan step's decisions, against a fake GitHub API.
-      - name: Plan script tests
-        run: bash tests/ci/plan-checks-test.sh
-
-      # Linux also runs the window test (tst_window) on a virtual display
-      # with software OpenGL.
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_UI_TESTS=ON
-
-      - name: Build
-        run: cmake --build build
-
-      - name: Test
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure
-
-  linux-debug:
-    name: Linux debug (app quits cleanly)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install Qt 6, libmpv, Ninja, Xvfb
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends \
-            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build \
-            xvfb xauth libgl1-mesa-dri
-
-      - name: Configure (Debug, Qt asserts on)
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVP_APP_QUIT_TEST=ON
-
-      - name: Build
-        run: cmake --build build
-
-      - name: Test, with the app run on a clip under Xvfb
-        run: xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build --output-on-failure
-
-  # Desktop tier. It starts only once Linux has built and passed, so a broken
-  # change costs no Mac or Windows minutes. Job names start with "macOS" or
-  # "Windows": the plan job looks for those names.
-  macos:
-    name: macOS (libmpv built for macOS 13+, .dmg)
-    needs: [plan, linux]
-    if: needs.plan.outputs.desktop == 'true'
-    runs-on: macos-latest
-    # About 2 minutes with libmpv from the cache, 10 when it is built from
-    # source. A hang bills ten times its length, so no more than this.
-    timeout-minutes: 40
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
-      # Oldest macOS the app promises to run on. Everything in the bundle is
-      # checked against it (packaging/macos/macho-report.sh).
-      MIN_MACOS: '13.0'
-      MAC_ARCHS: arm64 x86_64   # one universal app for Apple Silicon and Intel
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install build tools (Homebrew)
-        run: brew install meson ninja pkgconf nasm
-
-      # libmpv and its libraries are built from source for macOS 13+, because
-      # Homebrew's are built for the macOS of this machine. The build takes a
-      # while once; after that the cache has it, and each library is rebuilt
-      # only when its version in build-libmpv.sh changes.
-      - name: Restore libmpv build
-        uses: actions/cache/restore@v4
-        with:
-          path: deps/macos
-          key: libmpv-macos-v2-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
-          restore-keys: |
-            libmpv-macos-v2-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-
-            libmpv-macos-v2-
-            libmpv-macos-v1-
-
-      - name: Build libmpv for macOS ${{ env.MIN_MACOS }}+
-        id: libmpv
-        run: |
-          stamps() { cat deps/macos/*/.stamps/* 2>/dev/null | shasum | cut -c1-40; }
-          echo "before=$(stamps)" >> "$GITHUB_OUTPUT"
-          archs=(); for a in $MAC_ARCHS; do archs+=(--arch "$a"); done
-          packaging/macos/build-libmpv.sh --out deps/macos --min-macos "$MIN_MACOS" "${archs[@]}"
-
-      - name: Save libmpv build
-        if: always() && steps.libmpv.outcome != 'skipped'
-        run: |
-          after=$(cat deps/macos/*/.stamps/* 2>/dev/null | shasum | cut -c1-40)
-          if [ "$after" != "${{ steps.libmpv.outputs.before }}" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            rm -rf deps/macos/build-arm64 deps/macos/build-x86_64
-          fi
-        id: libmpv-changed
-
-      - name: Upload libmpv build to the cache
-        if: always() && steps.libmpv-changed.outputs.changed == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: deps/macos
-          key: libmpv-macos-v2-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
-
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: mac
-          target: desktop
-          arch: clang_64
-          cache: true
-
-      - name: Configure
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES="${MAC_ARCHS// /;}" \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
-            -DMPV_DIR="$PWD/deps/macos/universal"
-
-      - name: Build
-        run: cmake --build build
-
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Make the .dmg
-        run: |
-          version=$(sed -nE 's/^ +VERSION ([0-9.]+)$/\1/p' CMakeLists.txt | head -n1)
-          cmake --install build --prefix "$PWD/stage"
-          mkdir -p dist
-          packaging/macos/make-dmg.sh stage "dist/VideoPlayer-$version-macos.dmg" \
-            --min-macos "$MIN_MACOS" 2>&1 | tee dist/macos-bundle-report.txt
-          exit "${PIPESTATUS[0]}"
-
-      - name: Smoke test (install from the .dmg and play)
-        run: |
-          packaging/macos/smoke-test.sh dist/VideoPlayer-*-macos.dmg \
-            tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4
-
-      - name: Upload the .dmg
-        uses: actions/upload-artifact@v4
-        with:
-          name: VideoPlayer-macos-dmg
-          path: dist/VideoPlayer-*-macos.dmg
-          if-no-files-found: error
-
-      - name: Upload the bundle report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-bundle-report
-          path: dist/macos-bundle-report.txt
-          if-no-files-found: ignore
-
-  # The same .dmg on other Macs than the one that built it: an older macOS
-  # (15) on Apple Silicon, and an Intel Mac, which runs the app's Intel half.
-  # Wide tier: when the pull request (or the push to main) touches
-  # packaging/macos/, or when started by hand with "wide" ticked. Each takes under a minute but bills 10, and the
-  # .dmg's minimum macOS is already checked file by file when it is made.
-  macos-other:
-    name: ${{ matrix.name }} (run the .dmg built above)
-    needs: [plan, macos]
-    if: needs.plan.outputs.wide == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS 15, Apple Silicon
-            runner: macos-15
-          - name: macOS 15, Intel
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          name: VideoPlayer-macos-dmg
-          path: dist
-      - name: Smoke test (install from the .dmg and play)
-        run: |
-          packaging/macos/smoke-test.sh dist/VideoPlayer-*-macos.dmg \
-            tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4
-
-  windows:
-    name: Windows (MSVC, shinchiro libmpv, installer)
-    needs: [plan, linux]
-    if: needs.plan.outputs.desktop == 'true'
-    runs-on: windows-latest
-    # 3-4 minutes in past runs.
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: windows
-          target: desktop
-          arch: win64_msvc2022_64
-          cache: true
-
-      - name: Install Ninja
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { pip install ninja }
-          ninja --version
-
-      - name: Find the pinned libmpv package
-        id: mpv
-        run: ./scripts/ci/get-libmpv-windows.ps1 -ResolveOnly
-
-      - name: Cache libmpv
-        id: mpv-cache
+      # The .deb files are cached, so apt only unpacks them. Turning off the
+      # man-db trigger saves 10-20 s per install on GitHub's machines.
+      - name: Restore apt packages
         uses: actions/cache@v4
         with:
-          path: deps/mpv
-          key: libmpv-win64-${{ steps.mpv.outputs.asset }}-${{ steps.mpv.outputs.sha256 }}
+          path: ~/apt-cache
+          key: apt-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: apt-ubuntu-24.04-
 
-      - name: Download libmpv and check its SHA-256
-        if: steps.mpv-cache.outputs.cache-hit != 'true'
-        run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
+      - name: Install Qt 6, libmpv, Ninja, Xvfb, ccache
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          mkdir -p ~/apt-cache/partial
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # the package list is split on purpose
+          sudo apt-get install -y -q --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/apt-cache" $APT_PACKAGES
+          sudo rm -rf ~/apt-cache/lock ~/apt-cache/partial
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
 
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv"
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-linux-debug-${{ github.sha }}
+          restore-keys: ccache-linux-debug-
+
+      # One Debug build for everything: Debug keeps the app's own asserts on,
+      # so app_quit_clean catches a crash or assert at exit, and the unit,
+      # sizing and window tests run in the same build.
+      - name: Configure (Debug, window test and app-quit test on)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        run: cmake --build build
+        run: |
+          ccache --zero-stats
+          cmake --build build
+          ccache --show-stats
 
+      # tst_player, tst_playlist, tst_sizing (the window-size rules),
+      # app_quit_clean (the app plays a clip and exits 0) and tst_window (the
+      # real window, Fit button and kept size) on a virtual display with
+      # Mesa's software OpenGL.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Install into a folder (Qt, libmpv, MSVC runtime)
-        run: |
-          cmake --install build --prefix "$PWD/stage"
-          if ($LASTEXITCODE -ne 0) { throw "cmake --install failed" }
-          Get-ChildItem -Recurse stage | ForEach-Object { $_.FullName.Substring((Resolve-Path stage).Path.Length + 1) }
-          foreach ($f in 'VideoPlayer.exe', 'libmpv-2.dll', 'Qt6Core.dll', 'Qt6Widgets.dll', 'Qt6OpenGLWidgets.dll',
-                         'opengl32sw.dll', 'vcruntime140.dll', 'msvcp140.dll', 'plugins\platforms\qwindows.dll') {
-            if (-not (Test-Path "stage\$f")) { throw "missing from the install folder: $f" }
-          }
-
-      - name: Make the installer (Inno Setup)
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw "could not install Inno Setup" }
-          }
-          & $iscc "/DStageDir=$((Resolve-Path stage).Path)" "/O$PWD\dist" build\packaging\VideoPlayer.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          Get-ChildItem dist
-
-      - name: Smoke test (install, play, uninstall)
-        run: |
-          $setup = (Get-ChildItem dist\VideoPlayer-*-windows-x64-setup.exe).FullName
-          ./packaging/windows/smoke-test.ps1 -Installer $setup `
-            -Media tests/data/clip_160x90.mp4, tests/data/tone.opus, tests/data/rotated_90.mp4
-
-      - name: Upload the installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: VideoPlayer-windows-installer
-          path: dist/VideoPlayer-*-windows-x64-setup.exe
-          if-no-files-found: error
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --test-dir build --output-on-failure

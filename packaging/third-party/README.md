@@ -26,8 +26,10 @@ python3 packaging/third-party/make-notices.py
 CI runs `make-notices.py --check` (Linux job). It fails when a notices file
 is stale, and when the versions it describes no longer match the build: the
 library versions and the libplacebo commit in
-`packaging/macos/build-libmpv.sh`, the Windows libmpv package in
-`scripts/ci/get-libmpv-windows.ps1`, and `QT_VERSION` in the CI workflow.
+`packaging/macos/build-libmpv.sh` and the Windows libmpv package in
+`scripts/ci/get-libmpv-windows.ps1`. `QT_VERSION` in `make-notices.py` must
+match the Qt the installers are built with; CI no longer builds them, so it
+can't check that.
 The smoke tests check that each installed app has the file, byte for byte,
 and that the app finds it (`VideoPlayer --notices-path`).
 

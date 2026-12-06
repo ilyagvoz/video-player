@@ -1,14 +1,14 @@
 # Installers
 
-CI builds both installers on every pull request that isn't a draft, on
-`main`, and when run by hand ([docs/ci.md](../docs/ci.md)), and
-keeps them as downloads on the run's page (Actions > the run > Artifacts):
+Both installers are built and smoke-tested on the owner's own computers, a
+Windows PC and a Mac, with the steps below. GitHub Actions runs Linux checks
+only, never a Windows or macOS runner ([docs/ci.md](../docs/ci.md)).
 
-| Download | What it is |
+| File | What it is |
 |---|---|
-| `VideoPlayer-windows-installer` | `VideoPlayer-<version>-windows-x64-setup.exe`, for Windows 10 and 11 (x64; also runs on Windows 11 on Arm through its x64 emulation) |
-| `VideoPlayer-macos-dmg` | `VideoPlayer-<version>-macos.dmg`, for macOS 13 Ventura and later, one universal app for Apple Silicon and Intel Macs |
-| `macos-bundle-report` | what is inside the Mac app and the oldest macOS each part needs |
+| `VideoPlayer-<version>-windows-x64-setup.exe` | for Windows 10 and 11 (x64; also runs on Windows 11 on Arm through its x64 emulation) |
+| `VideoPlayer-<version>-macos.dmg` | for macOS 13 Ventura and later, one universal app for Apple Silicon and Intel Macs |
+| `macos-bundle-report.txt` | what is inside the Mac app and the oldest macOS each part needs (the output of `make-dmg.sh`) |
 
 Neither installer is signed, so the first launch needs one extra click; see
 [First launch](#first-launch) below.
@@ -96,13 +96,13 @@ source, and the licence texts. How it is made and kept up to date:
 Every download of the macOS build is pinned: the source archives by SHA-256,
 libplacebo (cloned with git for its submodules) by commit. The build stops if
 the cloned commit, or any of its submodules' commits, differs from the pin,
-or if the tree has local changes, also when the source comes from the CI
-cache.
+or if the tree has local changes, also when the source comes from an
+earlier build's output folder.
 
-## Smoke tests in CI
+## Smoke tests
 
-Both installers are tested the way a person would use them, on GitHub's own
-machines:
+Both installers are tested the way a person would use them, on a real Windows
+PC and a real Mac:
 
 - Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
   install for the current user, check the "Open with" entries and that no
@@ -113,24 +113,21 @@ machines:
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
   the app out, check its signature and its notices file (as on Windows),
   play sample files with it, natively and (its Intel half) under Rosetta.
-  The same .dmg is then run on two other Macs, macOS 15 on Apple Silicon and
-  macOS 15 on Intel, when a pull request touches `packaging/macos/` or when
-  CI is run by hand with "wide" ticked.
 
 ## Which macOS versions it runs on
 
 | macOS | How we know |
 |---|---|
-| 26 (Apple Silicon, also Intel half under Rosetta) | CI installs the .dmg and plays the sample files |
-| 15 (Apple Silicon and Intel) | CI installs the .dmg and plays the sample files (when the Mac packaging changes, or by hand) |
-| 13 and 14 | Not run: GitHub no longer offers a macOS 14 machine (CI tried it), and its macOS 13 machine was retired earlier. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
+| 26 (Apple Silicon, also Intel half under Rosetta) | Earlier CI runs installed the .dmg and played the sample files; from now on, the smoke test on the Mac it is built on |
+| 15 (Apple Silicon and Intel) | Earlier CI runs installed the .dmg and played the sample files; not run any more (no macOS runners) |
+| 13 and 14 | Not run. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
 | 12 and older | No: Qt 6.10 itself needs 13. |
 
 "Play" means the app plays an H.264/AAC video, an Opus file and a rotated
 video to the end and quits (`--exit-on-end`, no sound device:
 `--mpv-option ao=null`), and mpv's log shows that the video went through
-the app's OpenGL renderer and the sound through an audio output. CI machines
-have no GPU: on Windows the test uses Qt's software OpenGL.
+the app's OpenGL renderer and the sound through an audio output. On a
+machine without a GPU, the Windows test uses Qt's software OpenGL.
 
 ## First launch
 

@@ -18,9 +18,11 @@ Both are installed as THIRD-PARTY-NOTICES.txt (cmake/Packaging.cmake), and
 the app's Help menu opens them.
 
 --check also fails when the versions named here no longer match the build:
-the library versions in packaging/macos/build-libmpv.sh, the Windows libmpv
-package in scripts/ci/get-libmpv-windows.ps1, and QT_VERSION in the CI
-workflow. Bump them together.
+the library versions in packaging/macos/build-libmpv.sh and the Windows libmpv
+package in scripts/ci/get-libmpv-windows.ps1. Bump them together. QT_VERSION
+below must also match the Qt that the installers are built with; they are
+built on the owner's own computers now (packaging/README.md), not in CI, so
+CI can no longer check it.
 """
 import json
 import os
@@ -257,10 +259,6 @@ def check_versions(comps):
     if not m or m.group(1) != WIN_LIBMPV_ASSET:
         problems.append(f"get-libmpv-windows.ps1 pins {m.group(1) if m else '?'}, "
                         f"make-notices.py describes {WIN_LIBMPV_ASSET}")
-    ci = read(os.path.join(REPO, ".github", "workflows", "ci.yml"))
-    m = re.search(r"QT_VERSION:\s*'([^']+)'", ci)
-    if not m or m.group(1) != QT_VERSION:
-        problems.append(f"ci.yml builds Qt {m.group(1) if m else '?'}, make-notices.py describes Qt {QT_VERSION}")
     return problems
 
 

@@ -1,132 +1,74 @@
-# CI: which checks run when
+# CI: what runs on GitHub
 
-GitHub Actions minutes are the scarce resource here. The repository is
-private, so every job draws on the account's monthly allowance, where **a Mac
-minute counts as 10 and a Windows minute as 2**, and **every job is rounded up
-to a whole minute**. A Mac job that runs for 70 seconds costs 20 minutes of
-allowance. Before this setup, each push to a pull request ran up to four Mac
-jobs, and one afternoon of work used about 1,500 minutes.
+The rule for this repository's GitHub Actions:
 
-So the checks come in three tiers. A short first job (`plan`, from
-`.github/workflows/plan.yml` and `scripts/ci/plan-checks.sh`) decides which
-tiers a run gets, and writes its reason on the run's summary page.
+- **Linux runners only.** No macOS or Windows runner, ever. The Windows and
+  macOS builds, the installers and their smoke tests run on the owner's own
+  computers ([packaging/README.md](../packaging/README.md)).
+- **No workflow run takes more than 4-5 minutes in total**, counting every
+  job. GitHub rounds each job up to a whole minute, so each workflow is one
+  job, and that job's `timeout-minutes: 5` is the hard cap.
 
-| Tier | Jobs in CI | Runs on |
+Check a workflow against this rule before pushing a change that would start
+it (a commit message with `[skip ci]` starts nothing).
+
+## The workflows
+
+| Workflow | Job | What it proves |
 |---|---|---|
-| Linux | Linux build and tests, Linux debug (app quits cleanly) | every push to a pull request, every push to `main`, every run by hand |
-| Desktop | Windows: build, tests, installer, smoke test. macOS (Apple Silicon runner): universal build, tests, `.dmg`, smoke test | pull requests that aren't drafts, pushes to `main`, runs by hand (ticked by default). Starts only after the Linux build and tests pass. |
-| Wide | The same `.dmg` on macOS 15 (Apple Silicon) and on an Intel Mac | desktop runs of a pull request whose changes touch `packaging/macos/` (once they have passed, later pushes that don't touch it again skip them; a failure is never skipped over), a push to `main` that touches it, or a run by hand with **wide** ticked |
+| `ci.yml` | Linux (build, tests, window test, app quits cleanly) | the notices match the build; one Debug build; `tst_player`, `tst_playlist`, `tst_sizing` (the window-size rules), `app_quit_clean` (the app plays a clip, quits and exits 0, with Debug asserts on) and `tst_window` (the real window, the Fit button, the kept size) on a virtual display with Mesa's software OpenGL |
+| `formats.yml` (with the format test) | Play formats on Linux | FFmpeg makes ~50 sample files in 20+ containers and codecs plus two controls that must fail; the real app plays each to the end |
 
-A pull request whose changes, taken together, touch only documentation
-(`*.md` at the top, `docs/`, any `README.md`) runs nothing, and so does a
-push to `main` that touches only documentation. (For a pull request GitHub
-looks at the whole pull request, not at the latest push.)
+Both run on pushes to `main`, on pull requests, and by hand (Actions tab →
+the workflow → **Run workflow**). A change that touches only documentation
+(`*.md` at the top, `docs/`, any `README.md`) starts neither. A newer push
+cancels the older run on the same branch.
 
-The desktop tier is skipped on a pull request's push when:
+## How long a run takes
 
-- the pull request is a **draft** (it runs when the pull request is marked
-  ready for review);
-- the push changed only documentation (a file moved out of the code into
-  `docs/` doesn't count), it simply adds commits to the previous head (no
-  force-push or rebase), **and** that head's Windows and macOS jobs all
-  passed. If they failed, were cancelled or never ran, it runs. The same
-  head's wide-tier jobs of the workflow at hand (its `wide-checks`; in the
-  format playback workflow "Play formats on macOS" and "on Windows") must not
-  have failed, been cancelled or still be running either: otherwise the run
-  plans the desktop and wide tiers again, so a red Mac or Windows run never
-  turns into a skipped one. That earlier
-  result was for the pull request merged with `main` as it was then; if
-  `main` has moved a lot since, run it by hand before merging.
+Measured on 6 December 2026 on a 2-core Ubuntu 24.04 machine, the size of
+GitHub's standard Linux runner for a private repository, running each
+workflow's own `run:` steps. GitHub adds roughly 15-30 s per job for setting
+up the machine, checking out, and restoring and saving the caches.
 
-## Running more by hand
+`ci.yml`:
 
-Actions tab → **CI** → **Run workflow** → pick the branch → tick **desktop**
-and/or **wide**. The checks show up on that commit, so on its pull request
-too. From the command line:
-
-```sh
-gh api -X POST repos/ilyagvoz/video-player/actions/workflows/ci.yml/dispatches \
-  -f ref=<branch> -f 'inputs[desktop]=true' -f 'inputs[wide]=true'
-```
-
-(This works once the workflow is on `main`, as GitHub only offers it for
-workflows on the default branch.)
-
-Run the wide tier before a release, and whenever something outside
-`packaging/macos/` could change how the `.dmg` runs on other Macs (its
-minimum macOS, for example, which is set in the workflow).
-
-## Habits that save the most
-
-- **Iterate in a draft pull request** and mark it ready for review when it is
-  ready to be judged: Windows and Mac then run from that point on, not on
-  every push of the work in progress.
-- Push fixes together rather than one by one. A newer push cancels the run of
-  an older one on the same pull request, but whatever Mac minutes it already
-  used are spent.
-- Keep job count low: two one-minute Mac jobs cost twice one two-minute job.
-  Add new Mac or Windows steps to the existing desktop jobs rather than as new
-  jobs.
-
-## Wiring a new job or workflow
-
-In `ci.yml`, a desktop job has
-
-```yaml
-    needs: [plan, linux]
-    if: needs.plan.outputs.desktop == 'true'
-```
-
-and a wide one `if: needs.plan.outputs.wide == 'true'`. Name Windows and
-macOS jobs so their names start with `Windows` or `macOS`: the plan step reads
-the previous head's checks by those names.
-
-Another workflow calls the plan the same way, with its own regex for the
-files whose change should turn its wide tier on:
-
-```yaml
-permissions:
-  contents: read
-  checks: read
-
-jobs:
-  plan:
-    uses: ./.github/workflows/plan.yml
-    with:
-      wide-paths: '^tests/formats/'
-```
-
-For the format playback workflow that means: making the clips and playing
-them on Linux on every push; playing them on Windows and macOS (one Mac job of
-5 to 9 minutes, so 50 to 90 minutes of allowance) only in its wide tier, that
-is when the playback engine or the test changes, or by hand; and its macOS
-diagnostic step only in a run by hand. The results table then expects only
-Linux when only Linux ran.
-
-The plan step decides from GitHub's answers about the previous head; when
-GitHub's API fails, it runs the tier in question rather than skipping it.
-`tests/ci/plan-checks-test.sh` checks its decisions against a fake API (the
-Linux job runs it); add a case there with any change to the plan.
-
-## Costs, measured
-
-From the runs of 6 December 2026, with libmpv already in the cache, in
-minutes of allowance (job time rounded up, times 10 for Mac and 2 for
-Windows):
-
-| Job | Typical | Allowance |
+| Step | First run (no caches) | Typical run (caches warm) |
 |---|---|---|
-| Plan | under 1 min, Linux | 1 |
-| Linux build and tests | 1-3 min | 2-3 |
-| Linux debug | 1-2 min | 2 |
-| Windows with installer | 3-4 min | 8 |
-| macOS universal `.dmg` | about 2 min (10 when libmpv is built from source) | 20-30 (100) |
-| Each extra Mac | under 1 min | 10 |
-| Format playback, macOS | 5-9 min | 50-90 |
-| Format playback, Windows | 4-6 min | 10-12 |
+| Notices check | 0.1 s | 0.1 s |
+| apt install (Qt 6, libmpv, Ninja, Xvfb, ccache) | 30 s | 12 s |
+| Configure | 0.6 s | 0.7 s |
+| Build (Debug, with tests) | 26 s | 3 s |
+| Tests (5, under Xvfb; `tst_window` is 26 s of it) | 32 s | 32 s |
+| **Steps in total** | **89 s** | **47 s** |
+| With GitHub's overhead, about | 2 min | 1-1.5 min |
 
-The macOS libmpv build is cached by the hash of
-`packaging/macos/build-libmpv.sh`, where every library's version is pinned,
-so it is rebuilt only when a pin changes. A pull request's cache is visible
-only to that pull request, while `main`'s is visible to all: the run on
-`main` after a pin change fills it for everyone.
+`formats.yml` (all 48 sample files and 2 controls):
+
+| Step | First run | Typical run |
+|---|---|---|
+| apt install (as above, plus FFmpeg) | 32 s | 11 s |
+| Generate clips | 11 s | 11 s |
+| Build the app (Release) | 17 s | 2 s |
+| Play every clip, in two halves at once | 68 s | 68 s |
+| **Steps in total** | **128 s** | **92 s** |
+| With GitHub's overhead, about | 2.5 min | 2 min |
+
+Playing the clips one after another takes ~130 s: playback is real-time, so
+the machine is mostly idle, and the workflow plays two halves of the list at
+once on two virtual displays and joins their results.
+
+## Caches
+
+- **apt**: the downloaded `.deb` files, so apt only unpacks them. The key
+  changes with the workflow file (where the package list is).
+- **ccache**: the compiler cache, saved after every run and restored from the
+  newest one. A pull request's cache is visible only to that pull request;
+  `main`'s to all.
+
+## Adding to a workflow
+
+Add steps to the existing job rather than a new job. Time the new step on a
+2-core Linux machine first and keep the run under 4 minutes of steps, which
+leaves room for GitHub's overhead under the 5-minute timeout. Anything that
+needs Windows or macOS goes into the scripts run on the owner's computers.
