@@ -76,6 +76,9 @@ def main():
         with open(log.name, encoding="utf-8", errors="replace") as f:
             sys.stdout.write(f.read())
 
+    # Clips FFmpeg could not make are listed once, from the manifest: every
+    # lane's results.json repeats the manifest's whole list, so joining the
+    # lanes' lists would repeat each entry once per lane.
     results, skipped = [], manifest.get("skipped", [])
     for i, names, out, log, p in procs:
         path = os.path.join(out, "results.json")
@@ -86,7 +89,6 @@ def main():
         with open(path, encoding="utf-8") as f:
             run = json.load(f)
         results += run["results"]
-        skipped = run.get("skipped", skipped)
 
     seen = [r["name"] for r in results]
     missing = [n for n in order if n not in seen]

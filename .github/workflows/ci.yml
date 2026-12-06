@@ -46,18 +46,19 @@ jobs:
       - name: Third-party notices match the build (versions, texts)
         run: python3 packaging/third-party/make-notices.py --check
 
-      # The .deb files are cached, so apt only unpacks them.
+      # The .deb files and the package lists that chose them are cached, so
+      # apt only unpacks them. The key changes with the package list (in this
+      # file) and with the install script.
       - name: Restore apt packages
         uses: actions/cache@v4
         with:
           path: ~/apt-cache
-          key: apt-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: apt-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml', 'scripts/ci/apt-install.sh') }}
           restore-keys: apt-ubuntu-24.04-
 
-      # First try with the machine's own package lists and only the cached
-      # .deb files (no download, no 'apt-get update', which takes 15-20 s).
-      # If the cache lacks a version those lists ask for, update and install
-      # as usual. dpkg skips fsync (a throwaway machine): unpacking is faster.
+      # From the cached lists and .deb files alone when they cover the
+      # packages (no 'apt-get update', no download); else update and install
+      # as before. dpkg skips fsync (a throwaway machine).
       - name: Install Qt 6, libmpv, Ninja, Xvfb, ccache
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
