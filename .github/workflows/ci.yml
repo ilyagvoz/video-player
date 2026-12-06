@@ -75,7 +75,7 @@ jobs:
       # Oldest macOS the app promises to run on. Everything in the bundle is
       # checked against it (packaging/macos/macho-report.sh).
       MIN_MACOS: '13.0'
-      MAC_ARCHS: arm64
+      MAC_ARCHS: arm64 x86_64   # one universal app for Apple Silicon and Intel
     steps:
       - uses: actions/checkout@v5
 
@@ -90,10 +90,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: deps/macos
-          key: libmpv-macos-v1-${{ env.MAC_ARCHS }}-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
+          key: libmpv-macos-v2-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
           restore-keys: |
-            libmpv-macos-v1-${{ env.MAC_ARCHS }}-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-
-            libmpv-macos-v1-${{ env.MAC_ARCHS }}-
+            libmpv-macos-v2-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-
+            libmpv-macos-v2-
+            libmpv-macos-v1-
 
       - name: Build libmpv for macOS ${{ env.MIN_MACOS }}+
         id: libmpv
@@ -118,7 +119,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: deps/macos
-          key: libmpv-macos-v1-${{ env.MAC_ARCHS }}-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
+          key: libmpv-macos-v2-${{ hashFiles('packaging/macos/build-libmpv.sh') }}-${{ github.run_id }}
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -171,12 +172,20 @@ jobs:
           path: dist/macos-bundle-report.txt
           if-no-files-found: ignore
 
-  # The same .dmg on an older macOS, as proof it runs there and not only on
-  # the macOS it was built on.
-  macos-older:
-    name: macOS 14 (run the .dmg built above)
+  # The same .dmg on other Macs than the one that built it: an older macOS
+  # (15) on Apple Silicon, and an Intel Mac, which runs the app's Intel half.
+  macos-other:
+    name: ${{ matrix.name }} (run the .dmg built above)
     needs: macos
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS 15, Apple Silicon
+            runner: macos-15
+          - name: macOS 15, Intel
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
