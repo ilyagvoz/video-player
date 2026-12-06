@@ -279,6 +279,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         if (m_seeking && m_seekPending) {
             m_seekPending = false;
             startSeek(m_pendingTarget, m_pendingExact);
+            if (!m_seeking)
+                emit positionChanged(m_position);   // skipped: the picture stays
         }
     });
 
@@ -494,6 +496,8 @@ void MpvPlayer::startSeek(double target, bool exact)
     // 30 s would go back to 20 s. A keyframe seek that would move the
     // picture against the way the seeks go is not made; the picture stays
     // until the seeks pass it (finishSeek() lands exactly in the end).
+    // Callers clear any waiting seek before calling this, and tell the
+    // position after it.
     if (!exact && m_fileWasLoaded && (m_seekForward ? target <= m_position : target >= m_position)) {
         m_seeking = false;
         m_seekWatchdog->stop();
@@ -596,6 +600,7 @@ void MpvPlayer::startLengthEstimate(double claimed)
     m_durationEstimated = true;
     m_bitrateTicks = 0;
     m_bitsSum = 0;
+    m_bitSamples = 0;
     m_bitrateTimer->start();
 }
 
@@ -630,9 +635,10 @@ void MpvPlayer::estimateLengthFromBitrate()
         bits = getMpvProperty(QStringLiteral("video-bitrate")).toDouble()
                + getMpvProperty(QStringLiteral("audio-bitrate")).toDouble();
     if (bits <= 0)
-        return;
+        return;   // nothing measured yet: this tick doesn't count
     m_bitsSum += bits;
-    const double seconds = double(m_fileBytes) * 8 / (m_bitsSum / m_bitrateTicks);
+    ++m_bitSamples;
+    const double seconds = double(m_fileBytes) * 8 / (m_bitsSum / m_bitSamples);
     if (std::abs(seconds - m_duration) > m_duration * 0.01)
         setDurationOverride(std::max(seconds, m_position));
 }

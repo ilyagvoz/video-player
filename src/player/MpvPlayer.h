@@ -209,6 +209,7 @@ private:
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;
     double m_bitsSum = 0;            // bit/s measured at each tick, summed
+    int m_bitSamples = 0;            // ticks that measured something
     double m_volume = 100.0;
     bool m_muted = false;
     QSize m_videoSize;
