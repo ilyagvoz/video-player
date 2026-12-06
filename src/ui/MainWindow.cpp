@@ -1511,7 +1511,10 @@ void MainWindow::contextMenuEvent(QContextMenuEvent *event)
 void MainWindow::wheelEvent(QWheelEvent *event)
 {
     // Over the video: volume, 5 % per notch (trackpads add up small steps).
-    m_wheelAccum += event->angleDelta().y();
+    // Moving the wheel or fingers away from you turns it up, as on the volume
+    // slider: with macOS's natural scrolling the delta comes inverted.
+    const int dy = event->angleDelta().y();
+    m_wheelAccum += event->inverted() ? -dy : dy;
     const int notches = m_wheelAccum / 120;
     if (notches != 0) {
         m_wheelAccum -= notches * 120;
