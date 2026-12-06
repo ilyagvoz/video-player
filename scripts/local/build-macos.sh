@@ -266,12 +266,17 @@ libmpv() {
 configure() {
     with_brew
     local archlist="${MAC_ARCHS[*]}"
+    # With only Apple's command line tools there is no xcodebuild, and Qt's
+    # Xcode version check, should it run here, would stop the configure. Qt
+    # documents this switch as "do not require Xcode to be installed".
+    local no_xcode=""
+    xcrun xcodebuild -version >/dev/null 2>&1 || no_xcode="-DQT_NO_XCODE_MIN_VERSION_CHECK=ON"
     "$VENV/bin/cmake" -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="$(find_qt)" \
         -DCMAKE_OSX_ARCHITECTURES="${archlist// /;}" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
         -DMPV_DIR="$DEPS/macos/universal" \
-        -DVP_UI_TESTS=ON
+        -DVP_UI_TESTS=ON ${no_xcode:+"$no_xcode"}
 }
 build() { with_brew; "$VENV/bin/cmake" --build "$BUILD"; }
 # tst_window depends on keyboard focus, so it runs on Linux only (as in CI);

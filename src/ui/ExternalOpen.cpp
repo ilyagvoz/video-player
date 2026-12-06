@@ -33,6 +33,9 @@ bool ExternalOpen::eventFilter(QObject *watched, QEvent *event)
 {
     if (event->type() == QEvent::FileOpen) {
         auto *open = static_cast<QFileOpenEvent *>(event);
+        // macOS brings the app forward, but leaves a window in the Dock
+        // there: the file would play unseen.
+        m_window->bringToFront();
         add({open->file().isEmpty() ? open->url().toString() : open->file()});
         return true;
     }

@@ -160,6 +160,19 @@ private slots:
         QVERIFY(m_window->isVisible());
         QVERIFY(m_window->playlist()->isEmpty());   // nothing was opened
     }
+
+    // So does a file opened in Finder while the window is in the Dock:
+    // macOS brings the app forward, not the window, and the file would play
+    // unseen.
+    void finderOpenBringsWindowBack()
+    {
+        m_window->showMinimized();
+        QTRY_VERIFY(m_window->isMinimized());
+        finderOpens(file("a-first.mp4"));
+        QTRY_VERIFY(!m_window->isMinimized());
+        QVERIFY(m_window->isVisible());
+        waitPlaying(file("a-first.mp4"));
+    }
 };
 
 QTEST_MAIN(TestOpenFiles)
