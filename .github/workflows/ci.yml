@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: '6.8.3'
+
+jobs:
+  linux:
+    name: Linux (Ubuntu, system Qt + libmpv)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Qt 6, libmpv, Ninja
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  macos:
+    name: macOS (Apple Silicon, Homebrew libmpv)
+    runs-on: macos-latest
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install libmpv and build tools (Homebrew)
+        run: |
+          brew install mpv pkgconf ninja
+          echo "libmpv $(pkg-config --modversion mpv) from $(brew --prefix mpv)"
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  windows:
+    name: Windows (MSVC, shinchiro libmpv)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Install Ninja
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { pip install ninja }
+          ninja --version
+
+      - name: Find libmpv package
+        id: mpv
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/ci/get-libmpv-windows.ps1 -ResolveOnly
+
+      - name: Cache libmpv
+        id: mpv-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/mpv
+          key: libmpv-win64-${{ steps.mpv.outputs.asset }}
+
+      - name: Download libmpv
+        if: steps.mpv-cache.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MPV_DEV_ASSET: ${{ steps.mpv.outputs.asset }}
+        run: ./scripts/ci/get-libmpv-windows.ps1 -Dest deps/mpv
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="$PWD/deps/mpv"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

@@ -1,0 +1,21 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+# Sample media used by the tests (a few KB each, generated with ffmpeg; see
+# tests/data/README.md).
+set(VP_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
+
+function(vp_add_test name)
+    add_executable(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
+    target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
+    add_test(NAME ${name} COMMAND ${name})
+    # GUI-less tests: no display needed on CI machines.
+    set_tests_properties(${name} PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 60)
+    vp_copy_mpv_runtime(${name})
+endfunction()
+
+vp_add_test(tst_player)     # MpvPlayer against real files, headless
+vp_add_test(tst_playlist)
+vp_add_test(tst_sizing)     # placeholder until the window-size task fills it
