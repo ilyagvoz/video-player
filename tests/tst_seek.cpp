@@ -21,6 +21,7 @@
 #include "ui/MainWindow.h"
 
 #include <QApplication>
+#include <QCursor>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
@@ -349,6 +350,18 @@ private:
         return r;
     }
 
+    /// Moves the pointer as a hand would: the real one too, which the window
+    /// reads to keep its controls up (QTest's own move is an event only, so
+    /// the controls faded out and one click in five went to the picture).
+    /// Then waits `waitMs`.
+    static void moveMouse(QWindow *win, const QPoint &pos, int waitMs = 300)
+    {
+        QCursor::setPos(win->mapToGlobal(pos));
+        QTest::mouseMove(win, pos);
+        if (waitMs > 0)
+            QTest::qWait(waitMs);
+    }
+
     /// After a burst (a held key, a drag): waits for the exact seek that
     /// ends it (the key's comes 250 ms after the last press) to finish, and
     /// then for the pictures to stop. On a slow file that seek decodes for
@@ -433,15 +446,17 @@ private:
             // The pointer goes to the bar first, as a hand would, which also
             // brings back the controls if they faded.
             const QPoint inWin = m_bar->mapTo(m_window.get(), at);
-            QTest::mouseMove(win, inWin - QPoint(0, 30));
-            QTest::mouseMove(win, inWin);
-            QTest::qWait(300);
+            moveMouse(win, inWin - QPoint(0, 30), 0);
+            moveMouse(win, inWin);
             m_watch->clear();
             const qint64 t0 = m_watch->now();
             QTest::mousePress(win, Qt::LeftButton, {}, inWin);
             const double asked = m_bar->sliderPosition() / 1000.0;
             QTest::mouseRelease(win, Qt::LeftButton, {}, inWin);
             const Picture p = m_watch->waitFirstAfter(t0);
+            if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+                qInfo("click at %.2f of the bar: asked %.1f s, bar down %d, seeking %d, picture %lld",
+                      f, asked, int(m_bar->isSliderDown()), int(m_window->player()->isSeeking()), p.at);
             ++r.tries;
             if (p.at < 0) {
                 ++r.timeouts;
@@ -468,16 +483,15 @@ private:
         const int y = m_bar->height() / 2;
         const QPoint grab = m_bar->mapTo(m_window.get(), QPoint(handleCentre(m_bar).x(), y));
         const int x1 = xFor(m_bar, int(m_bar->maximum() * toF));
-        QTest::mouseMove(win, grab - QPoint(0, 30));
-        QTest::mouseMove(win, grab);
-        QTest::qWait(300);
+        moveMouse(win, grab - QPoint(0, 30), 0);
+        moveMouse(win, grab);
         m_watch->clear();
         const qint64 t0 = m_watch->now();
         QTest::mousePress(win, Qt::LeftButton, {}, grab);
         const int steps = ms / 16;
         for (int i = 1; i <= steps; ++i) {
             const int x = grab.x() + (m_bar->mapTo(m_window.get(), QPoint(x1, y)).x() - grab.x()) * i / steps;
-            QTest::mouseMove(win, QPoint(x, grab.y()));
+            moveMouse(win, QPoint(x, grab.y()), 0);
             QTest::qWait(16);
         }
         const qint64 up = m_watch->now();
@@ -626,9 +640,8 @@ private slots:
         m_watch->clear();
         QWindow *win = m_window->windowHandle();
         const QPoint at = m_bar->mapTo(m_window.get(), QPoint(xFor(m_bar, m_bar->maximum() * 6 / 10), m_bar->height() / 2));
-        QTest::mouseMove(win, at - QPoint(0, 30));
-        QTest::mouseMove(win, at);
-        QTest::qWait(300);
+        moveMouse(win, at - QPoint(0, 30), 0);
+        moveMouse(win, at);
         m_watch->clear();
         QTest::mousePress(win, Qt::LeftButton, {}, at);
         const double asked = m_bar->sliderPosition() / 1000.0;

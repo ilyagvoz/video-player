@@ -87,7 +87,9 @@ Scenarios, per file: five single presses of Right, of Left and of
 Shift+Right; Right held for 3 s (a press every 33 ms after 500 ms, as a
 keyboard repeats); five clicks on the bar; a 2 s drag over half the bar.
 It prints one line each: time to the first picture (median and worst),
-pictures shown while a key was held or the handle dragged, the longest
+pictures shown while a key was held or the handle dragged (and how many of
+them were new: a burst of keyframe seeks can show one keyframe many times;
+with `VP_SEEK_PIXELS=1` "new" is judged by what was on screen), the longest
 wait between them, the time from letting go to the last picture, and how
 far from the asked-for place it landed. The time to the last picture
 counts until the exact seek that ends a burst is done, which on a slow file
@@ -95,7 +97,8 @@ can be seconds after the last keyframe picture. The harness reads where a
 seek landed when mpv says it is done, never with a call that waits on mpv:
 such a call waits for the next seek to finish, and held the window, and the
 input being measured, for 0.2 s at a time. `VP_SEEK_MPV="name=value ..."` sets
-mpv options for a run; `VP_SEEK_TRACE=1` prints every picture.
+mpv options for a run; `VP_SEEK_ONLY=drag` runs only the scenarios with
+that in their name; `VP_SEEK_TRACE=1` prints every picture.
 
 The files we measure with are made with FFmpeg (they are too big for the
 repository):
@@ -132,9 +135,14 @@ and read the tone's pitch; it matched every asked-for time to 0.3 s.
 `tst_seek` without `VP_SEEK_FILES` runs on `tests/data/seek_longgop.mp4`
 (640x360, a keyframe every 20 s, 540 KB), a small stand-in for big files, in
 about 20 s. It checks what can't depend on the machine's speed: a held key
-shows several pictures and then lands exactly, a click seeks once, the bar
+shows at least three new pictures and then lands exactly, a click seeks once, the bar
 shows the target at once and never jumps back, a drag shows pictures and
 lands on the handle; and, with loose limits, that a single exact press takes
 less than 4 s. `tst_player` checks that exact seeks land in an MPEG-TS
 (`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
 target-while-seeking position, and the AVI frame count (`noindex.avi`).
+
+The small file decodes fast, so the held-key and drag checks there pass on
+the old player too; the difference they guard shows only on big files
+(measured above). What the small file does catch: a click that seeks twice,
+a bar that lags its seek, and a burst that doesn't land exactly.
