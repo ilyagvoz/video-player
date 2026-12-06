@@ -24,6 +24,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QTreeView>
 #include <QSettings>
 #include <QSignalSpy>
@@ -630,6 +631,37 @@ private slots:
             QVERIFY2(bad.isEmpty(), qPrintable(mode + QStringLiteral(": ") + bad.join(QStringLiteral("; "))));
             dialog.reject();
         }
+    }
+
+    void longPlaylistKeepsTheSlimDarkScrollBar()
+    {
+        // 30 entries: more than the panel shows, so the scroll bar appears.
+        QStringList files;
+        for (int i = 0; i < 30; ++i)
+            files.append(data("tone.opus"));
+        m_window->openFiles(files);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QScrollBar *bar = view->verticalScrollBar();
+        QTRY_VERIFY(bar->isVisible());
+        // The stylesheet's 8 px bar, not the system's (16 px or more).
+        QVERIFY2(bar->width() <= 10, qPrintable(QString::number(bar->width())));
+        // Drawn dark: the handle is a faint light shade on the dark panel,
+        // never a light system bar.
+        QWidget *panel = m_window->playlistPanel();
+        const QImage shot = panel->grab().toImage();
+        const QRect strip(bar->mapTo(panel, QPoint(0, 0)), bar->size());
+        int lightest = 0;
+        int darkest = 255;
+        for (int y = strip.top(); y <= strip.bottom(); ++y) {
+            for (int x = strip.left(); x <= strip.right(); ++x) {
+                const int l = QColor(shot.pixel(x, y)).lightness();
+                lightest = std::max(lightest, l);
+                darkest = std::min(darkest, l);
+            }
+        }
+        QVERIFY2(lightest < 140, qPrintable(QStringLiteral("light scroll bar: %1").arg(lightest)));
+        QVERIFY2(lightest - darkest >= 15, qPrintable(QStringLiteral("no handle to see: %1..%2").arg(darkest).arg(lightest)));
     }
 
     void playerKeepsItsDarkLookInLightMode()
