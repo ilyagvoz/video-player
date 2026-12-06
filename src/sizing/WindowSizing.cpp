@@ -284,15 +284,24 @@ qint64 floorHalf(qint64 v)
 
 } // namespace
 
-QRect visiblePart(const QRect &geometry, const QMargins &frameMargins)
+QMargins visibleFrame(const QMargins &frameMargins, const QMargins &hiddenFrame)
 {
-    return geometry.adjusted(0, -frameMargins.top(), 0, 0);
+    return QMargins(std::max(0, frameMargins.left() - hiddenFrame.left()),
+                    std::max(0, frameMargins.top() - hiddenFrame.top()),
+                    std::max(0, frameMargins.right() - hiddenFrame.right()),
+                    std::max(0, frameMargins.bottom() - hiddenFrame.bottom()));
+}
+
+QRect visiblePart(const QRect &geometry, const QMargins &frameMargins, const QMargins &hiddenFrame)
+{
+    return geometry.marginsAdded(visibleFrame(frameMargins, hiddenFrame));
 }
 
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
 {
     FitResult out;
     out.frameMargins = request.frameMargins;
+    out.hiddenFrame = request.hiddenFrame;
     if (request.video.isEmpty() || screens.isEmpty())
         return out;
 
@@ -302,11 +311,12 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     const qreal dpr = screen.devicePixelRatio > 0 ? screen.devicePixelRatio : 1.0;
     const QMargins &frame = request.frameMargins;
     const QMargins &chrome = request.chrome;
+    // The window as it shows, frame included, lies on the available area;
+    // only an invisible border may reach past it (visiblePart()).
+    const QMargins shown = visibleFrame(frame, request.hiddenFrame);
 
-    // Only the client area and the title bar must lie on the available area:
-    // see visiblePart().
-    const QSize maxArea(avail.width() - chrome.left() - chrome.right(),
-                        avail.height() - frame.top() - chrome.top() - chrome.bottom());
+    const QSize maxArea(avail.width() - shown.left() - shown.right() - chrome.left() - chrome.right(),
+                        avail.height() - shown.top() - shown.bottom() - chrome.top() - chrome.bottom());
     if (maxArea.width() < 1 || maxArea.height() < 1)
         return out;
 
@@ -326,11 +336,11 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     }
 
     const QSize client = videoArea.grownBy(chrome);
-    const QSize visibleSize(client.width(), client.height() + frame.top());
+    const QSize visibleSize = client.grownBy(shown);
 
     int x = 0, y = 0;
     if (request.placement == FitPlacement::KeepCenter && request.frameGeometry.isValid()) {
-        const QRect cur = visiblePart(request.frameGeometry.marginsRemoved(frame), frame);
+        const QRect cur = visiblePart(request.frameGeometry.marginsRemoved(frame), frame, request.hiddenFrame);
         // Centres in doubled coordinates, halved rounding down, so odd sizes
         // shift the same way on every screen, left of the primary too.
         x = int(floorHalf(2 * qint64(cur.x()) + cur.width() - visibleSize.width()));
@@ -343,7 +353,7 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     y = clampStart(y, visibleSize.height(), avail.y(), avail.height());
 
     out.valid = true;
-    out.geometry = QRect(QPoint(x, y + frame.top()), client);
+    out.geometry = QRect(QPoint(x + shown.left(), y + shown.top()), client);
     out.frameGeometry = out.geometry.marginsAdded(frame);
     out.videoArea = videoArea;
     out.framebuffer = framebufferSize(videoArea, dpr);

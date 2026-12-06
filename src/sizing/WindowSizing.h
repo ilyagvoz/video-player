@@ -51,12 +51,17 @@ using Screens = QVector<Screen>;
 Screens currentScreens();
 Screen screenFromQt(const QScreen &screen, bool primary = false);
 
-/// The part of a window that must stay on a screen's available area: its
-/// client area (`geometry`) plus the title bar. The side and bottom borders
-/// may reach past the edges, as they do when Windows snaps or maximises a
-/// window: on Windows 10 and 11 Qt counts about 8 px of invisible resize
-/// border on those sides as frame. (On macOS there are no side borders.)
-QRect visiblePart(const QRect &geometry, const QMargins &frameMargins);
+/// The whole window as the user sees it: its client area (`geometry`) plus
+/// the frame (title bar and borders), less `hiddenFrame`, the part of the
+/// frame the window system draws nothing in. On Windows 10 and 11 Qt counts
+/// about 8 px of invisible resize border on the left, right and bottom as
+/// frame, of which only a 1 px line shows; WindowSizer measures it. Linux
+/// window managers draw all of their frame, and macOS has only a title bar,
+/// so there it is none. Fit keeps all of this on the screen's available area.
+QRect visiblePart(const QRect &geometry, const QMargins &frameMargins, const QMargins &hiddenFrame = QMargins());
+
+/// `frameMargins` less `hiddenFrame`, side by side, never below 0.
+QMargins visibleFrame(const QMargins &frameMargins, const QMargins &hiddenFrame);
 
 /// Index into `screens` of the screen a window with frame geometry `frame` is
 /// mostly on: the one with the largest overlap. Ties go to the screen holding
@@ -127,9 +132,12 @@ struct FitRequest
     int sourceHeight = 0;
     /// The window's current QWidget::frameGeometry(): picks the screen.
     QRect frameGeometry;
-    /// frameGeometry() minus geometry(): title bar and borders. Only the
-    /// title bar (top) must fit on the screen; see visiblePart().
+    /// frameGeometry() minus geometry(): title bar and borders.
     QMargins frameMargins;
+    /// The part of frameMargins nothing is drawn in (Windows 10 and 11's
+    /// invisible resize borders); it may reach past the screen's edge. All
+    /// the rest of the frame stays on screen; see visiblePart().
+    QMargins hiddenFrame;
     /// Space inside the window around the video widget that is not video:
     /// e.g. a menu bar inside the window (Windows) or a control bar docked
     /// under the video. None when the controls overlay the video.
@@ -149,9 +157,9 @@ struct FitResult
     /// For QWidget::setGeometry(): client area, logical pixels.
     QRect geometry;
     /// geometry plus the frame margins. Its visiblePart() (client area and
-    /// title bar) lies inside the screen's available area, unless
-    /// minimumSize is larger than that area; side and bottom borders may
-    /// reach past it.
+    /// the frame that shows) lies inside the screen's available area, unless
+    /// minimumSize is larger than that area; only hiddenFrame may reach past
+    /// it.
     QRect frameGeometry;
     /// Logical size of the video widget.
     QSize videoArea;
@@ -164,6 +172,7 @@ struct FitResult
     QString screenName;
     /// Copied from the request, so the result can be remembered (rule 4).
     QMargins frameMargins;
+    QMargins hiddenFrame;
 };
 
 /// How much the Fit window may give up to avoid a 1-pixel bar: the side that
@@ -181,7 +190,7 @@ constexpr int kFitSearchRange = 16;
 /// The window geometry for the Fit button.
 ///
 /// The video area gets the largest size, within the available area of the
-/// screen the window is mostly on (minus the title bar and chrome), for which
+/// screen the window is mostly on (minus the visible frame and chrome), for which
 /// mpv's picture fills it to the last physical pixel (see kFitSearchRange for
 /// the rare exception). One side of the window then reaches across the
 /// available area, and the window is centred along the other.

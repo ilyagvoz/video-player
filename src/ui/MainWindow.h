@@ -219,6 +219,8 @@ private:
     void saveVolume();
     /// Idle, and no file asked for: really nothing playing.
     bool nothingLoaded() const;
+    /// The last file has ended and waits on its last frame.
+    bool listFinished() const;
     void onMouseMoved(const QPoint &globalPos);
 
     MpvPlayer *m_player;
@@ -303,5 +305,6 @@ private:
     };
     ClearedList m_cleared;
     QTimer *m_undoTimer;          // Undo is offered this long
-    double m_resumeAt = -1;       // seek here once the next file loads (Undo)
+    double m_resumeAt = -1;       // seek here once m_resumePath loads (Undo)
+    QString m_resumePath;
 };
