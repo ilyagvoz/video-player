@@ -307,6 +307,10 @@ void ControlBar::fitControlsToWidth()
                                      QSizePolicy::Fixed, QSizePolicy::Minimum);
         m_gapAfterTime->changeSize(m_time->isVisibleTo(this) ? kGapAfterTime : 0, 0,
                                    QSizePolicy::Fixed, QSizePolicy::Minimum);
+        // A spacer's new size counts once the row that holds it is
+        // invalidated (Qt does not do it for changeSize); the bar's own
+        // layout then recomputes from the row on the next minimumSize().
+        m_buttons->invalidate();
         layout()->invalidate();
     };
     for (QWidget *w : optional)
