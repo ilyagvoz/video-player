@@ -49,6 +49,7 @@ struct Picture {
     qint64 at;
     double pos;
     qint64 restartAt = -1;   ///< when mpv said the seek was done
+    size_t look = 0;         ///< a hash of what was on screen (VP_SEEK_PIXELS)
 };
 
 /// Watches the window for new pictures after seeks.
@@ -59,6 +60,8 @@ public:
         : m_player(window->player())
     {
         auto *video = window->findChild<MpvVideoWidget *>();
+        m_video = video;
+        m_pixels = qEnvironmentVariableIsSet("VP_SEEK_PIXELS");
         connect(m_player, &MpvPlayer::playbackRestarted, this, [this] {
             m_restartAt = m_clock.elapsed();
             // Where the seek landed. Not read from mpv at the picture: that
@@ -73,6 +76,13 @@ public:
                 return;
             m_restarted = false;
             m_pictures.append({m_clock.elapsed(), m_restartPos, m_restartAt});
+            // VP_SEEK_PIXELS=1: what the picture looks like, small, so
+            // pictures that only repeat the last one can be told apart
+            // from new ones whatever mpv says its time is.
+            if (m_pixels) {
+                const QImage small = m_video->grabFramebuffer().scaled(64, 36).convertToFormat(QImage::Format_RGB32);
+                m_pictures.last().look = qHashBits(small.constBits(), size_t(small.sizeInBytes()));
+            }
             if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
                 qInfo("picture at %lld ms [%lld] (mpv ready at %lld ms), %.3f s", m_pictures.last().at, QDateTime::currentMSecsSinceEpoch() % 100000,
                       m_restartAt, m_pictures.last().pos);
@@ -133,6 +143,8 @@ private:
     bool m_restarted = false;
     qint64 m_restartAt = -1;
     double m_restartPos = 0.0;
+    QOpenGLWidget *m_video = nullptr;
+    bool m_pixels = false;
     int m_restarts = 0;
 };
 
@@ -182,6 +194,7 @@ struct Result {
     double worstMs = -1;    ///< slowest try
     double settleMs = -1;   ///< input (or release) to the last picture
     int pictures = 0;       ///< new pictures shown while a key was held / a drag went on
+    int distinct = 0;       ///< ... of which differ from the one before (by time, or by look with VP_SEEK_PIXELS)
     double maxGapMs = -1;   ///< longest wait for a new picture during that
     double landErr = 0;     ///< where it landed minus where it was asked to land (s)
     int tries = 0;
@@ -255,10 +268,21 @@ private:
         QTest::simulateEvent(m_window.get(), false, key, mods, QString(), false);
     }
 
+    static int countDistinct(const QList<Picture> &pictures)
+    {
+        int n = 0;
+        for (qsizetype i = 0; i < pictures.size(); ++i) {
+            const Picture &p = pictures[i];
+            if (i == 0 || (p.look ? p.look != pictures[i - 1].look : std::abs(p.pos - pictures[i - 1].pos) > 0.01))
+                ++n;
+        }
+        return n;
+    }
+
     void report(const Result &r)
     {
         m_results.append(r);
-        qInfo().noquote() << QStringLiteral("%1 | %2 | first %3 ms | worst %4 ms | settle %5 ms | pictures %6 | max gap %7 ms | landed %8 s off | timeouts %9/%10")
+        qInfo().noquote() << QStringLiteral("%1 | %2 | first %3 ms | worst %4 ms | settle %5 ms | pictures %6 (%11 new) | max gap %7 ms | landed %8 s off | timeouts %9/%10")
                                  .arg(r.file, -28)
                                  .arg(r.scenario, -18)
                                  .arg(r.firstMs, 0, 'f', 0)
@@ -268,7 +292,8 @@ private:
                                  .arg(r.maxGapMs, 0, 'f', 0)
                                  .arg(r.landErr, 0, 'f', 2)
                                  .arg(r.timeouts)
-                                 .arg(r.tries);
+                                 .arg(r.tries)
+                                 .arg(r.distinct);
         const QString out = qEnvironmentVariable("VP_SEEK_REPORT");
         if (!out.isEmpty()) {
             QFile f(out);
@@ -279,6 +304,7 @@ private:
                               {QStringLiteral("worst_ms"), r.worstMs},
                               {QStringLiteral("settle_ms"), r.settleMs},
                               {QStringLiteral("pictures"), r.pictures},
+                              {QStringLiteral("distinct"), r.distinct},
                               {QStringLiteral("max_gap_ms"), r.maxGapMs},
                               {QStringLiteral("land_err_s"), r.landErr},
                               {QStringLiteral("tries"), r.tries},
@@ -373,6 +399,7 @@ private:
             if (p.at <= up)
                 during.append(p);
         r.pictures = during.size();
+        r.distinct = countDistinct(during);
         r.firstMs = during.isEmpty() ? -1 : during.first().at - t0;
         qint64 prev = t0, gap = 0;
         for (const Picture &p : during) {
@@ -463,6 +490,7 @@ private:
             if (p.at <= up)
                 during.append(p);
         r.pictures = during.size();
+        r.distinct = countDistinct(during);
         r.firstMs = during.isEmpty() ? -1 : during.first().at - t0;
         qint64 prev = t0, gap = 0;
         for (const Picture &p : during) {
@@ -487,12 +515,21 @@ private:
         }
         const double dur = m_window->player()->duration();
         const double mid = dur * 0.3;
-        report(keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, mid, 5));
-        report(keyPresses(QStringLiteral("Left (5 s)"), Qt::Key_Left, {}, -5, mid + 60, 5));
-        report(keyPresses(QStringLiteral("Shift+Right (30 s)"), Qt::Key_Right, Qt::ShiftModifier, 30, mid, 5));
-        report(keyHeld(QStringLiteral("Right held 3 s"), Qt::Key_Right, 5, dur * 0.1, 3000));
-        report(barClicks({0.25, 0.75, 0.4, 0.9, 0.6}));
-        report(barDrag(0.1, 0.6, 2000));
+        // VP_SEEK_ONLY=drag (any part of a scenario's name) runs only those.
+        const QString only = qEnvironmentVariable("VP_SEEK_ONLY");
+        auto want = [&](const char *name) { return only.isEmpty() || QString::fromUtf8(name).contains(only, Qt::CaseInsensitive); };
+        if (want("Right (5 s)"))
+            report(keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, mid, 5));
+        if (want("Left (5 s)"))
+            report(keyPresses(QStringLiteral("Left (5 s)"), Qt::Key_Left, {}, -5, mid + 60, 5));
+        if (want("Shift+Right (30 s)"))
+            report(keyPresses(QStringLiteral("Shift+Right (30 s)"), Qt::Key_Right, Qt::ShiftModifier, 30, mid, 5));
+        if (want("Right held 3 s"))
+            report(keyHeld(QStringLiteral("Right held 3 s"), Qt::Key_Right, 5, dur * 0.1, 3000));
+        if (want("click on bar"))
+            report(barClicks({0.25, 0.75, 0.4, 0.9, 0.6}));
+        if (want("drag bar"))
+            report(barDrag(0.1, 0.6, 2000));
         closeFile();
     }
 
