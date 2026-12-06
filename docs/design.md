@@ -63,7 +63,7 @@ system title bar, which keeps the Fit rule simple.
 
 ```
 [seek bar ─────────────────●──────────────────────────────────]
-[⏮] [⏯] [⏭]  [🔊 ───●──]  12:41 / 33:20            [Fit] [☰] [⛶]
+[⏮] [⏯] [⏭]  [🔊 ───●──]  12:41 / 33:20  2 of 8 · Ep 2.mp4  [▣ Fit] [☰] [⛶]
 ```
 
 | Control | Object name | Icon | Tooltip | Behaviour |
@@ -75,10 +75,12 @@ system title bar, which keeps the Fit rule simple.
 | Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; a click jumps to the clicked level (like the seek bar); mouse wheel over it or over the video changes it by 5 % |
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
-| Fit | `FitButton` | `fit` | **Fit window to video (F)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
+| Fit | `FitButton` | `fit` (a window with a diagonal arrow) and the word **Fit** | **Fit window to video (W)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
 | Playlist | `PlaylistButton` | `playlist` | Playlist (L) | Checkable; shows/hides the panel |
-| Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (Enter) | Esc also leaves fullscreen |
-| Message | `MessageLabel` | | | Short amber notices, e.g. "Could not play clip.xyz", cleared after 6 s |
+| Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (F) | Esc also leaves fullscreen |
+| Now playing | `NowPlayingLabel` | | | "2 of 8 · name" when the list has more than one file, else the name; elided in the middle. It shows with the controls, which come up for 2 s whenever a new file starts, so the name is seen in fullscreen too |
+| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel |
+| Undo | `UndoButton` | | Undo (Ctrl+Z) | Beside "Playlist cleared" for 8 s after the playlist's Clear; brings the list back at the same file and time |
 
 All buttons are `QToolButton`s with `Qt::NoFocus`, so Space and the arrow keys
 always reach the window's shortcuts.
@@ -113,13 +115,16 @@ Linux) keep the system's colours, so they read in light and dark mode.
 - Single click: play/pause. Double click: fullscreen on/off (delay the single
   click by the double-click interval so a double click doesn't also pause).
 - Wheel: volume up/down 5 %.
-- Right click: menu with Open files…, Open folder…, Fit window to video,
-  Fullscreen, Show playlist, About.
+- Right click: menu with Open files…, Open folder…, Add to playlist…,
+  Play/Pause, Previous, Next, Mute, Fit window to video, Fullscreen, Show
+  playlist, About, Third-party notices and Quit, each with its key.
 
 ## 4. Playlist panel
 
 - Header: title "Playlist", item count, and three small buttons: **Add**
-  (`add`, opens files), **Clear** (`clear`), **Close** (`close`).
+  (`add`, opens files), **Clear** (`clear`: empties the list and stops, with
+  **Undo** offered in the control bar for 8 s, also Ctrl+Z / Cmd+Z), **Close**
+  (`close`).
 - One row per item: file name without the folder, duration on the right once
   known. Long names are elided in the middle.
 - **Current item**: bold, accent colour, `now-playing` icon. The stylesheet
@@ -140,11 +145,16 @@ Linux) keep the system's colours, so they read in light and dark mode.
 
 ### Dropping on the video
 
-Dropping files or folders on the video area **adds them to the end of the
-playlist** without interrupting what plays, and a short message says how
-many were added: that is how you build a playlist by dragging. If nothing is
-playing (an empty window, or the list has finished), the first dropped file
-starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
+While files are dragged over a playing (or paused) video, the video dims
+and shows **two halves** (`DropZone`), the one under the pointer lit:
+
+- **Play now** (left): the files go right after the playing one and the first
+  plays at once; the rest of the list stays.
+- **Add to playlist** (right): the files go to the end of the list without
+  interrupting what plays, and a short message says how many were added.
+
+If nothing is playing (an empty window, or the list has finished), there is
+nothing to choose: the first dropped file starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
@@ -180,20 +190,34 @@ disabled. The window size does not change.
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Volume up / down 5 % |
 | M | Mute on/off |
-| F | Fit window to video |
-| Enter (Return) | Fullscreen on/off |
+| F, F11, Enter (Return) | Fullscreen on/off; also Alt+Enter on Windows and Linux, Ctrl+Cmd+F on macOS |
+| W | Fit window to video ("window"; F is fullscreen, as in most players) |
 | Esc | Leave fullscreen |
 | N / P | Next / previous item |
 | L | Show / hide playlist |
 | Delete, Backspace | Remove selected playlist items (when the list has focus) |
 | Ctrl+O (Cmd+O) | Open files |
 | Ctrl+Shift+O (Cmd+Shift+O) | Open folder |
+| Ctrl+Z (Cmd+Z) | Undo clearing the playlist (for 8 s) |
+| Ctrl+Q (Cmd+Q) | Quit |
+
+Left/Right seeks are exact (mpv's `exact` seek), so 5 s is 5 s even on files
+with keyframes far apart.
+
+## 7a. End of the list
+
+When the last file ends, the player stays on its **last frame, paused**
+(mpv's `keep-open` for the last file only); the seek bar still works, and
+Play starts that file again. A seek past the end does the same. Files added
+then play at once.
 
 ## 8. App icon
 
 A dark rounded tile with a warm "viewfinder" frame around a play mark. The
 frame is the player's signature feature, fitting the window to the video;
-the `fit` control icon uses the same shape. At 32 px and below a bolder
+the `fit` control icon used the same shape until a first-use test found it
+read as the logo; it is now a window with a diagonal arrow, with the word
+"Fit" beside it. At 32 px and below a bolder
 variant (two corners, larger play mark) keeps it legible.
 
 | File | What it is |

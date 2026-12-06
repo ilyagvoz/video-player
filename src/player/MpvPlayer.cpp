@@ -27,6 +27,7 @@ enum PropertyId : quint64 {
     PropIdle,
     PropVideoParams,
     PropHwdecCurrent,
+    PropEofReached,
 };
 
 // Command replies for loadfile carry this bit so they can be told apart;
@@ -260,6 +261,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
+    mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
     if (mode == Mode::Render)
         mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
 
@@ -426,6 +428,17 @@ void MpvPlayer::setVolume(double volume)
 void MpvPlayer::setMuted(bool muted)
 {
     setMpvProperty(QStringLiteral("mute"), muted);
+}
+
+void MpvPlayer::setHoldAtEnd(bool hold)
+{
+    if (hold == m_holdAtEnd)
+        return;
+    m_holdAtEnd = hold;
+    // Only one file is ever in mpv's own playlist (load() replaces it), so
+    // "yes" holds every file that ends. mpv reads it when the file ends, so
+    // a change counts for the file that is playing.
+    setMpvProperty(QStringLiteral("keep-open"), hold ? QStringLiteral("yes") : QStringLiteral("no"));
 }
 
 // --- events ----------------------------------------------------------------
@@ -605,6 +618,15 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         }
         m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
         updateVideoSize(size);
+        break;
+    }
+    case PropEofReached: {
+        const bool v = has && *static_cast<int *>(prop->data);
+        if (v != m_atEnd) {
+            m_atEnd = v;
+            if (v)
+                emit reachedEnd();
+        }
         break;
     }
     case PropHwdecCurrent:

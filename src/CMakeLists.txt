@@ -39,6 +39,8 @@ add_library(vp_ui STATIC
     ui/MainWindow.h
     ui/ControlBar.cpp
     ui/ControlBar.h
+    ui/DropZone.cpp
+    ui/DropZone.h
     ui/EmptyState.cpp
     ui/EmptyState.h
     ui/Icons.cpp

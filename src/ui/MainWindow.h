@@ -7,6 +7,7 @@
 #include <QStringList>
 
 class ControlBar;
+class DropZone;
 class EmptyState;
 class MpvVideoWidget;
 class Playlist;
@@ -46,6 +47,7 @@ public:
     ControlBar *controls() const { return m_controls; }
     PlaylistPanel *playlistPanel() const { return m_panel; }
     WindowSizer *sizer() const { return m_sizer; }
+    DropZone *dropZone() const { return m_dropZone; }
 
     /// Shows the window at its remembered size and place, maximised if it
     /// was (use in place of show()).
@@ -72,7 +74,8 @@ public slots:
     void showOpenDialog();
     void showOpenFolderDialog();
     void showAddDialog();
-    /// Pauses or resumes; when nothing is loaded, restarts the playlist (or
+    /// Pauses or resumes. Held at the end of the last file: plays that file
+    /// again from the start. With nothing loaded, restarts the playlist (or
     /// asks for files if there is none).
     void togglePlayPause();
     void playNext();
@@ -94,6 +97,11 @@ public slots:
     void fitWindowToVideo();
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
+    /// Empties the playlist and stops; Undo (button or Ctrl+Z) brings the
+    /// list back, at the same file and time, for a few seconds.
+    void clearPlaylist();
+    /// Undoes the last clearPlaylist(), while it is offered.
+    void undoClear();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -101,6 +109,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
@@ -108,10 +117,16 @@ private:
     void createActions();
     QMenu *buildContextMenu();
     void layoutOverlays();
-    void addPaths(const QStringList &paths, bool replace, int insertRow = -1);
+    /// Adds `paths` (files and folders) to the playlist: in place of it
+    /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
+    /// nothing plays, the first added file starts.
+    void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
+    void onReachedEnd();
+    void updateNowPlaying();
+    void showDropZone(bool show);
     void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
     void onCurrentRemoved();
@@ -134,6 +149,7 @@ private:
     EmptyState *m_empty;
     ControlBar *m_controls;
     PlaylistPanel *m_panel;
+    DropZone *m_dropZone;
     WindowSizer *m_sizer = nullptr;
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
@@ -154,6 +170,7 @@ private:
     QAction *m_actNext = nullptr;
     QAction *m_actPrevious = nullptr;
     QAction *m_actMute = nullptr;
+    QAction *m_actUndo = nullptr;
     QList<QAction *> m_fileActions;
     QList<QAction *> m_playbackActions;
     QList<QAction *> m_viewActions;
@@ -167,4 +184,16 @@ private:
     bool m_loadPending = false;   // a file was asked for and hasn't started yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;
+
+    // What Undo brings back after the playlist was cleared.
+    struct ClearedList {
+        QStringList files;
+        int current = -1;
+        double position = 0.0;
+        bool paused = false;
+        bool loaded = false;    // a file was playing (not stopped)
+    };
+    ClearedList m_cleared;
+    QTimer *m_undoTimer;          // Undo is offered this long
+    double m_resumeAt = -1;       // seek here once the next file loads (Undo)
 };

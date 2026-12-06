@@ -9,9 +9,11 @@
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
+#include "ui/DropZone.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -48,15 +50,17 @@ QString data(const char *name)
     return kData + QLatin1Char('/') + QLatin1String(name);
 }
 
-/// Sends `paths` to `target` as a drag and drop from a file manager.
-void drop(QWidget *target, const QStringList &paths, Qt::KeyboardModifiers mods = Qt::NoModifier)
+/// Sends `paths` to `target` as a drag and drop from a file manager, at
+/// `where` (-1, -1: the middle; over a video, that is "Add to playlist").
+void drop(QWidget *target, const QStringList &paths, Qt::KeyboardModifiers mods = Qt::NoModifier,
+          QPointF where = QPointF(-1, -1))
 {
     QMimeData mime;
     QList<QUrl> urls;
     for (const QString &p : paths)
         urls.append(QUrl::fromLocalFile(p));
     mime.setUrls(urls);
-    const QPointF pos(target->width() / 2.0, target->height() / 2.0);
+    const QPointF pos = where.x() < 0 ? QPointF(target->width() / 2.0, target->height() / 2.0) : where;
     QDragEnterEvent enter(pos.toPoint(), Qt::CopyAction, &mime, Qt::NoButton, mods);
     QApplication::sendEvent(target, &enter);
     QVERIFY(enter.isAccepted());
@@ -235,8 +239,70 @@ private slots:
         QCOMPARE(QFileInfo(loaded.at(0).at(0).toString()).fileName(), QStringLiteral("clip_160x90.mp4"));
         QCOMPARE(QFileInfo(loaded.at(1).at(0).toString()).fileName(), QStringLiteral("tone.opus"));
         QCOMPARE(QFileInfo(loaded.at(2).at(0).toString()).fileName(), QStringLiteral("rotated_90.mp4"));
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        // The last one stays on its last frame, paused, instead of going
+        // back to the start screen.
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isAtEnd(), 10000);
+        QVERIFY(!m_window->player()->isIdle());
+        QVERIFY(m_window->player()->isPaused());
         QCOMPARE(m_window->playlist()->currentIndex(), 2);
+    }
+
+    void endOfListHoldsTheLastFrame()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *seekBar = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        m_window->openFiles({data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(400);   // past the moment the start screen came back before
+        QVERIFY(!player->isIdle());
+        QVERIFY(player->isPaused());
+        QVERIFY(player->position() > 1.5);
+        QVERIFY(!hint->isVisible());
+        QVERIFY(seekBar->isEnabled());
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"));
+
+        // The seek bar still works there.
+        player->seek(0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && std::abs(player->position() - 0.5) < 0.2, 5000);
+
+        // Play at the end plays the file again from the start.
+        // Paused, a seek past the end stops on the last frame (mpv doesn't
+        // call that the end); Play there starts again too.
+        player->seek(10);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1.8, 5000);
+        QVERIFY(!player->isIdle());
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && player->position() < 1.5 && !player->isAtEnd(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);   // and ends held again
+    }
+
+    void seekingPastTheEndHolds()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->seek(20);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 19, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);   // +30 s
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 5000);
+        QTest::qWait(400);
+        QVERIFY(!player->isIdle());
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTest::keyClick(m_window.get(), Qt::Key_Left);   // back 5 s from the end
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && player->position() > 23 && player->position() < 27, 5000);
+    }
+
+    void filesAddedAtTheEndPlay()
+    {
+        // Held on the last frame, the list has finished: what is added plays.
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        drop(m_window.get(), {data("clip_30s.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_VERIFY(!player->isPaused());
     }
 
     void noWelcomeScreenBetweenFiles()
@@ -281,6 +347,58 @@ private slots:
         QVERIFY(m_window->controls()->message().contains(QStringLiteral("2 files")));
         QTest::qWait(300);
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
+    }
+
+    void dropZoneShowsOverAVideo()
+    {
+        DropZone *zone = m_window->dropZone();
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(data("tone.opus"))});
+        const QPoint left(m_window->width() / 4, m_window->height() / 2);
+        const QPoint right(m_window->width() * 3 / 4, m_window->height() / 2);
+
+        // Nothing loaded: no choice to make, the start screen lights up.
+        QDragEnterEvent enterEmpty(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(m_window.get(), &enterEmpty);
+        QVERIFY(enterEmpty.isAccepted());
+        QVERIFY(!zone->isVisible());
+        QDragLeaveEvent leaveEmpty;
+        QApplication::sendEvent(m_window.get(), &leaveEmpty);
+
+        // Over a video: two halves, the one under the pointer lit.
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QDragEnterEvent enter(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(m_window.get(), &enter);
+        QVERIFY(enter.isAccepted());
+        QVERIFY(zone->isVisible());
+        QCOMPARE(zone->highlighted(), DropZone::Choice::PlayNow);
+        QDragMoveEvent move(right, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(m_window.get(), &move);
+        QVERIFY(move.isAccepted());
+        QCOMPARE(zone->highlighted(), DropZone::Choice::AddToPlaylist);
+        // It covers the video, above the controls.
+        QCOMPARE(zone->geometry(), m_window->centralWidget()->rect());
+        QVERIFY(zone->halfRect(DropZone::Choice::PlayNow).right() < zone->halfRect(DropZone::Choice::AddToPlaylist).left());
+        QDragLeaveEvent leave;
+        QApplication::sendEvent(m_window.get(), &leave);
+        QVERIFY(!zone->isVisible());
+        QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4"}));   // nothing dropped
+    }
+
+    void dropOnPlayNowPlaysAtOnce()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        drop(m_window.get(), {data("tone.opus"), data("rotated_90.mp4")}, Qt::NoModifier,
+             QPointF(m_window->width() / 4.0, m_window->height() / 2.0));
+        QVERIFY(!m_window->dropZone()->isVisible());
+        // Right after the playing file, the rest of the list kept.
+        QTRY_COMPARE(names(m_window->playlist()),
+                     QStringList({"clip_30s.mp4", "rotated_90.mp4", "tone.opus", "clip_160x90.mp4"}));
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("rotated_90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
     }
 
     void dropWithShiftReplaces()
@@ -366,13 +484,23 @@ private slots:
         player->pause();
         QTRY_VERIFY(player->isPaused());
 
-        // Right / Shift+Right: 5 s and 30 s; Left goes back.
+        // Right / Left: exactly 5 s, also between keyframes (this clip has
+        // one a second; a keyframe seek from 2.4 s lands on 7 or 8 s).
+        player->seek(2.4);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 2.4) < 0.05, 5000);
         QTest::keyClick(m_window.get(), Qt::Key_Right);
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() >= 4.0 && player->position() <= 6.5, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 7.4) < 0.15, 5000);
         QTest::keyClick(m_window.get(), Qt::Key_Right);
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() >= 9.0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 12.4) < 0.15, 5000);
         QTest::keyClick(m_window.get(), Qt::Key_Left);
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() >= 3.5 && player->position() <= 6.5, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 7.4) < 0.15, 5000);
+        // Shift+Right: 30 s.
+        player->seek(0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() < 0.1, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 25 || player->isAtEnd(), 5000);
+        player->seek(5);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 5) < 0.1, 5000);
 
         // Space: play/pause.
         QTest::keyClick(m_window.get(), Qt::Key_Space);
@@ -384,6 +512,7 @@ private slots:
         m_window->setVolumeLevel(50);
         QTest::keyClick(m_window.get(), Qt::Key_Up);
         QTRY_COMPARE(player->volume(), 55.0);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 55 %"));
         QTest::keyClick(m_window.get(), Qt::Key_Down);
         QTest::keyClick(m_window.get(), Qt::Key_Down);
         QTRY_COMPARE(player->volume(), 45.0);
@@ -406,15 +535,160 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->position() < 1, 5000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
-        // L: playlist panel. Return: fullscreen, Esc leaves it.
+        // L: playlist panel. F: fullscreen, and F again or Esc leaves it;
+        // F11, Return and Alt+Return (Windows) do the same.
         QTest::keyClick(m_window.get(), Qt::Key_L);
         QVERIFY(m_window->playlistPanel()->isVisible());
         QTest::keyClick(m_window.get(), Qt::Key_L);
         QVERIFY(!m_window->playlistPanel()->isVisible());
-        QTest::keyClick(m_window.get(), Qt::Key_Return);
+        QTest::keyClick(m_window.get(), Qt::Key_F);
+        QTRY_VERIFY(m_window->isFullScreen());
+        QTest::keyClick(m_window.get(), Qt::Key_F);
+        QTRY_VERIFY(!m_window->isFullScreen());
+        QTest::keyClick(m_window.get(), Qt::Key_F11);
         QTRY_VERIFY(m_window->isFullScreen());
         QTest::keyClick(m_window.get(), Qt::Key_Escape);
         QTRY_VERIFY(!m_window->isFullScreen());
+        QTest::keyClick(m_window.get(), Qt::Key_Return);
+        QTRY_VERIFY(m_window->isFullScreen());
+        QTest::keyClick(m_window.get(), Qt::Key_F11);
+        QTRY_VERIFY(!m_window->isFullScreen());
+#ifndef Q_OS_MACOS
+        QTest::keyClick(m_window.get(), Qt::Key_Return, Qt::AltModifier);
+        QTRY_VERIFY(m_window->isFullScreen());
+        QTest::keyClick(m_window.get(), Qt::Key_Escape);
+        QTRY_VERIFY(!m_window->isFullScreen());
+#endif
+    }
+
+    void keysAreShownWhereTheCommandsAre()
+    {
+        // Fit has W (F is fullscreen, as in most players): the button says
+        // "Fit" and its key, and so does the right-click menu.
+        auto *fit = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(fit);
+        QCOMPARE(fit->text(), QStringLiteral("Fit"));
+        QVERIFY2(fit->toolTip().contains(QStringLiteral("(W)")), qPrintable(fit->toolTip()));
+        auto *full = m_window->findChild<QAbstractButton *>(QStringLiteral("FullscreenButton"));
+        QVERIFY2(full->toolTip().contains(QStringLiteral("(F)")), qPrintable(full->toolTip()));
+        bool fitSeen = false;
+        bool fullSeen = false;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QStringLiteral("Fit Window to Video")) {
+                fitSeen = true;
+                QCOMPARE(a->shortcut(), QKeySequence(Qt::Key_W));
+            } else if (a->text() == QStringLiteral("Fullscreen")) {
+                fullSeen = true;
+                QCOMPARE(a->shortcut(), QKeySequence(Qt::Key_F));
+                QVERIFY(a->shortcuts().contains(QKeySequence(Qt::Key_F11)));
+            }
+        }
+        QVERIFY(fitSeen && fullSeen);
+
+        // Quit has a key on every system: Qt gives Windows none of its own.
+        bool quitSeen = false;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QStringLiteral("&Quit")) {
+                quitSeen = true;
+#ifdef Q_OS_MACOS
+                QCOMPARE(a->shortcut(), QKeySequence(QKeySequence::Quit));
+#else
+                QCOMPARE(a->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_Q));
+#endif
+            }
+        }
+        QVERIFY(quitSeen);
+    }
+
+    void nowPlayingShowsPlaceInList()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({m_show});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("1 of 4 · Ep 1.mp4"), 10000);
+        auto *label = m_window->findChild<QLabel *>(QStringLiteral("NowPlayingLabel"));
+        QVERIFY(label);
+        QTRY_VERIFY(label->isVisible());
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("2 of 4 · Ep 2.mp4"), 10000);
+        // A single file: its name alone.
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("clip_30s.mp4"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+    }
+
+    void newFileShowsItsNameInFullscreen()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->videoSize().isValid(), 10000);
+        m_window->toggleFullscreen();
+        QTRY_VERIFY(m_window->isFullScreen());
+        // The controls fade while it plays...
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 6000);
+        // ...and come back with the name when the next file starts.
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->controlsShown(), 5000);
+        QCOMPARE(m_window->controls()->nowPlaying(), QStringLiteral("2 of 2 · clip_160x90.mp4"));
+        m_window->leaveFullscreen();
+        QTRY_VERIFY(!m_window->isFullScreen());
+    }
+
+    void volumeMessageGoesAway()
+    {
+        m_window->setVolumeLevel(40);
+        m_window->changeVolume(5);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->controls()->message().isEmpty(), 2500);
+        m_window->toggleMute();
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Muted"));
+        m_window->toggleMute();
+        m_window->setVolumeLevel(100);
+    }
+
+    void clearingThePlaylistCanBeUndone()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_160x90.mp4"), data("clip_30s.mp4")});
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(12);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 12) < 0.3, 5000);
+
+        emit m_window->playlistPanel()->clearRequested();
+        QVERIFY(m_window->playlist()->isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
+        QVERIFY(undo);
+        QTRY_VERIFY(undo->isVisible());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
+
+        undo->click();
+        QCOMPARE(names(m_window->playlist()), QStringList({"clip_160x90.mp4", "clip_30s.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && std::abs(player->position() - 12) < 0.5, 10000);
+        QVERIFY(player->isPaused());
+        QVERIFY(!undo->isVisible());
+
+        // Ctrl+Z (Cmd+Z) does it too, while it is offered.
+        emit m_window->playlistPanel()->clearRequested();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        QTest::keySequence(m_window.get(), QKeySequence::Undo);
+        QCOMPARE(m_window->playlist()->count(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+    }
+
+    void undoIsOfferedForAFewSecondsOnly()
+    {
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        emit m_window->playlistPanel()->clearRequested();
+        auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
+        QTRY_VERIFY(undo->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!undo->isVisible(), ControlBar::kUndoMs + 2000);
+        QTest::qWait(100);
+        m_window->undoClear();
+        QVERIFY(m_window->playlist()->isEmpty());
     }
 
     void volumeIsRemembered()

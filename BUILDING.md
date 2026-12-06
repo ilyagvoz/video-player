@@ -123,12 +123,16 @@ built only with `-DVP_UI_TESTS=ON`:
   controls fading, deleting the playing item, the remembered volume, dropped
   files in name order, play/previous/next staying in narrow windows, the
   About box and Qt's file dialog reading in light and dark mode (with the
-  app's stylesheet loaded), and that loading files never resizes the window.
+  app's stylesheet loaded), that loading files never resizes the window,
+  and the first-use fixes: the end of the list held on its last frame, the
+  "Play now" / "Add to playlist" drop halves, exact 5 s seeks, F / F11 /
+  Alt+Enter for fullscreen and W for Fit, "2 of 8 · name", the volume
+  message, and Undo after clearing the playlist.
 - `tst_window_size`: the window-size rules in the real window. Videos of
   other sizes and shapes (4K, tiny, portrait, 2.39:1, rotated, tall-pixel
   DVD, audio) never change the window, and mpv draws each picture exactly
   where the rules say; the size and place the user gave the window, or the
-  one Fit gave it, come back after a restart; the Fit button (and F, and from
+  one Fit gave it, come back after a restart; the Fit button (and W, and from
   full screen) gives a window as large as the screen allows, and in the
   pixels mpv drew there is no black row or column at any edge (solid-colour
   clips, so a bar would show). Where mpv draws nothing (no usable OpenGL),

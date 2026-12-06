@@ -316,7 +316,7 @@ private slots:
         if (!QTest::qWaitForWindowActive(m_window.get()))
             QSKIP("The window can't be made active here, so window shortcuts don't fire");
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        QTest::keyClick(m_window.get(), Qt::Key_F);
+        QTest::keyClick(m_window.get(), Qt::Key_W);   // Fit's key (F is fullscreen)
         QTRY_COMPARE(fitted.count(), 1);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), m_window->sizer()->lastFit().geometry, 5000);
     }
