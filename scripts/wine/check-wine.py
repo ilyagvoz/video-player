@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""Checks the Windows build of Video Player under Wine, driven from Linux.
+
+scripts/wine/build-and-test.sh runs this inside an X display with a window
+manager and a panel (Xvfb + openbox + tint2), so the screen has a title bar,
+a taskbar and a free area, like a desktop. Each check prints one PASS or FAIL
+line; the exit code is 1 if any check failed.
+
+Phases (in this order; --phases picks some):
+  install    run the installer silently for the current user, then check the
+             files, the third-party notices (and that the app finds them) and
+             the "Open with" registry entries
+  tests      the unit tests (sizing rules, playlist, libmpv player) as
+             Windows programs, from the build folder
+  play       play every clip of the format test's manifest with the installed
+             app, one start per file as a user would open it: it must quit by
+             itself with exit code 0, draw the picture through libmpv's
+             OpenGL renderer and decode the sound; mid-clip a picture of the
+             window must not be black; a text file named .mp4 must fail
+  window     the window-size rules: the user's window size stays when the
+             file changes and the picture fills it keeping its shape; Fit
+             makes the window as large as the free screen area allows with
+             no black bars; a resize after Fit is kept; Ctrl+Q quits with 0
+  restart    the size from before quitting comes back on the next start
+  uninstall  the uninstaller removes the app and its registry entries
+
+usage: check-wine.py --setup SETUP.exe --stage DIR --build DIR --clips DIR
+                     --color-clips DIR --out DIR [--phases install,play,...]
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+from PIL import Image, ImageStat
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+APP_ID = "{6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4}"   # packaging/windows/VideoPlayer.iss.in
+INSTALL_DIR_WIN = r"C:\vp-test\Video Player"
+
+results = []
+
+
+def log(ok, what, detail=""):
+    results.append({"ok": bool(ok), "what": what, "detail": detail})
+    print(("PASS " if ok else "FAIL ") + what + ("  -- " + detail if detail else ""), flush=True)
+
+
+def note(text):
+    print("     " + text, flush=True)
+
+
+def winpath(p):
+    """Wine maps the Linux root to drive Z:."""
+    return "Z:" + os.path.abspath(p).replace("/", "\\")
+
+
+def prefix_path(win):
+    """C:\\x\\y -> <WINEPREFIX>/drive_c/x/y"""
+    assert win[1:3] == ":\\"
+    return os.path.join(os.environ["WINEPREFIX"], "drive_" + win[0].lower(), *win[3:].split("\\"))
+
+
+def run(args, timeout=120, env=None, log_to=None):
+    t0 = time.monotonic()
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, env=env)
+        rc, out = r.returncode, r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        rc = "timeout"
+        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+    if log_to:
+        with open(log_to, "w") as f:
+            f.write(out)
+    return rc, out, time.monotonic() - t0
+
+
+def sh(*a):
+    return subprocess.run(a, capture_output=True, text=True, errors="replace").stdout.strip()
+
+
+def reg_query(key, value=None):
+    args = ["wine", "reg", "query", key, "/reg:64"]   # the 64-bit view, as a 64-bit install writes it
+    if value == "":
+        args.append("/ve")          # the key's default value
+    elif value is not None:
+        args += ["/v", value]
+    rc, out, _ = run(args, timeout=60)
+    return rc == 0, out
+
+
+def app_env(extra=None):
+    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1", VP_MPV_LOG="info")
+    env.update(extra or {})
+    return env
+
+
+# ---------------------------------------------------------------- install --
+REG_ROOT = "HKCU"   # where "Open with" lands: HKCU for a per-user install, HKLM for all users
+
+
+def install(a, mode, work):
+    flag = "/CURRENTUSER" if mode == "currentuser" else "/ALLUSERS"
+    logpath = os.path.join(work, f"install-{mode}.log")
+    rc, out, secs = run(["wine", winpath(a.setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                         flag, f"/DIR={INSTALL_DIR_WIN}", "/TASKS=openwith", "/LOG=" + winpath(logpath)],
+                        timeout=600, log_to=os.path.join(work, f"installer-output-{mode}.log"))
+    text = open(logpath, encoding="utf-8-sig", errors="replace").read() if os.path.exists(logpath) else ""
+    return rc, secs, text
+
+
+def phase_install(a):
+    global REG_ROOT
+    work = os.path.join(a.out, "install")
+    os.makedirs(work, exist_ok=True)
+    inst_dir = prefix_path(INSTALL_DIR_WIN)
+    if os.path.exists(inst_dir):
+        shutil.rmtree(inst_dir)
+    mode = "currentuser"
+    rc, secs, text = install(a, mode, work)
+    if rc != 0 and 'shell folder constant "autopf"' in text:
+        # Wine 9.0 has no per-user Programs folder (FOLDERID_UserProgramFiles),
+        # which Inno Setup looks up for a per-user install even with /DIR.
+        # Windows 10 and 11 have it. Install for all users instead.
+        note("per-user install: Wine has no per-user Programs folder, so Inno Setup stops "
+             "(\"Failed to expand shell folder constant autopf\"); Windows has it. Installing for all users instead.")
+        mode = "allusers"
+        REG_ROOT = "HKLM"
+        rc, secs, text = install(a, mode, work)
+    exe = os.path.join(inst_dir, "VideoPlayer.exe")
+    who = "the current user" if mode == "currentuser" else "all users"
+    log(rc == 0 and os.path.isfile(exe), f"silent install for {who}",
+        f"exit {rc} in {secs:.1f} s, VideoPlayer.exe {'present' if os.path.isfile(exe) else 'missing'}")
+    if not os.path.isfile(exe):
+        note(text[-1500:])
+        return False
+    names = sorted(os.listdir(inst_dir))
+    note("installed: " + ", ".join(names))
+    total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(inst_dir) for f in fs)
+    note(f"install folder: {total / 1e6:.1f} MB")
+    need = ["VideoPlayer.exe", "libmpv-2.dll", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll",
+            "Qt6OpenGL.dll", "Qt6OpenGLWidgets.dll", "libc++.dll", "THIRD-PARTY-NOTICES.txt",
+            os.path.join("platforms", "qwindows.dll"), "unins000.exe"]
+    missing = [n for n in need if not os.path.exists(os.path.join(inst_dir, n))]
+    log(not missing, "installed files: app, libmpv, Qt and its Windows plugin, C++ runtime, notices, uninstaller",
+        "missing: " + ", ".join(missing) if missing else f"{len(need)} checked")
+
+    notices = os.path.join(inst_dir, "THIRD-PARTY-NOTICES.txt")
+    expected = os.path.join(REPO, "packaging", "third-party", "THIRD-PARTY-NOTICES-windows.txt")
+    same = os.path.isfile(notices) and open(notices, "rb").read() == open(expected, "rb").read()
+    log(same, "installed notices are the repository's Windows notices")
+    rc, out, _ = run(["wine", exe, "--notices-path"], timeout=60)
+    found = out.strip().splitlines()[-1].strip() if out.strip() else ""
+    log(rc == 0 and found.lower() == (INSTALL_DIR_WIN + r"\THIRD-PARTY-NOTICES.txt").lower(),
+        "the app finds its notices (Help menu)", f"exit {rc}, path {found!r}")
+
+    ok, out = reg_query(REG_ROOT + r"\Software\Classes\.mp4\OpenWithProgids", "VideoPlayer.media")
+    log(ok, '.mp4 lists Video Player under "Open with"')
+    ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
+    log(ok and "VideoPlayer.exe" in out and INSTALL_DIR_WIN.lower() in out.lower(),
+        "the open command points at the installed app", out.strip().splitlines()[-1].strip() if ok else "")
+    ok, out = reg_query(REG_ROOT + r"\Software\Classes\.mp4", "")
+    log(not (ok and "VideoPlayer.media" in out), "default app for .mp4 left alone")
+    ok, _ = reg_query(REG_ROOT + rf"\Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1")
+    log(ok, f"listed in Apps & features (uninstall entry under {REG_ROOT})")
+    return True
+
+
+# ------------------------------------------------------------------ tests --
+def phase_tests(a):
+    bindir = os.path.join(a.build, "bin")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTEST_FUNCTION_TIMEOUT="60000",
+               WINEPATH=winpath(os.path.join(a.qt, "bin")) + ";" + winpath(a.runtime_bin))
+    for name in ("tst_sizing", "tst_playlist", "tst_player"):
+        exe = os.path.join(bindir, name + ".exe")
+        if not os.path.isfile(exe):
+            log(False, f"unit test {name}", "not built")
+            continue
+        # QtTest's own log file: under Wine its console output is lost when
+        # stdout is a pipe
+        logf = os.path.join(a.out, f"{name}.txt")
+        rc, _, secs = run(["wine", exe, "-o", winpath(logf) + ",txt"], timeout=300, env=env,
+                          log_to=os.path.join(a.out, f"{name}-wine.log"))
+        out = open(logf, errors="replace").read() if os.path.exists(logf) else ""
+        m = re.search(r"Totals: (\d+) passed, (\d+) failed, (\d+) skipped", out)
+        log(rc == 0, f"unit test {name}", (m.group(0) if m else "no totals") + f", exit {rc}, {secs:.1f} s")
+
+
+# ------------------------------------------------------------------- play --
+def find_window(timeout=10.0, pid_hint=None):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for line in sh("wmctrl", "-lx").splitlines():
+            parts = line.split(None, 4)
+            if len(parts) >= 3 and "videoplayer" in parts[2].lower():
+                return str(int(parts[0], 16))
+        time.sleep(0.1)
+    return None
+
+
+def picture_stats(png):
+    img = Image.open(png).convert("L")
+    w, h = img.size
+    # the middle of the window: the controls fade, the picture is centred
+    box = img.crop((w // 6, h // 6, w - w // 6, h - h // 6))
+    st = ImageStat.Stat(box)
+    hist = box.histogram()
+    nonblack = 1 - sum(hist[:24]) / max(1, box.size[0] * box.size[1])
+    return {"size": [w, h], "mean": round(st.mean[0], 1), "stddev": round(st.stddev[0], 1),
+            "nonblack": round(nonblack, 3)}
+
+
+def play_one(a, exe, clip, clips_dir, outdir):
+    name = clip["name"]
+    path = os.path.join(clips_dir, clip["file"])
+    logf = os.path.join(outdir, "logs", name + ".log")
+    # mpv's own log: in this test build Qt's warnings don't reach stderr
+    # under Wine, so the app's usual "VO:"/"AO:" lines are read from here
+    mpvlog = os.path.join(outdir, "logs", name + ".mpv.log")
+    if os.path.exists(mpvlog):
+        os.remove(mpvlog)
+    shot = os.path.join(outdir, "window", name + ".png")
+    dur = float(clip.get("duration") or 2.0)
+    is_video = clip.get("kind") == "video"
+    has_audio = (clip.get("audio_codec") or "(none)") != "(none)"
+    # Video files play twice (loop-file=1), so the window can be photographed
+    # while it shows the picture: Wine starts slower than Windows.
+    opts = ["ao=null", "log-file=" + winpath(mpvlog)] + (["loop-file=1"] if is_video else []) + a.mpv_option
+    args = ["wine", exe, "--exit-on-end"]
+    for o in opts:
+        args += ["--mpv-option", o]
+    args.append(winpath(path))
+    t0 = time.monotonic()
+    with open(logf, "w") as lf:
+        p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
+    picture = None
+    tries = []
+    if is_video and clip.get("control") != "unplayable":
+        # wait for the first frame to reach the renderer, then photograph the
+        # window; try again a few times while it plays (a 4K frame can take a
+        # moment longer to appear in software)
+        end = time.monotonic() + 40
+        while time.monotonic() < end and p.poll() is None:
+            if os.path.exists(mpvlog) and "VO: [libmpv]" in open(mpvlog, errors="replace").read():
+                break
+            time.sleep(0.05)
+        time.sleep(min(0.6, dur * 0.4))
+        w = find_window(2.0)
+        sh("xdotool", "mousemove", "0", "0")
+        for _ in range(8):
+            if not w or p.poll() is not None:
+                break
+            subprocess.run(["import", "-window", w, shot + ".try.png"], capture_output=True)
+            try:
+                st = picture_stats(shot + ".try.png")
+            except Exception as e:  # noqa: BLE001 - reported, not fatal
+                st = {"error": str(e)}
+            tries.append(st)
+            if "error" not in st and (picture is None or st["nonblack"] > picture.get("nonblack", -1)):
+                picture = st
+                shutil.copyfile(shot + ".try.png", shot)
+            if "error" not in st and st["nonblack"] >= 0.25 and st["stddev"] >= 8:
+                break
+            time.sleep(0.35)
+        if os.path.exists(shot + ".try.png"):
+            os.remove(shot + ".try.png")
+        if picture is None and tries:
+            picture = tries[-1]
+    timeout = max(60, dur * 2 * 10 + 30)
+    try:
+        rc = p.wait(timeout=max(1, timeout - (time.monotonic() - t0)))
+    except subprocess.TimeoutExpired:
+        p.kill()
+        rc = "timeout"
+    secs = time.monotonic() - t0
+    text = open(logf, errors="replace").read()
+    if os.path.exists(mpvlog):
+        text += open(mpvlog, errors="replace").read()
+    r = {"name": name, "file": clip["file"], "container": clip.get("container"),
+         "video": clip.get("video_codec"), "audio": clip.get("audio_codec"),
+         "exit": rc, "seconds": round(secs, 1), "picture": picture, "picture_tries": len(tries),
+         "problems": []}
+    m = re.search(r"VO: \[libmpv\] (\d+x\d+ \S+)", text)
+    r["vo"] = m.group(1) if m else None
+    m = re.search(r"AO: \[null\] (.+)", text)
+    r["ao"] = m.group(1).strip() if m else None
+    if clip.get("control") == "unplayable":
+        r["passed"] = rc == 1
+        r["problems"] = [] if r["passed"] else [f"expected exit code 1, got {rc}"]
+        return r
+    if rc != 0:
+        r["problems"].append(f"exit code {rc}")
+    if is_video and not r["vo"]:
+        r["problems"].append("no picture through libmpv's OpenGL renderer")
+    if has_audio and not r["ao"]:
+        r["problems"].append("no sound decoded")
+    if is_video:
+        if not picture or "error" in picture:
+            r["problems"].append("no picture of the window taken while it played")
+        elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
+            r["problems"].append(f"window shows a black or flat picture ({picture})")
+    if clip.get("control") == "black":
+        r["passed"] = any("black or flat" in x for x in r["problems"])
+        return r
+    r["passed"] = not r["problems"]
+    return r
+
+
+def phase_play(a):
+    exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
+    manifest = json.load(open(os.path.join(a.clips, "manifest.json")))
+    outdir = os.path.join(a.out, "play")
+    for sub in ("logs", "window"):
+        os.makedirs(os.path.join(outdir, sub), exist_ok=True)
+    clips = manifest["clips"] + manifest.get("controls", [])
+    if a.only:
+        keep = set(a.only.split(","))
+        clips = [c for c in clips if c["name"] in keep]
+    rows = []
+    for clip in clips:
+        r = play_one(a, exe, clip, a.clips, outdir)
+        rows.append(r)
+        what = f"play {r['name']} ({r['container']}; {r['video'] or '-'} / {r['audio'] or '-'})"
+        if clip.get("control"):
+            what = f"control {r['name']} must fail ({clip['control']})"
+        pic = r["picture"]
+        detail = f"exit {r['exit']}, {r['seconds']} s"
+        if r["vo"]:
+            detail += f", VO {r['vo']}"
+        if pic and "nonblack" in pic:
+            detail += f", window {pic['size'][0]}x{pic['size'][1]} {int(pic['nonblack'] * 100)}% lit"
+            if r["picture_tries"] > 1:
+                detail += f" (picture {r['picture_tries']} tries)"
+        if r["problems"] and not clip.get("control"):
+            detail += "; " + "; ".join(r["problems"])
+        log(r["passed"], what, detail)
+    json.dump(rows, open(os.path.join(outdir, "results.json"), "w"), indent=1)
+    played = [r for r in rows if r["passed"] and not any(c.get("control") and c["name"] == r["name"] for c in clips)]
+    note(f"{len(played)} of {len(manifest['clips'])} clips played")
+
+
+# ---------------------------------------------------------- window / Fit --
+# The same checks as the Linux window-size review (reviews/fit-resize-repro),
+# with the app started through Wine.
+COLOR_CLIPS = [("color_160x90.mp4", (160, 90)), ("color_3840x2160.mp4", (3840, 2160)),
+               ("color_720x1280.mp4", (720, 1280)), ("color_1920x804.mp4", (1920, 804)),
+               ("color_160x90_rotated90.mp4", (90, 160)), ("color_720x480_tallpixels.mp4", (720, 540)),
+               ("color_40x3200.mp4", (40, 3200))]
+
+
+def geom(w):
+    d = {}
+    for line in sh("xwininfo", "-id", w).splitlines():
+        line = line.strip()
+        for k in ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"):
+            if line.startswith(k + ":"):
+                d[k] = int(line.split(":")[1])
+    return (d["Absolute upper-left X"], d["Absolute upper-left Y"], d["Width"], d["Height"])
+
+
+def frame_extents(w):
+    out = sh("xprop", "-id", w, "_NET_FRAME_EXTENTS")
+    try:
+        return tuple(int(x) for x in out.split("=")[1].split(","))
+    except Exception:  # noqa: BLE001
+        return 0, 0, 0, 0
+
+
+def workarea():
+    out = sh("xprop", "-root", "_NET_WORKAREA")
+    return tuple(int(v) for v in out.split("=")[1].split(",")[:4])
+
+
+def blue(c):
+    return abs(c[0] - 0x2f) < 40 and abs(c[1] - 0x8f) < 40 and abs(c[2] - 0xd8) < 40
+
+
+def black(c):
+    return c[0] < 40 and c[1] < 40 and c[2] < 40
+
+
+def shot(w, path):
+    subprocess.run(["import", "-window", "root", path], capture_output=True)
+    x, y, ww, hh = geom(w)
+    img = Image.open(path).convert("RGB").crop((x, y, x + ww, y + hh))
+    img.save(path)
+    return img
+
+
+def picture_box(img):
+    w, h = img.size
+    px = img.load()
+    row = [blue(px[x, h // 2]) for x in range(w)]
+    col = [blue(px[w // 2, y]) for y in range(h)]
+    if not any(row) or not any(col):
+        return None
+    l = row.index(True); r = w - 1 - row[::-1].index(True)
+    t = col.index(True); b = h - 1 - col[::-1].index(True)
+    return l, t, r - l + 1, b - t + 1
+
+
+def edge_black(img):
+    w, h = img.size
+    px = img.load()
+    return (sum(black(px[x, 0]) for x in range(w)), sum(black(px[x, h - 1]) for x in range(w)),
+            sum(black(px[0, y]) for y in range(h)), sum(black(px[w - 1, y]) for y in range(h)))
+
+
+def key(w, k):
+    sh("xdotool", "windowactivate", "--sync", w)
+    time.sleep(0.15)
+    sh("xdotool", "key", k)
+
+
+def title(w):
+    return sh("xdotool", "getwindowname", w)
+
+
+def goto(w, name):
+    for k in ["p"] * 8 + ["n"] * 8:
+        if name in title(w):
+            return True
+        key(w, k)
+        time.sleep(0.9)
+    return name in title(w)
+
+
+def quiet(t=3.0):
+    sh("xdotool", "mousemove", "0", "0")
+    time.sleep(t)
+
+
+def onscreen(w):
+    x, y, ww, hh = geom(w)
+    l, r, t, b = frame_extents(w)
+    wx, wy, waw, wah = workarea()
+    inside = x >= wx and y - t >= wy and x + ww <= wx + waw and y + hh <= wy + wah
+    return inside, f"client {x},{y} {ww}x{hh}, frame l{l} r{r} t{t} b{b}, free area {wx},{wy} {waw}x{wah}"
+
+
+def check_fill(w, name, video, shots):
+    quiet(2.8)
+    img = shot(w, os.path.join(shots, name + ".png"))
+    box = picture_box(img)
+    W, H = img.size
+    if not box:
+        log(False, f"{name}: picture fills the window keeping its shape", "no picture found in the window")
+        return
+    l, t, bw, bh = box
+    va = video[0] / video[1]
+    pa = bw / bh
+    fills = (bw >= W - 2) or (bh >= H - 2)
+    centred = abs(l - (W - l - bw)) <= 2 and abs(t - (H - t - bh)) <= 2
+    aspect_ok = abs(pa - va) / va < max(0.02, 2.0 / min(bw, bh))
+    log(fills and centred and aspect_ok, f"{name}: picture fills the window keeping its shape",
+        f"window {W}x{H}, picture {bw}x{bh} at {l},{t}, shape {pa:.3f} (video {va:.3f})")
+
+
+def start_app(a, files, logname):
+    exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
+    args = ["wine", exe, "--mpv-option=ao=null", "--mpv-option=loop-file=inf"]
+    args += [f"--mpv-option={o}" for o in a.mpv_option]
+    args += [winpath(f) for f in files]
+    lf = open(os.path.join(a.out, logname), "w")
+    p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
+    time.sleep(3.0)
+    return p
+
+
+def quit_app(w, p):
+    """Ctrl+Q first (the app's Quit shortcut on Linux and macOS); on Windows
+    Qt has no standard Quit key, so then close the window as its close button
+    does. Returns the exit code."""
+    key(w, "ctrl+q")
+    try:
+        rc = p.wait(5)
+        note("Ctrl+Q quit the app")
+        return rc
+    except subprocess.TimeoutExpired:
+        note("Ctrl+Q did nothing: Qt's standard Quit key is empty on Windows; closing the window instead")
+    sh("wmctrl", "-i", "-c", hex(int(w)))
+    try:
+        return p.wait(20)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return "hung"
+
+
+def phase_window(a):
+    shots = os.path.join(a.out, "window")
+    os.makedirs(shots, exist_ok=True)
+    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "window: the app opened a window")
+        p.kill()
+        return
+    time.sleep(1.5)
+    log(True, "window: the app opened a window", f"{geom(w)}; {onscreen(w)[1]}")
+    wx, wy, waw, wah = workarea()
+    sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+    sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+    time.sleep(1.5)
+    user = geom(w)
+    note(f"user's size: {user[2]}x{user[3]} at {user[0]},{user[1]} (half the free area)")
+    for i, (c, v) in enumerate(COLOR_CLIPS):
+        if i:
+            key(w, "n")
+            time.sleep(2.0)
+        g = geom(w)
+        log(g == user, f"{c}: window keeps the user's size after the file changed", f"{g} vs {user}")
+        check_fill(w, c, v, shots)
+    for _ in range(5):
+        key(w, "p")
+        time.sleep(0.8)
+    time.sleep(1.0)
+    fits = {}
+    for c, v in [("color_3840x2160.mp4", (3840, 2160)), ("color_720x1280.mp4", (720, 1280)),
+                 ("color_1920x804.mp4", (1920, 804)), ("color_40x3200.mp4", (40, 3200))]:
+        sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+        sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
+        time.sleep(1.0)
+        goto(w, c.split(".")[0])
+        key(w, "f")
+        time.sleep(2.0)
+        g = geom(w)
+        ok, d = onscreen(w)
+        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
+        quiet(2.8)
+        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
+        e = edge_black(img)
+        if c == "color_40x3200.mp4":
+            note(f"Fit {c}: very thin picture, side bars expected (edges black t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]})")
+        else:
+            log(sum(e) == 0, f"Fit {c}: no black bars", f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]}")
+            l, r, t, b = frame_extents(w)
+            wx2, wy2, waw2, wah2 = workarea()
+            slack_w = waw2 - (g[2] + l + r)
+            slack_h = wah2 - (g[3] + t + b)
+            log(min(slack_w, slack_h) <= 8, f"Fit {c}: as large as the free screen area allows",
+                f"spare {slack_w} px across, {slack_h} px down")
+        fits[c] = g
+    sh("xdotool", "windowsize", "--sync", w, "700", "450")
+    sh("xdotool", "windowmove", "--sync", w, str(wx + 100), str(wy + 120))
+    time.sleep(2.0)
+    g = geom(w)
+    log((g[2], g[3]) == (700, 450), "a resize by hand after Fit is kept", str(g))
+    sh("xdotool", "windowmove", "--sync", w, str(wx + 50), str(wy + 70))
+    sh("xdotool", "windowsize", "--sync", w, "880", "500")
+    time.sleep(1.5)
+    final = geom(w)
+    rc = quit_app(w, p)
+    log(rc == 0, "closing the window quits the app cleanly", f"exit {rc}")
+    json.dump({"final": final}, open(os.path.join(a.out, "window-final.json"), "w"))
+
+
+def phase_restart(a):
+    try:
+        final = json.load(open(os.path.join(a.out, "window-final.json")))["final"]
+    except OSError:
+        log(False, "restart: needs the window phase first")
+        return
+    shots = os.path.join(a.out, "window")
+    p = start_app(a, [os.path.join(a.color_clips, "color_720x1280.mp4")], "restart-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart: the app opened a window")
+        p.kill()
+        return
+    time.sleep(1.5)
+    g = geom(w)
+    ok, d = onscreen(w)
+    log((g[2], g[3]) == (final[2], final[3]), "restart: the window comes back at the size it had when it quit",
+        f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; before quitting {final[2]}x{final[3]} at {final[0]},{final[1]}")
+    log(ok, "restart: window on screen", d)
+    check_fill(w, "restart portrait", (720, 1280), shots)
+    quit_app(w, p)
+
+
+# -------------------------------------------------------------- uninstall --
+def phase_uninstall(a):
+    inst_dir = prefix_path(INSTALL_DIR_WIN)
+    exe = os.path.join(inst_dir, "VideoPlayer.exe")
+    unins = os.path.join(inst_dir, "unins000.exe")
+    rc, out, secs = run(["wine", unins, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                        timeout=300, log_to=os.path.join(a.out, "uninstall-output.log"))
+    # the uninstaller hands over to a copy of itself; wait for it
+    for _ in range(120):
+        if not os.path.exists(exe):
+            break
+        time.sleep(0.5)
+    log(not os.path.exists(exe), "uninstall removes the app", f"exit {rc} in {secs:.1f} s")
+    left = []
+    for dp, _, fs in os.walk(inst_dir):
+        left += [os.path.relpath(os.path.join(dp, f), inst_dir) for f in fs]
+    log(not left, "nothing left in the install folder", ", ".join(left[:10]))
+    ok, _ = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media")
+    ok2, _ = reg_query(REG_ROOT + r"\Software\Classes\.mp4\OpenWithProgids", "VideoPlayer.media")
+    ok3, _ = reg_query(REG_ROOT + rf"\Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1")
+    ok4, _ = reg_query(REG_ROOT + r"\Software\Classes\Applications\VideoPlayer.exe")
+    log(not (ok or ok2 or ok3 or ok4), 'uninstall removes the "Open with" entries and the uninstall entry',
+        f"left: {', '.join(n for n, k in (('ProgID', ok), ('.mp4 entry', ok2), ('uninstall key', ok3), ('Applications key', ok4)) if k) or 'none'}")
+
+
+PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
+          "window": phase_window, "restart": phase_restart, "uninstall": phase_uninstall}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--setup", required=True)
+    ap.add_argument("--build", required=True, help="the app's build folder (unit tests in bin/)")
+    ap.add_argument("--qt", required=True, help="Qt for Windows (its bin/ holds the DLLs)")
+    ap.add_argument("--runtime-bin", required=True, help="folder with libc++.dll and libunwind.dll")
+    ap.add_argument("--clips", required=True, help="folder with the format test's clips and manifest.json")
+    ap.add_argument("--color-clips", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--phases", default=",".join(PHASES))
+    ap.add_argument("--only", help="play only these clips (names, comma-separated)")
+    ap.add_argument("--mpv-option", action="append", default=[],
+                    help="extra mpv option for every start, e.g. gpu-dumb-mode=yes")
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    timings = {}
+    for ph in a.phases.split(","):
+        print(f"== {ph}", flush=True)
+        t0 = time.monotonic()
+        if PHASES[ph](a) is False:
+            print(f"== {ph} failed; the phases after it need it", flush=True)
+            timings[ph] = round(time.monotonic() - t0, 1)
+            break
+        timings[ph] = round(time.monotonic() - t0, 1)
+    json.dump({"results": results, "timings": timings}, open(os.path.join(a.out, "checks.json"), "w"), indent=1)
+    failed = [r for r in results if not r["ok"]]
+    print(f"SUMMARY {len(results) - len(failed)} of {len(results)} checks passed; "
+          + ", ".join(f"{k} {v:.0f} s" for k, v in timings.items()), flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
