@@ -21,6 +21,11 @@ ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
 ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
        -c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -an plain.mp4
 ffmpeg -display_rotation 90 -i plain.mp4 -c copy rotated_90.mp4
+
+# 1 s ProRes 422 Proxy (the local build scripts time how fast it starts)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
+       -f lavfi -i "sine=frequency=440:sample_rate=22050:duration=1" \
+       -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ac 1 prores_1s.mov
 ```
 
 | File | Content |
@@ -29,4 +34,5 @@ ffmpeg -display_rotation 90 -i plain.mp4 -c copy rotated_90.mp4
 | clip_30s.mp4 | H.264 160x90, no audio, 30 s, a keyframe every 1 s |
 | tone.opus | Opus audio only, 2 s |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
+| prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |
 | not_media.txt | plain text, must fail to play |

@@ -1,0 +1,189 @@
+# Building the installers on your own computer
+
+GitHub only checks this project on Linux. The Windows installer (`.exe`) and
+the Mac disk image (`.dmg`) are built on your own Windows PC and Mac, with one
+command on each. That command:
+
+- downloads what the build needs (the exact versions the project is pinned to,
+  each download checked against its fingerprint),
+- builds the player and runs its tests,
+- makes the installer,
+- installs the player from it, plays a few sample files with the installed
+  copy, and checks the window-size rules in real windows,
+- prints **PASS** or **FAIL**, with one line per step.
+
+> **For now:** until the pull request that adds these scripts is merged, type
+> `git checkout claude/local-installers` once after getting the project (step
+> 4 below), so the scripts are there. After the merge, `main` has them.
+
+Everything it downloads or builds stays inside the project folder. Nothing is
+installed elsewhere, except the tools in "Before the first run" and, on
+Windows, a test install that is removed again.
+
+## Windows
+
+### Before the first run (once)
+
+1. Open the **Start** menu, type `PowerShell`, and open **Windows PowerShell**.
+2. Copy each line below into the window, press **Enter**, and wait for it to
+   finish. Each one installs a tool with Windows' own installer (winget). The
+   first may ask you to accept the terms of winget's catalogue: type `Y`. The
+   first line takes the longest (20–40 minutes; it is Microsoft's C++
+   compiler, about 7 GB).
+
+   ```powershell
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install Git.Git
+   winget install Python.Python.3.12
+   winget install 7zip.7zip
+   winget install JRSoftware.InnoSetup
+   winget install Gyan.FFmpeg
+   ```
+
+   FFmpeg is only for the format test (about 48 kinds of video and audio
+   file); without it, that test is skipped and everything else still runs.
+3. Close the PowerShell window and open a new one, so it finds the new tools.
+4. Get the project (about 30 MB):
+
+   ```powershell
+   cd $HOME
+   git clone https://github.com/ilyagvoz/video-player.git
+   ```
+
+You need about 12 GB of free disk space in all.
+
+### Each run
+
+1. Open **Windows PowerShell** and type:
+
+   ```powershell
+   cd $HOME\video-player
+   git pull
+   powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1
+   ```
+
+   (`-ExecutionPolicy Bypass` lets this one script run; it changes no
+   setting.)
+2. Leave the computer awake and unlocked. Near the end, small windows open,
+   play short clips and resize themselves for about half a minute: don't touch
+   the mouse or keyboard then.
+3. At the end it prints a summary and **PASS** (green) or **FAIL** (red).
+
+The first run takes about 20–30 minutes (it downloads Qt, about 1 GB, and
+libmpv, the playback engine). Later runs take about 5–10 minutes.
+
+**Where the installer ends up:**
+`video-player\dist\VideoPlayer-0.1.0-windows-x64-setup.exe` (the number is
+the version). Double-click it to install the player for yourself. To have the
+script install it for you at the end, add `-Install` to the last command.
+
+## Mac
+
+### Before the first run (once)
+
+1. Open **Terminal** (in Applications, Utilities).
+2. Install Apple's command-line developer tools: type
+   `xcode-select --install`, press **Enter**, and click **Install** in the
+   window that appears (about 10 minutes).
+3. Install Homebrew, a tool installer for the Mac: open https://brew.sh, copy
+   the one command shown under "Install Homebrew" into Terminal, press
+   **Enter**, and follow what it prints (it asks for your Mac password, and
+   at the end shows two or three lines to copy and run, which put Homebrew
+   on your Terminal's path).
+4. Close Terminal and open it again.
+5. Get the project (about 30 MB):
+
+   ```sh
+   cd ~
+   git clone https://github.com/ilyagvoz/video-player.git
+   ```
+
+The script installs the rest itself with Homebrew (meson, ninja, pkgconf,
+nasm, and FFmpeg for the format test). You need about 10 GB of free disk space
+in all.
+
+### Each run
+
+1. In **Terminal**, type:
+
+   ```sh
+   cd ~/video-player
+   git pull
+   scripts/local/build-macos.sh
+   ```
+
+2. Leave the Mac awake and unlocked. Near the end, small windows open, play
+   short clips and resize themselves for about half a minute: don't touch the
+   mouse or keyboard then.
+3. At the end it prints a summary and **PASS** (green) or **FAIL** (red).
+
+The first run takes about 30–45 minutes: it builds libmpv, the playback
+engine, from source for macOS 13 and later, for both Apple Silicon and Intel
+(10–20 minutes, once), and downloads Qt (about 1 GB). Later runs take about
+5–10 minutes.
+
+**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.1.0-macos.dmg`.
+Open it and drag **Video Player** to **Applications**. The script itself only
+installs a test copy in a temporary folder, which it deletes.
+
+## After a run
+
+- The summary is also saved in `dist/local-build-summary.txt`
+  (`dist\local-build-summary.txt` on Windows). Paste that file's text into the
+  mission's "Ask or tell" box, especially after a FAIL.
+- The full log is `dist/local-build-log.txt`, for when someone asks for it.
+- **SKIPPED** means the code doesn't have that test yet (for example, before
+  the window-size or format test is merged), or a tool for it is missing; the
+  line says which. It doesn't make the run fail.
+- The Mac summary has a line **ProRes start-up time** with three times for a
+  1-second ProRes video: the first play, a second play, and one with hardware
+  decoding turned off. About 1–2 seconds each is normal. **SLOW** means the
+  second play still took over 6 seconds: please paste the summary.
+- If the window-size test crashes on the Mac, the script saves the crash
+  report and a second run's backtrace in `dist/`; attach those files too.
+
+## Building a branch that isn't merged yet
+
+To try a pull request's code before it is merged, give its branch name. The
+branch is put in `work/` inside the project folder; your own folder stays as
+it is.
+
+```sh
+scripts/local/build-macos.sh --branch claude/hwdec-fast-fallback      # Mac
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch claude/size-lock-fit   # Windows
+```
+
+A branch that doesn't have the installer files yet is still built and tested;
+the installer steps then show SKIPPED.
+
+## Other options
+
+| Mac | Windows | What it does |
+|---|---|---|
+| `--clean` | `-Clean` | Start the build from scratch (keeps the downloads: Qt, libmpv) |
+| `--skip-formats` | `-SkipFormats` | Leave out the format test (saves 3–5 minutes) |
+| | `-Install` | Install the new build for you at the end |
+
+To free the disk space later, delete the `deps`, `build`, `stage`, `work` and
+`dist` folders inside `video-player` (or the whole folder).
+
+## What the script does, for developers
+
+The scripts are `scripts/local/build-windows.ps1` and
+`scripts/local/build-macos.sh`. They run the same steps, tools and pins the
+Windows and macOS CI jobs ran before CI became Linux-only: Qt 6.10.1 through
+aqtinstall (as install-qt-action did), the checksum-pinned libmpv package
+(`scripts/ci/get-libmpv-windows.ps1`) on Windows, libmpv built from pinned,
+checksummed sources by `packaging/macos/build-libmpv.sh` on the Mac,
+`cmake --install`, Inno Setup or `packaging/macos/make-dmg.sh`, and the
+installers' smoke tests (`packaging/windows/smoke-test.ps1`,
+`packaging/macos/smoke-test.sh`). They add the window-size test on the real
+desktop (`tst_window_size` with `VP_REQUIRE_PIXELS=1`), the format test
+(`tests/formats/`) when present, and on the Mac the ProRes start-up timing
+(`tests/data/prores_1s.mov`). Each script's header lists its steps; `--help`
+(Mac) or `Get-Help scripts\local\build-windows.ps1 -Detailed` (Windows) shows
+it. See [packaging/README.md](packaging/README.md) for what the installers
+contain and [BUILDING.md](BUILDING.md) for building by hand.

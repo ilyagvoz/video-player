@@ -1,0 +1,463 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2329  # the step functions are called by name, through step()
+# One command on your own Mac: builds Video Player (one universal app for
+# Apple Silicon and Intel, macOS 13 and later), makes the .dmg, installs the
+# app from it the way a person would, plays sample files with it, runs the
+# window-size test on this Mac's desktop, and prints PASS or FAIL.
+#
+# Runs the same steps, tools and pins as the macOS job that GitHub Actions ran
+# before this repository's checks became Linux-only (the owner's rule: no
+# macOS or Windows runners; see docs/ci.md and packaging/README.md):
+#
+#   1. Check the tools (Xcode command line tools, Homebrew, Python 3), and
+#      install the Homebrew build tools the job installed (meson ninja
+#      pkgconf nasm) if they are missing.
+#   2. A private Python environment in deps/venv with pinned aqtinstall and
+#      CMake (and Pillow for the format test).
+#   3. Qt $QT_VERSION for macOS into deps/Qt, like install-qt-action.
+#   4. libmpv built from source for macOS 13+ by
+#      packaging/macos/build-libmpv.sh (every source checked by SHA-256,
+#      libplacebo pinned to a commit), for arm64 and x86_64, into deps/macos.
+#      Only the first run builds it (10-20 minutes); later runs reuse it
+#      until a version in that script changes.
+#   5. Configure (with the window tests), build, run the tests (ctest).
+#   6. cmake --install into stage/, then packaging/macos/make-dmg.sh:
+#      dist/VideoPlayer-<version>-macos.dmg (bundle checked for macOS 13).
+#   7. packaging/macos/smoke-test.sh: mounts the .dmg, copies the app out,
+#      checks its signature and notices, plays three sample files to the end
+#      (and again as Intel code under Rosetta, if Rosetta is installed).
+#   8. Times a 1-second ProRes clip in the app, twice, and once more with
+#      hardware decoding off (GitHub's Mac took ~30 s to start one).
+#   9. The window-size test (when the code has it) in real windows on this
+#      Mac's desktop; on a crash, the crash report and an lldb backtrace.
+#  10. The format test (when the code has it): makes ~48 short clips in many
+#      video and audio formats with FFmpeg (installed with Homebrew if
+#      missing) and plays each one in the app.
+#
+# Steps 7 to 10 are checks: one failing doesn't stop the others.
+#
+# Usage:  scripts/local/build-macos.sh [--branch NAME] [--clean] [--skip-formats]
+#   --branch NAME    build that branch of the GitHub repository (for example
+#                    main, or a pull request's branch) in work/NAME, instead
+#                    of the code in this folder. This script, its pins and,
+#                    where the branch lacks them, its packaging scripts and
+#                    test clips come from this folder.
+#   --clean          delete the build, stage and dist folders first (deps/ is kept)
+#   --skip-formats   don't run the format test
+#
+# Everything it downloads or builds stays in this folder (deps/, build/,
+# stage/, work/, dist/). The log is saved to dist/local-build-log.txt.
+set -uo pipefail
+
+# --- pins (the values the former macOS CI job used) -----------------------------
+QT_VERSION=6.10.1                 # the installers' Qt (BUILDING.md)
+QT_ARCH=clang_64                  # Qt's universal macOS build
+MIN_MACOS=13.0                    # oldest macOS the app promises (packaging/README.md)
+MAC_ARCHS=(arm64 x86_64)          # one universal app for Apple Silicon and Intel
+PIP_PACKAGES=(aqtinstall==3.3.0 cmake==3.31.10 pillow)
+BREW_TOOLS=(meson ninja pkgconf nasm)
+SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4)
+PRORES_CLIP=tests/data/prores_1s.mov
+
+CLEAN=0
+FORMATS=1
+BRANCH=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --branch) BRANCH="${2:?--branch needs a name}"; shift 2 ;;
+        --clean) CLEAN=1; shift ;;
+        --skip-formats) FORMATS=0; shift ;;
+        -h|--help) sed -n '3,/^# stage\//p' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1 (try --help)" >&2; exit 2 ;;
+    esac
+done
+
+if [[ $(uname -s) != Darwin ]]; then
+    echo "This script is for macOS. On Windows use scripts/local/build-windows.ps1." >&2
+    exit 2
+fi
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"   # this script's checkout: tools, deps, results
+cd "$ROOT" || exit 1
+DEPS="$ROOT/deps"
+DIST="$ROOT/dist"
+SRC="$ROOT"                                   # the code that is built
+if [[ -n $BRANCH ]]; then
+    SRC="$ROOT/work/${BRANCH//\//-}"
+fi
+BUILD="$SRC/build"
+STAGE="$SRC/stage"
+
+if [[ $CLEAN == 1 ]]; then rm -rf "${BUILD:?}" "${STAGE:?}" "${DIST:?}"; fi
+mkdir -p "$DIST" "$DEPS"
+LOG="$DIST/local-build-log.txt"
+exec > >(tee "$LOG") 2>&1
+
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+
+STEPS=()
+RESULTS=()
+FAILED=0    # any step or check failed: the verdict is FAIL
+BLOCKED=0   # a build step failed: later steps can't run
+STARTED_ALL=$SECONDS
+
+if [[ -t 1 ]] || [[ -n ${TERM:-} && $TERM != dumb ]]; then
+    C_CYAN=$'\e[36m' C_GREEN=$'\e[32m' C_RED=$'\e[31m' C_YELLOW=$'\e[33m' C_OFF=$'\e[0m'
+else
+    C_CYAN='' C_GREEN='' C_RED='' C_YELLOW='' C_OFF=''
+fi
+
+record() { STEPS+=("$1"); RESULTS+=("$2"); }
+
+# step "<name>" <function> [check]: runs the function in a subshell with -e.
+# A failed step blocks every later one; a failed check is recorded and the
+# other checks still run.
+step() {
+    local name="$1" fn="$2" kind="${3:-step}"
+    if [[ $BLOCKED == 1 ]]; then record "$name" "NOT RUN"; return; fi
+    printf '\n%s=== %s%s\n' "$C_CYAN" "$name" "$C_OFF"
+    local t=$SECONDS rc
+    # A plain command, not part of "if", "||" or "&&": bash ignores set -e
+    # inside those, even in a subshell.
+    ( set -e; "$fn" )
+    rc=$?
+    if [[ $rc == 0 ]]; then
+        record "$name" "PASS ($((SECONDS - t)) s)"
+    else
+        printf '%sFAILED: %s%s\n' "$C_RED" "$name" "$C_OFF"
+        record "$name" "FAIL"
+        FAILED=1
+        [[ $kind == check ]] || BLOCKED=1
+    fi
+}
+skip() {   # skip "<name>" "<why>": recorded as NOT RUN when blocked
+    if [[ $BLOCKED == 1 ]]; then record "$1" "NOT RUN"; else record "$1" "SKIPPED ($2)"; fi
+}
+set_last() { RESULTS[${#RESULTS[@]} - 1]="$1"; }
+
+# A file of the code being built, else this checkout's copy.
+from_src() { if [[ -e "$SRC/$1" ]]; then echo "$SRC/$1"; else echo "$ROOT/$1"; fi; }
+
+# State that later steps need goes in files, as each step runs in a subshell.
+STATE="$DEPS/.local-build"
+mkdir -p "$STATE"
+
+# --- 0. the code -----------------------------------------------------------------
+get_branch() {
+    git -C "$ROOT" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+    if [[ -d "$SRC/.git" || -f "$SRC/.git" ]]; then
+        git -C "$SRC" checkout --quiet --detach "origin/$BRANCH"
+    else
+        mkdir -p "$ROOT/work"
+        git -C "$ROOT" worktree add --quiet --detach "$SRC" "origin/$BRANCH"
+    fi
+    git -C "$SRC" log -1 --format='%h %s'
+}
+
+# --- 1. tools ------------------------------------------------------------------
+check_tools() {
+    local missing=()
+    if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
+        missing+=("Xcode command line tools:  xcode-select --install")
+    else
+        echo "Xcode tools: $(xcode-select -p)"
+        xcrun --find swiftc >/dev/null 2>&1 || missing+=("Swift compiler (part of the Xcode command line tools):  xcode-select --install")
+    fi
+    local brew=""
+    if command -v brew >/dev/null 2>&1; then brew="$(command -v brew)"
+    elif [[ -x /opt/homebrew/bin/brew ]]; then brew=/opt/homebrew/bin/brew
+    elif [[ -x /usr/local/bin/brew ]]; then brew=/usr/local/bin/brew
+    fi
+    if [[ -z $brew ]]; then
+        missing+=("Homebrew:  see https://brew.sh (one command, then follow what it prints)")
+    else
+        echo "Homebrew: $brew"
+        echo "$brew" > "$STATE/brew"
+    fi
+    local py=""
+    for c in python3 /usr/bin/python3; do
+        if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+            py="$(command -v "$c")"; break
+        fi
+    done
+    if [[ -z $py ]]; then
+        missing+=("Python 3.9 or newer:  comes with the Xcode command line tools (xcode-select --install), or brew install python")
+    else
+        echo "Python: $py ($("$py" --version 2>&1))"
+        echo "$py" > "$STATE/python"
+    fi
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        echo
+        echo "${C_YELLOW}Install these first, then run this again:${C_OFF}"
+        for m in "${missing[@]}"; do echo "${C_YELLOW}  - $m${C_OFF}"; done
+        return 1
+    fi
+
+    # The build tools the CI job installed with Homebrew.
+    eval "$("$brew" shellenv)"
+    local need=()
+    for t in "${BREW_TOOLS[@]}"; do
+        "$brew" list --formula "$t" >/dev/null 2>&1 || need+=("$t")
+    done
+    if [[ ${#need[@]} -gt 0 ]]; then
+        echo "Installing with Homebrew: ${need[*]}"
+        "$brew" install "${need[@]}"
+    fi
+    for t in meson ninja pkg-config nasm git curl; do
+        command -v "$t" >/dev/null || { echo "error: $t not found after installing" >&2; return 1; }
+    done
+    echo "meson $(meson --version), ninja $(ninja --version), nasm $(nasm -v | awk '{print $3}')"
+}
+
+with_brew() {   # puts Homebrew's tools on PATH (each step is a fresh subshell)
+    [[ -s "$STATE/brew" ]] && eval "$("$(cat "$STATE/brew")" shellenv)"
+    return 0
+}
+
+# --- 2. Python tools -------------------------------------------------------------
+VENV="$DEPS/venv"
+python_tools() {
+    local want="${PIP_PACKAGES[*]}"
+    if [[ -x "$VENV/bin/python" && -f "$VENV/.packages" && "$(cat "$VENV/.packages")" == "$want" ]]; then
+        echo "Up to date: $want"
+    else
+        rm -rf "${VENV:?}"
+        "$(cat "$STATE/python")" -m venv "$VENV"
+        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --upgrade pip
+        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check "${PIP_PACKAGES[@]}"
+        echo "$want" > "$VENV/.packages"
+    fi
+    "$VENV/bin/cmake" --version | head -n1
+}
+
+# --- 3. Qt -------------------------------------------------------------------------
+find_qt() {
+    local d
+    for d in "$DEPS/Qt/$QT_VERSION"/*/; do
+        [[ -f "$d/lib/cmake/Qt6/Qt6Config.cmake" ]] && { echo "${d%/}"; return 0; }
+    done
+    return 1
+}
+qt() {
+    if ! find_qt >/dev/null; then
+        echo "Downloading Qt (about 1 GB unpacked; this takes a while once)..."
+        "$VENV/bin/aqt" install-qt --outputdir "$DEPS/Qt" mac desktop "$QT_VERSION" "$QT_ARCH"
+    fi
+    local dir
+    dir="$(find_qt)" || { echo "error: no Qt6Config.cmake under $DEPS/Qt/$QT_VERSION" >&2; return 1; }
+    echo "Qt: $dir"
+    lipo -archs "$dir/lib/QtCore.framework/QtCore"
+}
+
+# --- 4. libmpv ---------------------------------------------------------------------
+libmpv() {
+    with_brew
+    local archs=()
+    for a in "${MAC_ARCHS[@]}"; do archs+=(--arch "$a"); done
+    "$(from_src packaging/macos/build-libmpv.sh)" --out "$DEPS/macos" --min-macos "$MIN_MACOS" "${archs[@]}"
+}
+
+# --- 5. build and test ---------------------------------------------------------------
+configure() {
+    with_brew
+    local archlist="${MAC_ARCHS[*]}"
+    "$VENV/bin/cmake" -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="$(find_qt)" \
+        -DCMAKE_OSX_ARCHITECTURES="${archlist// /;}" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
+        -DMPV_DIR="$DEPS/macos/universal" \
+        -DVP_UI_TESTS=ON
+}
+build() { with_brew; "$VENV/bin/cmake" --build "$BUILD"; }
+# tst_window depends on keyboard focus, so it runs on Linux only (as in CI);
+# the window-size test has its own step.
+run_tests() { with_brew; "$VENV/bin/ctest" --test-dir "$BUILD" --output-on-failure -E '^tst_window'; }
+
+# --- 6. .dmg -------------------------------------------------------------------------
+make_dmg() {
+    with_brew
+    local version
+    version=$(sed -nE 's/^ +VERSION ([0-9.]+)$/\1/p' "$SRC/CMakeLists.txt" | head -n1)
+    rm -rf "${STAGE:?}"
+    rm -f "$DIST"/VideoPlayer-*-macos.dmg
+    "$VENV/bin/cmake" --install "$BUILD" --prefix "$STAGE"
+    "$SRC/packaging/macos/make-dmg.sh" "$STAGE" "$DIST/VideoPlayer-$version-macos.dmg" \
+        --min-macos "$MIN_MACOS" 2>&1 | tee "$DIST/macos-bundle-report.txt"
+    return "${PIPESTATUS[0]}"
+}
+
+# --- 7. smoke test -------------------------------------------------------------------
+smoke() {
+    local dmgs=("$DIST"/VideoPlayer-*-macos.dmg) media=() m
+    for m in "${SMOKE_MEDIA[@]}"; do media+=("$(from_src "$m")"); done
+    "$SRC/packaging/macos/smoke-test.sh" "${dmgs[0]}" "${media[@]}"
+}
+
+# The app the checks below run: the one from the .dmg's bundle when this
+# code makes one, else the app in the build folder.
+app_bin() {
+    if [[ -x "$STAGE/Video Player.app/Contents/MacOS/VideoPlayer" ]]; then
+        echo "$STAGE/Video Player.app/Contents/MacOS/VideoPlayer"
+    elif [[ -x "$BUILD/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer" ]]; then
+        echo "$BUILD/bin/VideoPlayer.app/Contents/MacOS/VideoPlayer"
+    else
+        echo "$BUILD/bin/VideoPlayer"   # (a build without an app bundle)
+    fi
+}
+
+# --- 8. ProRes start-up time ---------------------------------------------------------
+# A 1-second ProRes clip, timed from launch to the app's exit at the end.
+# On GitHub's Mac it took about 30 s with the app's default hardware
+# decoding: Apple's decoder failed twice before mpv fell back to software.
+# Played twice (a fix may remember a format that failed), then once with
+# hardware decoding off, for comparison. Reported, not failed, unless the
+# app can't play it; SLOW when the second run is still over 6 s.
+prores() {
+    local bin clip py label t0 secs log rc
+    bin="$(app_bin)"; clip="$(from_src "$PRORES_CLIP")"; py="$(cat "$STATE/python")"
+    : > "$STATE/prores"
+    for label in first again hwdec-off; do
+        local extra=()
+        [[ $label == hwdec-off ]] && extra=(--mpv-option hwdec=no)
+        log="$DIST/prores-$label.log"
+        t0=$("$py" -c 'import time; print(time.time())')
+        rc=0
+        QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v "$bin" --exit-on-end --mpv-option ao=null "${extra[@]}" \
+            "$clip" >"$log" 2>&1 || rc=$?
+        secs=$("$py" -c "import time; print('%.1f' % (time.time() - $t0))")
+        grep -iE 'Using (software|hardware)|Trying hardware|vt decoder|videotoolbox.*(fail|error)|fall(ing)? ?back' "$log" | head -n 8 || true
+        echo "ProRes 1 s clip, $label: ${secs} s (exit code $rc)"
+        echo "$label $secs" >> "$STATE/prores"
+        [[ $rc == 0 ]] || { echo "error: the app could not play the ProRes clip ($label); log: $log" >&2; return 1; }
+    done
+}
+
+# --- 9. window-size test -------------------------------------------------------------
+# The window-size rules (kept size, Fit button) in real windows on this Mac's
+# desktop, with the menu bar and the Dock. It crashed once on GitHub's Mac
+# and the cause was never found, so a crash here prints the crash report and
+# a backtrace from a second run under lldb, and keeps both in dist/.
+window_size() {
+    local bin="$BUILD/bin/tst_window_size" status=0 started f
+    echo "${C_YELLOW}Windows open, play short clips and resize themselves for about half a minute.${C_OFF}"
+    echo "${C_YELLOW}Please don't touch the mouse or keyboard until it ends.${C_OFF}"
+    started="$(date +%s)"
+    VP_REQUIRE_PIXELS=1 QTEST_FUNCTION_TIMEOUT=60000 "$bin" || status=$?
+    [[ $status -eq 0 ]] && return 0
+    echo "error: tst_window_size exited with code $status"
+    sleep 5   # macOS writes its crash report shortly after
+    for f in "$HOME"/Library/Logs/DiagnosticReports/tst_window_size*; do
+        [[ -e $f ]] || continue
+        [[ $(stat -f %m "$f") -ge $started ]] || continue
+        echo "== crash report: $f"
+        cat "$f"
+        cp "$f" "$DIST/"
+    done
+    echo "== again under lldb (backtrace of every thread if it crashes)"
+    VP_REQUIRE_PIXELS=1 QTEST_FUNCTION_TIMEOUT=60000 \
+        lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$bin" 2>&1 \
+        | tee "$DIST/tst_window_size-lldb.txt" || true
+    return 1
+}
+
+# --- 10. format test -----------------------------------------------------------------
+formats() {
+    with_brew
+    if ! command -v ffmpeg >/dev/null; then
+        echo "Installing FFmpeg with Homebrew (for making the sample clips)..."
+        "$(cat "$STATE/brew")" install ffmpeg
+    fi
+    local clips="$BUILD/format-clips" gen="$SRC/tests/formats/generate_clips.py" hash
+    hash="$(shasum -a 256 "$gen" | cut -d' ' -f1)"
+    if [[ ! -f "$clips/manifest.json" || "$(cat "$clips/.generator" 2>/dev/null)" != "$hash" ]]; then
+        rm -rf "${clips:?}"
+        "$VENV/bin/python" "$gen" "$clips"
+        echo "$hash" > "$clips/.generator"
+    fi
+    rm -rf "${DIST:?}/format-results"
+    "$VENV/bin/python" "$SRC/tests/formats/play_clips.py" --app "$(app_bin)" \
+        --clips "$clips" --out "$DIST/format-results" --label "macOS (this Mac)"
+    echo "Results: $DIST/format-results"
+}
+
+# --- run ---------------------------------------------------------------------------
+[[ -n $BRANCH ]] && step "Get branch $BRANCH" get_branch
+step "Check the tools" check_tools
+step "Python tools (aqtinstall, CMake)" python_tools
+step "Qt $QT_VERSION ($QT_ARCH)" qt
+step "libmpv for macOS $MIN_MACOS+ (${MAC_ARCHS[*]}, from source)" libmpv
+step "Configure (CMake)" configure
+step "Build" build
+step "Tests (ctest)" run_tests
+
+if [[ -x "$SRC/packaging/macos/make-dmg.sh" && -f "$SRC/cmake/Packaging.cmake" ]]; then
+    step "Make the .dmg" make_dmg
+    step "Smoke test (install from the .dmg, play 3 files)" smoke check
+else
+    rm -rf "${STAGE:?}"   # no app from an earlier run may stand in for this one
+    skip "Make the .dmg" "this code has no Mac packaging yet"
+    skip "Smoke test (install from the .dmg, play 3 files)" "no .dmg"
+fi
+
+step "ProRes start-up time" prores check
+if [[ ${RESULTS[${#RESULTS[@]} - 1]} == PASS* && -s "$STATE/prores" ]]; then
+    { read -r _ t_first; read -r _ t_again; read -r _ t_nohw; } < "$STATE/prores"
+    times="first $t_first s, again $t_again s; hardware decoding off: $t_nohw s"
+    if awk -v t="$t_again" 'BEGIN { exit !(t > 6) }'; then
+        set_last "SLOW: 1 s clip took $times"
+    else
+        set_last "PASS: 1 s clip took $times"
+    fi
+fi
+
+if [[ -x "$BUILD/bin/tst_window_size" ]]; then
+    step "Window-size test on the desktop" window_size check
+else
+    skip "Window-size test on the desktop" "not in this code yet: the window-size pull request"
+fi
+
+if [[ $FORMATS == 0 ]]; then
+    skip "Format test (~48 clips)" "--skip-formats"
+elif [[ ! -f "$SRC/tests/formats/play_clips.py" ]]; then
+    skip "Format test (~48 clips)" "not in this code yet: the format test pull request"
+else
+    step "Format test (~48 clips)" formats check
+    tally="$(grep -oE '[0-9]+ of [0-9]+ formats passed' "$DIST/format-results/results.md" 2>/dev/null | head -n1)"
+    [[ -n $tally ]] && set_last "${RESULTS[${#RESULTS[@]} - 1]}: $tally (details: dist/format-results/results.md)"
+fi
+
+# --- summary -------------------------------------------------------------------------
+printf '\n%s=== Summary%s\n' "$C_CYAN" "$C_OFF"
+w=0
+for s in "${STEPS[@]}"; do (( ${#s} > w )) && w=${#s}; done
+for i in "${!STEPS[@]}"; do
+    r="${RESULTS[$i]}"
+    case "$r" in PASS*) c=$C_GREEN ;; FAIL*) c=$C_RED ;; *) c=$C_YELLOW ;; esac
+    printf '  %s%-*s  %s%s\n' "$c" "$w" "${STEPS[$i]}" "$r" "$C_OFF"
+done
+echo "  Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
+dmgs=("$DIST"/VideoPlayer-*-macos.dmg)
+[[ -f ${dmgs[0]} ]] && echo "  Disk image: ${dmgs[0]}"
+echo "  Log:        $LOG"
+echo
+verdict=PASS; [[ $FAILED == 1 ]] && verdict=FAIL
+if [[ $FAILED == 1 ]]; then echo "${C_RED}FAIL${C_OFF}"; else echo "${C_GREEN}PASS${C_OFF}"; fi
+
+# The same summary in a small text file, to paste into a message.
+SUMMARY="$DIST/local-build-summary.txt"
+{
+    echo "Video Player local build: $verdict"
+    echo "macOS: $(sw_vers -productVersion) ($(uname -m)), $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+    if [[ -n $BRANCH ]]; then
+        echo "Code: branch $BRANCH, $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
+    else
+        echo "Code: $(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null), $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
+    fi
+    echo "Date: $(date '+%Y-%m-%d %H:%M')"
+    echo
+    for i in "${!STEPS[@]}"; do printf '%-*s  %s\n' "$w" "${STEPS[$i]}" "${RESULTS[$i]}"; done
+    echo "Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
+} > "$SUMMARY"
+echo "Summary to paste: $SUMMARY"
+[[ $FAILED == 1 ]] && exit 1
+exit 0

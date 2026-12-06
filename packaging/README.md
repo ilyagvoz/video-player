@@ -1,7 +1,8 @@
 # Installers
 
 Both installers are built and smoke-tested on the owner's own computers, a
-Windows PC and a Mac, with the steps below. GitHub Actions runs Linux checks
+Windows PC and a Mac, with the steps below. One command on each runs all of
+them: [BUILDING-ON-YOUR-COMPUTER.md](../BUILDING-ON-YOUR-COMPUTER.md). GitHub Actions runs Linux checks
 only, never a Windows or macOS runner ([docs/ci.md](../docs/ci.md)).
 
 | File | What it is |
