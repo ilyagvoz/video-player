@@ -551,16 +551,20 @@ private slots:
         // (the last one, at 0.9 s, goes to 0.2 s, so it loops at about 2.7 s),
         // and a moment more.
         double last = 0;
+        qint64 lastSeekAt = 0;
         qint64 loopedAt = -1;
         while (watch.elapsed() < 6000 && (loopedAt < 0 || watch.elapsed() < loopedAt + 300)) {
             if (seeks < 3 && watch.elapsed() > 300 * (seeks + 1)) {
                 m_window->player()->seek(seeks == 1 ? 1.5 : 0.2);
                 ++seeks;
+                lastSeekAt = watch.elapsed();
             }
             QTest::qWait(20);
             lost = lost || placeholder->isVisible() || !button->isEnabled();
+            // Back to the start well after the last seek (which takes 1.8 s
+            // to play out): the loop.
             const double position = m_window->player()->position();
-            if (loopedAt < 0 && watch.elapsed() > 1500 && position < last - 1.0)
+            if (seeks == 3 && loopedAt < 0 && watch.elapsed() > lastSeekAt + 1200 && position < last - 1.0)
                 loopedAt = watch.elapsed();
             last = position;
         }
