@@ -1,8 +1,13 @@
 #include "MpvPlayer.h"
 
+#include "player/PlaybackPolicy.h"
+
 #include <mpv/client.h>
 
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
+#include <QSettings>
 #include <QMetaObject>
 #include <QVariantMap>
 
@@ -21,6 +26,7 @@ enum PropertyId : quint64 {
     PropMute,
     PropIdle,
     PropVideoParams,
+    PropHwdecCurrent,
 };
 
 // Command replies for loadfile carry this bit so they can be told apart;
@@ -192,6 +198,21 @@ void setOption(mpv_handle *mpv, const char *name, const char *value)
         qWarning("mpv: could not set option %s=%s: %s", name, value, mpv_error_string(err));
 }
 
+// Sets the first of `names` this libmpv knows (options renamed across versions).
+void setOptionAnyName(mpv_handle *mpv, const QStringList &names, const char *value)
+{
+    for (const QString &name : names) {
+        if (mpv_set_option_string(mpv, name.toUtf8().constData(), value) >= 0)
+            return;
+    }
+    qWarning("mpv: could not set option %s=%s", qPrintable(names.join(QLatin1Char('/'))), value);
+}
+
+QString appVersion()
+{
+    return QCoreApplication::applicationVersion();
+}
+
 } // namespace
 
 MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
@@ -208,7 +229,12 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 
     if (mode == Mode::Render) {
         setOption(m_mpv, "vo", "libmpv");
-        setOption(m_mpv, "hwdec", "auto-safe");
+        // A hardware decoder that fails must cost as little as possible
+        // (PlaybackPolicy.h): one decoder mode on macOS, and software after
+        // its first failed frame rather than its third. Frames sent to the
+        // failed decoder are decoded again in software, so none are lost.
+        setOption(m_mpv, "hwdec", playback::hwdecOption().toUtf8().constData());
+        setOptionAnyName(m_mpv, playback::softwareFallbackOptionNames(), "yes");
         // Otherwise mpv_render_context_render() waits for each frame's
         // display time, which would stall the GUI thread it runs on
         // (render.h, mpv_render_context_render).
@@ -234,6 +260,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
+    if (mode == Mode::Render)
+        mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
 
     // VP_MPV_LOG=v (or debug, info, ...) shows more of mpv's log.
     const QByteArray logLevel = qgetenv("VP_MPV_LOG");
@@ -248,6 +276,20 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     const int err = mpv_initialize(m_mpv);
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
+
+    if (mode == Mode::Render) {
+        // Codecs whose hardware decoder already failed on this computer go
+        // straight to software (PlaybackPolicy.h, hwdecmemory).
+        if (char *codecs = mpv_get_property_string(m_mpv, "hwdec-codecs")) {
+            m_defaultHwdecCodecs = QString::fromUtf8(codecs);
+            mpv_free(codecs);
+        }
+        QSettings settings;
+        m_hwdecFailedCodecs = playback::hwdecmemory::load(
+            settings, appVersion(), QDateTime::currentDateTimeUtc());
+        if (!m_hwdecFailedCodecs.isEmpty())
+            applyHwdecCodecs();
+    }
 }
 
 MpvPlayer::~MpvPlayer()
@@ -283,8 +325,48 @@ void MpvPlayer::mpvCommand(const QVariantList &args)
 
 // --- playback control ------------------------------------------------------
 
+QStringList MpvPlayer::hwdecFailedCodecs() const
+{
+    return m_hwdecFailedCodecs;
+}
+
+void MpvPlayer::applyHwdecCodecs()
+{
+    m_hwdecCodecsChanged = false;
+    if (m_defaultHwdecCodecs.isEmpty())
+        return;
+    const QString list = playback::codecListWithout(m_defaultHwdecCodecs, m_hwdecFailedCodecs);
+    // Synchronous, so it is in force before the next loadfile command.
+    const int err = mpv_set_property_string(m_mpv, "hwdec-codecs", list.toUtf8().constData());
+    if (err < 0)
+        qWarning("mpv: could not set hwdec-codecs=%s: %s", qPrintable(list), mpv_error_string(err));
+}
+
+void MpvPlayer::onHwdecCurrent(const QString &hwdec)
+{
+    if (!m_hwdecDetector.hwdecReported(hwdec))
+        return;
+    const QString codec = getMpvProperty(QStringLiteral("video-format")).toString();
+    if (codec.isEmpty() || m_hwdecFailedCodecs.contains(codec))
+        return;
+    emit logMessage(QStringLiteral("warn"),
+                    QStringLiteral("[player] hardware decoding of %1 failed on this computer; "
+                                   "%1 is decoded in software from now on (for %2 days)")
+                        .arg(codec)
+                        .arg(playback::hwdecmemory::kRememberDays));
+    m_hwdecFailedCodecs.append(codec);
+    m_hwdecFailedCodecs.sort();
+    QSettings settings;
+    playback::hwdecmemory::remember(settings, codec, appVersion(), QDateTime::currentDateTimeUtc());
+    // Applied before the next file: changing it now would restart the
+    // decoder of the file that is already playing in software.
+    m_hwdecCodecsChanged = true;
+}
+
 void MpvPlayer::load(const QString &path)
 {
+    if (m_hwdecCodecsChanged)
+        applyHwdecCodecs();
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
@@ -397,6 +479,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        m_hwdecDetector.fileStarted();
         break;
     }
 
@@ -431,6 +514,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_LOG_MESSAGE: {
         const auto *msg = static_cast<const mpv_event_log_message *>(event.data);
+        m_hwdecDetector.logLine(QString::fromUtf8(msg->prefix), QString::fromUtf8(msg->text));
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
                                       QString::fromUtf8(msg->text).trimmed());
@@ -533,6 +617,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         updateVideoSize(size);
         break;
     }
+    case PropHwdecCurrent:
+        if (prop->format == MPV_FORMAT_STRING && prop->data)
+            onHwdecCurrent(QString::fromUtf8(*static_cast<char **>(prop->data)));
+        break;
     default:
         break;
     }

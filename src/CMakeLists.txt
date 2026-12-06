@@ -10,6 +10,8 @@
 add_library(vp_core STATIC
     player/MpvPlayer.cpp
     player/MpvPlayer.h
+    player/PlaybackPolicy.cpp
+    player/PlaybackPolicy.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp
