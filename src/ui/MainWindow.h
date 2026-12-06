@@ -154,7 +154,7 @@ private:
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
-    bool m_loadPending = false;
-    double m_volume = 100.0;      // the level asked for (mpv reports it later)   // a file was asked for and hasn't started yet
+    bool m_loadPending = false;   // a file was asked for and hasn't started yet
+    double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;
 };
