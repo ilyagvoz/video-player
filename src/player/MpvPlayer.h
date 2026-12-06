@@ -98,8 +98,8 @@ public slots:
 public:
     /// Why `path` can't be played, in words for the user, from mpv's error
     /// code and what can be seen of the file: missing, unreadable, empty,
-    /// a MIDI file (notes, not sound; mpv has no synthesizer), not a media
-    /// file or damaged.
+    /// a MIDI file that is damaged or whose instrument sounds are missing,
+    /// not a media file or damaged.
     static QString describeLoadError(const QString &path, int mpvError);
 
 signals:

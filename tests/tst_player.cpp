@@ -1,13 +1,20 @@
 // MpvPlayer against real files, with libmpv decoding headless (vo=null,
-// ao=null). Proves libmpv is linked, loads on this OS, decodes H.264/AAC/Opus
-// and reports what the UI and the window-size logic rely on.
+// ao=null). Proves libmpv is linked, loads on this OS, decodes H.264/AAC/Opus,
+// plays MIDI through the app's synthesizer, and reports what the UI and the
+// window-size logic rely on.
 
+#include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
+
+#include <mpv/client.h>
 
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <algorithm>
+#include <cstdlib>
 
 namespace {
 QString media(const char *name)
@@ -129,12 +136,93 @@ private slots:
         // Each reason is asked for once: every call starts a player.
         const QString emptyReason = reasonFor(empty);
         QVERIFY2(emptyReason.contains(QLatin1String("empty")), qPrintable(emptyReason));
+        // A MIDI header without any notes: a broken MIDI file.
         const QString midiReason = reasonFor(midi);
-        QVERIFY2(midiReason.contains(QLatin1String("MIDI")), qPrintable(midiReason));
+        QVERIFY2(midiReason.contains(QLatin1String("MIDI file, but it is damaged")), qPrintable(midiReason));
         const QString textReason = reasonFor(media("not_media.txt"));
         QVERIFY2(textReason.contains(QLatin1String("not a video or audio file")), qPrintable(textReason));
         const QString goneReason = reasonFor(dir.filePath(QStringLiteral("gone.mp4")));
         QVERIFY2(goneReason.contains(QLatin1String("no longer there")), qPrintable(goneReason));
+    }
+
+    // MIDI is notes, not sound: the app's synthesizer plays them
+    // (MidiStream.h) and mpv gets a WAV. Length, seeking and the end of the
+    // file work as for any audio file, and everything reported names the
+    // .mid file.
+    void playsMidiFiles()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(media("tune.mid"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), media("tune.mid"));
+        // 2 s of notes and the 1 s release tail.
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(player.duration() - 3.0) < 0.05, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-codec-name")).toString(),
+                                  QStringLiteral("pcm_s16le"), kTimeoutMs);
+        player.seek(2.7);
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(ended.first().at(1).toString(), media("tune.mid"));
+        QVERIFY(failed.isEmpty());
+    }
+
+    // The synthesizer makes sound: the notes are heard (piano, bass, drums),
+    // the tail fades to silence, and an .rmi (the same song in a RIFF
+    // wrapper) sounds the same.
+    void midiSynthesizerMakesSound()
+    {
+        QFile f(media("tune.mid"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray song = f.readAll();
+        const QString font = midi::findSoundFont();
+        QVERIFY2(!font.isEmpty(), "no TimGM6mb.sf2 beside the test");
+
+        const midi::SongInfo info = midi::songInfo(song);
+        QVERIFY(info.ok);
+        QCOMPARE(info.notes, 4 * 3 + 2 + 8 + 2 + 2);   // chords, bass, hi-hat, kick, snare
+        QVERIFY(qAbs(info.lengthMs - 1990) <= 1);       // the last note ends 10 ms before 2 s
+        const QByteArray pcm = midi::renderAll(song, font);
+        const qsizetype frames = qsizetype(info.lengthMs + midi::kTailMs) * midi::kSampleRate / 1000;
+        QCOMPARE(pcm.size(), frames * midi::kChannels * 2);
+
+        const auto peak = [&](double from, double to) {
+            const auto *s = reinterpret_cast<const qint16 *>(pcm.constData());
+            Q_ASSERT(qsizetype(to * midi::kSampleRate) * midi::kChannels * 2 <= pcm.size());
+            int p = 0;
+            for (qsizetype i = qsizetype(from * midi::kSampleRate) * midi::kChannels;
+                 i < qsizetype(to * midi::kSampleRate) * midi::kChannels; ++i)
+                p = std::max(p, std::abs(int(s[i])));
+            return p;
+        };
+        QVERIFY2(peak(0.0, 0.5) > 4000, qPrintable(QString::number(peak(0.0, 0.5))));
+        QVERIFY2(peak(1.5, 2.0) > 4000, qPrintable(QString::number(peak(1.5, 2.0))));
+        QVERIFY2(peak(2.88, 2.98) < 300, qPrintable(QString::number(peak(2.88, 2.98))));
+        QVERIFY(peak(0.0, 2.98) < 32767);   // no clipping
+
+        QByteArray rmi = "RIFF" + QByteArray(4, '\0') + "RMIDdata";
+        const quint32 n = quint32(song.size());
+        rmi += QByteArray(reinterpret_cast<const char *>(&n), 4) + song;   // little-endian hosts
+        QCOMPARE(midi::renderAll(rmi, font), pcm);
+    }
+
+    // Without the instrument sounds, the message says what is missing.
+    void saysWhenTheInstrumentSoundsAreMissing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString song = dir.filePath(QStringLiteral("song.mid"));
+        QFile::copy(media("tune.mid"), song);
+        qputenv("VP_SOUNDFONT", dir.filePath(QStringLiteral("gone.sf2")).toUtf8());
+        const QString reason = MpvPlayer::describeLoadError(song, MPV_ERROR_LOADING_FAILED);
+        qunsetenv("VP_SOUNDFONT");
+        QVERIFY2(reason.contains(QLatin1String("instrument sounds")), qPrintable(reason));
+        QVERIFY2(reason.contains(midi::soundFontFileName()), qPrintable(reason));
     }
 
     void holdsTheLastFrameAtTheEnd()

@@ -26,6 +26,12 @@ License, version 3. Qt's libraries are included unmodified, as separate DLLs
 in the install folder, so they can be replaced with other builds of the same
 Qt version.
 
+MIDI music files are played by a synthesizer compiled into the app,
+TinySoundFont (MIT licence, with its MIDI file reader under the zlib
+licence), with the instrument sounds of the TimGM6mb SoundFont, a separate
+data file under the GNU General Public License, version 2, that the app
+reads at run time.
+
 ==============================================================================
 PART 1. WHAT IS INCLUDED
 ==============================================================================
@@ -482,10 +488,35 @@ Video engine (libmpv-2.dll)
     Licence: LGPL-2.1-or-later
     Source:  https://github.com/vapoursynth/vapoursynth
 
+MIDI music: the synthesizer (in VideoPlayer.exe) and its instrument sounds (TimGM6mb.sf2)
+------------------------------------------------------------------------------
+
+ 89. TinySoundFont 0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+    What:    MIDI synthesizer (tsf.h), compiled into the app
+    Licence: MIT
+    Source:  https://github.com/schellingb/TinySoundFont (commit
+             a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+
+ 90. TinyMidiLoader 0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+    What:    MIDI file reader (tml.h, part of TinySoundFont), compiled into
+             the app
+    Licence: Zlib
+    Source:  https://github.com/schellingb/TinySoundFont (commit
+             a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+
+ 91. TimGM6mb 1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)
+    What:    General MIDI instrument sounds (SoundFont), the file TimGM6mb.sf2
+    Licence: GPL-2.0-only
+    Source:  https://github.com/musescore/musescore-old/commit/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef
+             (the SoundFont file is its own source: the installed TimGM6mb.sf2
+             is that file, unchanged)
+    Note:    A data file the app reads at run time to play MIDI music; it is
+             not linked into the program.
+
 User interface: Qt 6.10.1 and the third-party code inside it
 ------------------------------------------------------------------------------
 
- 89. Qt 6.10.1
+ 92. Qt 6.10.1
     What:    Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG
              and Qt Network (Qt6*.dll) and their plug-ins (plugins folder).
     Licence: LGPL-3.0-only
@@ -493,240 +524,240 @@ User interface: Qt 6.10.1 and the third-party code inside it
 
      Third-party code inside these Qt libraries and plug-ins:
 
- 90. Adobe Glyph List For New Fonts 1.7
+ 93. Adobe Glyph List For New Fonts 1.7
     What:    Used by PDF generator to make it easier for reader applications
              to resolve the original contents of rendered text.
     Licence: BSD-3-Clause
     Source:  https://github.com/adobe-type-tools/agl-aglfn
 
- 91. Anti-aliasing rasterizer from FreeType 2
+ 94. Anti-aliasing rasterizer from FreeType 2
     What:    Used in Qt GUI.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 92. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
+ 95. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
     What:    Qt Core uses a copy of the Apache Tika MimeType Definitions if
              shared-mime-info isn't installed on the system.
     Licence: Apache-2.0
     Source:  https://github.com/apache/tika/tree/main/tika-core/src/main/resources/org/apache/tika/mime
 
- 93. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
+ 96. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0 OR Apache-2.0
     Source:  https://blake2.net/
 
- 94. D3D12 Memory Allocator f128d39b7a95b4235bd228d231646278dc6c24b2
+ 97. D3D12 Memory Allocator f128d39b7a95b4235bd228d231646278dc6c24b2
     What:    Memory management for the D3D12 backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator
 
- 95. Data Compression Library (zlib) 1.3.1
+ 98. Data Compression Library (zlib) 1.3.1
     What:    Optionally used in Qt Core and development tools.
     Licence: Zlib
     Source:  https://zlib.net/
 
- 96. Easing Equations by Robert Penner
+ 99. Easing Equations by Robert Penner
     What:    Used in Qt Core (QEasingCurve).
     Licence: BSD-3-Clause
     Source:  http://robertpenner.com/easing/
 
- 97. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
+100. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
     What:    Used in Qt Core.
     Licence: BSD-3-Clause
     Source:  https://github.com/google/double-conversion
 
- 98. Emoji Segmenter 0.4.0
+101. Emoji Segmenter 0.4.0
     What:    Used in QtGui for parsing complex emoji sequences.
     Licence: Apache-2.0
     Source:  https://github.com/google/emoji-segmenter
 
- 99. Freetype 2 2.14.1
+102. Freetype 2 2.14.1
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
-100. Freetype 2 - Bitmap Distribution Format (BDF) support
+103. Freetype 2 - Bitmap Distribution Format (BDF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT
     Source:  http://www.freetype.org
 
-101. Freetype 2 - Portable Compiled Format (PCF) support
+104. Freetype 2 - Portable Compiled Format (PCF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT AND MIT-open-group
     Source:  http://www.freetype.org
 
-102. Freetype 2 - zlib
+105. Freetype 2 - zlib
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: Zlib
     Source:  http://www.freetype.org
 
-103. HarfBuzz-NG 12.2.0
+106. HarfBuzz-NG 12.2.0
     What:    Optionally used in Qt GUI.
     Licence: MIT
     Source:  http://harfbuzz.org
 
-104. LibJPEG-turbo 3.1.2
+107. LibJPEG-turbo 3.1.2
     What:    Used in the qjpeg image plugin.
     Licence: IJG AND BSD-3-Clause
     Source:  http://libjpeg-turbo.virtualgl.org/
 
-105. LibPNG 1.6.50
+108. LibPNG 1.6.50
     What:    Used in the qpng image plugin.
     Licence: Libpng AND libpng-2.0
     Source:  http://www.libpng.org/pub/png/libpng.html
 
-106. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
+109. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
     What:    Used to compress the embedded copy of publicsuffix list and to
              lookup entries in it.
     Licence: BSD-3-Clause
     Source:  https://github.com/rockdaboot/libpsl
 
-107. MD4
+110. MD4
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
-108. MD4C 0.5.2
+111. MD4C 0.5.2
     What:    Optionally used in QTextDocument if configured with
              textmarkdownreader.
     Licence: MIT
     Source:  https://github.com/mity/md4c
 
-109. MD5
+112. MD5
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
-110. Mipmap generator for D3D12 0aa79bad78992da0b6a8279ddb9002c1753cb849
+113. Mipmap generator for D3D12 0aa79bad78992da0b6a8279ddb9002c1753cb849
     What:    Compute shader for mipmap generation with Direct 3D 12.
     Licence: MIT
     Source:  https://github.com/microsoft/DirectX-Graphics-Samples
 
-111. OpenGL ES 2 Headers Revision 27673
+114. OpenGL ES 2 Headers Revision 27673
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
-112. OpenGL Headers Revision 27684
+115. OpenGL Headers Revision 27684
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
-113. PCRE2 10.47
+116. PCRE2 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception
     Source:  http://www.pcre.org/
 
-114. PCRE2 - Stack-less Just-In-Time Compiler 10.47
+117. PCRE2 - Stack-less Just-In-Time Compiler 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: BSD-2-Clause
     Source:  http://www.pcre.org/
 
-115. Secure Hash Algorithm SHA-1
+118. Secure Hash Algorithm SHA-1
     What:    Used in Qt Core (QCryptographicHash).
     Licence: LicenseRef-SHA1-Public-Domain
     Source:  http://www.dominik-reichl.de/projects/csha1/
 
-116. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
+119. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
     What:    Used in Qt Core (QCryptographicHash).
     Licence: BSD-2-Clause
 
-117. Secure Hash Algorithm SHA-3 - Keccak 3.2
+120. Secure Hash Algorithm SHA-3 - Keccak 3.2
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
-118. Secure Hash Algorithms SHA-384 and SHA-512
+121. Secure Hash Algorithms SHA-384 and SHA-512
     What:    Used in Qt Core (QCryptographicHash and
              QMessageAuthenticationCode).
     Licence: BSD-3-Clause
 
-119. SipHash Algorithm
+122. SipHash Algorithm
     What:    Used in Qt Core (QHash).
     Licence: CC0-1.0
     Source:  https://131002.net/siphash/
 
-120. Smooth Scaling Algorithm
+123. Smooth Scaling Algorithm
     What:    Used in Qt Gui (QImage::transformed() functions).
     Licence: BSD-2-Clause AND Imlib2
 
-121. sRGB color profile icc file
+124. sRGB color profile icc file
     What:    Used in Qt Gui (Embedded into PDF/A-1b files generated by
              QPrinter/QPdfWriter).
     Licence: LicenseRef-ICC-License
     Source:  http://www.color.org/
 
-122. The Public Suffix List 2025-06-16_09-45-02_UTC
+125. The Public Suffix List 2025-06-16_09-45-02_UTC
     What:    Used in Qt Network to avoid setting "supercookies" in the cookie
              jar supported by Qt (by the QNetworkCookieJar class).
     Licence: MPL-2.0
     Source:  http://publicsuffix.org/
 
-123. TinyCBOR 0.6.1
+126. TinyCBOR 0.6.1
     What:    Used for QCborStreamReader and QCborStreamWriter.
     Licence: MIT
     Source:  https://github.com/intel/tinycbor
 
-124. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
+127. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
     What:    Available as a private type in all Qt modules.
     Licence: CC0-1.0
     Source:  https://github.com/TartanLlama/expected/
 
-125. Unicode Character Database (UCD) 34
+128. Unicode Character Database (UCD) 34
     What:    Qt Core uses data obtained from UCD files for working with
              characters and strings.
     Licence: Unicode-3.0
     Source:  https://www.unicode.org/ucd/
 
-126. Unicode Common Locale Data Repository (CLDR) v47
+129. Unicode Common Locale Data Repository (CLDR) v47
     What:    Used in Qt Core (QTimeZone, QLocale).
     Licence: Unicode-3.0
     Source:  https://cldr.unicode.org/
 
-127. Vulkan API Registry 1.4.308
+130. Vulkan API Registry 1.4.308
     What:    Used to dynamically generate the sources for the
              QVulkan(Device)Functions classes.
     Licence: Apache-2.0 OR MIT
     Source:  https://www.khronos.org/
 
-128. Vulkan Memory Allocator 3.2.1
+131. Vulkan Memory Allocator 3.2.1
     What:    Memory management for the Vulkan backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
 
-129. WebGradients
+132. WebGradients
     What:    Used in Qt GUI to provide presets for QGradient.
     Licence: MIT
     Source:  https://webgradients.com/
 
-130. Wintab API
+133. Wintab API
     What:    Used in the Qt platform plugin for Windows.
     Licence: LicenseRef-Lcs-Telegraphics
 
-131. X Server helper
+134. X Server helper
     What:    Used in Qt GUI (QRegion).
     Licence: X11 AND HPND
     Source:  https://www.x.org/
 
-132. XSVG
+135. XSVG
     What:    Used in the Qt SVG library.
     Licence: HPND-sell-variant
 
 Other files in the install folder
 ------------------------------------------------------------------------------
 
-133. Mesa 3D (llvmpipe), as opengl32sw.dll (as shipped with Qt 6.10.1)
+136. Mesa 3D (llvmpipe), as opengl32sw.dll (as shipped with Qt 6.10.1)
     What:    Software OpenGL for PCs without OpenGL 2 drivers, built by The Qt
              Company
     Licence: MIT; includes LLVM (Apache-2.0 WITH LLVM-exception)
     Source:  https://gitlab.freedesktop.org/mesa/mesa and
              https://github.com/llvm/llvm-project
 
-134. DirectX Shader Compiler (dxcompiler.dll) (as shipped with Qt 6.10.1)
+137. DirectX Shader Compiler (dxcompiler.dll) (as shipped with Qt 6.10.1)
     What:    Shader compiler used by Qt's Direct3D 12 back end
     Licence: NCSA AND Apache-2.0 WITH LLVM-exception (see text)
     Source:  https://github.com/microsoft/DirectXShaderCompiler
 
-135. ICU common library (icuuc.dll) (as deployed)
+138. ICU common library (icuuc.dll) (as deployed)
     What:    Unicode support, deployed by Qt's windeployqt
     Licence: Unicode-3.0 (ICU licence)
     Source:  https://github.com/unicode-org/icu
@@ -9888,6 +9919,89 @@ VapourSynth (headers) R72, commit e46204429041e95a881b61eedddd46c08f9a307c
 
 Licensed under the terms of: GNU Lesser General Public License, version 2.1.
 Full text in part 3.
+
+------------------------------------------------------------------------------
+TinySoundFont 0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+------------------------------------------------------------------------------
+
+Copyright (C) 2017-2023 Bernhard Schelling (Based on SFZero, Copyright (C) 2012 Steve Folta, https://github.com/stevefolta/SFZero)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+TinyMidiLoader 0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+------------------------------------------------------------------------------
+
+LICENSE (ZLIB)
+
+Copyright (C) 2017, 2018, 2020 Bernhard Schelling
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+------------------------------------------------------------------------------
+TimGM6mb 1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)
+------------------------------------------------------------------------------
+
+A data file the app reads at run time to play MIDI music; it is not linked
+into the program.
+
+Files: TimGM6mb.sf2
+Copyright: 2004 Tim Brechbill <https://www.timbrechbill.com>
+  2010 David Bolton <davidkbolton@gmail.com>
+License: GPL-2
+ This package is free software; you can redistribute it and/or modify
+ it under the terms of the GNU General Public License version 2.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <https://www.gnu.org/licenses/>
+ .
+ On Debian systems, the complete text of the GNU General
+ Public License version 2 can be found in "/usr/share/common-licenses/GPL-2".
+Comment:
+ Thomas • Dec 6, 2009 - 16:51
+ Tim came back to me with some more information about the soundfont: "I created
+ some of the samples myself and all others are either public domain or fall
+ under the terms of the GNU General Public License." For me this is enough to
+ add his soundfont to the repository.
+ <https://musescore.org/en/node/1463#comment-9168>
+
+Licensed under the terms of: GNU General Public License, version 2. Full text
+in part 3.
 
 ------------------------------------------------------------------------------
 Qt 6.10.1

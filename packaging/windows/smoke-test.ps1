@@ -12,7 +12,9 @@
   and its registry entries. Also checks that the install folder has the
   third-party notices (licence texts), the same text as
   packaging/third-party/THIRD-PARTY-NOTICES-windows.txt, where the app's
-  Help menu looks for them.
+  Help menu looks for them, and the MIDI instrument sounds (TimGM6mb.sf2).
+  A .mid among the media files proves MIDI plays: it fails to load, and
+  the app exits 1, without the instrument sounds.
 
   CI machines have no GPU, so the app is run with Qt's software OpenGL
   (opengl32sw.dll, shipped in the installer for exactly such machines).
@@ -63,7 +65,7 @@ if ((Get-FileHash $notices).Hash -ne (Get-FileHash $expectedNotices).Hash) {
 $text = Get-Content -Raw $notices
 foreach ($want in 'GNU General Public License, version 2', 'GNU General Public License, version 3',
                   'GNU Lesser General Public License, version 2.1', 'GNU Lesser General Public License, version 3',
-                  'FFmpeg', 'libplacebo', 'Qt Core') {
+                  'FFmpeg', 'libplacebo', 'Qt Core', 'TinySoundFont', 'TimGM6mb') {
     if (-not $text.Contains($want)) { throw "the notices do not mention ""$want""" }
 }
 $p = Start-Process -FilePath $exe -PassThru -ArgumentList '--notices-path' `
@@ -78,6 +80,15 @@ if (-not (Test-Path -LiteralPath $found) -or (Get-FileHash -LiteralPath $found).
     throw "the app looks for its notices at $found"
 }
 Write-Host "ok: $((Get-Item $notices).Length) bytes of notices installed, found by the app at $found"
+
+# --- MIDI instrument sounds (src/player/MidiStream.h) ----------------------------------
+$soundFont = Join-Path $dir 'TimGM6mb.sf2'
+$expectedSoundFont = Join-Path $PSScriptRoot '..\..\resources\soundfonts\TimGM6mb.sf2'
+if (-not (Test-Path $soundFont)) { throw "no TimGM6mb.sf2 (MIDI instrument sounds) after install" }
+if ((Get-FileHash $soundFont).Hash -ne (Get-FileHash $expectedSoundFont).Hash) {
+    throw "the installed TimGM6mb.sf2 differs from $expectedSoundFont"
+}
+Write-Host "ok: MIDI instrument sounds installed ($((Get-Item $soundFont).Length) bytes)"
 
 # --- "Open with" registration ---------------------------------------------------------
 $progIds = Get-ItemProperty 'HKCU:\Software\Classes\.mp4\OpenWithProgids' -ErrorAction SilentlyContinue

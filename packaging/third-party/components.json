@@ -1630,6 +1630,60 @@
     ]
   },
   {
+    "id": "tinysoundfont",
+    "name": "TinySoundFont",
+    "what": "MIDI synthesizer (tsf.h), compiled into the app",
+    "version": "0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)",
+    "licence": "MIT",
+    "source": "https://github.com/schellingb/TinySoundFont (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)",
+    "platforms": [
+      "macos",
+      "windows"
+    ],
+    "group": "midi",
+    "texts": [
+      "tinysoundfont/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "tinymidiloader",
+    "name": "TinyMidiLoader",
+    "what": "MIDI file reader (tml.h, part of TinySoundFont), compiled into the app",
+    "version": "0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)",
+    "licence": "Zlib",
+    "source": "https://github.com/schellingb/TinySoundFont (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)",
+    "platforms": [
+      "macos",
+      "windows"
+    ],
+    "group": "midi",
+    "texts": [
+      "tinysoundfont/tml-LICENSE.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "timgm6mb",
+    "name": "TimGM6mb",
+    "what": "General MIDI instrument sounds (SoundFont), the file TimGM6mb.sf2",
+    "version": "1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)",
+    "licence": "GPL-2.0-only",
+    "source": "https://github.com/musescore/musescore-old/commit/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef (the SoundFont file is its own source: the installed TimGM6mb.sf2 is that file, unchanged)",
+    "platforms": [
+      "macos",
+      "windows"
+    ],
+    "group": "midi",
+    "texts": [
+      "timgm6mb/copyright"
+    ],
+    "common": [
+      "GPL-2.0"
+    ],
+    "note": "A data file the app reads at run time to play MIDI music; it is not linked into the program."
+  },
+  {
     "id": "win-mesa",
     "name": "Mesa 3D (llvmpipe), as opengl32sw.dll",
     "what": "Software OpenGL for PCs without OpenGL 2 drivers, built by The Qt Company",

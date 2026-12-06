@@ -103,3 +103,4 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
+| tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |

@@ -33,6 +33,11 @@ can't check that.
 The smoke tests check that each installed app has the file, byte for byte,
 and that the app finds it (`VideoPlayer --notices-path`).
 
+The MIDI synthesizer (TinySoundFont, `src/third_party/tinysoundfont`) and its
+instrument sounds (TimGM6mb, `resources/soundfonts`) are listed under group
+`midi` in `components.json`; their texts are under `texts/tinysoundfont/` and
+`texts/timgm6mb/`.
+
 ## After a version bump
 
 - **A macOS library** (`build-libmpv.sh`): update its `version` and `source`

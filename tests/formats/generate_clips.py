@@ -289,14 +289,15 @@ CLIPS = [
          args=asrc(dur=1.0, layout="7.1") + ["-c:a", "truehd", "-strict", "-2"]),
     dict(name="audio_opus_51", dur=1.0, file="audio_opus_51.opus", container="Ogg Opus", ac="Opus 5.1", kind="audio",
          args=asrc(dur=1.0, layout="5.1") + ["-c:a", "libopus", "-b:a", "192k"]),
-    # Not recorded sound: notes for a synthesizer. libmpv has no MIDI
-    # synthesizer, so the app must say plainly that it can't play MIDI.
-    dict(name="audio_midi", file="audio_midi.mid", container="Standard MIDI file", ac="MIDI (notes, no recorded sound)", kind="audio",
-         expect="refused", message_has="MIDI", data=bytes.fromhex(
-             "4d54686400000006000000010060"          # MThd: format 0, 1 track, 96 ticks/beat
-             "4d54726b00000019"                      # MTrk, 25 bytes
-             "00c000" "00903c64" "8140803c00"         # program 0, note on C4, 1 beat later off
-             "00903e64" "8140803e00" "00ff2f00")),   # D4, end of track
+    # Not recorded sound: notes for a synthesizer. libmpv has none; the app
+    # plays the notes with its own (src/player/MidiStream.h): 0.5 s of notes
+    # and its 1 s release tail.
+    dict(name="audio_midi", dur=1.5, file="audio_midi.mid", container="Standard MIDI file", ac="MIDI (the app's synthesizer, TimGM6mb sounds)", kind="audio",
+         data=bytes.fromhex(
+             "4d54686400000006000000010060"          # MThd: format 0, 1 track, 96 ticks/beat (120 bpm)
+             "4d54726b00000017"                      # MTrk, 23 bytes
+             "00c000" "00903c64" "30803c00"           # piano, note on C4, half a beat later off
+             "00903e64" "30803e00" "00ff2f00")),     # D4, end of track
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can
