@@ -39,3 +39,7 @@ set_target_properties(VideoPlayer PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 vp_copy_mpv_runtime(VideoPlayer)
+
+# App icon, stylesheet and control icons (cmake/AppResources.cmake).
+include(AppResources)
+vp_add_app_resources(VideoPlayer)

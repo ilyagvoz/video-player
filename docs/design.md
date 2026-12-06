@@ -1,0 +1,239 @@
+# Look and feel
+
+The owner asked for a player that is "intuitive and easy to use" with "no
+fancy features". So the design has one idea: **the video owns the whole
+window.** Everything else stays out of the way until the mouse moves.
+
+![Mockup of the player window](mockup.png)
+
+*Mockup, rendered from [`mockup/mockup.html`](mockup/mockup.html) by
+`scripts/design/render_mockup.mjs`. It uses the real control icons and colours.*
+
+Out of scope on purpose: subtitles, picture adjustments (brightness, colour,
+zoom, crop), equalisers, speed control, skins, a library or media database.
+
+## 1. Principles
+
+1. **Nothing between the user and the picture.** No permanent toolbars, no
+   status bar. The controls float over the bottom of the video and fade away.
+2. **The window keeps the size the user gave it.** Loading a file never
+   resizes it; only the Fit button (or fullscreen) does. Because the controls
+   and the playlist float *over* the video, opening or hiding them never
+   changes the window or the video size either.
+3. **One obvious way to do each thing**, with a tooltip that names the
+   keyboard shortcut.
+4. **Dark and quiet.** Neutral near-black surfaces, light text, one warm
+   accent colour used sparingly (progress, the playing item, focus).
+
+## 2. Palette and type
+
+| Token | Value | Used for |
+|---|---|---|
+| window | `#0E0F13` | window background, letterbox area |
+| panel | `#16181E` (94 % opaque over video) | playlist panel |
+| surface | `#1F222A` | tooltips, menus, buttons on the empty screen |
+| line | `rgba(255,255,255,0.08)` | separators, panel edge |
+| text | `#ECECEC` | primary text and icons (`#F2F2F2`) |
+| text-dim | `#9AA0AA` | secondary text, durations, hints |
+| accent | `#FF8A3D` (gradient `#FF6B3D` to `#FFB547`) | seek progress, playing item, checked buttons |
+
+Type is the system UI font (Segoe UI on Windows, San Francisco on macOS) at
+13 px; time and durations at 12 px with tabular figures. No custom fonts.
+
+## 3. Main window
+
+Layers from bottom to top, all children of the central widget:
+
+1. **Video** (`MpvVideoWidget`) fills the window. Letterbox bars, when the
+   window and video shapes differ, are `window` black.
+2. **Control bar** (`ControlBar`, object name `ControlBar`) overlaid on the
+   bottom edge, full width (minus the playlist panel when it is open),
+   ~100 px tall including a transparent-to-black gradient so it reads on
+   bright video.
+3. **Playlist panel** (`PlaylistPanel`) overlaid on the right edge, 300 px wide.
+4. **Empty-state hint** (centred) when nothing is loaded.
+
+On **Windows** hide the menu bar (it would put a permanent strip above the
+video): its commands live in the controls, the empty screen and a right-click
+menu. On **macOS** keep the menu bar; it is global and costs no window space.
+With no menu bar and overlaid controls, the window's only chrome is the
+system title bar, which keeps the Fit rule simple.
+
+### Control bar
+
+```
+[seek bar ─────────────────●──────────────────────────────────]
+[⏮] [⏯] [⏭]  [🔊 ───●──]  12:41 / 33:20            [Fit] [☰] [⛶]
+```
+
+| Control | Object name | Icon | Tooltip | Behaviour |
+|---|---|---|---|---|
+| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item |
+| Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
+| Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
+| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
+| Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; mouse wheel over it or over the video changes it by 5 % |
+| Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
+| Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
+| Fit | `FitButton` | `fit` | **Fit window to video (F)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
+| Playlist | `PlaylistButton` | `playlist` | Playlist (L) | Checkable; shows/hides the panel |
+| Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (Enter) | Esc also leaves fullscreen |
+| Message | `MessageLabel` | | | Short amber notices, e.g. "Could not play clip.xyz", cleared after 6 s |
+
+All buttons are `QToolButton`s with `Qt::NoFocus`, so Space and the arrow keys
+always reach the window's shortcuts.
+
+### Fading
+
+- The control bar is shown on any mouse movement
+  over the window and fade out after **2 s** without movement; fade in
+  120 ms, fade out 250 ms (`QPropertyAnimation` on a `QGraphicsOpacityEffect`,
+  or on `windowOpacity` of an overlay).
+- When the controls are hidden and the pointer is over the video, the
+  **cursor is hidden** too (`Qt::BlankCursor`); it returns on movement.
+- Controls stay visible while: the pointer is over the bar or the playlist
+  panel, a slider is being dragged, a menu or tooltip is open, playback is
+  paused, nothing is loaded, or the file is audio only.
+- A keyboard action that changes something visible (seek, volume) shows the
+  bar briefly, then it fades again after 2 s.
+- The playlist panel does not auto-hide: the user opened it, the user closes it.
+
+### Mouse on the video
+
+- Single click: play/pause. Double click: fullscreen on/off (delay the single
+  click by the double-click interval so a double click doesn't also pause).
+- Wheel: volume up/down 5 %.
+- Right click: menu with Open files…, Open folder…, Fit window to video,
+  Fullscreen, Show playlist, About.
+
+## 4. Playlist panel
+
+- Header: title "Playlist", item count, and three small buttons: **Add**
+  (`add`, opens files), **Clear** (`clear`), **Close** (`close`).
+- One row per item: file name without the folder, duration on the right once
+  known. Long names are elided in the middle.
+- **Current item**: bold, accent colour, `now-playing` icon. The stylesheet
+  can't tell which row plays, so the model provides it (`Qt::FontRole`,
+  `Qt::ForegroundRole` `#FF8A3D`, `Qt::DecorationRole`). Give the other rows a
+  transparent icon of the same size so all names line up.
+- Double click or Enter on a row plays it. Click selects (several with
+  Shift/Ctrl/Cmd).
+- **Drag to reorder** inside the list (an accent line shows where it lands).
+- **Delete / Backspace** removes the selected rows. Removing the playing item
+  stops it and moves on to the next one.
+- **Drop target**: files or folders dropped on the panel are inserted where
+  they are dropped. Folders are added recursively, media files only, in
+  natural order ("2" before "10").
+- Footer hint: "Drop files or folders here to add · Drag to reorder · Delete
+  removes". Empty list: "Drop files or folders here".
+
+### Dropping on the video
+
+Dropping files or a folder on the video area **replaces** the playlist and
+starts the first file: you drop what you want to watch now. To add to the
+list without interrupting, drop on the open playlist panel or use Add.
+Hold **Shift** (macOS: **Option**) while dropping on the video to append
+instead.
+
+## 5. Empty state
+
+When nothing is loaded the whole window is a drop target:
+
+- the app icon, 64 px, slightly dimmed;
+- **"Drop videos or a folder here"** (`EmptyHintTitle`);
+- "Ctrl+O to open files · Ctrl+Shift+O for a folder" (`EmptyHintText`,
+  Cmd on macOS);
+- two buttons, **Open files…** and **Open folder…** (`EmptyOpenButton`);
+- while something is dragged over the window, a dashed outline appears.
+
+## 6. Audio-only files
+
+No picture, so the window shows the empty-state background with the app icon
+and the file name in place of the hint, and the controls stay visible. Fit is
+disabled. The window size does not change.
+
+## 7. Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| Space | Play / pause |
+| Left / Right | Seek back / forward 5 s |
+| Shift+Left / Shift+Right | Seek back / forward 30 s |
+| Up / Down | Volume up / down 5 % |
+| M | Mute on/off |
+| F | Fit window to video |
+| Enter (Return) | Fullscreen on/off |
+| Esc | Leave fullscreen |
+| N / P | Next / previous item |
+| L | Show / hide playlist |
+| Delete, Backspace | Remove selected playlist items (when the list has focus) |
+| Ctrl+O (Cmd+O) | Open files |
+| Ctrl+Shift+O (Cmd+Shift+O) | Open folder |
+
+## 8. App icon
+
+A dark rounded tile with a warm "viewfinder" frame around a play mark. The
+frame is the player's signature feature, fitting the window to the video;
+the `fit` control icon uses the same shape. At 32 px and below a bolder
+variant (two corners, larger play mark) keeps it legible.
+
+| File | What it is |
+|---|---|
+| `resources/icons/app/icon.svg` | master artwork |
+| `resources/icons/app/icon-small.svg` | 16-32 px variant |
+| `resources/icons/app/icon.ico` | Windows, 16-256 px (embedded in the .exe) |
+| `resources/icons/app/icon.icns` | macOS, 16-1024 px on Apple's icon grid (in the .app bundle) |
+| `resources/icons/app/icon-256.png` | window icon, `:/icons/app.png` |
+
+## 9. Using the resources in code
+
+Everything is compiled into the app from `resources/resources.qrc` by
+`cmake/AppResources.cmake`.
+
+| Resource | Path |
+|---|---|
+| Stylesheet | `:/style/style.qss` |
+| Control icons, 24 px and 48 px | `:/icons/<name>.png`, `:/icons/<name>@2x.png` |
+| Window icon | `:/icons/app.png` |
+
+Icon names: `play`, `pause`, `previous`, `next`, `volume-high`, `volume-low`,
+`volume-muted`, `fit`, `fullscreen`, `fullscreen-exit`, `playlist`, `add`,
+`clear`, `close`, `folder`, `now-playing`.
+
+```cpp
+// main.cpp, after creating QApplication
+QFile qss(QStringLiteral(":/style/style.qss"));
+if (qss.open(QIODevice::ReadOnly))
+    app.setStyleSheet(QString::fromUtf8(qss.readAll()));
+app.setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
+
+// Build icons from both sizes. Qt 6.4 only picks up "@2x" files on its own
+// when the screen is already high-DPI at load time, so add both explicitly.
+QIcon vpIcon(const QString &name)
+{
+    QIcon icon;
+    icon.addFile(QStringLiteral(":/icons/%1.png").arg(name));
+    icon.addFile(QStringLiteral(":/icons/%1@2x.png").arg(name));
+    return icon;
+}
+```
+
+Widgets styled by object name (`ControlBar`, `PlaylistPanel`) are plain
+`QWidget`s, which only paint a stylesheet background with
+`setAttribute(Qt::WA_StyledBackground)`.
+
+Overlaying normal widgets on the `QOpenGLWidget` video works, since Qt
+composites `QOpenGLWidget` with its siblings; keep the overlays as siblings
+of the video widget (not children of it), raised above it.
+
+## 10. Changing the artwork
+
+Edit the SVGs, then regenerate the PNG, ICO, ICNS and `.qrc` files and the
+mockup:
+
+```sh
+pip install cairosvg pillow
+python3 scripts/design/make_icons.py          # --check only reports stale files
+npm install playwright && npx playwright install chromium
+node scripts/design/render_mockup.mjs
+```

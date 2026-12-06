@@ -1,0 +1,303 @@
+/*
+ * Video Player - application stylesheet.
+ * Design and the object names it expects: docs/design.md.
+ * Load once at start-up:  qApp->setStyleSheet(<contents of :/style/style.qss>)
+ *
+ * Palette (keep in step with docs/design.md):
+ *   window      #0E0F13      panel     #16181E      surface  #1F222A
+ *   text        #ECECEC      text-dim  #9AA0AA      line     rgba(255,255,255,0.08)
+ *   accent      #FF8A3D      accent gradient #FF6B3D -> #FFB547
+ */
+
+/* ---- Base ------------------------------------------------------------- */
+
+QMainWindow, QMainWindow > QWidget#centralWidget {
+    background: #0E0F13;
+}
+
+QWidget {
+    color: #ECECEC;
+    font-size: 13px;
+    selection-background-color: rgba(255, 138, 61, 0.35);
+    selection-color: #FFFFFF;
+}
+
+QToolTip {
+    color: #ECECEC;
+    background: #1F222A;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+
+/* ---- Control bar (overlaid on the bottom of the video) ----------------- */
+/* The widget needs setAttribute(Qt::WA_StyledBackground) for this to paint. */
+
+#ControlBar {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                stop:0 rgba(0, 0, 0, 0),
+                                stop:0.35 rgba(0, 0, 0, 0.55),
+                                stop:1 rgba(0, 0, 0, 0.80));
+}
+
+#ControlBar QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 6px;
+    qproperty-iconSize: 24px 24px;
+}
+
+#ControlBar QToolButton:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+#ControlBar QToolButton:pressed {
+    background: rgba(255, 255, 255, 0.20);
+}
+
+#ControlBar QToolButton:checked {           /* playlist toggle while open */
+    background: rgba(255, 138, 61, 0.22);
+}
+
+#ControlBar QToolButton:disabled {          /* e.g. Fit with no video */
+    background: transparent;
+}
+
+#ControlBar QToolButton#PlayPauseButton {
+    padding: 7px;
+    qproperty-iconSize: 28px 28px;
+}
+
+#ControlBar QLabel#TimeLabel {
+    color: #ECECEC;
+    font-size: 12px;
+    padding: 0 6px;
+}
+
+#ControlBar QLabel#MessageLabel {
+    color: #FFB547;
+    font-size: 12px;
+}
+
+/* ---- Seek bar --------------------------------------------------------- */
+
+QSlider#SeekSlider {
+    min-height: 18px;               /* tall hit area, thin visible groove */
+}
+
+QSlider#SeekSlider::groove:horizontal {
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.22);
+}
+
+QSlider#SeekSlider::sub-page:horizontal {
+    border-radius: 2px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #FF6B3D, stop:1 #FFB547);
+}
+
+QSlider#SeekSlider::handle:horizontal {
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+    background: #FFFFFF;
+}
+
+QSlider#SeekSlider::handle:horizontal:hover,
+QSlider#SeekSlider::handle:horizontal:pressed {
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+}
+
+QSlider#SeekSlider:disabled::sub-page:horizontal {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+QSlider#SeekSlider:disabled::handle:horizontal {
+    background: transparent;
+}
+
+/* ---- Volume ----------------------------------------------------------- */
+
+QSlider#VolumeSlider {
+    min-width: 84px;
+    max-width: 84px;
+    min-height: 18px;
+}
+
+QSlider#VolumeSlider::groove:horizontal {
+    height: 3px;
+    border-radius: 1px;
+    background: rgba(255, 255, 255, 0.22);
+}
+
+QSlider#VolumeSlider::sub-page:horizontal {
+    border-radius: 1px;
+    background: #ECECEC;
+}
+
+QSlider#VolumeSlider::handle:horizontal {
+    width: 10px;
+    height: 10px;
+    margin: -4px 0;
+    border-radius: 5px;
+    background: #FFFFFF;
+}
+
+/* ---- Playlist panel (slides over the right edge of the video) ---------- */
+/* Also needs Qt::WA_StyledBackground. */
+
+#PlaylistPanel {
+    background: rgba(22, 24, 30, 0.94);
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#PlaylistPanel QLabel#PlaylistTitle {
+    color: #ECECEC;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0 4px;
+}
+
+#PlaylistPanel QLabel#PlaylistCount {
+    color: #9AA0AA;
+    font-size: 12px;
+}
+
+#PlaylistPanel QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px;
+    qproperty-iconSize: 18px 18px;
+}
+
+#PlaylistPanel QToolButton:hover {
+    background: rgba(255, 255, 255, 0.10);
+}
+
+QListView#PlaylistView {
+    color: #C9CDD4;                 /* set here, not on ::item, so the model's
+                                       ForegroundRole can colour the playing row */
+    background: transparent;
+    border: none;
+    outline: none;
+    padding: 4px 0;
+}
+
+QListView#PlaylistView::item {
+    padding: 7px 10px;
+    border-left: 3px solid transparent;
+    min-height: 20px;
+}
+
+QListView#PlaylistView::item:hover {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+QListView#PlaylistView::item:selected {
+    background: rgba(255, 255, 255, 0.10);
+}
+
+/* The playing row is marked by the model, since a stylesheet cannot tell
+   which row is playing: Qt::FontRole bold, Qt::ForegroundRole #FF8A3D and
+   Qt::DecorationRole the ":/icons/now-playing.png" icon. */
+
+QLabel#PlaylistDropHint {
+    color: #9AA0AA;
+    font-size: 12px;
+    padding: 16px;
+}
+
+/* ---- Empty state ------------------------------------------------------ */
+
+QLabel#EmptyHintTitle {
+    color: #ECECEC;
+    font-size: 18px;
+    font-weight: 600;
+    background: transparent;
+}
+
+QLabel#EmptyHintText {
+    color: #9AA0AA;
+    font-size: 13px;
+    background: transparent;
+}
+
+QPushButton#EmptyOpenButton {
+    color: #ECECEC;
+    background: #1F222A;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+    padding: 7px 16px;
+}
+
+QPushButton#EmptyOpenButton:hover {
+    background: #272B35;
+    border-color: rgba(255, 138, 61, 0.60);
+}
+
+/* ---- Menus (right-click menu; the macOS menu bar is native) ------------ */
+
+QMenu {
+    background: #1F222A;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 6px 22px 6px 14px;
+    border-radius: 5px;
+}
+
+QMenu::item:selected {
+    background: rgba(255, 138, 61, 0.28);
+}
+
+QMenu::item:disabled {
+    color: #6B707A;
+}
+
+QMenu::separator {
+    height: 1px;
+    margin: 4px 8px;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+QMenuBar {
+    background: #16181E;
+}
+
+QMenuBar::item:selected {
+    background: rgba(255, 255, 255, 0.10);
+}
+
+/* ---- Slim scroll bars ------------------------------------------------- */
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 2px;
+    min-height: 24px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: rgba(255, 255, 255, 0.30);
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    height: 0;
+    background: none;
+}
