@@ -163,6 +163,11 @@ private:
             });
             QTimer::singleShot(kServerKeepsMs, socket, [socket] { socket->abort(); });
             connect(socket, &QLocalSocket::readyRead, this, [this, id] { onReadyRead(id); });
+            // A start that connected before this end was ready may have
+            // written already, and that readyRead came before the connect
+            // above (seen with Windows pipes under Wine): read it now.
+            if (socket->bytesAvailable() > 0)
+                QMetaObject::invokeMethod(this, [this, id] { onReadyRead(id); }, Qt::QueuedConnection);
         }
     }
 
@@ -176,7 +181,10 @@ private:
             return;
         Connection &c = *it;
         QLocalSocket *socket = c.socket;
-        c.buffer += socket->readAll();
+        const QByteArray bytes = socket->readAll();
+        if (bytes.isEmpty())
+            return;   // nothing new (Windows' pipe reader can say so)
+        c.buffer += bytes;
         switch (c.state) {
         case State::Reading: {
             bool complete = false;
@@ -373,8 +381,7 @@ SingleInstance::Role SingleInstance::start(const QStringList &files, int timeout
             return Role::Sent;
         case Send::NoAnswer:
             // It runs but doesn't answer (hung, or busy for seconds): a
-            // window of our own is better than nothing.
-            m_error = QStringLiteral("the running Video Player did not answer");
+            // window of our own is better than nothing. sendTo() said why.
             return Role::Standalone;
         case Send::OtherAccount:
             m_error = QStringLiteral("the Video Player that answers runs under another user account");
@@ -443,8 +450,10 @@ SingleInstance::Send SingleInstance::sendTo(const QStringList &files)
     // This start was launched by Explorer, so it is in front: pass that on.
     AllowSetForegroundWindow(ASFW_ANY);
 #endif
-    if (socket.write(encode(files)) < 0 || !socket.waitForBytesWritten(m_answerMs))
+    if (socket.write(encode(files)) < 0 || !socket.waitForBytesWritten(m_answerMs)) {
+        m_error = QStringLiteral("the running Video Player did not take the files (%1)").arg(socket.errorString());
         return Send::NoAnswer;
+    }
     QByteArray answer;
     QElapsedTimer timer;
     timer.start();
@@ -458,11 +467,20 @@ SingleInstance::Send SingleInstance::sendTo(const QStringList &files)
     }
     // No answer in time: give up, and send no confirmation, so the primary
     // drops these files when it gets round to them (this start opens them).
-    if (!answer.startsWith(kAnswer))
+    if (!answer.startsWith(kAnswer)) {
+        m_error = QStringLiteral("the running Video Player did not answer in %1 ms (%2)")
+                      .arg(timer.elapsed())
+                      .arg(socket.state() == QLocalSocket::ConnectedState ? QStringLiteral("still connected")
+                                                                           : socket.errorString());
         return Send::NoAnswer;
+    }
     // From here the files are the primary's.
-    if (socket.write(kConfirm) < 0 || !socket.waitForBytesWritten(m_answerMs))
-        return Send::NoAnswer;   // it is gone, files and all
+    if (socket.write(kConfirm) < 0 || !socket.waitForBytesWritten(m_answerMs)) {
+        // It is gone, files and all.
+        m_error = QStringLiteral("the running Video Player closed before it took the files (%1)")
+                      .arg(socket.errorString());
+        return Send::NoAnswer;
+    }
     // The primary closes once it has read the confirmation; waiting for that
     // keeps a closing pipe from taking the last bytes with it.
     if (socket.state() == QLocalSocket::ConnectedState)
