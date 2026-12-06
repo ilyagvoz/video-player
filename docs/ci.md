@@ -45,10 +45,11 @@ up the machine, checking out, and restoring and saving the caches.
 
 The tests have grown since: `tst_window_size` (about 55 s),
 `tst_big_folder` (about 16 s) and `tst_seek` (about 20 s) joined, and
-`tst_window` takes about 50 s. On GitHub's runner on 6 December 2026 the
-Test step took about 150 s and the whole job 3-4 minutes, under the
-5-minute timeout with less room than before: time any new test before
-adding it.
+`tst_window` takes about 75 s. On GitHub's runner on 6 December 2026 the
+Test step took about 180 s and the whole job about 4 minutes 10 s (without
+`tst_seek`, 21 s of it: 3 minutes 57 s), under the 5-minute timeout with
+little room left: time any new test before adding it, and look for time
+to win back in the slowest ones first.
 
 `formats.yml` (all 99 sample files and 2 controls):
 
