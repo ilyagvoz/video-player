@@ -34,6 +34,37 @@ ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=720x480:rate=5:duration=2,setsar=8/9" 
        -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
        -movflags +faststart color_720x480_tallpixels.mp4
 ffmpeg -display_rotation 90 -i color_160x90.mp4 -c copy color_160x90_rotated90.mp4
+
+# Real-world shapes for the window-size test. Phone video: stored 1280x720,
+# shown upright (720x1280). 16:9 DVD: wide pixels (NTSC 32:27, PAL 64:45).
+V="-c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -movflags +faststart"
+C="color=c=0x2f8fd8"
+ffmpeg -f lavfi -i "$C:size=1280x720:rate=5:duration=2" $V phone.mp4
+ffmpeg -display_rotation 270 -i phone.mp4 -c copy color_1280x720_rotated270.mp4
+ffmpeg -display_rotation 180 -i color_160x90.mp4 -c copy color_160x90_rotated180.mp4
+ffmpeg -f lavfi -i "$C:size=720x480:rate=5:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
+ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
+ffmpeg -display_rotation 90 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated90.mp4
+
+# The picture changes size part-way: one H.264 stream in MPEG-TS, 2 s at
+# 640x360, then 20 s at 480x360 (long, so a test sees the second size).
+T="-c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -f mpegts"
+ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $T a.ts
+ffmpeg -f lavfi -i "$C:size=480x360:rate=2:duration=20" $T b.ts
+cat a.ts b.ts > color_640x360_then_480x360.ts
+
+# Audio only, and the same with cover art (one solid-colour picture each).
+S="sine=frequency=660:sample_rate=44100:duration=2"
+ffmpeg -f lavfi -i "$S" -c:a libmp3lame -b:a 32k -ac 1 tone.mp3
+ffmpeg -f lavfi -i "$S" -c:a flac -ac 1 -sample_fmt s16 tone.flac
+ffmpeg -f lavfi -i "$S" -c:a aac -b:a 24k -ac 1 -movflags +faststart tone.m4a
+ffmpeg -f lavfi -i "$C:size=300x300" -frames:v 1 cover_sq.png
+ffmpeg -f lavfi -i "$C:size=320x240" -frames:v 1 -q:v 2 cover_43.jpg
+ffmpeg -f lavfi -i "$C:size=500x500" -frames:v 1 -q:v 2 cover_big.jpg
+ffmpeg -i tone.mp3 -i cover_sq.png -map 0 -map 1 -c copy -id3v2_version 3 \
+       -disposition:v attached_pic tone_cover.mp3
+ffmpeg -i tone.m4a -i cover_43.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.m4a
+ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.flac
 ```
 
 | File | Content |
@@ -50,3 +81,13 @@ ffmpeg -display_rotation 90 -i color_160x90.mp4 -c copy color_160x90_rotated90.m
 | color_720x480_tallpixels.mp4 | the same, 720x480 with 8:9 pixels, shown 720x540 |
 | color_160x90.mp4 | the same, tiny 16:9 (Fit enlarges it) |
 | color_160x90_rotated90.mp4 | the same, with 90° display rotation, so 90x160 |
+| color_1280x720_rotated270.mp4 | phone video: stored 1280x720, 270° display rotation, shown 720x1280 |
+| color_160x90_rotated180.mp4 | 160x90 upside down (same shape) |
+| color_720x480_widepixels.mp4 | 16:9 DVD: 720x480 with 32:27 pixels, shown 853x480 |
+| color_720x576_widepixels.mp4 | 16:9 PAL DVD: 720x576 with 64:45 pixels, shown 1024x576 |
+| color_720x480_widepixels_rotated90.mp4 | wide pixels and turned 90°, shown 480x853 |
+| color_640x360_then_480x360.ts | MPEG-TS whose picture changes from 640x360 to 480x360 after 2 s |
+| tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
+| tone_cover.mp3 | MP3 with a 300x300 PNG cover |
+| tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
+| tone_cover.flac | FLAC with a 500x500 JPEG cover |
