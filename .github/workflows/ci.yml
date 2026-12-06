@@ -3,8 +3,8 @@ name: CI
 # Actions minutes are scarce: Mac minutes count 10x and Windows 2x against
 # the allowance, and each job is rounded up to a whole minute. So Linux runs
 # on every push; Windows and one Mac (installers and their smoke tests) run
-# on pull requests into main that aren't drafts, on main, and by hand; the
-# extra Macs when the Mac packaging changes, or by hand. The plan job decides. docs/ci.md explains it, and
+# on pull requests that aren't drafts, on main, and by hand; the extra Macs
+# when the Mac packaging changes, or by hand. The plan job decides. docs/ci.md explains it, and
 # how to run more from the Actions tab.
 
 on:
@@ -47,6 +47,9 @@ env:
 jobs:
   plan:
     uses: ./.github/workflows/plan.yml
+    permissions:
+      contents: read
+      checks: read
 
   linux:
     name: Linux (Ubuntu, system Qt + libmpv)
@@ -216,8 +219,8 @@ jobs:
 
   # The same .dmg on other Macs than the one that built it: an older macOS
   # (15) on Apple Silicon, and an Intel Mac, which runs the app's Intel half.
-  # Wide tier: when a change touches packaging/macos/, or when started by
-  # hand with "wide" ticked. Each takes under a minute but bills 10, and the
+  # Wide tier: when the pull request (or the push to main) touches
+  # packaging/macos/, or when started by hand with "wide" ticked. Each takes under a minute but bills 10, and the
   # .dmg's minimum macOS is already checked file by file when it is made.
   macos-other:
     name: ${{ matrix.name }} (run the .dmg built above)

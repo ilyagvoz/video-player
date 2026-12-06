@@ -10,6 +10,10 @@ on:
         description: 'Extended regex: a change to a matching file turns the wide tier on'
         type: string
         default: '^packaging/macos/'
+      wide-checks:
+        description: "Extended regex for the wide tier's job names: once they pass in a pull request, later pushes that don't touch wide-paths skip them"
+        type: string
+        default: '^macOS 15'
     outputs:
       desktop:
         description: "'true' when Windows and one macOS job should run"
@@ -49,4 +53,5 @@ jobs:
           WANT_DESKTOP: ${{ github.event.inputs.desktop }}
           WANT_WIDE: ${{ github.event.inputs.wide }}
           WIDE_PATHS: ${{ inputs.wide-paths }}
+          WIDE_CHECKS: ${{ inputs.wide-checks }}
         run: bash scripts/ci/plan-checks.sh

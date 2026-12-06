@@ -13,7 +13,8 @@
 # Reads the event from the environment (set by .github/workflows/plan.yml):
 #   EVENT, ACTION, BASE_REF, BASE_SHA, DRAFT, BEFORE, AFTER, REPO,
 #   WANT_DESKTOP, WANT_WIDE (inputs of a run started by hand),
-#   WIDE_PATHS (files whose change turns the wide tier on)
+#   WIDE_PATHS (files whose change turns the wide tier on),
+#   WIDE_CHECKS (names of the wide tier's jobs, to carry a pass forward)
 # and uses `gh api` (GH_TOKEN) to see what changed since the pull request's
 # previous head and how that head's checks ended.
 set -uo pipefail
@@ -21,6 +22,10 @@ set -uo pipefail
 desktop=true
 wide=false
 why=""
+
+# A comparison's status, its file count, then each file's name, and its old
+# name too when it was renamed (a file moved out of src/ counts as src/).
+FILES_JQ='.status, (.files | length), (.files[] | .filename, (.previous_filename // empty))'
 
 # Files that never change what the app does or how it is built. Keep in
 # step with paths-ignore in the workflows.
@@ -54,7 +59,7 @@ desktop_passed() {
 docs_only_since() {
   local before=$1 after=$2 out status count f
   out=$(gh api "repos/$REPO/compare/$before...$after" \
-          --jq '.status, (.files | length), (.files[].filename)') || return 1
+          --jq "$FILES_JQ") || return 1
   status=$(sed -n 1p <<< "$out")
   count=$(sed -n 2p <<< "$out")
   [[ "$status" == ahead && "$count" =~ ^[0-9]+$ && "$count" -gt 0 && "$count" -lt 300 ]] || return 1
@@ -67,17 +72,51 @@ docs_only_since() {
 # True if a file matching $WIDE_PATHS (an extended regex; by default
 # packaging/macos/, how the .dmg is built and checked) changed from $1 to
 # $2, counted from their common ancestor. Then the wide tier runs too. On
-# an error: false (that tier is extra).
+# an error: false (that tier is extra). For a pull request $1 is its base,
+# so every push to it runs that tier, and a failure there can't be hidden
+# by a later push that doesn't touch those files.
 touches_wide_paths() {
   local from=$1 to=$2 out count
   [[ -n "$from" && ! "$from" =~ ^0+$ && -n "$to" ]] || return 1
   out=$(gh api "repos/$REPO/compare/$from...$to" \
-          --jq '.status, (.files | length), (.files[].filename)') || return 1
+          --jq "$FILES_JQ") || return 1
   count=$(sed -n 2p <<< "$out")
   [[ "$count" =~ ^[0-9]+$ ]] || return 1
   # GitHub lists at most 300 files: with more, assume it does.
   [[ "$count" -lt 300 ]] || return 0
-  sed -n '3,$p' <<< "$out" | grep -Eq "${WIDE_PATHS:-^packaging/macos/}"
+  # No pipe: grep -q stops at the first match, and under pipefail the
+  # writer's SIGPIPE would turn that match into a miss.
+  grep -Eq "${WIDE_PATHS:-^packaging/macos/}" <<< "$(sed -n '3,$p' <<< "$out")"
+}
+
+# Prints the newest commit of the pull request, before its head $2 and after
+# its base $1, whose wide-tier checks ($WIDE_CHECKS, an extended regex for
+# job names; by default the extra Macs) ran and all passed. Commits whose
+# wide checks didn't run (skipped, or no checks at all) are passed over; the
+# first one where they failed or were cancelled ends the search: none. Looks
+# at 20 commits at most.
+last_wide_pass() {
+  local base=$1 head=$2 shas sha rows name concl ran bad n=0 re=${WIDE_CHECKS:-^macOS 15}
+  [[ -n "$base" && -n "$head" ]] || return 1
+  shas=$(gh api "repos/$REPO/compare/$base...$head" --jq '.commits[].sha') || return 1
+  while IFS= read -r sha; do
+    [[ -n "$sha" && "$sha" != "$head"* ]] || continue
+    (( n++ < 20 )) || return 1
+    rows=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" \
+             --jq '.check_runs[] | [.name, (.conclusion // .status)] | @tsv') || return 1
+    ran=0; bad=0
+    while IFS=$'\t' read -r name concl; do
+      [[ -n "$name" && "$name" =~ $re ]] || continue
+      case "$concl" in
+        success) ran=1 ;;
+        skipped|neutral) ;;
+        *) bad=1 ;;
+      esac
+    done <<< "$rows"
+    (( bad )) && return 1
+    if (( ran )); then echo "$sha"; return 0; fi
+  done < <(tac <<< "$shas")
+  return 1
 }
 
 case "${EVENT:-}" in
@@ -96,20 +135,20 @@ case "${EVENT:-}" in
     if [[ "${DRAFT:-false}" == true ]]; then
       desktop=false
       why="draft pull request: Linux only until it is marked ready for review"
-    elif [[ "${BASE_REF:-}" != main ]]; then
-      desktop=false
-      why="pull request into ${BASE_REF:-?}, not main: Linux only; its pull request into main runs the rest"
     elif [[ "${ACTION:-}" == synchronize && -n "${BEFORE:-}" && ! "${BEFORE}" =~ ^0+$ ]] \
          && docs_only_since "$BEFORE" "${AFTER:-}" && desktop_passed "$BEFORE"; then
       desktop=false
       why="only documentation changed since ${BEFORE:0:7}, whose Windows and macOS checks passed"
     else
-      why="pull request into main: Linux, Windows and one Mac"
-      from=${BASE_SHA:-}
-      [[ "${ACTION:-}" == synchronize && -n "${BEFORE:-}" && ! "${BEFORE}" =~ ^0+$ ]] && from=$BEFORE
-      if touches_wide_paths "$from" "${AFTER:-}"; then
-        wide=true
-        why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed, so the wide tier too"
+      why="pull request into ${BASE_REF:-?}: Linux, Windows and one Mac"
+      if touches_wide_paths "${BASE_SHA:-}" "${AFTER:-}"; then
+        if c=$(last_wide_pass "${BASE_SHA:-}" "${AFTER:-}") \
+           && ! touches_wide_paths "$c" "${AFTER:-}"; then
+          why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed in this pull request, but not since ${c:0:7}, where the wide tier passed"
+        else
+          wide=true
+          why="$why; files matching ${WIDE_PATHS:-^packaging/macos/} changed, so the wide tier too"
+        fi
       fi
     fi
     ;;

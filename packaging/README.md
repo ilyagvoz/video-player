@@ -1,7 +1,7 @@
 # Installers
 
-CI builds both installers on every pull request into `main` that isn't a
-draft, on `main`, and when run by hand ([docs/ci.md](../docs/ci.md)), and
+CI builds both installers on every pull request that isn't a draft, on
+`main`, and when run by hand ([docs/ci.md](../docs/ci.md)), and
 keeps them as downloads on the run's page (Actions > the run > Artifacts):
 
 | Download | What it is |
@@ -114,8 +114,8 @@ machines:
   the app out, check its signature and its notices file (as on Windows),
   play sample files with it, natively and (its Intel half) under Rosetta.
   The same .dmg is then run on two other Macs, macOS 15 on Apple Silicon and
-  macOS 15 on Intel, when a change touches `packaging/macos/` or when CI is
-  run by hand with "wide" ticked.
+  macOS 15 on Intel, when a pull request touches `packaging/macos/` or when
+  CI is run by hand with "wide" ticked.
 
 ## Which macOS versions it runs on
 

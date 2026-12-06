@@ -14,20 +14,24 @@ tiers a run gets, and writes its reason on the run's summary page.
 | Tier | Jobs in CI | Runs on |
 |---|---|---|
 | Linux | Linux build and tests, Linux debug (app quits cleanly) | every push to a pull request, every push to `main`, every run by hand |
-| Desktop | Windows: build, tests, installer, smoke test. macOS (Apple Silicon runner): universal build, tests, `.dmg`, smoke test | pull requests into `main` that aren't drafts, pushes to `main`, runs by hand (ticked by default). Starts only after the Linux build and tests pass. |
-| Wide | The same `.dmg` on macOS 15 (Apple Silicon) and on an Intel Mac | a change to `packaging/macos/`, or a run by hand with **wide** ticked |
+| Desktop | Windows: build, tests, installer, smoke test. macOS (Apple Silicon runner): universal build, tests, `.dmg`, smoke test | pull requests that aren't drafts, pushes to `main`, runs by hand (ticked by default). Starts only after the Linux build and tests pass. |
+| Wide | The same `.dmg` on macOS 15 (Apple Silicon) and on an Intel Mac | desktop runs of a pull request whose changes touch `packaging/macos/` (once they have passed, later pushes that don't touch it again skip them; a failure is never skipped over), a push to `main` that touches it, or a run by hand with **wide** ticked |
 
-Nothing runs for a change that only touches documentation (`*.md` at the top,
-`docs/`, any `README.md`).
+A pull request whose changes, taken together, touch only documentation
+(`*.md` at the top, `docs/`, any `README.md`) runs nothing, and so does a
+push to `main` that touches only documentation. (For a pull request GitHub
+looks at the whole pull request, not at the latest push.)
 
 The desktop tier is skipped on a pull request's push when:
 
 - the pull request is a **draft** (it runs when the pull request is marked
   ready for review);
-- the pull request goes into another branch than `main` (stacked pull
-  requests): its own pull request into `main` runs it;
-- the push changed only documentation **and** the previous head's Windows and
-  macOS jobs all passed. If they failed, were cancelled or never ran, it runs.
+- the push changed only documentation (a file moved out of the code into
+  `docs/` doesn't count), it simply adds commits to the previous head (no
+  force-push or rebase), **and** that head's Windows and macOS jobs all
+  passed. If they failed, were cancelled or never ran, it runs. That earlier
+  result was for the pull request merged with `main` as it was then; if
+  `main` has moved a lot since, run it by hand before merging.
 
 ## Running more by hand
 
@@ -43,13 +47,15 @@ gh api -X POST repos/ilyagvoz/video-player/actions/workflows/ci.yml/dispatches \
 (This works once the workflow is on `main`, as GitHub only offers it for
 workflows on the default branch.)
 
-Run the wide tier before a release, and whenever the app's macOS packaging or
-its minimum macOS changes outside `packaging/macos/`.
+Run the wide tier before a release, and whenever something outside
+`packaging/macos/` could change how the `.dmg` runs on other Macs (its
+minimum macOS, for example, which is set in the workflow).
 
 ## Habits that save the most
 
 - **Iterate in a draft pull request** and mark it ready for review when it is
-  ready to be judged: Windows and Mac then run once, not on every push.
+  ready to be judged: Windows and Mac then run from that point on, not on
+  every push of the work in progress.
 - Push fixes together rather than one by one. A newer push cancels the run of
   an older one on the same pull request, but whatever Mac minutes it already
   used are spent.
@@ -87,10 +93,10 @@ jobs:
 
 For the format playback workflow that means: making the clips and playing
 them on Linux on every push; playing them on Windows and macOS (one Mac job of
-5 to 9 minutes, so 50 to 90 minutes of allowance) only in its wide tier, and
-its macOS diagnostic step only in a run by hand. The `summary` job then needs
-`if: always() && needs.plan.outputs.wide == 'true'` and `--expect Linux` when
-only Linux ran.
+5 to 9 minutes, so 50 to 90 minutes of allowance) only in its wide tier, that
+is when the playback engine or the test changes, or by hand; and its macOS
+diagnostic step only in a run by hand. The results table then expects only
+Linux when only Linux ran.
 
 ## Costs, measured
 

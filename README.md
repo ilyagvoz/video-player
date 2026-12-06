@@ -29,9 +29,9 @@ Coming next:
 
 ## Install
 
-CI builds an installer for each system on every pull request into `main`
-that isn't a draft, and on `main` (on GitHub: Actions > the run >
-Artifacts; [docs/ci.md](docs/ci.md) says which runs):
+CI builds an installer for each system on every pull request that isn't a
+draft, and on `main` (on GitHub: Actions > the run > Artifacts;
+[docs/ci.md](docs/ci.md) says which runs):
 
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in

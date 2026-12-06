@@ -140,8 +140,8 @@ console).
 
 `.github/workflows/ci.yml` builds and runs the tests. To save Actions
 minutes, not every job runs on every push: Linux always; Windows and the
-first macOS job on pull requests into `main` that aren't drafts, on `main`
-and by hand; the macOS 15 jobs when `packaging/macos/` changes or by hand.
+first macOS job on pull requests that aren't drafts, on `main` and by hand;
+the macOS 15 jobs when `packaging/macos/` changes or by hand.
 [docs/ci.md](docs/ci.md) has the rules and how to run more.
 
 | Job | Machine | Qt | libmpv |
