@@ -7,9 +7,10 @@ a taskbar and a free area, like a desktop. Each check prints one PASS or FAIL
 line; the exit code is 1 if any check failed.
 
 Phases (in this order; --phases picks some):
-  install    run the installer silently for the current user, then check the
-             files, the third-party notices (and that the app finds them) and
-             the "Open with" registry entries
+  install    run the installer silently for the current user (for all users
+             if Wine can't: it has no per-user Program Files folder), then
+             check the files, the third-party notices (and that the app finds
+             them) and the "Open with" registry entries
   tests      the unit tests (sizing rules, playlist, libmpv player) as
              Windows programs, from the build folder
   play       play every clip of the format test's manifest with the installed
@@ -20,7 +21,8 @@ Phases (in this order; --phases picks some):
   window     the window-size rules: the user's window size stays when the
              file changes and the picture fills it keeping its shape; Fit
              makes the window as large as the free screen area allows with
-             no black bars; a resize after Fit is kept; Ctrl+Q quits with 0
+             no black bars; a resize after Fit is kept; quitting (Ctrl+Q,
+             else closing the window) ends the app with exit code 0
   restart    the size from before quitting comes back on the next start
   uninstall  the uninstaller removes the app and its registry entries
 
