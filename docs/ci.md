@@ -43,18 +43,21 @@ up the machine, checking out, and restoring and saving the caches.
 | **Steps in total** | **89 s** | **47 s** |
 | With GitHub's overhead, about | 2 min | 1-1.5 min |
 
-`formats.yml` (all 48 sample files and 2 controls):
+`formats.yml` (all 99 sample files and 2 controls):
 
-| Step | First run | Typical run |
+| Step | A run | Another run |
 |---|---|---|
-| apt install (as above, plus FFmpeg) | 32 s | 11 s |
-| Generate clips | 11 s | 11 s |
-| Build the app (Release) | 17 s | 2 s |
-| Play every clip, in two halves at once | 68 s | 68 s |
-| **Steps in total** | **128 s** | **92 s** |
-| With GitHub's overhead, about | 2.5 min | 2 min |
+| apt install (as above, plus FFmpeg) | 31 s | 45 s |
+| Generate clips | 15 s | 12 s |
+| Build the app (Release) | 24 s | 19 s |
+| Play every clip, in two halves at once | 110 s | 106 s |
+| **Steps in total** | **180 s** | **182 s** |
+| With GitHub's overhead | 3 min 16 s | 3 min 25 s |
 
-Playing the clips one after another takes ~130 s: playback is real-time, so
+(Measured on pull request 16, which added 51 rarer and damaged files of
+1 s each.)
+
+Playing the clips one after another takes ~200 s: playback is real-time, so
 the machine is mostly idle, and the workflow plays two halves of the list at
 once on two virtual displays and joins their results.
 

@@ -4,7 +4,9 @@
 
 #include "player/MpvPlayer.h"
 
+#include <QFile>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 namespace {
@@ -59,6 +61,7 @@ private slots:
         showLog(player);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy position(&player, &MpvPlayer::positionChanged);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
 
         QSignalSpy idle(&player, &MpvPlayer::idleChanged);
         player.load(media("clip_160x90.mp4"));
@@ -70,6 +73,68 @@ private slots:
         QVERIFY(qAbs(player.position() - 2.0) < 0.2 || player.position() == 0.0);
         // Went busy while playing, then idle again after the end.
         QTRY_VERIFY_WITH_TIMEOUT(idle.count() >= 2 && player.isIdle(), kTimeoutMs);
+        QVERIFY(incomplete.isEmpty());   // a whole file is not "cut short"
+    }
+
+    // An interrupted download: the first half of a file whose index comes
+    // first. The half that is there plays, then the player says the file
+    // ended early.
+    void saysWhenAFileIsCutShort()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("half.mp4"));
+        QVERIFY(QFile::copy(media("clip_160x90.mp4"), path));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.resize(file.size() / 2));
+        file.close();
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        player.load(path);
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(incomplete.count(), 1);
+        QCOMPARE(incomplete.first().at(0).toString(), path);
+        QVERIFY(failed.isEmpty());
+    }
+
+    // The reason shown for a file that can't be played says what is wrong
+    // in plain words.
+    void describesWhyAFileCantPlay()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString empty = dir.filePath(QStringLiteral("empty.mkv"));
+        const QString midi = dir.filePath(QStringLiteral("song.mid"));
+        QFile e(empty);
+        QVERIFY(e.open(QIODevice::WriteOnly));
+        e.close();
+        QFile m(midi);
+        QVERIFY(m.open(QIODevice::WriteOnly));
+        m.write(QByteArray::fromHex("4d54686400000006000000010060"));
+        m.close();
+
+        const auto reasonFor = [](const QString &path) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+            player.load(path);
+            return failed.wait(kTimeoutMs) ? failed.first().at(1).toString() : QString();
+        };
+        // Each reason is asked for once: every call starts a player.
+        const QString emptyReason = reasonFor(empty);
+        QVERIFY2(emptyReason.contains(QLatin1String("empty")), qPrintable(emptyReason));
+        const QString midiReason = reasonFor(midi);
+        QVERIFY2(midiReason.contains(QLatin1String("MIDI")), qPrintable(midiReason));
+        const QString textReason = reasonFor(media("not_media.txt"));
+        QVERIFY2(textReason.contains(QLatin1String("not a video or audio file")), qPrintable(textReason));
+        const QString goneReason = reasonFor(dir.filePath(QStringLiteral("gone.mp4")));
+        QVERIFY2(goneReason.contains(QLatin1String("no longer there")), qPrintable(goneReason));
     }
 
     void holdsTheLastFrameAtTheEnd()
