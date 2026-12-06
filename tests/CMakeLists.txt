@@ -118,7 +118,10 @@ if(VP_UI_TESTS)
     target_compile_definitions(tst_launch PRIVATE
         VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
     add_test(NAME tst_launch COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_launch>)
+    # It starts four copies of the app at once, and the files they hand over
+    # must join one list in name order. Beside the other tests (ctest -j on
+    # CI's 2 cores) a hand-over once came too late for that, so it runs alone.
     set_tests_properties(tst_launch PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
-        TIMEOUT 300)
+        TIMEOUT 300 RUN_SERIAL TRUE)
 endif()
