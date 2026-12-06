@@ -86,7 +86,8 @@ script install it for you at the end, add `-Install` to the last command.
 1. Open **Terminal** (in Applications, Utilities).
 2. Install Apple's command-line developer tools: type
    `xcode-select --install`, press **Enter**, and click **Install** in the
-   window that appears (about 10 minutes).
+   window that appears (about 10 minutes). You don't need Apple's full Xcode
+   app: these tools are enough to build the player.
 3. Install Homebrew, a tool installer for the Mac: open https://brew.sh, copy
    the one command shown under "Install Homebrew" into Terminal, press
    **Enter**, and follow what it prints (it asks for your Mac password, and

@@ -5,7 +5,7 @@ Video Player is C++17 + Qt 6 (Widgets) + libmpv, built with CMake.
 | Need | Version |
 |---|---|
 | CMake | 3.21 or newer |
-| C++ compiler | MSVC 2022, Apple Clang (Xcode 15+), GCC 11+ or Clang 14+ |
+| C++ compiler | MSVC 2022, Apple Clang (Xcode 15+, or just its command line tools: Qt needs the Xcode app only to build Qt itself), GCC 11+ or Clang 14+ |
 | Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). The Windows and macOS installers use 6.10.1 (macOS 26 needs 6.9.2 or newer). |
 | libmpv | mpv 0.33 or newer (client API 1.108) |
 | Ninja | recommended generator on every OS |

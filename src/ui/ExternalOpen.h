@@ -13,6 +13,9 @@ class MainWindow;
 ///  - on macOS by Finder ("Open With", a double-click, a drop on the Dock
 ///    icon), as one QFileOpenEvent per file (install this as an event filter
 ///    on the application); the window comes to the front, out of the Dock.
+///    A folder dropped on the Dock icon comes the same way (Info.plist
+///    declares folders, at rank None) and opens as Open Folder does: its
+///    media files in natural order, read in the background.
 ///
 /// What arrives within a moment forms one batch: Explorer starts the app
 /// once per selected file, and Finder sends one event per file. A batch

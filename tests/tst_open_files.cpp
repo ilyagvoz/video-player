@@ -125,6 +125,30 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), (QStringList{file("a-first.mp4"), file("b-second.mp4")}));
     }
 
+    // macOS: a folder dropped on the Dock icon (Info.plist declares folders
+    // for that) arrives as an open event for the folder itself. It becomes
+    // the playlist, as Open Folder does: its media files in natural order
+    // (a subfolder's after them), nothing else.
+    void finderOpenOfAFolderPlaysIt()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString show = dir.filePath(QStringLiteral("Show"));
+        QVERIFY(QDir().mkpath(show + QStringLiteral("/Extras")));
+        for (const char *name : {"Ep 10.mp4", "Ep 2.mp4", "Ep 1.mp4"})
+            QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), show + QLatin1Char('/') + QLatin1String(name)));
+        QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), show + QStringLiteral("/Extras/Bonus.mp4")));
+        QVERIFY(QFile::copy(kData + QStringLiteral("/not_media.txt"), show + QStringLiteral("/notes.txt")));
+
+        finderOpens(show);
+        // The list, and the first file chosen to play (not waiting for its
+        // picture keeps this test quick).
+        QTRY_COMPARE(m_window->playlist()->files(),
+                     (QStringList{show + QStringLiteral("/Ep 1.mp4"), show + QStringLiteral("/Ep 2.mp4"),
+                                  show + QStringLiteral("/Ep 10.mp4"), show + QStringLiteral("/Extras/Bonus.mp4")}));
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 0);
+    }
+
     // A file opened while something plays plays at once, as "Play now" does:
     // right after the current file, and the rest of the list stays.
     void finderOpenWhilePlayingPlaysNow()

@@ -48,8 +48,8 @@ in the dialog's file-type list.
   "Add to playlist" (once the list has finished, one: "Play"). Clearing the
   playlist can be undone for a few seconds.
 - **Opens files the usual way**: double-click a video in Explorer or Finder
-  (once you have chosen Video Player for it), use **Open with**, drop files on
-  the Dock icon, or give them on the command line. There is one window: a
+  (once you have chosen Video Player for it), use **Open with**, drop files
+  or a folder on the Dock icon, or give them on the command line. There is one window: a
   file opened while the player is open plays there at once, right after the
   current one (as "Play now"), and several files opened together become one
   playlist. `--new-instance` opens a separate window.

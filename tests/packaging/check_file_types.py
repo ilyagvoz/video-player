@@ -20,8 +20,11 @@ build does (cmake/FileTypes.cmake in script mode), then checks:
     - it is a valid property list;
     - every format the format test plays is listed, by extension or by a
       type declared in the file;
-    - each document type is "Alternate" (never the default by itself) and a
-      Viewer;
+    - each document type is a Viewer, and each media type is "Alternate"
+      (never the default by itself);
+    - a folder dropped on the Dock icon is accepted (opens as a playlist):
+      one document type for plain folders (public.folder) alone, at rank
+      "None", so the app is never a folder's default app;
     - each type the file declares is video or audio and is listed.
   Both
     - each registered extension is one the app plays from a folder too
@@ -163,11 +166,22 @@ def check_macos(plist_text, exts):
         check(False, "macOS: Info.plist is a valid property list", str(e))
         return
     check(True, "macOS: Info.plist is a valid property list")
-    docs = info.get("CFBundleDocumentTypes", [])
-    check(len(docs) > 0, "macOS: Info.plist declares document types")
-    check(all(d.get("LSHandlerRank") == "Alternate" for d in docs),
-          'macOS: every document type is "Alternate" (never the default app by itself)')
-    check(all(d.get("CFBundleTypeRole") == "Viewer" for d in docs), "macOS: the app opens them as a Viewer")
+    all_docs = info.get("CFBundleDocumentTypes", [])
+    check(len(all_docs) > 0, "macOS: Info.plist declares document types")
+    check(all(d.get("CFBundleTypeRole") == "Viewer" for d in all_docs), "macOS: the app opens them as a Viewer")
+
+    # Folders: accepted on the Dock icon, never opened by default.
+    folder_kinds = {"public.folder", "public.directory", "com.apple.package"}
+    folders = [d for d in all_docs if set(d.get("LSItemContentTypes", [])) & folder_kinds]
+    check(len(folders) == 1 and folders[0].get("LSItemContentTypes") == ["public.folder"]
+          and not folders[0].get("CFBundleTypeExtensions"),
+          "macOS: one document type for plain folders alone (a folder dropped on the Dock icon opens)")
+    check(all(d.get("LSHandlerRank") == "None" for d in folders),
+          'macOS: folders are at rank "None" (never the default app for a folder)')
+
+    docs = [d for d in all_docs if d not in folders]
+    check(len(docs) > 0 and all(d.get("LSHandlerRank") == "Alternate" for d in docs),
+          'macOS: every media document type is "Alternate" (never the default app by itself)')
 
     by_ext = {e.lower() for d in docs for e in d.get("CFBundleTypeExtensions", [])}
     content_types = {t for d in docs for t in d.get("LSItemContentTypes", [])}
