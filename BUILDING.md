@@ -18,7 +18,8 @@ open practically any video or audio format.
 | OS | Source | How the build finds it |
 |---|---|---|
 | Windows x64 | `mpv-dev-x86_64-<date>-git-<hash>.7z` from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases), the builds mpv.io links to. One self-contained `libmpv-2.dll` with FFmpeg and all codecs inside. | `scripts/ci/get-libmpv-windows.ps1` downloads it and generates `mpv.lib` for MSVC; pass `-DMPV_DIR=<folder>` to CMake. |
-| macOS | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
+| macOS (for development) | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
+| macOS (for the .dmg, and in CI) | built from source for macOS 13+ by `packaging/macos/build-libmpv.sh`: one self-contained `libmpv.2.dylib` per architecture, joined into a universal one | `-DMPV_DIR=<out>/universal` |
 | Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
 The Windows package is pinned to one build and checked by its SHA-256, so
@@ -110,24 +111,23 @@ on pushes to `main`:
 |---|---|---|---|
 | Linux | ubuntu-latest | apt (6.4 on 24.04) | apt |
 | Linux debug | ubuntu-latest, Debug build, Xvfb, also runs `app_quit_clean` | apt | apt |
-| macOS | macos-latest (Apple Silicon) | install-qt-action 6.10.1, cached | Homebrew |
-| Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
+| macOS | macos-latest (Apple Silicon), builds a universal app and the .dmg, smoke-tests it (also its Intel half, under Rosetta) | install-qt-action 6.10.1, cached | built from source for macOS 13+, cached |
+| macOS 15, Apple Silicon / Intel | macos-15 and macos-15-intel: install the .dmg built above and play sample files | (in the .dmg) | (in the .dmg) |
+| Windows | windows-latest, MSVC 2022, builds the installer, smoke-tests install, playback and uninstall | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
 
-There is no Intel macOS job: in a private repository GitHub bills macOS
-minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job
-uses up the free monthly minutes fast. An Intel job can be added to the matrix
-later (`macos-15-intel`) if it is needed.
+The installers are kept as artifacts of each run; see
+[packaging/README.md](packaging/README.md). In a private repository GitHub
+bills macOS minutes at 10 times the Linux rate (Windows at 2 times). The
+macOS jobs take a few minutes each once the libmpv build is cached; a change
+to `build-libmpv.sh` rebuilds only the libraries it touches (about 5 minutes
+per architecture for all of them).
 
-## Shipping notes (for the installer work)
+## Installers
 
-- **Windows**: ship `libmpv-2.dll` next to `VideoPlayer.exe` and run
-  `windeployqt` for Qt. libmpv needs nothing else.
-- **macOS**: `macdeployqt build/bin/VideoPlayer.app` copies Qt and also the
-  Homebrew dylibs libmpv pulls in (FFmpeg etc.); check the result with
-  `otool -L`. Homebrew bottles are built for the macOS version of the machine
-  that installs them, so an app built on `macos-latest` may not start on older
-  macOS releases; a self-built or prebuilt libmpv with a lower deployment
-  target fixes that if older Macs matter.
+`cmake --install build --prefix "$PWD/stage"` gathers the app with everything
+it needs (Qt through windeployqt or macdeployqt, libmpv, on Windows the MSVC
+runtime). The Windows installer (Inno Setup) and the macOS .dmg are made from
+that folder. How, and what each one does: [packaging/README.md](packaging/README.md).
 
 ## How the video is drawn, and why
 

@@ -6,7 +6,7 @@ on the run's page (Actions > the run > Artifacts):
 | Download | What it is |
 |---|---|
 | `VideoPlayer-windows-installer` | `VideoPlayer-<version>-windows-x64-setup.exe`, for Windows 10 and 11 (x64; also runs on Windows 11 on Arm through its x64 emulation) |
-| `VideoPlayer-macos-dmg` | `VideoPlayer-<version>-macos.dmg`, for macOS 13 Ventura and later on Apple Silicon |
+| `VideoPlayer-macos-dmg` | `VideoPlayer-<version>-macos.dmg`, for macOS 13 Ventura and later, one universal app for Apple Silicon and Intel Macs |
 | `macos-bundle-report` | what is inside the Mac app and the oldest macOS each part needs |
 
 Neither installer is signed, so the first launch needs one extra click; see
@@ -53,12 +53,18 @@ them refuses to start on older Macs. So
 [`macos/build-libmpv.sh`](macos/build-libmpv.sh) builds libmpv from source,
 with every library under it (FFmpeg, dav1d, libplacebo, libass, HarfBuzz,
 FreeType, FriBidi) built for macOS 13 and linked into one
-`libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`.
+`libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It is built
+for Apple Silicon and, cross-compiled on the same machine, for Intel; the
+two are joined into one universal library and the app is built universal
+too. mpv's macOS code includes some Swift, which is compiled with the same
+macOS 13 target. One small patch is applied to mpv 0.42 (in the script): its
+Swift view code refers to a Metal layer that exists only in Vulkan builds,
+and this build uses OpenGL.
 
 ```sh
 brew install meson ninja pkgconf nasm
-packaging/macos/build-libmpv.sh --out deps/macos --min-macos 13.0 --arch arm64
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+packaging/macos/build-libmpv.sh --out deps/macos --min-macos 13.0 --arch arm64 --arch x86_64
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
       -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
 cmake --build build
 cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
@@ -87,8 +93,18 @@ machines:
   default app changed, play sample files with the installed app, uninstall,
   check that the app and its entries are gone.
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
-  the app out, check its signature, play sample files with it. The same .dmg
-  is also run on an older macOS machine than the one that built it.
+  the app out, check its signature, play sample files with it, natively and
+  (its Intel half) under Rosetta. The same .dmg is then run on two other
+  Macs: macOS 15 on Apple Silicon and macOS 15 on Intel.
+
+## Which macOS versions it runs on
+
+| macOS | How we know |
+|---|---|
+| 26 (Apple Silicon, also Intel half under Rosetta) | CI installs the .dmg and plays the sample files |
+| 15 (Apple Silicon and Intel) | CI installs the .dmg and plays the sample files |
+| 13 and 14 | Not run: GitHub no longer offers a macOS 14 machine (CI tried it), and its macOS 13 machine was retired earlier. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
+| 12 and older | No: Qt 6.10 itself needs 13. |
 
 "Play" means the app plays an H.264/AAC video, an Opus file and a rotated
 video to the end and quits (`--exit-on-end`, no sound device:

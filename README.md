@@ -26,7 +26,7 @@ Actions > the run > Artifacts):
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in
   **Open with** for video and audio files without becoming the default app.
-- **macOS 13 or later, Apple Silicon**: `VideoPlayer-<version>-macos.dmg`.
+- **macOS 13 or later, Apple Silicon or Intel**: `VideoPlayer-<version>-macos.dmg`.
   Open it and drag **Video Player** to **Applications**.
 
 The installers are not signed (signing costs money), so the first launch
