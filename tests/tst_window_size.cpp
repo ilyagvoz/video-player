@@ -87,11 +87,11 @@ QString describe(const QRect &r)
     return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
 }
 
-/// The window's client area plus its title bar: what Fit keeps on screen.
-QRect visiblePart(const QWidget *w)
+/// The window as the user sees it, its whole frame included (on Windows
+/// 10/11 less the invisible resize border): what Fit keeps on screen.
+QRect visiblePart(const MainWindow *w)
 {
-    const QRect g = w->geometry();
-    return g.adjusted(0, -(g.top() - w->frameGeometry().top()), 0, 0);
+    return w->sizer()->visibleWindow();
 }
 
 bool pixelsRequired()
@@ -273,13 +273,19 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
         QCOMPARE(m_video->size(), fit.videoArea);
 
-        // As large as the screen allows: client area and title bar on the
-        // screen's free area, one side reaching (nearly) across it.
+        // As large as the screen allows: the whole window, frame included,
+        // on the screen's free area, one side reaching (nearly) across it.
         const QRect available = m_window->screen()->availableGeometry();
         const QRect visible = visiblePart(m_window.get());
         QVERIFY2(available.contains(visible),
                  qPrintable(QStringLiteral("window %1 not inside the free area %2")
                                 .arg(describe(visible), describe(available))));
+#ifndef Q_OS_WIN
+        // Elsewhere nothing of the frame is invisible: all of it is on screen.
+        QVERIFY2(available.contains(m_window->frameGeometry()),
+                 qPrintable(QStringLiteral("frame %1 not inside the free area %2")
+                                .arg(describe(m_window->frameGeometry()), describe(available))));
+#endif
         const int slackW = available.width() - visible.width();
         const int slackH = available.height() - visible.height();
         QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange,

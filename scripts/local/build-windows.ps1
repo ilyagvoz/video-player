@@ -56,7 +56,10 @@
   powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch claude/size-lock-fit
+  powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch BRANCH-NAME
+
+  Builds a pull request's branch (its name in place of BRANCH-NAME) in
+  work\BRANCH-NAME.
 #>
 param(
     [string]$Branch = '',

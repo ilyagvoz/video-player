@@ -22,13 +22,14 @@ What it does now:
   fullscreen.
 - **Keyboard**: Space play/pause · Left/Right 5 s · Shift+Left/Right 30 s ·
   Up/Down volume · M mute · N/P next/previous · L playlist · F, F11, Enter or
-  double-click fullscreen (also Alt+Enter on Windows, Ctrl+Cmd+F on a Mac) ·
-  Esc leaves fullscreen · W fits the window · Ctrl+Q quits. The volume is
-  remembered.
+  double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
+  on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
+  Mac) quits. The volume is remembered.
 - **At the end of the list** the player pauses on the last frame; Play
-  starts that file again.
+  starts that file again, Previous plays the one before it.
 - **Dropping files on a playing video** shows two halves: "Play now" and
-  "Add to playlist". Clearing the playlist can be undone for a few seconds.
+  "Add to playlist" (once the list has finished, one: "Play"). Clearing the
+  playlist can be undone for a few seconds.
 - **Keeps the window size you set.** Loading a file never resizes the window;
   the picture is scaled up or down to fill it. The window comes back at the
   same size and place the next time the player starts (moved back onto the

@@ -532,7 +532,7 @@ def phase_window(a):
         sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
         time.sleep(1.0)
         goto(w, c.split(".")[0])
-        key(w, "f")
+        key(w, "w")
         time.sleep(2.0)
         g = geom(w)
         ok, d = onscreen(w)

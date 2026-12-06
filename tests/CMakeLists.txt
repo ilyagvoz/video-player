@@ -53,8 +53,14 @@ if(VP_UI_TESTS)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
         target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
         add_test(NAME ${name} COMMAND ${name})
+        # QTEST_FUNCTION_TIMEOUT is meant per test function, but Qt 6.4.2
+        # (Ubuntu 24.04, the CI machine) never restarts its watchdog between
+        # functions, so it caps the whole run: with 20 s, tst_window stops
+        # after 21 s in a function that took 1 s. These two run about a
+        # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
+        # hung run.
         set_tests_properties(${name} PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
             TIMEOUT 300)
         vp_copy_mpv_runtime(${name})
     endforeach()

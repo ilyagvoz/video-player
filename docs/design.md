@@ -68,7 +68,7 @@ system title bar, which keeps the Fit rule simple.
 
 | Control | Object name | Icon | Tooltip | Behaviour |
 |---|---|---|---|---|
-| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item |
+| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
 | Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
@@ -154,7 +154,9 @@ and shows **two halves** (`DropZone`), the one under the pointer lit:
   interrupting what plays, and a short message says how many were added.
 
 If nothing is playing (an empty window, or the list has finished), there is
-nothing to choose: the first dropped file starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
+nothing to choose: the first dropped file starts at once. Over a finished
+list the video dims and shows one panel, **Play** ("The playlist has
+finished: this plays now"); the files go to the end of the list. Hold **Shift** (macOS: **Option** works too) while dropping
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
