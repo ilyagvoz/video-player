@@ -573,7 +573,7 @@ private slots:
             QSKIP("measuring");
         const Result r = keyHeld(QStringLiteral("Right held 1 s, paused"), Qt::Key_Right, 5, 5, 1000, true);
         report(r);
-        QVERIFY2(r.pictures >= 3, "the picture must follow a held key");
+        QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
         QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");
         QVERIFY2(std::abs(r.landErr) < 0.25, "every press counts 5 s, and the last lands exactly");
         QVERIFY(r.settleMs >= 0 && r.settleMs < 3000);
@@ -614,7 +614,7 @@ private slots:
             QSKIP("measuring");
         const Result r = barDrag(0.1, 0.7, 1500);
         report(r);
-        QVERIFY2(r.pictures >= 3, "the picture must follow the handle");
+        QVERIFY2(r.distinct >= 3, "the picture must follow the handle");
         QVERIFY2(std::abs(r.landErr) < 0.25, "letting go lands where the handle is");
     }
 
