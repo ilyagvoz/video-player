@@ -33,7 +33,10 @@ const QByteArray kAnswer = QByteArrayLiteral("OK\n");
 const QByteArray kConfirm = QByteArrayLiteral("ACK\n");
 constexpr qsizetype kMaxMessage = 8 * 1024 * 1024;   // thousands of paths; more is not a real start
 constexpr int kConnectMs = 1000;
-constexpr int kServerKeepsMs = 10000;   // a connection that hasn't finished by then is dropped
+// A connection that hasn't finished by then is dropped. Well above what a
+// start may take (up to 5 s to send and 5 s for the answer, then "ACK"), so a
+// start that confirms is never cut off after it was told "OK".
+constexpr int kServerKeepsMs = 30000;
 constexpr int kAfterConfirmMs = 1000;
 
 #ifdef Q_OS_WIN
@@ -57,37 +60,43 @@ QByteArray processUser(HANDLE process)
 }
 #endif
 
-// True if whoever listens at the other end of `socket` runs as this user
+enum class Account { Same, Other, Unknown };
+
+// Whether whoever listens at the other end of `socket` runs as this user
 // account. The key is predictable, so another account could listen under it
 // first (named pipes are machine-wide on Windows; /tmp is shared on Linux)
-// and receive the paths this user opens.
-bool sameAccount(QLocalSocket &socket)
+// and receive the paths this user opens. Unknown when the system won't say
+// (on Windows, a player started with "Run as administrator" hides its
+// account from a normal start): no files go there either.
+Account accountOf(QLocalSocket &socket)
 {
 #if defined(Q_OS_WIN)
     ULONG pid = 0;
     if (!GetNamedPipeServerProcessId(reinterpret_cast<HANDLE>(socket.socketDescriptor()), &pid))
-        return false;
+        return Account::Unknown;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process)
-        return false;
+        return Account::Unknown;
     const QByteArray theirs = processUser(process);
     CloseHandle(process);
-    return !theirs.isEmpty() && theirs == processUser(GetCurrentProcess());
+    if (theirs.isEmpty())
+        return Account::Unknown;
+    return theirs == processUser(GetCurrentProcess()) ? Account::Same : Account::Other;
 #elif defined(Q_OS_LINUX)
     struct ucred cred {};
     socklen_t length = sizeof(cred);
     if (::getsockopt(int(socket.socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &cred, &length) != 0)
-        return false;
-    return cred.uid == ::geteuid();
+        return Account::Unknown;
+    return cred.uid == ::geteuid() ? Account::Same : Account::Other;
 #elif defined(Q_OS_UNIX)
     uid_t uid = 0;
     gid_t gid = 0;
     if (::getpeereid(int(socket.socketDescriptor()), &uid, &gid) != 0)
-        return false;
-    return uid == ::geteuid();
+        return Account::Unknown;
+    return uid == ::geteuid() ? Account::Same : Account::Other;
 #else
     Q_UNUSED(socket);
-    return true;
+    return Account::Same;
 #endif
 }
 
@@ -370,6 +379,10 @@ SingleInstance::Role SingleInstance::start(const QStringList &files, int timeout
         case Send::OtherAccount:
             m_error = QStringLiteral("the Video Player that answers runs under another user account");
             return Role::Standalone;
+        case Send::UnknownAccount:
+            m_error = QStringLiteral("cannot tell which user account the running Video Player belongs to "
+                                     "(was it started as administrator?)");
+            return Role::Standalone;
         case Send::NotRunning:
             break;
         }
@@ -416,8 +429,15 @@ SingleInstance::Send SingleInstance::sendTo(const QStringList &files)
     socket.connectToServer(m_key);
     if (!socket.waitForConnected(kConnectMs))
         return Send::NotRunning;
-    if (!sameAccount(socket))
-        return Send::OtherAccount;   // nothing sent: these paths stay here
+    // Nothing is sent unless it is ours: these paths stay here.
+    switch (accountOf(socket)) {
+    case Account::Same:
+        break;
+    case Account::Other:
+        return Send::OtherAccount;
+    case Account::Unknown:
+        return Send::UnknownAccount;
+    }
 #ifdef Q_OS_WIN
     // Windows lets only the program in front bring a window to the front.
     // This start was launched by Explorer, so it is in front: pass that on.

@@ -105,7 +105,7 @@ private:
     friend class SingleInstanceDetail::Server;
     void received(const QStringList &files);
     void emitPending();
-    enum class Send { NotRunning, Delivered, NoAnswer, OtherAccount };
+    enum class Send { NotRunning, Delivered, NoAnswer, OtherAccount, UnknownAccount };
     Send sendTo(const QStringList &files);
     bool listen();
     void stopServer();
