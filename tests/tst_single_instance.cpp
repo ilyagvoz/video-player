@@ -12,13 +12,14 @@
 #include <QLocalServer>
 #include <QLockFile>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSignalSpy>
-#include <QSysInfo>
+#include <QTextStream>
+#include <QTimer>
 #include <QTest>
 #include <QUuid>
 
 #include <algorithm>
-#include <atomic>
 #include <future>
 #include <vector>
 
@@ -38,6 +39,19 @@ class TestSingleInstance : public QObject
     QString freshKey() const
     {
         return QStringLiteral("vp-test-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+    }
+
+    // A copy of this program in one of the modes of childMain() below.
+    static std::unique_ptr<QProcess> child(const QString &mode, const QString &key, int expect = 0)
+    {
+        auto p = std::make_unique<QProcess>();
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("VP_TEST_CHILD"), mode);
+        env.insert(QStringLiteral("VP_TEST_KEY"), key);
+        env.insert(QStringLiteral("VP_TEST_EXPECT"), QString::number(expect));
+        p->setProcessEnvironment(env);
+        p->start(QCoreApplication::applicationFilePath(), {});
+        return p;
     }
 
     // Starts another instance on a thread of its own (start() blocks while
@@ -110,26 +124,18 @@ private slots:
     }
 
     // A crash leaves the lock file behind, naming a process that is gone:
-    // the next start takes it over.
+    // the next start takes it over. The crash is real: a copy of this test
+    // program becomes the primary instance and is killed.
     void staleLockAfterCrash()
     {
         const QString key = freshKey();
-        const QString lockPath = SingleInstance(key).lockFilePath();
-        // The PID of a process that has ended (QLockFile's format: PID,
-        // program name, host name).
-        QProcess gone;
-#ifdef Q_OS_WIN
-        gone.start(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("exit")});
-#else
-        gone.start(QStringLiteral("true"), {});
-#endif
-        QVERIFY(gone.waitForStarted());
-        const qint64 pid = gone.processId();
-        QVERIFY(gone.waitForFinished());
-        QFile lock(lockPath);
-        QVERIFY(lock.open(QIODevice::WriteOnly));
-        lock.write(QByteArray::number(pid) + "\nVideoPlayer\n" + QSysInfo::machineHostName().toUtf8() + "\n");
-        lock.close();
+        auto crashed = child(QStringLiteral("hold"), key);
+        QVERIFY(crashed->waitForReadyRead(15000));
+        QCOMPARE(crashed->readLine().trimmed(), QByteArray("primary"));
+        QVERIFY(QFile::exists(SingleInstance(key).lockFilePath()));
+        crashed->kill();   // no clean-up: the lock (and on Linux and macOS the socket) stays
+        QVERIFY(crashed->waitForFinished(10000));
+        QVERIFY(QFile::exists(SingleInstance(key).lockFilePath()));
 
         SingleInstance next(key);
         QElapsedTimer timer;
@@ -168,41 +174,31 @@ private slots:
 
     // Explorer starts the app once per selected file, all at about the same
     // moment: one of them owns the window and every other file reaches it.
+    // Real processes, as Explorer starts them: copies of this test program.
     void racingStartsEndUpInOneWindow()
     {
         const QString key = freshKey();
         constexpr int kStarts = 6;
-        std::vector<std::future<Role>> starts;
-        std::vector<std::unique_ptr<SingleInstance>> primaries(kStarts);
-        std::atomic<int> received{0};
-        // Each start runs on a thread of its own. The one that becomes
-        // primary counts what reaches it and moves to this thread, whose
-        // event loop (the waits below) answers the others.
-        for (int i = 0; i < kStarts; ++i) {
-            starts.push_back(std::async(std::launch::async, [&, i] {
-                auto instance = std::make_unique<SingleInstance>(key);
-                connect(instance.get(), &SingleInstance::filesReceived, [&received] { ++received; });
-                const Role role = instance->start({QStringLiteral("/clip%1.mp4").arg(i)}, 10000);
-                if (role == Role::Primary) {
-                    instance->moveToThread(QCoreApplication::instance()->thread());
-                    primaries[i] = std::move(instance);
-                }
-                return role;
-            }));
+        std::vector<std::unique_ptr<QProcess>> starts;
+        for (int i = 0; i < kStarts; ++i)
+            starts.push_back(child(QStringLiteral("race"), key, kStarts - 1));
+        int primaries = 0, sent = 0;
+        QByteArray primaryReport;
+        for (auto &p : starts) {
+            QVERIFY(p->waitForFinished(40000));
+            const QByteArray out = p->readAll();
+            if (out.startsWith("primary")) {
+                ++primaries;
+                primaryReport = out;
+            } else if (out.startsWith("sent")) {
+                ++sent;
+            } else {
+                QFAIL(qPrintable(QStringLiteral("a start reported: ") + QString::fromUtf8(out)));
+            }
         }
-        QTRY_VERIFY_WITH_TIMEOUT(
-            std::all_of(starts.begin(), starts.end(),
-                        [](auto &f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }),
-            30000);
-        int primaryCount = 0, sent = 0;
-        for (auto &f : starts) {
-            const Role role = f.get();
-            primaryCount += role == Role::Primary;
-            sent += role == Role::Sent;
-        }
-        QCOMPARE(primaryCount, 1);
+        QCOMPARE(primaries, 1);
         QCOMPARE(sent, kStarts - 1);
-        QTRY_COMPARE(received.load(), kStarts - 1);
+        QVERIFY2(primaryReport.contains("received " + QByteArray::number(kStarts - 1)), primaryReport.constData());
     }
 
     // A primary that holds the lock but never answers (hung) must not keep
@@ -248,5 +244,50 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestSingleInstance)
+// The program as a child of the tests above (VP_TEST_CHILD):
+//   hold  becomes primary, says "primary" and waits to be killed;
+//   race  starts with a file of its own; as primary, waits until
+//         VP_TEST_EXPECT files arrived (at most 30 s) and says
+//         "primary received <n>"; else says "sent" or "standalone".
+static int childMain(int argc, char **argv, const QString &mode)
+{
+    QCoreApplication app(argc, argv);
+    SingleInstance instance(qEnvironmentVariable("VP_TEST_KEY"));
+    const SingleInstance::Role role =
+        instance.start({QStringLiteral("/clip-%1.mp4").arg(QCoreApplication::applicationPid())}, 20000);
+    QTextStream out(stdout);
+    if (role == SingleInstance::Role::Sent) {
+        out << "sent" << Qt::endl;
+        return 0;
+    }
+    if (role != SingleInstance::Role::Primary) {
+        out << "standalone " << instance.errorString() << Qt::endl;
+        return 1;
+    }
+    if (mode == QLatin1String("hold")) {
+        out << "primary" << Qt::endl;
+        return app.exec();   // until killed
+    }
+    const int expect = qEnvironmentVariableIntValue("VP_TEST_EXPECT");
+    int received = 0;
+    QObject::connect(&instance, &SingleInstance::filesReceived, &app, [&] {
+        if (++received >= expect)
+            QCoreApplication::quit();
+    });
+    QTimer::singleShot(30000, &app, &QCoreApplication::quit);
+    if (expect > 0)
+        app.exec();
+    out << "primary received " << received << Qt::endl;
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const QString mode = qEnvironmentVariable("VP_TEST_CHILD");
+    if (!mode.isEmpty())
+        return childMain(argc, argv, mode);
+    QCoreApplication app(argc, argv);
+    TestSingleInstance test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_single_instance.moc"

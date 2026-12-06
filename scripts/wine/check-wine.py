@@ -258,7 +258,8 @@ def play_one(a, exe, clip, clips_dir, outdir):
         p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
     picture = None
     tries = []
-    if is_video and clip.get("control") != "unplayable":
+    refused = clip.get("expect") == "refused"   # the app must say why and quit with 1 (empty, MIDI, ...)
+    if is_video and clip.get("control") != "unplayable" and not refused:
         # wait for the first frame to reach the renderer, then photograph the
         # window; try again a few times while it plays (a 4K frame can take a
         # moment longer to appear in software)
@@ -307,7 +308,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
     r["vo"] = m.group(1) if m else None
     m = re.search(r"AO: \[null\] (.+)", text)
     r["ao"] = m.group(1).strip() if m else None
-    if clip.get("control") == "unplayable":
+    if clip.get("control") == "unplayable" or refused:
         r["passed"] = rc == 1
         r["problems"] = [] if r["passed"] else [f"expected exit code 1, got {rc}"]
         return r
@@ -347,6 +348,8 @@ def phase_play(a):
         what = f"play {r['name']} ({r['container']}; {r['video'] or '-'} / {r['audio'] or '-'})"
         if clip.get("control"):
             what = f"control {r['name']} must fail ({clip['control']})"
+        elif clip.get("expect") == "refused":
+            what = f"refuse {r['name']} ({r['container']}) with exit code 1"
         pic = r["picture"]
         detail = f"exit {r['exit']}, {r['seconds']} s"
         if r["vo"]:
@@ -359,8 +362,13 @@ def phase_play(a):
             detail += "; " + "; ".join(r["problems"])
         log(r["passed"], what, detail)
     json.dump(rows, open(os.path.join(outdir, "results.json"), "w"), indent=1)
-    played = [r for r in rows if r["passed"] and not any(c.get("control") and c["name"] == r["name"] for c in clips)]
-    note(f"{len(played)} of {len(manifest['clips'])} clips played")
+    kind = {c["name"]: ("control" if c.get("control") else "refused" if c.get("expect") == "refused" else "play")
+            for c in clips}
+    played = [r for r in rows if r["passed"] and kind[r["name"]] == "play"]
+    refused = [r for r in rows if r["passed"] and kind[r["name"]] == "refused"]
+    to_play = sum(1 for c in manifest["clips"] if kind.get(c["name"]) == "play")
+    to_refuse = sum(1 for c in manifest["clips"] if kind.get(c["name"]) == "refused")
+    note(f"{len(played)} of {to_play} clips played; {len(refused)} of {to_refuse} refused as they should be")
 
 
 # ---------------------------------------------------------- window / Fit --
@@ -545,7 +553,7 @@ def phase_window(a):
         sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
         time.sleep(1.0)
         goto(w, c.split(".")[0])
-        key(w, "f")
+        key(w, "w")   # Fit (F is fullscreen since the first-use fixes)
         time.sleep(2.0)
         g = geom(w)
         ok, d = onscreen(w)
@@ -603,9 +611,13 @@ def phase_restart(a):
 
 # -------------------------------------------------------------- uninstall --
 # ------------------------------------------------------------------- open --
-def played_files(text):
-    """The files the app started, from its "Playing <n>/<count>: <path>" lines."""
-    return re.findall(r"^Playing \d+/\d+: (.*?)\s*$", text, re.M)
+def played_files(path):
+    """The files the app started, in order, from mpv's log (under Wine the
+    app's own console output is lost when it goes to a pipe)."""
+    if not os.path.exists(path):
+        return []
+    text = open(path, errors="replace").read()
+    return re.findall(r'\[cplayer\] Run command: loadfile, .*?args=\[url="([^"]*)"', text)
 
 
 def phase_open(a):
@@ -617,26 +629,29 @@ def phase_open(a):
     env = app_env({"VP_INSTANCE_KEY": f"vp-wine-{os.getpid()}"})
     first_clip = os.path.join(REPO, "tests", "data", "clip_30s.mp4")
     second = [os.path.join(REPO, "tests", "data", "tone.mp3"), os.path.join(REPO, "tests", "data", "clip_160x90.mp4")]
-    opts = ["--mpv-option=ao=null", "--mpv-option=loop-file=inf"] + [f"--mpv-option={o}" for o in a.mpv_option]
-    first_log = os.path.join(outdir, "first.log")
-    with open(first_log, "w") as lf:
+    mpvlog = os.path.join(outdir, "first.mpv.log")
+    if os.path.exists(mpvlog):
+        os.remove(mpvlog)
+    opts = ["--mpv-option=ao=null", "--mpv-option=loop-file=inf", "--mpv-option=log-file=" + winpath(mpvlog)]
+    opts += [f"--mpv-option={o}" for o in a.mpv_option]
+    with open(os.path.join(outdir, "first.log"), "w") as lf:
         p = subprocess.Popen(["wine", exe] + opts + [winpath(first_clip)], stdout=lf, stderr=subprocess.STDOUT, env=env)
     try:
         for _ in range(60):
-            if played_files(open(first_log, errors="replace").read()):
+            if played_files(mpvlog):
                 break
             time.sleep(0.5)
-        log(len(played_files(open(first_log, errors="replace").read())) == 1, "the first start plays its file")
+        log(len(played_files(mpvlog)) == 1, "the first start plays its file")
 
         rc, out, secs = run(["wine", exe, "--mpv-option=ao=null"] + [winpath(f) for f in second], timeout=60, env=env,
                             log_to=os.path.join(outdir, "second.log"))
-        log(rc == 0 and not played_files(out) and secs < 15,
+        log(rc == 0 and secs < 15,
             "a second start hands its files to the open window and ends", f"exit {rc} in {secs:.1f} s")
         for _ in range(40):
-            if len(played_files(open(first_log, errors="replace").read())) >= 2:
+            if len(played_files(mpvlog)) >= 2:
                 break
             time.sleep(0.5)
-        got = played_files(open(first_log, errors="replace").read())
+        got = played_files(mpvlog)
         log(len(got) >= 2 and got[1].lower().endswith("tone.mp3") and p.poll() is None,
             "the open window plays them at once, after the current file", f"played: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
 
@@ -648,10 +663,10 @@ def phase_open(a):
             rc, out, secs = run(["wine", m.group(1), winpath(third)], timeout=60, env=env,
                                 log_to=os.path.join(outdir, "explorer-open.log"))
             for _ in range(40):
-                if any(g.lower().endswith("color_160x90.mp4") for g in played_files(open(first_log, errors="replace").read())):
+                if any(g.lower().endswith("color_160x90.mp4") for g in played_files(mpvlog)):
                     break
                 time.sleep(0.5)
-            got = played_files(open(first_log, errors="replace").read())
+            got = played_files(mpvlog)
             log(rc == 0 and any(g.lower().endswith("color_160x90.mp4") for g in got),
                 "a file opened with the registry's open command plays in the open window", f"exit {rc} in {secs:.1f} s")
         else:
