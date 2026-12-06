@@ -100,19 +100,20 @@ picture of the whole screen per video clip.
   the buffers (`ao-null-buffer`, `audio-buffer`) and counts mpv's own
   end-of-file report as proof of reaching the end. This is a test-only
   effect: in normal use mpv plays out the buffer.
-- No CI machine has a GPU. Linux: Mesa's software OpenGL on Xvfb. macOS:
-  the VM's OpenGL is "Apple Software Renderer". On both, mpv's full renderer
-  draws some clips black or only partly (VP8, MJPEG and Sorenson on macOS),
-  though they decode fine, so both runs use mpv's `gpu-dumb-mode=yes`, which
-  draws them correctly. Windows: Qt falls back to its Mesa software OpenGL
-  (`opengl32sw.dll`), and the full renderer works there. A real GPU is not
-  tested. The macOS job's diagnostic step keeps showing the full renderer's
-  result on those clips, for information.
-- ProRes on macOS CI: with the app's default `hwdec=auto-safe`, mpv first
-  tries Apple's VideoToolbox, which fails on the CI VM ("output image buffer
-  is null: -19092"), twice, before decoding in software: a 1 s clip takes
-  about 30 s. With `hwdec=no` it takes about 3 s. Whether real Macs hit this
-  isn't tested here (their VideoToolbox normally decodes ProRes).
+- The CI machine has no GPU: Linux uses Mesa's software OpenGL on Xvfb,
+  where mpv's full renderer draws some clips black or only partly though
+  they decode fine, so the CI run uses mpv's `gpu-dumb-mode=yes`, which draws
+  them correctly. A real GPU is not tested on CI.
+- Earlier runs on GitHub's macOS and Windows machines, which this repository
+  no longer uses, found the same on the Mac VM ("Apple Software Renderer":
+  VP8, MJPEG and Sorenson black or partly drawn without `gpu-dumb-mode`), and
+  that the Windows VM's Qt fell back to its Mesa software OpenGL
+  (`opengl32sw.dll`), where the full renderer worked. They also found ProRes
+  slow on the Mac VM: with `hwdec=auto-safe`, mpv first tried Apple's
+  VideoToolbox, which failed there ("output image buffer is null: -19092")
+  before decoding in software, so a 1 s clip took about 30 s (about 3 s with
+  `hwdec=no`). Real Macs normally decode ProRes in VideoToolbox; run the test
+  on your own Mac to see (see "Run it yourself").
 - `QT_QPA_PLATFORM=offscreen` isn't used: with Ubuntu 24.04's Qt 6.4 the app
   crashes there (its OpenGL video widget gets no context, then Qt's repaint
   crashes). The tests use a real or virtual display.

@@ -1,0 +1,69 @@
+; Inno Setup script for the Windows installer. CMake fills in the @VARS@
+; (cmake/Packaging.cmake) and writes build/packaging/VideoPlayer.iss. Build:
+;
+;   cmake --install build --prefix stage
+;   iscc /DStageDir=<full path of stage> /O<output folder> build/packaging/VideoPlayer.iss
+;
+; The installer asks whether to install for the current user only (no admin
+; rights needed) or for everyone. Silent install for scripts:
+;   VideoPlayer-...-setup.exe /VERYSILENT /CURRENTUSER /TASKS="openwith"
+
+#ifndef StageDir
+  #error Pass /DStageDir=<folder made by cmake --install>
+#endif
+
+[Setup]
+AppId={{6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4}
+AppName=Video Player
+AppVersion=@PROJECT_VERSION@
+AppVerName=Video Player @PROJECT_VERSION@
+AppPublisher=Video Player
+VersionInfoVersion=@PROJECT_VERSION@
+DefaultDirName={autopf}\Video Player
+DefaultGroupName=Video Player
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+OutputBaseFilename=VideoPlayer-@PROJECT_VERSION@-windows-x64-setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ChangesAssociations=yes
+UninstallDisplayName=Video Player
+UninstallDisplayIcon={app}\VideoPlayer.exe
+CloseApplications=yes
+@VP_ISS_SETUP_ICON@
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "openwith"; Description: "Add Video Player to ""Open with"" for video and audio files (your default apps stay as they are)"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Video Player"; Filename: "{app}\VideoPlayer.exe"
+Name: "{autodesktop}\Video Player"; Filename: "{app}\VideoPlayer.exe"; Tasks: desktopicon
+
+[Registry]
+; The app appears under "Open with" for the file types below, and in
+; Settings > Apps > Default apps, where people can choose it. Nothing here
+; changes which app opens a file type by default.
+Root: HKA; Subkey: "Software\Classes\VideoPlayer.media"; ValueType: string; ValueData: "Media file"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\VideoPlayer.media\DefaultIcon"; ValueType: string; ValueData: """{app}\VideoPlayer.exe"",0"; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\VideoPlayer.media\shell\open\command"; ValueType: string; ValueData: """{app}\VideoPlayer.exe"" ""%1"""; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\Applications\VideoPlayer.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Video Player"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\VideoPlayer.exe\shell\open\command"; ValueType: string; ValueData: """{app}\VideoPlayer.exe"" ""%1"""
+Root: HKA; Subkey: "Software\VideoPlayer.App"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\VideoPlayer.App\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Video Player"; Tasks: openwith
+Root: HKA; Subkey: "Software\VideoPlayer.App\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plays video and audio files."; Tasks: openwith
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Video Player"; ValueData: "Software\VideoPlayer.App\Capabilities"; Flags: uninsdeletevalue; Tasks: openwith
+@VP_ISS_FILE_TYPES@
+[Run]
+Filename: "{app}\VideoPlayer.exe"; Description: "{cm:LaunchProgram,Video Player}"; Flags: nowait postinstall skipifsilent

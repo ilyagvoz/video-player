@@ -156,6 +156,7 @@ private:
     QList<QAction *> m_playbackActions;
     QList<QAction *> m_viewActions;
     QAction *m_actAbout = nullptr;
+    QAction *m_actNotices = nullptr;   // third-party licences (Notices)
 
     QStringList m_pendingPaths;   // opened before the video surface was ready
     bool m_pendingReplace = true;
