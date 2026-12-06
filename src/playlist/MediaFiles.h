@@ -37,16 +37,22 @@ int naturalCompare(const QString &a, const QString &b);
 /// whole disk returns in reasonable time instead of freezing the app.
 QStringList expandPaths(const QStringList &paths, int limit = 20000, int maxFolders = 5000);
 
-/// Puts the loose files of one drop (or one pick in a file dialog, or one
-/// batch of files opened from Finder) in natural name order, the order a
-/// folder's files play in. File managers send a selection in their own order:
-/// Windows Explorer puts the file the user grabbed first, so dragging
-/// episodes 1-10 by episode 5 would start mid-series.
+/// The order the items of one drop play in (or of one pick in a file dialog,
+/// or one batch opened from Finder), whatever order the file manager handed
+/// them over in. File managers send a selection in their own order: Windows
+/// Explorer puts the item the user grabbed first, so dragging episodes 1-10
+/// by episode 5 would start mid-series, and a "Bonus" folder could land
+/// between two episodes.
 ///
-/// Only existing files move, and only among the places files held: each
-/// folder, and anything that is not an existing path, stays where it was.
+/// The order, so the same items always give the same playlist:
+///  1. loose files, by name;
+///  2. then folders, by name (each later becomes its own media files, see
+///     expandPaths());
+///  3. then anything that is not an existing file or folder (a URL, a path
+///     that has gone), by its text.
 /// Names compare with naturalCompare(); equal names (from different folders)
-/// fall back to the whole path. Local file URLs count as files.
-QStringList sortLooseFiles(const QStringList &paths);
+/// fall back to the whole path. Local file URLs count as paths and come back
+/// as given. Where in the playlist the items go is the caller's choice.
+QStringList orderDroppedItems(const QStringList &paths);
 
 } // namespace media
