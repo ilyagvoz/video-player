@@ -538,6 +538,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     case MPV_EVENT_FILE_LOADED:
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
+        // A file that has loaded plays from its start: it is neither idle
+        // nor at its end. mpv says so too, but only once all its other
+        // events are read (it sends property changes last), and on a busy
+        // computer some time after this one. Until then the file would look
+        // idle, or held at the end of the one before, and a file added in
+        // that moment would take over instead of joining the list.
+        m_atEnd = false;
+        if (m_idle) {
+            m_idle = false;
+            emit idleChanged(false);
+        }
         emit fileLoaded(m_currentFile);
         break;
 
