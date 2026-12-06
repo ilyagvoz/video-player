@@ -206,15 +206,10 @@ void PlaylistView::dropEvent(QDropEvent *event)
     const int row = dropRow(pos);
     const QMimeData *mime = event->mimeData();
     if (event->source() == this && mime->hasFormat(Playlist::rowsMimeType())) {
-        QList<int> rows;
-        const QList<QByteArray> parts = mime->data(Playlist::rowsMimeType()).split(',');
-        for (const QByteArray &part : parts) {
-            bool ok = false;
-            const int r = part.toInt(&ok);
-            if (ok)
-                rows.append(r);
-        }
         auto *playlist = qobject_cast<Playlist *>(model());
+        // The rows as they are now: a folder still being read may have
+        // added rows above them since the drag started.
+        const QList<int> rows = playlist ? playlist->draggedRows(mime) : QList<int>();
         if (playlist && !rows.isEmpty()) {
             const int first = playlist->move(rows, row);
             if (first >= 0) {

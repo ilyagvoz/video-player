@@ -10,6 +10,7 @@
 
 #include <deque>
 #include <optional>
+#include <vector>
 
 class ControlBar;
 class DropZone;
@@ -174,6 +175,11 @@ private:
         bool replace = false;
         bool playNow = false;
         QPersistentModelIndex before;   // insert before this entry; none: at the end
+        // Files added at the same place after it, while it was still to
+        // come, newest last: it goes before the first of them still there.
+        // One dragged elsewhere is forgotten (onRowsAboutToMove()), so the
+        // folder stays where it was opened rather than following it.
+        std::vector<QPersistentModelIndex> later;
         // Undo of a Clear while a folder was being read: read it again,
         // leave out the files already back, and go on after this entry.
         int skip = 0;
@@ -185,9 +191,13 @@ private:
     /// while folders are being read.
     static bool isQuick(const AddRequest &request);
     /// Adds a quick request now. Opens still to come that were made before
-    /// it (the folder being read, and the first `ahead` that wait) go
-    /// before it if it went to the end.
+    /// it (the folder being read, and the first `ahead` that wait) and
+    /// were to go to the same place go before it; "Play now" goes before
+    /// them, right after the playing file.
     void runQuick(const AddRequest &request, size_t ahead);
+    /// Where a request still to come puts its files: before the first file
+    /// added later at its place that is still there, else at its place.
+    static QPersistentModelIndex placeBefore(const AddRequest &request);
     /// Runs the quick requests that wait, once the list they join is known.
     void runQuickWaiting();
     /// The folder being read will replace the list, and nothing of it has
