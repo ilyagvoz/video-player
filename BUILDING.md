@@ -6,7 +6,7 @@ Video Player is C++17 + Qt 6 (Widgets) + libmpv, built with CMake.
 |---|---|
 | CMake | 3.21 or newer |
 | C++ compiler | MSVC 2022, Apple Clang (Xcode 15+), GCC 11+ or Clang 14+ |
-| Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). CI uses 6.10.1 on Windows and macOS (macOS 26 needs 6.9.2 or newer). |
+| Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). The Windows and macOS installers use 6.10.1 (macOS 26 needs 6.9.2 or newer). |
 | libmpv | mpv 0.33 or newer (client API 1.108) |
 | Ninja | recommended generator on every OS |
 
@@ -18,20 +18,19 @@ open practically any video or audio format.
 | OS | Source | How the build finds it |
 |---|---|---|
 | Windows x64 | `mpv-dev-x86_64-<date>-git-<hash>.7z` from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases), the builds mpv.io links to. One self-contained `libmpv-2.dll` with FFmpeg and all codecs inside. | `scripts/ci/get-libmpv-windows.ps1` downloads it and generates `mpv.lib` for MSVC; pass `-DMPV_DIR=<folder>` to CMake. |
-| macOS | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
+| macOS (for development) | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
+| macOS (for the .dmg) | built from source for macOS 13+ by `packaging/macos/build-libmpv.sh`: one self-contained `libmpv.2.dylib` per architecture, joined into a universal one | `-DMPV_DIR=<out>/universal` |
 | Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
 The Windows package is pinned to one build and checked by its SHA-256, so
 every build uses exactly the same DLL and a changed or tampered download
 stops the build. Both values are at the top of
-`scripts/ci/get-libmpv-windows.ps1` (`$PinnedAsset`, `$PinnedSha256`). CI
-caches the unpacked package per asset name and checksum.
+`scripts/ci/get-libmpv-windows.ps1` (`$PinnedAsset`, `$PinnedSha256`).
 
 ### Moving the pin to a newer libmpv
 
 Upstream deletes old releases after a while; once the pinned one is gone, the
-Windows build fails at the download (a cached copy keeps CI going for up to
-a week). To move to a newer build:
+Windows build fails at the download. To move to a newer build:
 
 1. From a Developer PowerShell, run
    `pwsh scripts/ci/get-libmpv-windows.ps1 -Latest -Dest deps/mpv-new`.
@@ -39,7 +38,11 @@ a week). To move to a newer build:
    paste, with its name and SHA-256. (Or download the `.7z` from the releases
    page and run `Get-FileHash -Algorithm SHA256` / `sha256sum` on it.)
 2. Put the new name and checksum in `$PinnedAsset` and `$PinnedSha256`.
-3. Push a branch and let the Windows job build and test it before merging.
+3. Update the third-party notices for the new package
+   ([`packaging/third-party/README.md`](packaging/third-party/README.md),
+   "After a version bump"); CI's notices check fails until then.
+4. Build, test and make the installer on Windows before merging (CI has no
+   Windows job).
 
 To try another package without editing the script, set `MPV_DEV_ASSET` and
 `MPV_DEV_SHA256` (or pass `-Asset` and `-Sha256`).
@@ -103,7 +106,7 @@ With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
 itself plays a short clip with `--exit-on-end` and must exit with code 0. It
 opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
-teardown fault into a failure. CI runs it that way in the "Linux debug" job.
+teardown fault into a failure. CI runs it that way in its Linux job.
 
 A fourth, `tst_window`, drives the real window: opening a folder, dropping
 files on the window and on the playlist panel, the keyboard shortcuts, the
@@ -138,34 +141,22 @@ console).
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` builds and runs the tests on every pull request and
-on pushes to `main`:
+GitHub Actions runs Linux only, and each workflow run stays within 4-5
+minutes: `.github/workflows/ci.yml` is one Linux job that checks the notices,
+makes one Debug build and runs every test, including `app_quit_clean` and the
+window test (`tst_window`) under `xvfb-run` with Mesa's software OpenGL. Qt
+and libmpv come from apt (Qt 6.4 on Ubuntu 24.04); apt packages and ccache
+are cached. No macOS or Windows runner is used: those builds, the installers
+and their smoke tests run on the owner's own computers
+([packaging/README.md](packaging/README.md)). [docs/ci.md](docs/ci.md) has
+the rule and the measured time of each step.
 
-| Job | Machine | Qt | libmpv |
-|---|---|---|---|
-| Linux | ubuntu-latest | apt (6.4 on 24.04) | apt |
-| Linux debug | ubuntu-latest, Debug build, Xvfb, also runs `app_quit_clean` | apt | apt |
-| macOS | macos-latest (Apple Silicon) | install-qt-action 6.10.1, cached | Homebrew |
-| Windows | windows-latest, MSVC 2022 | install-qt-action 6.10.1, cached | shinchiro package, pinned by SHA-256, cached |
+## Installers
 
-The Linux job also builds and runs the window test (`tst_window`) under
-`xvfb-run`, with Mesa's software OpenGL.
-
-There is no Intel macOS job: in a private repository GitHub bills macOS
-minutes at 10 times the Linux rate (Windows at 2 times), so every macOS job
-uses up the free monthly minutes fast. An Intel job can be added to the matrix
-later (`macos-15-intel`) if it is needed.
-
-## Shipping notes (for the installer work)
-
-- **Windows**: ship `libmpv-2.dll` next to `VideoPlayer.exe` and run
-  `windeployqt` for Qt. libmpv needs nothing else.
-- **macOS**: `macdeployqt build/bin/VideoPlayer.app` copies Qt and also the
-  Homebrew dylibs libmpv pulls in (FFmpeg etc.); check the result with
-  `otool -L`. Homebrew bottles are built for the macOS version of the machine
-  that installs them, so an app built on `macos-latest` may not start on older
-  macOS releases; a self-built or prebuilt libmpv with a lower deployment
-  target fixes that if older Macs matter.
+`cmake --install build --prefix "$PWD/stage"` gathers the app with everything
+it needs (Qt through windeployqt or macdeployqt, libmpv, on Windows the MSVC
+runtime). The Windows installer (Inno Setup) and the macOS .dmg are made from
+that folder. How, and what each one does: [packaging/README.md](packaging/README.md).
 
 ## How the video is drawn, and why
 
