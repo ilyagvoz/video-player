@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
@@ -9,6 +10,7 @@
 #include <mutex>
 
 class QThread;
+class QTimer;
 
 /// Reads what the user opened or dropped (folders, many files) into the
 /// list of things to play, on a thread of its own, so the window keeps
@@ -17,8 +19,10 @@ class QThread;
 /// The files arrive in batches, already in their final order (the order of
 /// media::expandPaths()): the first batch as soon as the first folder with
 /// media in it has been read, so its first file can start playing at once,
-/// then at most every 100 ms or 500 files. Appending the batches one after
-/// another gives the whole list.
+/// then at most every 100 ms, or at once when 500 files wait. Files found
+/// are sent within 100 ms even while the drive is still busy with folders
+/// that hold nothing to play. Appending the batches one after another gives
+/// the whole list.
 class FolderScan : public QObject
 {
     Q_OBJECT
@@ -62,7 +66,13 @@ private:
         std::mutex lock;                   // held while the thread posts to this object
         bool stop = false;                 // under `lock`: post nothing more
         std::atomic<bool> stopping{false}; // read nothing more (checked without the lock)
+        QStringList found;                 // under `lock`: read, not sent yet
     };
+
+    /// On the window's thread: the thread has found more files.
+    void onFound();
+    /// Sends the files that wait, if any.
+    void sendFound();
 
     QStringList m_paths;
     Order m_order;
@@ -70,4 +80,7 @@ private:
     std::shared_ptr<Shared> m_shared = std::make_shared<Shared>();
     QPointer<QThread> m_thread;   // deletes itself once it has ended
     bool m_running = false;
+    QTimer *m_batchTimer;         // sends what waits, 100 ms after the last batch
+    bool m_sentAny = false;       // the first batch went out
+    QElapsedTimer m_sinceSent;    // since the last batch (or the start)
 };

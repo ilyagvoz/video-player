@@ -5,6 +5,8 @@
 
 #include <functional>
 
+class QFileInfo;
+
 /// Turning what the user opened or dropped (files and folders) into the list
 /// of things to play. No widgets, so it is unit-tested headless.
 namespace media {
@@ -54,6 +56,19 @@ void scanPaths(const QStringList &paths, const std::function<void(QStringList)> 
 /// Tests only: wait this long before reading each folder, as a slow network
 /// drive does. 0 (the default) turns it off.
 void setFolderDelayForTests(int ms);
+
+/// Tests only: called on the reading thread before each folder is read,
+/// with its path, after the delay above. A test can hold the read there,
+/// as a drive that hangs, and let it go on when it wants: no sleeping, no
+/// timing. Empty (the default) turns it off. Set it while nothing is read.
+void setFolderHookForTests(std::function<void(const QString &folder)> hook);
+
+/// Tests only: replaces QFileInfo::isHidden() for the files and folders
+/// read, so a test on Linux (where only a leading dot hides a name) can
+/// play a system where hidden is a mark of its own, as on Windows: there a
+/// ".git" folder is not hidden by its name. Empty (the default) turns it
+/// off. Set it while nothing is read.
+void setHiddenCheckForTests(std::function<bool(const QFileInfo &entry)> isHidden);
 
 /// The order the items of one drop play in (or of one pick in a file dialog,
 /// or one batch opened from Finder), whatever order the file manager handed

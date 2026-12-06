@@ -3,8 +3,8 @@
 #include "MediaFiles.h"
 
 #include <QDeadlineTimer>
-#include <QElapsedTimer>
 #include <QThread>
+#include <QTimer>
 
 #include <algorithm>
 #include <chrono>
@@ -36,7 +36,10 @@ FolderScan::FolderScan(const QStringList &paths, Order order, int skip, QObject 
     , m_paths(paths)
     , m_order(order)
     , m_skip(skip)
+    , m_batchTimer(new QTimer(this))
 {
+    m_batchTimer->setSingleShot(true);
+    connect(m_batchTimer, &QTimer::timeout, this, &FolderScan::sendFound);
 }
 
 bool FolderScan::waitForAllThreads(int ms)
@@ -60,6 +63,7 @@ void FolderScan::start()
     if (m_thread)
         return;
     m_running = true;
+    m_sinceSent.start();
     const std::shared_ptr<Shared> shared = m_shared;
     {
         const std::lock_guard<std::mutex> lock(liveLock());
@@ -77,21 +81,10 @@ void FolderScan::start()
                 QMetaObject::invokeMethod(this, std::forward<decltype(call)>(call), Qt::QueuedConnection);
         };
 
-        QStringList pending;
-        bool sentAny = false;
-        QElapsedTimer sinceSent;
-        sinceSent.start();
-        const auto flush = [&] {
-            if (pending.isEmpty())
-                return;
-            post([this, shared, files = std::exchange(pending, {})] {
-                if (!shared->stopping.load())
-                    emit filesFound(files);
-            });
-            sentAny = true;
-            sinceSent.restart();
-        };
-
+        // The files go to the window's thread as they are found; it sends
+        // them on in batches (onFound()), on a timer of its own, so a drive
+        // that is slow to list folders with nothing to play in them doesn't
+        // hold back files already found.
         const QStringList ordered = order == Order::AsDrop ? media::orderDroppedItems(paths) : paths;
         int toSkip = skip;
         media::scanPaths(ordered, [&](QStringList files) {
@@ -102,15 +95,20 @@ void FolderScan::start()
                 if (files.isEmpty())
                     return;
             }
-            pending += files;
-            // The first files at once, so the first can start playing.
-            if (!sentAny || pending.size() >= kBatchFiles || sinceSent.elapsed() >= kBatchMs)
-                flush();
+            const std::lock_guard<std::mutex> lock(shared->lock);
+            if (shared->stop)
+                return;
+            const qsizetype before = shared->found.size();
+            shared->found += files;
+            // Tell the window when the first files wait, and when a full
+            // batch does; else its timer sends them.
+            if (before == 0 || (before < kBatchFiles && shared->found.size() >= kBatchFiles))
+                QMetaObject::invokeMethod(this, [this] { onFound(); }, Qt::QueuedConnection);
         }, keepGoing);
-        flush();
 
         post([this, shared] {
             m_running = false;
+            sendFound();
             if (!shared->stopping.load())
                 emit finished();
         });
@@ -124,6 +122,41 @@ void FolderScan::start()
     m_thread->start(QThread::LowPriority);
 }
 
+void FolderScan::onFound()
+{
+    if (m_shared->stopping.load())
+        return;
+    qsizetype waiting = 0;
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->lock);
+        waiting = m_shared->found.size();
+    }
+    if (waiting == 0)
+        return;
+    // The first files at once, so the first can start playing; then a full
+    // batch at once, or whatever waits once 100 ms have passed.
+    const qint64 since = m_sinceSent.elapsed();
+    if (!m_sentAny || waiting >= kBatchFiles || since >= kBatchMs)
+        sendFound();
+    else if (!m_batchTimer->isActive())
+        m_batchTimer->start(int(std::max<qint64>(1, kBatchMs - since)));
+}
+
+void FolderScan::sendFound()
+{
+    m_batchTimer->stop();
+    QStringList files;
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->lock);
+        files = std::exchange(m_shared->found, {});
+    }
+    if (files.isEmpty() || m_shared->stopping.load())
+        return;
+    m_sentAny = true;
+    m_sinceSent.start();
+    emit filesFound(files);
+}
+
 void FolderScan::stop()
 {
     {
@@ -132,4 +165,5 @@ void FolderScan::stop()
     }
     m_shared->stopping.store(true);
     m_running = false;
+    m_batchTimer->stop();
 }
