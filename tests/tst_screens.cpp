@@ -6,8 +6,9 @@
 //    its big screen) comes back wholly on a screen that is there, at its size
 //    if that fits, else shrunk to the screen.
 //  - A monitor unplugged while the player runs: the window comes back onto a
-//    screen that is there, also when it was maximised there and is made
-//    normal again afterwards.
+//    screen that is there, also when it was maximised or full screen there
+//    and is made normal again afterwards, even if that change is confirmed
+//    late (as on macOS).
 //  - Fit sizes the window to the screen it is on (the one holding most of
 //    it), not the primary one.
 //
@@ -26,6 +27,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QProcess>
 #include <QScreen>
@@ -34,6 +36,7 @@
 #include <QTest>
 
 #include <memory>
+#include <vector>
 
 #ifdef VP_HAVE_XCB
 #include <QtGui/qguiapplication_platform.h>
@@ -53,6 +56,10 @@ const QString kLeft = QStringLiteral("Left");
 const QString kRight = QStringLiteral("Right");
 const QRect kLeftGeometry(0, 0, 1600, 1000);
 const QRect kRightGeometry(1600, 0, 1600, 1200);
+// A state change confirmed this late comes well after the check that follows
+// it (WindowSizer::kScreenSettleMs).
+constexpr int kLateConfirmMs = 1200;
+static_assert(kLateConfirmMs >= WindowSizer::kScreenSettleMs + 600, "confirmation must come after the check");
 
 QString describe(const QRect &r)
 {
@@ -209,42 +216,75 @@ private slots:
         QVERIFY(kLeftGeometry.contains(sizing::loadPlacement(QSettings()).geometry));
     }
 
-    // Maximised on the monitor that is then unplugged, and made normal again:
-    // the window comes back onto the screen that is left, at its own size,
-    // not at its old place off every screen. Both ways a window gets normal
-    // again: the player asks for it (Fit from maximised), or the window
-    // manager reports it (the user's click on the title bar). Without a
-    // window manager the window keeps its place while "maximised", as one
-    // that puts back the normal place it remembered would leave it.
+    // Maximised or full screen on the monitor that is then unplugged, and
+    // made normal again: the window comes back onto the screen that is left,
+    // at its own size, not at its old place off every screen. Both ways a
+    // window gets normal again: the player asks for it (Fit from maximised,
+    // Esc from full screen), or the window manager reports it (the user's
+    // click on the title bar). Without a window manager the window keeps its
+    // place while maximised or full screen, as one that puts back the normal
+    // place it remembered would leave it.
+    //
+    // "confirmed late": the player's change back to normal is confirmed only
+    // after the check that follows it has run, as on macOS, whose animation
+    // can take longer than kScreenSettleMs. That check skips the window,
+    // still on its way; the window comes back only by the check that runs
+    // once the change is confirmed.
     void broughtBackWhenUnmaximisedAfterItsMonitorIsUnplugged_data()
     {
         QTest::addColumn<bool>("byWindowManager");
-        QTest::newRow("the player") << false;
-        QTest::newRow("the window manager") << true;
+        QTest::addColumn<bool>("fullScreen");
+        QTest::addColumn<bool>("confirmedLate");
+        QTest::newRow("the player") << false << false << false;
+        QTest::newRow("the window manager") << true << false << false;
+        QTest::newRow("the player, full screen") << false << true << false;
+        QTest::newRow("the window manager, full screen") << true << true << false;
+        QTest::newRow("the player, confirmed late") << false << false << true;
+        QTest::newRow("the player, full screen, confirmed late") << false << true << true;
     }
 
     void broughtBackWhenUnmaximisedAfterItsMonitorIsUnplugged()
     {
         QFETCH(bool, byWindowManager);
+        QFETCH(bool, fullScreen);
+        QFETCH(bool, confirmedLate);
+        const Qt::WindowState big = fullScreen ? Qt::WindowFullScreen : Qt::WindowMaximized;
         const QRect saved(2000, 300, 900, 600);
         remember(saved, kRight);
         STEP(openWindow());
         QCOMPARE(m_window->geometry(), saved);
         if (byWindowManager)
-            STEP(setMaximisedByWindowManager(true));
+            STEP(setStateByWindowManager(big));
+        else if (fullScreen)
+            m_window->showFullScreen();
         else
             m_window->showMaximized();
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !m_window->sizer()->stateChangePending(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->windowState() == big && !m_window->sizer()->stateChangePending(), 5000);
         STEP(unplugRight());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->screenCheckPending(), 5000);
-        QVERIFY(m_window->isMaximized());
+        QCOMPARE(m_window->windowState(), big);
         QCOMPARE(m_window->geometry(), saved);   // the system left it there
-        if (byWindowManager)
-            STEP(setMaximisedByWindowManager(false));
-        else
+        if (confirmedLate)
+            m_window->sizer()->setStateChangeTimeoutForTests(kLateConfirmMs);
+        if (byWindowManager) {
+            STEP(setStateByWindowManager(Qt::WindowNoState));
+        } else {
+            QElapsedTimer sinceAsked;
+            sinceAsked.start();
             m_window->showNormal();
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(kLeftGeometry.contains(m_window->geometry()), 5000);
+            if (confirmedLate) {
+                // The check after the change runs while the change still
+                // waits, and leaves the window where it is.
+                QVERIFY(m_window->sizer()->stateChangePending());
+                QVERIFY(m_window->sizer()->screenCheckPending());
+                QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->screenCheckPending(), 5000);
+                QVERIFY2(m_window->sizer()->stateChangePending(),
+                         qPrintable(QStringLiteral("confirmed after %1 ms, before the check").arg(sinceAsked.elapsed())));
+                QCOMPARE(m_window->geometry(), saved);
+            }
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->windowState() == Qt::WindowNoState, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(kLeftGeometry.contains(m_window->geometry()), kLateConfirmMs + 5000);
         STEP(checkOnScreen(kLeft));
         QCOMPARE(m_window->size(), saved.size());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending() && !m_window->sizer()->screenCheckPending(),
@@ -320,11 +360,11 @@ private:
         QCOMPARE(QGuiApplication::screens().size(), 1);
     }
 
-    /// Does what a window manager does when the user maximises the window
-    /// or makes it normal again: sets the window's _NET_WM_STATE, which Qt
-    /// reports as a state change from the system (not one the player asked
-    /// for).
-    void setMaximisedByWindowManager(bool maximised)
+    /// Does what a window manager does when the user maximises the window,
+    /// puts it in full screen or makes it normal again: sets the window's
+    /// _NET_WM_STATE, which Qt reports as a state change from the system (not
+    /// one the player asked for).
+    void setStateByWindowManager(Qt::WindowState state)
     {
 #ifdef VP_HAVE_XCB
         auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
@@ -337,12 +377,18 @@ private:
             free(reply);
             return a;
         };
-        const xcb_atom_t states[] = {atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ")};
+        std::vector<xcb_atom_t> states;
+        if (state == Qt::WindowMaximized)
+            states = {atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ")};
+        else if (state == Qt::WindowFullScreen)
+            states = {atom("_NET_WM_STATE_FULLSCREEN")};
+        else
+            QVERIFY2(state == Qt::WindowNoState, "only maximised, full screen or normal");
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, xcb_window_t(m_window->winId()), atom("_NET_WM_STATE"),
-                            XCB_ATOM_ATOM, 32, maximised ? 2 : 0, states);
+                            XCB_ATOM_ATOM, 32, uint32_t(states.size()), states.data());
         xcb_flush(c);
 #else
-        Q_UNUSED(maximised);
+        Q_UNUSED(state);
         stop();
         QFAIL("built without libxcb: cannot act as the window manager");
 #endif

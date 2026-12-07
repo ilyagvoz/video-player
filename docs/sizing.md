@@ -305,8 +305,13 @@ which it unplugs and plugs back in with the build's own `vp_xrandr`, or
 `xrandr` where that is missing): restored on the second
 monitor; restored after that monitor is gone, at its size or shrunk to the
 screen that is left; brought back when the monitor is unplugged while the
-player runs, also when the window was maximised there and is made normal
-afterwards; and Fit sized to the screen holding most of the window.
+player runs, also when the window was maximised or full screen there and
+is made normal afterwards (by the player, or by the window manager, which the
+test plays by setting `_NET_WM_STATE`), including when the player's change
+back to normal is confirmed only after the check that follows it, as on
+macOS (`WindowSizer::setStateChangeTimeoutForTests()` makes confirmation
+slower than `kScreenSettleMs`); and Fit sized to the screen holding most of
+the window.
 
 ## Calling the rules directly
 
