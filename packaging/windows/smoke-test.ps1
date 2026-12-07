@@ -54,6 +54,11 @@ function Wait-Exit($proc, $seconds, $what) {
 }
 
 # --- install (current user, silent) -------------------------------------------------
+# Whether the installed copy offers itself under "Open with" (an install
+# choice, which an upgrade keeps); a fresh install here always does.
+$wantOpenWith = $true
+if ($Upgrade) { $wantOpenWith = Test-Path 'HKCU:\Software\Classes\VideoPlayer.media' }
+
 if ($Upgrade) {
     # As a double-click on a newer installer: Setup itself keeps the folder
     # and the choices (such as "Open with") of the installed copy.
@@ -108,15 +113,19 @@ if ((Get-FileHash $soundFont).Hash -ne (Get-FileHash $expectedSoundFont).Hash) {
 Write-Host "ok: MIDI instrument sounds installed ($((Get-Item $soundFont).Length) bytes)"
 
 # --- "Open with" registration ---------------------------------------------------------
-$progIds = Get-ItemProperty 'HKCU:\Software\Classes\.mp4\OpenWithProgids' -ErrorAction SilentlyContinue
-if (-not ($progIds -and ($progIds.PSObject.Properties.Name -contains 'VideoPlayer.media'))) {
-    throw '.mp4 is not registered for "Open with"'
+if ($wantOpenWith) {
+    $progIds = Get-ItemProperty 'HKCU:\Software\Classes\.mp4\OpenWithProgids' -ErrorAction SilentlyContinue
+    if (-not ($progIds -and ($progIds.PSObject.Properties.Name -contains 'VideoPlayer.media'))) {
+        throw '.mp4 is not registered for "Open with"'
+    }
+    $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\VideoPlayer.media\shell\open\command').'(default)'
+    if ($cmd -notlike "*$exe*") { throw "unexpected open command: $cmd" }
+} elseif (Test-Path 'HKCU:\Software\Classes\VideoPlayer.media') {
+    throw 'the upgrade added "Open with" entries that the installed copy did not have'
 }
-$cmd = (Get-ItemProperty 'HKCU:\Software\Classes\VideoPlayer.media\shell\open\command').'(default)'
-if ($cmd -notlike "*$exe*") { throw "unexpected open command: $cmd" }
 $defaultMp4 = (Get-ItemProperty 'HKCU:\Software\Classes\.mp4' -ErrorAction SilentlyContinue).'(default)'
 if ($defaultMp4 -eq 'VideoPlayer.media') { throw 'the installer made itself the default app for .mp4' }
-Write-Host 'ok: "Open with" entries present; default apps untouched'
+Write-Host $(if ($wantOpenWith) { 'ok: "Open with" entries present; default apps untouched' } else { 'ok: no "Open with" entries, as before the upgrade; default apps untouched' })
 
 # --- play -----------------------------------------------------------------------------
 Write-Host "== playing $($Media.Count) files"
