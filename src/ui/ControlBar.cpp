@@ -46,7 +46,10 @@ ControlBar::ControlBar(QWidget *parent)
     setObjectName(QStringLiteral("ControlBar"));
     setAttribute(Qt::WA_StyledBackground);   // paints the stylesheet's gradient
 
-    m_previous = addButton(QStringLiteral("PreviousButton"), tr("Previous (%1)").arg(shortcutText("P")));
+    // Past its first 3 seconds Previous starts the file again, as in most
+    // players: say so, or the first press looks like it did nothing.
+    m_previous = addButton(QStringLiteral("PreviousButton"),
+                           tr("Back to the start, or the previous file (%1)").arg(shortcutText("P")));
     m_playPause = addButton(QStringLiteral("PlayPauseButton"), tr("Play/Pause (%1)").arg(shortcutText("Space")));
     m_next = addButton(QStringLiteral("NextButton"), tr("Next (%1)").arg(shortcutText("N")));
     m_mute = addButton(QStringLiteral("MuteButton"), tr("Mute (%1)").arg(shortcutText("M")));
@@ -401,7 +404,18 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
         const QString after = text.mid(at + name.size());
         const int rest = fm.horizontalAdvance(before) + fm.horizontalAdvance(after);
         const QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
-        // At least a letter or two of the name besides the ellipsis.
+        const qsizetype letters = shortName.size() - (shortName.contains(QChar(0x2026)) ? 1 : 0);
+        if (letters >= kNameLetters)
+            return before + shortName + after;
+        // "3 of 8 · E…4" says nothing of the file (the first-use walk of
+        // 7 December): the place in the list alone, "3 of 8", reads better.
+        const QString dot = QStringLiteral(" · ");
+        if (after.isEmpty() && before.endsWith(dot)) {
+            const QString place = before.chopped(dot.size());
+            if (fm.horizontalAdvance(place) <= room)
+                return place;
+        }
+        // Elsewhere at least a letter or two of the name besides the ellipsis.
         if (shortName.size() >= 3)
             return before + shortName + after;
     }

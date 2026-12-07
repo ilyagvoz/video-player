@@ -78,7 +78,10 @@ public:
     static QString formatTime(double seconds);
     /// `text` shortened to `room` pixels in `fm`: if `name` is part of it,
     /// the name is shortened in the middle and the rest kept whole (while a
-    /// few letters of the name still fit); otherwise the end is cut.
+    /// few letters of the name still fit); otherwise the end is cut. For
+    /// "2 of 8 · name", fewer than kNameLetters letters of the name leave
+    /// "2 of 8" alone.
+    static constexpr int kNameLetters = 6;
     static QString fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room);
 
 signals:
