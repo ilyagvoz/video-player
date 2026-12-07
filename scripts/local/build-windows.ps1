@@ -35,7 +35,12 @@
 
   Steps 9 to 12 are checks: one failing doesn't stop the others. Steps 3 to
   5 are skipped on later runs when nothing they depend on has changed, so a
-  second run takes a few minutes.
+  second run is much shorter.
+
+  While it runs it asks Windows not to sleep or turn the screen off (the
+  window tests need the desktop); that ends with the script. Tools that
+  winget installed after this window opened are found without opening a new
+  window: the script reads the PATH from the registry.
 
   Everything it downloads or builds stays in this folder (deps\, build\,
   stage\, work\, dist\). The log is saved to dist\local-build-log.txt and
@@ -57,8 +62,20 @@
   At the end, also install the new build for you (current user, with the
   "Open with" entries), so it is in the Start menu.
 
+.PARAMETER CheckTools
+  Only check this PC and the tools, change nothing, and print one line for
+  each: OK, MISSING with the exact winget command that installs it, OPTIONAL
+  (FFmpeg), YOU (a step for you, said in words) or STOP (this PC can't run
+  the build: an ARM or 32-bit Windows, too little disk space). Also says
+  whether Video Player is already installed for you. The last line is
+  "Result: READY", "Result: INSTALL" or "Result: STOP"; the exit code is 0,
+  1 or 2 to match.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1
+
+.EXAMPLE
+  powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/local/build-windows.ps1 -CheckTools
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch BRANCH-NAME
@@ -70,7 +87,8 @@ param(
     [string]$Branch = '',
     [switch]$Clean,
     [switch]$SkipFormats,
-    [switch]$Install
+    [switch]$Install,
+    [switch]$CheckTools
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,6 +115,229 @@ $Dist = Join-Path $Root 'dist'
 $Src  = if ($Branch) { Join-Path $Root ('work\' + ($Branch -replace '[\\/]', '-')) } else { $Root }   # the code that is built
 $Build = Join-Path $Src 'build'
 $Stage = Join-Path $Src 'stage'
+$UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
+# Test installs: the smoke test's (vp-smoke-...) and the ready-made check
+# kit's (vp-check-...), both in the temporary folder. Never the person's own.
+$TestCopyPattern = 'vp-(smoke|check)-'
+
+function Find-First([string[]]$paths) {
+    foreach ($p in $paths) { if ($p -and (Test-Path $p)) { return (Resolve-Path $p).Path } }
+    return $null
+}
+
+# Tools that winget installed after this window (or Claude Code) started are
+# on the PATH in the registry, not yet in this process's: add them, so no
+# new window is needed.
+function Update-PathFromRegistry {
+    $have = @($env:PATH -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    $add = @()
+    foreach ($scope in 'Machine', 'User') {
+        $p = [Environment]::GetEnvironmentVariable('Path', $scope)
+        if (-not $p) { continue }
+        foreach ($e in ([Environment]::ExpandEnvironmentVariables($p) -split ';')) {
+            if ($e -and ($have -notcontains $e.TrimEnd('\')) -and ($add -notcontains $e)) { $add += $e }
+        }
+    }
+    if ($add) { $env:PATH = $env:PATH.TrimEnd(';') + ';' + ($add -join ';') }
+}
+
+# Your own installed Video Player's folder, or $null (none, or a test copy).
+function Get-InstalledPlayer {
+    if (-not (Test-Path $UninstallKey)) { return $null }
+    $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
+    if (-not $loc -or $loc -match $TestCopyPattern) { return $null }
+    return $loc
+}
+
+# --- the tools, and this PC -----------------------------------------------------
+# One check, for -CheckTools and for step 1 of a build, so what a guide tells
+# you to install is exactly what the build looks for. Each row: State (OK,
+# MISSING, OPTIONAL, YOU, STOP, INFO), Kind (pc, tool, info), Tool, Text, Fix
+# (the command that installs it).
+$WingetFlags = '--exact --source winget --disable-interactivity'
+$VsInstall = "winget install --id Microsoft.VisualStudio.2022.BuildTools $WingetFlags " +
+             '--override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
+
+function Get-ToolReport {
+    Update-PathFromRegistry
+    $rows = New-Object System.Collections.ArrayList
+    $row = { param($state, $kind, $tool, $text, $fix) [void]$rows.Add([pscustomobject]@{
+                State = $state; Kind = $kind; Tool = $tool; Text = $text; Fix = $fix }) }
+    $pf86 = if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
+    $pf64 = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }   # also from a 32-bit PowerShell
+
+    # This PC: 64-bit Intel or AMD (the build makes the x64 installer with x64 tools).
+    $arch = $null
+    try { $arch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
+    if (-not $arch) { $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+    if ($arch -eq 'AMD64') { & $row 'OK' 'pc' 'Windows' '64-bit, Intel or AMD (x64)' }
+    else { & $row 'STOP' 'pc' 'Windows' "this PC's processor type is $arch; this build is made for 64-bit Intel or AMD (x64) Windows and has not been tried on others" }
+
+    # Visual Studio 2022's C++ compiler (Qt for MSVC 2022 needs
+    # that toolset). vswhere is in the same place on every PC.
+    $script:VsPath = $null
+    $vsUnfinished = $null
+    $vsNoCpp = $null
+    $vswhere = Join-Path $pf86 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vc = 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+    if (Test-Path $vswhere) {
+        $script:VsPath = & $vswhere -latest -products * -version '[17.0,18.0)' -requires $vc -property installationPath | Select-Object -First 1
+        if (-not $script:VsPath) {
+            # With -all, vswhere also lists installs that aren't finished: one
+            # waiting for a restart, still running, or stopped half-way.
+            $vsUnfinished = & $vswhere -all -products * -version '[17.0,18.0)' -requires $vc -property installationPath | Select-Object -First 1
+            if (-not $vsUnfinished) { $vsNoCpp = & $vswhere -all -products * -version '[17.0,18.0)' -property installationPath | Select-Object -First 1 }
+        }
+    }
+    if ($script:VsPath) { & $row 'OK' 'tool' 'Visual Studio C++' $script:VsPath }
+    elseif ($vsUnfinished) {
+        # winget would only answer "already installed".
+        & $row 'YOU' 'tool' 'Visual Studio C++' ("Visual Studio's C++ compiler in $vsUnfinished isn't finished installing. " +
+            'If its install is still running, wait for it to end. Otherwise restart Windows, then run this again; if this line is still here, ' +
+            'open Visual Studio Installer from the Start menu and click Continue (or More, Repair) beside it.')
+    } elseif ($vsNoCpp) {
+        # winget would only answer "already installed": the C++ part is added in Visual Studio Installer.
+        & $row 'YOU' 'tool' 'Visual Studio C++' ("Visual Studio is installed in $vsNoCpp, but without its C++ compiler, and winget can't add that. " +
+            'Open Visual Studio Installer from the Start menu, click Modify beside it, tick "Desktop development with C++", and click Modify ' +
+            '(about 7 GB, 20-40 minutes; Windows may ask to allow changes). Then run this again.')
+    } else {
+        & $row 'MISSING' 'tool' 'Visual Studio C++' "Microsoft's C++ compiler (Build Tools 2022): 20-40 minutes, about 7 GB on $env:SystemDrive, needs an administrator's Yes" $VsInstall
+    }
+
+    # Python: 3.12 is the tested one, and the one looked for first. A build by
+    # hand also takes 3.10 or newer (every pinned package needs 3.10).
+    $script:Python = $null
+    $pyFound = $null    # the first Python seen, whatever its version
+    $pyChosen = $null   # the version the build would use
+    $cands = @(
+        @{ Exe = 'py'; Args = @('-3.12') },
+        @{ Exe = (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'); Args = @() },
+        @{ Exe = (Join-Path $pf64 'Python312\python.exe'); Args = @() },
+        @{ Exe = 'py'; Args = @('-3') },
+        @{ Exe = 'python'; Args = @() }
+    )
+    foreach ($c in $cands) {
+        $exe = $null
+        if ($c.Exe -match '\\') { if (Test-Path $c.Exe) { $exe = $c.Exe } }
+        else { $g = Get-Command $c.Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($g) { $exe = $g.Source } }
+        if (-not $exe) { continue }
+        $pyArgs = @($c.Args)
+        # (Windows PowerShell turns a program's error output into an exception
+        # under 'Stop'; the Microsoft Store's python.exe placeholder writes some.)
+        $v = $null
+        try { $v = & $exe @pyArgs -c 'import sys; print(*sys.version_info[:2], sep=chr(46))' 2>$null } catch { continue }
+        if ($LASTEXITCODE -ne 0 -or "$v" -notmatch '^3\.(\d+)$') { continue }
+        if (-not $pyFound) { $pyFound = "$v" }
+        if ([int]$Matches[1] -lt 10) { continue }
+        if ("$v" -eq '3.12') { $script:Python = @($exe) + $pyArgs; $pyChosen = '3.12'; break }
+        if (-not $script:Python) { $script:Python = @($exe) + $pyArgs; $pyChosen = "$v" }
+    }
+    $pyLine = "winget install --id Python.Python.3.12 $WingetFlags"
+    if ($pyChosen -eq '3.12') { & $row 'OK' 'tool' 'Python' "3.12: $($script:Python -join ' ')" }
+    elseif ($pyChosen) { & $row 'MISSING' 'tool' 'Python' "Python $pyChosen is here, but the build is tested with 3.12, which installs beside it" $pyLine }
+    elseif ($pyFound) { & $row 'MISSING' 'tool' 'Python' "Python $pyFound is here, but too old (3.12 is needed; it installs beside it)" $pyLine }
+    else { & $row 'MISSING' 'tool' 'Python' 'Python 3.12' $pyLine }
+
+    # Git
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        $gp = Find-First @((Join-Path $pf64 'Git\cmd\git.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'))
+        if ($gp) { $env:PATH = (Split-Path $gp) + ';' + $env:PATH }
+    }
+    $g = Get-Command git -ErrorAction SilentlyContinue
+    if ($g) { & $row 'OK' 'tool' 'Git' $g.Source } else { & $row 'MISSING' 'tool' 'Git' 'Git' "winget install --id Git.Git $WingetFlags" }
+
+    # 7-Zip (not on PATH by itself: found by its folder)
+    if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
+        $sz = Find-First @((Join-Path $pf64 '7-Zip\7z.exe'), (Join-Path $pf86 '7-Zip\7z.exe'))
+        if ($sz) { $env:PATH = (Split-Path $sz) + ';' + $env:PATH }
+    }
+    $sz = Get-Command 7z -ErrorAction SilentlyContinue
+    if ($sz) { & $row 'OK' 'tool' '7-Zip' $sz.Source } else { & $row 'MISSING' 'tool' '7-Zip' '7-Zip' "winget install --id 7zip.7zip $WingetFlags" }
+
+    # Inno Setup 6 (found by its folder). Inno Setup 7 is a separate program
+    # that the installer script hasn't been made or tested with; 6 installs beside it.
+    $innoDirs = { param($n) @((Join-Path $pf86 "Inno Setup $n\ISCC.exe"), (Join-Path $pf64 "Inno Setup $n\ISCC.exe"),
+                              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup $n\ISCC.exe")) }
+    $script:Iscc = Find-First (& $innoDirs 6)
+    if (-not $script:Iscc) {
+        $c = Get-Command iscc -ErrorAction SilentlyContinue
+        if ($c -and $c.Source -notmatch 'Inno Setup [7-9]') { $script:Iscc = $c.Source }
+    }
+    $innoLine = "winget install --id JRSoftware.InnoSetup $WingetFlags"
+    if ($script:Iscc) { & $row 'OK' 'tool' 'Inno Setup 6' $script:Iscc }
+    else {
+        $i7 = Find-First (& $innoDirs 7)
+        $t = if ($i7) { "Inno Setup 7 is here ($i7), but the installer is made with Inno Setup 6, which installs beside it" } else { 'Inno Setup 6' }
+        & $row 'MISSING' 'tool' 'Inno Setup 6' $t $innoLine
+    }
+
+    # FFmpeg: only the format test and the 4K check need it.
+    $f = Get-Command ffmpeg -ErrorAction SilentlyContinue
+    if ($f) { & $row 'OK' 'tool' 'FFmpeg' $f.Source }
+    else { & $row 'OPTIONAL' 'tool' 'FFmpeg' 'not installed: without it the format test and the 4K check are skipped' "winget install --id Gyan.FFmpeg $WingetFlags" }
+
+    # winget, which installs whatever is missing
+    $missing = @($rows | Where-Object { $_.State -in 'MISSING', 'OPTIONAL' })
+    if ($missing -and -not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        $state = if (@($missing | Where-Object { $_.State -eq 'MISSING' })) { 'STOP' } else { 'INFO' }
+        & $row $state 'pc' 'winget' ("winget, Windows' own installer, isn't on this PC (for example Windows 10 LTSC, or an older Windows 10 " +
+            'without "App Installer" from the Microsoft Store), so the tools above can''t be installed with these commands')
+    }
+
+    # Free disk space: Qt, libmpv, the build and the test clips in this
+    # folder; Visual Studio on the Windows drive.
+    $need = @{}
+    $rootDrive = [System.IO.Path]::GetPathRoot($Root)
+    $need[$rootDrive] = [int64]$(if (Test-Path (Join-Path $Deps 'Qt')) { 2GB } else { 5GB })
+    if (-not $script:VsPath) {
+        $sysDrive = [System.IO.Path]::GetPathRoot($env:SystemRoot)
+        $need[$sysDrive] = [int64]$need[$sysDrive] + 7GB
+    }
+    foreach ($d in $need.Keys) {
+        $free = $null
+        try { $free = (New-Object System.IO.DriveInfo $d).AvailableFreeSpace } catch { }
+        if ($null -eq $free) { & $row 'INFO' 'pc' "Disk $d" 'free space unknown'; continue }
+        $t = '{0:N1} GB free, about {1:N0} GB needed' -f ($free / 1GB), ($need[$d] / 1GB)
+        if ($free -ge $need[$d]) { & $row 'OK' 'pc' "Disk $d" $t } else { & $row 'STOP' 'pc' "Disk $d" "only $t" }
+    }
+
+    # Your own Video Player (the installer test has to uninstall it)
+    $mine = Get-InstalledPlayer
+    if ($mine) { & $row 'INFO' 'info' 'Your Video Player' "installed for you in $mine" }
+    elseif (Test-Path $UninstallKey) { & $row 'INFO' 'info' 'Your Video Player' 'only a test copy left by an earlier run (the build removes it)' }
+    else { & $row 'INFO' 'info' 'Your Video Player' 'not installed for you' }
+
+    return $rows
+}
+
+function Write-ToolReport($rows) {
+    foreach ($r in $rows) {
+        $color = switch ($r.State) { 'OK' { 'Green' } 'INFO' { 'Gray' } 'MISSING' { 'Yellow' } 'OPTIONAL' { 'Yellow' } default { 'Red' } }
+        Write-Host ('  {0,-8} {1}: {2}' -f $r.State, $r.Tool, $r.Text) -ForegroundColor $color
+        if ($r.Fix) { Write-Host "           install with:  $($r.Fix)" -ForegroundColor $color }
+    }
+}
+
+if ($CheckTools) {
+    Write-Host 'Video Player build: checking this PC and its tools (nothing is changed)'
+    try { $rows = @(Get-ToolReport) }
+    catch {
+        Write-Host "Result: STOP (the check itself failed: $($_.Exception.Message))" -ForegroundColor Red
+        exit 2
+    }
+    Write-ToolReport $rows
+    $states = @($rows | ForEach-Object { $_.State })
+    if ($states -contains 'STOP' -or $states -contains 'YOU') {
+        Write-Host 'Result: STOP (see the STOP or YOU lines above: those are for you, not for an install command)' -ForegroundColor Red
+        exit 2
+    }
+    if ($states -contains 'MISSING') {
+        Write-Host 'Result: INSTALL (run each "install with" command above, one at a time, then run this check again)' -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host 'Result: READY' -ForegroundColor Green
+    exit 0
+}
 
 if ($Clean) {
     foreach ($d in $Build, $Stage, $Dist) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
@@ -105,8 +346,28 @@ New-Item -ItemType Directory -Force $Dist, $Deps | Out-Null
 # Results of an earlier run must not show up as this run's.
 Remove-Item -Recurse -Force (Join-Path $Dist 'format-results') -ErrorAction SilentlyContinue
 Get-ChildItem $Dist -Filter 'VideoPlayer-*-windows-x64-setup.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
+Remove-Item (Join-Path $Dist 'local-build-summary.txt') -Force -ErrorAction SilentlyContinue   # written again at the end
 $LogFile = Join-Path $Dist 'local-build-log.txt'
 try { Start-Transcript -Path $LogFile -Force | Out-Null } catch { }
+
+# --- keep the PC awake ----------------------------------------------------------
+# A laptop on battery, or a short sleep or screen-off time, would sleep or
+# blank the screen during the long first run and its window tests. Windows
+# is asked to stay awake, screen on, for as long as this script runs (the
+# request ends with it). A lock forced by an organisation's policy may still
+# lock the screen.
+$script:Awake = $false
+try {
+    if (-not ('VideoPlayerBuild.Power' -as [type])) {
+        Add-Type -Namespace VideoPlayerBuild -Name Power -MemberDefinition `
+            '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+    }
+    # ES_CONTINUOUS (0x80000000) + ES_SYSTEM_REQUIRED (1) + ES_DISPLAY_REQUIRED (2),
+    # written in decimal: Windows PowerShell reads 0x80000000 as a negative Int32.
+    $script:Awake = ([VideoPlayerBuild.Power]::SetThreadExecutionState([uint32]2147483651) -ne 0)
+} catch { }
+if ($script:Awake) { Write-Host 'Keeping the PC and its screen awake while this runs.' }
+else { Write-Host 'Note: could not ask Windows to stay awake: keep the PC plugged in and awake.' -ForegroundColor Yellow }
 
 $Results = [ordered]@{}
 
@@ -117,14 +378,9 @@ $Results = [ordered]@{}
 # first, now, before the long build: either the smoke test runs and this
 # build then replaces the installed copy, in its folder, or the smoke test is
 # skipped and the installed copy stays as it is. (-Install means yes.)
-$UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
 $SmokeName = 'Smoke test (install for this user, play 3 files, uninstall)'
-$script:PreviousDir = $null
+$script:PreviousDir = Get-InstalledPlayer   # not a test copy left by a failed run or check
 $script:KeepInstalled = $false
-if (Test-Path $UninstallKey) {
-    $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
-    if ($loc -notmatch 'vp-smoke-') { $script:PreviousDir = $loc }   # not a test copy left by a failed run
-}
 if ($script:PreviousDir -and -not $Install) {
     Write-Host ''
     Write-Host "Video Player is already installed for you, in $script:PreviousDir." -ForegroundColor Yellow
@@ -174,11 +430,6 @@ function Native($what, [scriptblock]$cmd) {
     Exec $what
 }
 
-function Find-First([string[]]$paths) {
-    foreach ($p in $paths) { if ($p -and (Test-Path $p)) { return (Resolve-Path $p).Path } }
-    return $null
-}
-
 # A file of the code being built, else this checkout's copy.
 function From-Src($rel) {
     $p = Join-Path $Src $rel
@@ -189,7 +440,8 @@ function From-Src($rel) {
 # --- 0. the code -----------------------------------------------------------------
 if ($Branch) {
     Step "Get branch $Branch" {
-        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is missing:  winget install Git.Git  (then open a new window)' }
+        Update-PathFromRegistry
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "Git is missing:  winget install --id Git.Git $WingetFlags" }
         Native 'git fetch' { & git -C $Root fetch origin "+refs/heads/${Branch}:refs/remotes/origin/$Branch" }
         if (Test-Path (Join-Path $Src '.git')) {
             Native 'git checkout' { & git -C $Src checkout --quiet --detach "origin/$Branch" }
@@ -207,57 +459,17 @@ $script:Iscc = $null
 $script:VsPath = $null
 
 Step 'Check the tools' {
-    $missing = @()
-
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
-        $script:VsPath = & $vswhere -latest -products * `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    }
-    if (-not $script:VsPath) {
-        $missing += 'Visual Studio Build Tools with C++:  winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
-    } else { Write-Host "Visual Studio C++: $script:VsPath" }
-
-    # Python 3.12 first (every pinned package has ready-made wheels for it).
-    foreach ($cand in @(@('py', '-3.12'), @('py', '-3'), @('python'))) {
-        $exe = Get-Command $cand[0] -ErrorAction SilentlyContinue
-        if (-not $exe) { continue }
-        $args1 = @($cand | Select-Object -Skip 1)
-        # (Windows PowerShell turns a program's error output into an exception
-        # under 'Stop'; the Microsoft Store's python.exe placeholder writes some.)
-        $v = $null
-        try { $v = & $exe.Source @args1 -c 'import sys; print(*sys.version_info[:2], sep=chr(46))' 2>$null } catch { continue }
-        if ($LASTEXITCODE -eq 0 -and $v -match '^3\.(\d+)$' -and [int]$Matches[1] -ge 9) {
-            $script:Python = @($exe.Source) + $args1
-            Write-Host "Python $v`: $($exe.Source)"
-            break
-        }
-    }
-    if (-not $script:Python) { $missing += 'Python 3.9 or newer:  winget install Python.Python.3.12' }
-
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { $missing += 'Git:  winget install Git.Git' }
-
-    if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
-        $sz = Find-First @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")
-        if ($sz) { $env:PATH = (Split-Path $sz) + ';' + $env:PATH }
-        else { $missing += '7-Zip:  winget install 7zip.7zip' }
-    }
-    if (Get-Command 7z -ErrorAction SilentlyContinue) { Write-Host "7-Zip: $((Get-Command 7z).Source)" }
-
-    $script:Iscc = Find-First @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
-                                "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
-    if (-not $script:Iscc) {
-        $c = Get-Command iscc -ErrorAction SilentlyContinue
-        if ($c) { $script:Iscc = $c.Source }
-    }
-    if (-not $script:Iscc) { $missing += 'Inno Setup 6:  winget install JRSoftware.InnoSetup' }
-    else { Write-Host "Inno Setup: $script:Iscc" }
-
-    if ($missing) {
+    $rows = @(Get-ToolReport)
+    Write-ToolReport $rows
+    # Tools only: a build by hand also runs with another Python 3.10+, and
+    # this PC's own lines (processor, disk) are warnings here.
+    $bad = @($rows | Where-Object { $_.Kind -eq 'tool' -and $_.State -in 'MISSING', 'YOU' -and
+                                    -not ($_.Tool -eq 'Python' -and $script:Python) })
+    if ($bad) {
         Write-Host ''
-        Write-Host 'Install these first (each command in a PowerShell window), then open a new window and run this again:' -ForegroundColor Yellow
-        $missing | ForEach-Object { Write-Host "  - $_" -ForegroundColor Yellow }
-        throw "$($missing.Count) tool(s) missing"
+        Write-Host 'Install these first (each command in a PowerShell window), then run this again (no new window needed):' -ForegroundColor Yellow
+        $bad | ForEach-Object { Write-Host "  - $($_.Tool): $(if ($_.Fix) { $_.Fix } else { $_.Text })" -ForegroundColor Yellow }
+        throw "$($bad.Count) tool(s) missing"
     }
 }
 
@@ -356,7 +568,7 @@ Step 'Tests (ctest)' {
 function Remove-SmokeLeftover {
     if (-not (Test-Path $UninstallKey)) { return }
     $loc = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).InstallLocation
-    if ($loc -notmatch 'vp-smoke-') { return }
+    if ($loc -notmatch $TestCopyPattern) { return }
     $unins = Join-Path $loc 'unins000.exe'
     if (Test-Path $unins) {
         Write-Host "Removing the test install left in $loc"
@@ -447,7 +659,7 @@ if (Test-Path $decOut) { Remove-Item -Recurse -Force $decOut }
 if (-not (Test-Path $decTool)) {
     Skip $decName 'not in this code yet: the hardware decoding pull request'
 } elseif (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Skip $decName 'FFmpeg not installed: winget install Gyan.FFmpeg'
+    Skip $decName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
     Step $decName -Check {
         Write-Host 'Video windows open and play 4K clips for about three minutes.' -ForegroundColor Yellow
@@ -470,7 +682,7 @@ if ($SkipFormats) {
 } elseif (-not (Test-Path (Join-Path $formatsDir 'play_clips.py'))) {
     Skip $fmtName 'not in this code yet: the format test pull request'
 } elseif (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Skip $fmtName 'FFmpeg not installed: winget install Gyan.FFmpeg'
+    Skip $fmtName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
     Step $fmtName -Check {
         $clips = Join-Path $Build 'format-clips'
@@ -551,4 +763,5 @@ $SummaryFile = Join-Path $Dist 'local-build-summary.txt'
 $summary | Set-Content -Path $SummaryFile -Encoding UTF8
 Write-Host "Summary to paste: $SummaryFile"
 try { Stop-Transcript | Out-Null } catch { }
+if ($script:Awake) { try { [void][VideoPlayerBuild.Power]::SetThreadExecutionState([uint32]2147483648) } catch { } }   # ES_CONTINUOUS alone: sleep as usual again
 if ($Failed) { exit 1 } else { exit 0 }

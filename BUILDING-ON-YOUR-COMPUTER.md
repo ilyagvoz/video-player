@@ -20,26 +20,40 @@ Windows, a test install that is removed again.
 
 ### Before the first run (once)
 
+You need a Windows account that is an administrator: Microsoft's C++
+compiler and 7-Zip always install for all users, so Windows asks an
+administrator to allow them (on a standard account, that box asks for an
+administrator's password). The build needs a 64-bit Intel or AMD PC
+(x64), not an ARM one, and winget, Windows' own installer (in Windows 11
+and current Windows 10).
+
 1. Open the **Start** menu, type `PowerShell`, and open **Windows PowerShell**.
 2. Copy each line below into the window, press **Enter**, and wait for it to
-   finish. Each one installs a tool with Windows' own installer (winget). The
-   first may ask you to accept the terms of winget's catalogue: type `Y`. The
-   first line takes the longest (20–40 minutes; it is Microsoft's C++
-   compiler, about 7 GB).
+   finish. Each one installs a tool with winget, from its own catalogue. The
+   first may ask you to accept the terms of winget's catalogue: type `Y`.
+   Windows may ask whether to allow an installer to make changes: click
+   **Yes**. The first line takes the longest (20–40 minutes; it is
+   Microsoft's C++ compiler, about 7 GB on drive C:). If it says a restart
+   is needed, restart Windows before you go on.
 
    ```powershell
-   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-   winget install Git.Git
-   winget install Python.Python.3.12
-   winget install 7zip.7zip
-   winget install JRSoftware.InnoSetup
-   winget install Gyan.FFmpeg
+   winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --source winget --override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install --id Git.Git --exact --source winget
+   winget install --id Python.Python.3.12 --exact --source winget
+   winget install --id 7zip.7zip --exact --source winget
+   winget install --id JRSoftware.InnoSetup --exact --source winget
+   winget install --id Gyan.FFmpeg --exact --source winget
    ```
 
+   If winget says a package is already installed, that one is done. If
+   Visual Studio is already there without its C++ part, winget can't add
+   it: open **Visual Studio Installer**, click **Modify**, tick **Desktop
+   development with C++**, and click **Modify**.
    Python 3.12 is the version the script looks for first, even if you have
-   others. FFmpeg is only for the format test (about 48 kinds of video and audio
-   file) and the 4K decoding check; without it, those two are skipped and
-   everything else still runs.
+   others. Inno Setup must be version 6 (Inno Setup 7 is a separate
+   program; 6 installs beside it). FFmpeg is only for the format test
+   (about 100 kinds of video and audio file) and the 4K decoding check;
+   without it, those two are skipped and everything else still runs.
 3. Close the PowerShell window and open a new one, so it finds the new tools.
 4. Get the project (about 30 MB):
 
@@ -48,7 +62,16 @@ Windows, a test install that is removed again.
    git clone https://github.com/ilyagvoz/video-player.git
    ```
 
-You need about 12 GB of free disk space in all.
+You need about 12 GB of free disk space in all (7 GB of it on drive C:,
+for the compiler).
+
+To see what is still missing, without changing anything, run this in the
+`video-player` folder; it prints one line per tool, with the command that
+installs each missing one:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckTools
+```
 
 ### Each run
 
@@ -66,14 +89,19 @@ You need about 12 GB of free disk space in all.
    install has to uninstall your copy, and the new build then takes its
    place. Type `y` and **Enter** for that; just **Enter** keeps your copy as
    it is and skips that one test.
-2. Leave the computer awake and unlocked. Once the player is built, windows
-   open now and then until the end (the tests, then the installer test), play
-   short clips and resize themselves: don't touch the mouse or keyboard then.
+2. Plug a laptop in, and leave the computer unlocked. The script asks
+   Windows not to sleep or turn the screen off while it runs (a lock that
+   your organisation forces may still happen). Once the player is built,
+   windows open now and then until the end (the tests, then the installer
+   test), play short clips and resize themselves: don't touch the mouse or
+   keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
    just above the line "Summary to paste".
 
-The first run takes about 20–30 minutes (it downloads Qt, about 1 GB, and
-libmpv, the playback engine). Later runs take about 5–10 minutes.
+The first run takes about 40–60 minutes (it downloads Qt, about 1 GB, and
+libmpv, the playback engine, then makes the 4K clips and about 100 format
+clips once). Later runs take about 15–25 minutes (an estimate: the checks
+play every clip each time).
 
 **Where the installer ends up:**
 `video-player\dist\VideoPlayer-0.1.0-windows-x64-setup.exe` (the number is
