@@ -10,7 +10,9 @@
 
 #include <mpv/client.h>
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -42,6 +44,29 @@ private slots:
     void initTestCase()
     {
         qRegisterMetaType<MpvPlayer::EndReason>();
+    }
+
+    // The helper that waits for mpv to play a file knows that file by its
+    // name, which mpv on Windows gives back rewritten (whole, backslashes):
+    // other spellings of the same file count, another file doesn't.
+    void testHelperKnowsTheSameFile()
+    {
+        const QString clip = media("clip_160x90.mp4");
+        const QFileInfo info(clip);
+        QVERIFY(info.exists());
+        QVERIFY(holdmpv::sameFile(clip, clip));
+        QVERIFY(holdmpv::sameFile(info.absolutePath() + QStringLiteral("/../") + info.dir().dirName()
+                                      + QStringLiteral("/./clip_160x90.mp4"),
+                                  clip));
+        QVERIFY(holdmpv::sameFile(QDir::current().relativeFilePath(clip), clip));
+        QVERIFY(!holdmpv::sameFile(media("tone.opus"), clip));
+        QVERIFY(!holdmpv::sameFile(info.absolutePath(), clip));
+        QVERIFY(!holdmpv::sameFile(QString(), clip));
+        QVERIFY(!holdmpv::sameFile(info.absolutePath() + QStringLiteral("/missing.mp4"), clip));
+#ifdef Q_OS_WIN
+        QVERIFY(holdmpv::sameFile(QDir::toNativeSeparators(info.absoluteFilePath()), clip));
+        QVERIFY(holdmpv::sameFile(QDir::toNativeSeparators(info.absoluteFilePath()).toUpper(), clip));
+#endif
     }
 
     void reportsVideoSizeAndDuration()
