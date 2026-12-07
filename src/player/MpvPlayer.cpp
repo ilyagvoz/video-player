@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QPointer>
 #include <QSettings>
 #include <QThreadPool>
@@ -23,7 +24,18 @@
 #include <cstring>
 #include <utility>
 
+// Every seek: asked for, sent, taken by mpv, done, and where it landed. Off
+// by default; QT_LOGGING_RULES="vp.seek.debug=true" turns it on (docs/
+// seeking.md). Each line carries the wall clock's milliseconds mod 100000,
+// as tst_seek's VP_SEEK_TRACE lines do, so the two can be read together.
+Q_LOGGING_CATEGORY(lcSeek, "vp.seek", QtInfoMsg)
+
 namespace {
+
+qint64 seekLogClock()
+{
+    return QDateTime::currentMSecsSinceEpoch() % 100000;
+}
 
 // Observed property ids (reply_userdata of mpv_observe_property).
 enum PropertyId : quint64 {
@@ -287,6 +299,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_seekWatchdog->setInterval(int(kSeekWaitMaxMs));
     connect(m_seekWatchdog, &QTimer::timeout, this, [this] {
         if (m_seeking && m_seekPending) {
+            qCDebug(lcSeek, "[%05lld] #%llu showed no picture in %lld ms: the waiting seek goes now", seekLogClock(),
+                    m_seekSerial, kSeekWaitMaxMs);
             m_seekPending = false;
             startSeek(m_pendingTarget, m_pendingExact);
             if (!m_seeking)
@@ -541,6 +555,9 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     if (m_duration > 0 && !m_durationEstimated)
         target = std::min(target, m_duration);
     const double from = (m_seeking || m_lastSeekWasKeyframe) ? m_seekTarget : m_position;
+    qCDebug(lcSeek, "[%05lld] asked: %.3f s %s, from %.3f s (picture at %.3f s)%s", seekLogClock(), target,
+            exact ? "exact" : "keyframe", from, m_position,
+            m_seeking && !m_seekExact ? ", waits for the running keyframe seek" : "");
     if (target != from)
         m_seekForward = target > from;
     m_seekTarget = target;
@@ -578,6 +595,8 @@ void MpvPlayer::startSeek(double target, bool exact)
     // Callers clear any waiting seek before calling this, and tell the
     // position after it.
     if (!exact && m_fileWasLoaded && (m_seekForward ? target <= m_position : target >= m_position)) {
+        qCDebug(lcSeek, "[%05lld] keyframe seek to %.3f s not made: the picture at %.3f s is past it", seekLogClock(),
+                target, m_position);
         m_seeking = false;
         m_seekWatchdog->stop();
         return;
@@ -605,6 +624,7 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // replaced), and must not end it.
     ++m_seekSerial;
     m_seekTaken = false;
+    qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s", seekLogClock(), m_seekSerial, target, exact ? "exact" : "keyframe");
     const int err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
     if (err < 0) {
         m_seekTaken = true;
@@ -618,8 +638,11 @@ void MpvPlayer::sendSeek(double target, bool exact)
 
 void MpvPlayer::onSeekDone()
 {
-    if (!m_seeking || !m_seekTaken)
+    if (!m_seeking || !m_seekTaken) {
+        qCDebug(lcSeek, "[%05lld] playback-restart, not for #%llu (%s)", seekLogClock(), m_seekSerial,
+                m_seeking ? "mpv hasn't taken it yet" : "no seek running");
         return;   // no seek, or a restart from before mpv took it (sendSeek())
+    }
     endSeek(true);
 }
 
@@ -653,6 +676,8 @@ void MpvPlayer::endSeek(bool landed)
     double pos = 0.0;
     if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0)
         m_position = pos;
+    qCDebug(lcSeek, "[%05lld] #%llu %s: target %.3f s, picture at %.3f s%s", seekLogClock(), m_seekSerial,
+            landed ? "done" : "not made", m_seekTarget, m_position, m_seekPending ? ", the waiting seek goes next" : "");
     // An exact seek that landed on a later keyframe: start further back and
     // seek again (see kLateSeek). The position stays the target meanwhile.
     if (landed && m_seekExact && !m_seekPending && m_position - m_seekTarget > kLateSeek
@@ -838,6 +863,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             // Only the newest seek's reply counts. A seek that mpv refused
             // (nothing to seek in, say) ends here; one that it took ends
             // with the playback-restart that follows this reply.
+            qCDebug(lcSeek, "[%05lld] #%llu %s by mpv%s", seekLogClock(), event.reply_userdata & ~kSeekReplyTag,
+                    event.error < 0 ? "refused" : "taken",
+                    (event.reply_userdata & ~kSeekReplyTag) != m_seekSerial ? " (replaced since)" : "");
             if ((event.reply_userdata & ~kSeekReplyTag) != m_seekSerial)
                 break;
             m_seekTaken = true;

@@ -1,7 +1,8 @@
 // How quickly the picture follows a seek, in the real window: the arrow keys
 // (one press, Shift for 30 s, a key held down), a click on the seek bar and a
 // drag of its handle. Each time is from the input to the first new picture
-// drawn on screen (mpv's playback-restart, then the next frame Qt shows).
+// drawn on screen (mpv's playback-restart, then the next frame Qt shows,
+// which the watch asks for).
 //
 // Two ways to run it:
 //   * As a test (ctest, CI): on the small clips in tests/data, with limits
@@ -71,6 +72,15 @@ public:
             m_restartPos = m_player->shownPosition();
             m_restarted = true;
             ++m_restarts;
+            // mpv sends playback-restart only once the seek's picture has
+            // been drawn (it waits, up to 0.2 s, for this window to render
+            // it: "first video frame after restart shown"), so that frame
+            // usually reached the screen just before this. Paused, no other frame may follow: the
+            // picture counted only if something else happened to repaint the
+            // window soon after, which on a busy machine often didn't, and
+            // the seek's picture was never seen. A repaint now shows mpv's
+            // current frame, the seek's picture, and is what gets counted.
+            m_video->update();
         });
         connect(video, &QOpenGLWidget::frameSwapped, this, [this] {
             if (!m_restarted)
@@ -622,12 +632,12 @@ private slots:
         m_window->player()->pause();
         QTRY_VERIFY(m_window->player()->isPaused());
         const double before = m_window->player()->position();
+        m_watch->clear();
         press(Qt::Key_Right);
         release(Qt::Key_Right);
         // Before the seek is done, the bar is already where it goes, and
         // stays there: it never jumps back to where the picture was.
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
-        m_watch->clear();
         QVERIFY(m_watch->waitFirstAfter(0).at >= 0);
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
     }
