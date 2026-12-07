@@ -19,6 +19,7 @@
 // tst_sizing. Elsewhere, or
 // without two screens, it skips, unless VP_REQUIRE_SCREENS=1 (as on CI).
 
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "sizing/WindowMemory.h"
@@ -32,7 +33,6 @@
 #include <QProcess>
 #include <QScreen>
 #include <QSettings>
-#include <QStandardPaths>
 #include <QTest>
 
 #include <memory>
@@ -112,13 +112,17 @@ class TestScreens : public QObject
 {
     Q_OBJECT
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
         QGuiApplication::setQuitOnLastWindowClosed(false);
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_screens"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h):
+        // two runs at once must not read each other's remembered window.
+        ownsettings::use(QStringLiteral("tst_screens"));
 
         QString why;
         if (QGuiApplication::platformName() != QLatin1String("xcb"))
