@@ -33,6 +33,19 @@ and an extra Qt plugin, which the new build doesn't ship):
   7. (first --old only, with --small-disk) the older build installed on a
      disk with room for one copy only, so the upgrade fails half way: the
      older build must stay whole, listed in Apps and under "Open with"
+  8. (first --old only) files the installer never put in the program folder
+     (the person's own, and another program's, as in a shared folder such as
+     D:\\Apps): an upgrade keeps every one of them, byte for byte; once they
+     are gone, the next upgrade still removes the older build's files
+  9. (first --old only) a setup killed half way, after it set the installed
+     version aside: running it again gives the whole new build and deletes
+     the set-aside copy; a folder of the same kind of name that holds other
+     files is left alone
+ 10. (--legacy-extra / --legacy-same) upgrades from a copy installed by the
+     installers made before VideoPlayer.files: with the same files as the
+     new build it is set aside; with files the new build doesn't ship (it
+     can't tell those from the person's own) everything stays, as with
+     those installers
 
 usage: check-upgrade.py --old NAME=SETUP.exe [--old NAME=SETUP.exe ...]
                         [--old-stage DIR] [--small-disk DIR] --new SETUP.exe --new-stage DIR
@@ -131,6 +144,36 @@ def tree(root):
 
 def inst_dir():
     return prefix_path(INSTALL_DIR_WIN)
+
+
+FILE_LIST = "videoplayer.files"   # the list of the player's files that Setup keeps in the folder
+
+
+def player_tree(root):
+    """tree() without the uninstaller and the list of the player's files."""
+    return {k: v for k, v in tree(root).items() if not k.startswith("unins000.") and k != FILE_LIST}
+
+
+def file_list(root):
+    """The paths on the folder's VideoPlayer.files (lower case, '/'), or None."""
+    path = os.path.join(root, "VideoPlayer.files")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return {line.strip().replace("\\", "/").lower() for line in f if line.strip()}
+
+
+def beside():
+    """Folders next to the program folder whose names start like its own."""
+    parent = os.path.dirname(inst_dir())
+    base = os.path.basename(inst_dir()).lower() + "."
+    return sorted(d for d in os.listdir(parent) if d.lower().startswith(base)) if os.path.isdir(parent) else []
+
+
+def upgrade_notes(text, prefix="setup log: "):
+    for line in text.splitlines():
+        if "Upgrade:" in line:
+            note(prefix + line.split(" ", 2)[-1])
 
 
 def uninstall_key():
@@ -298,7 +341,9 @@ def scenario(a, name, old_setup):
     if not install_old(old_setup, out, name):
         return
     old_files = tree(inst_dir())
-    note(f"older build: {len(old_files)} files")
+    old_listed = file_list(inst_dir())
+    note(f"older build: {len(old_files)} files; list of the player's files: "
+         f"{'none (an installer made before it)' if old_listed is None else len(old_listed)}")
     ow = open_with_state()
     log(ow["command"] and ow["command"].lower() == (INSTALL_DIR_WIN + r"\VideoPlayer.exe").lower() and ow["mp4"],
         f'{name}: the older build is under "Open with"', str(ow))
@@ -351,17 +396,32 @@ def scenario(a, name, old_setup):
 
     new_files = tree(inst_dir())
     stage = {k: v for k, v in tree(a.new_stage).items()}
-    own = {"unins000.exe", "unins000.dat"}
+    own = {"unins000.exe", "unins000.dat", FILE_LIST}
     extra = sorted(set(new_files) - set(stage) - own)
     missing = sorted(set(stage) - set(new_files))
     differ = sorted(k for k in stage if k in new_files and new_files[k] != stage[k])
     stale = sorted(k for k in extra if k in old_files)
-    log(not extra and not missing and not differ,
-        f"{name}: the program folder holds exactly the new build's files",
-        f"{len(new_files)} files; only from the older build: {', '.join(stale) or 'none'}; "
-        f"other extra: {', '.join(k for k in extra if k not in old_files) or 'none'}; "
-        f"missing: {', '.join(missing) or 'none'}; not the new build's copy: {', '.join(differ[:5]) or 'none'}")
-    aside = [d for d in os.listdir(os.path.dirname(inst_dir())) if d.lower().startswith("video player.")]
+    unknown = sorted(set(old_files) - set(stage) - own) if old_listed is None else []
+    if unknown:
+        # Installed by an installer made before the list of the player's
+        # files: Setup can't tell these from the person's own, so it keeps
+        # them (see scenario_legacy).
+        log(not missing and not differ and all(k in new_files for k in unknown),
+            f"{name}: every file of the new build installed; the older copy's {len(unknown)} other file(s) kept "
+            "(installed before the list of the player's files)",
+            f"kept: {', '.join(unknown[:5])}; missing: {', '.join(missing) or 'none'}; "
+            f"not the new build's copy: {', '.join(differ[:5]) or 'none'}")
+    else:
+        log(not extra and not missing and not differ,
+            f"{name}: the program folder holds exactly the new build's files",
+            f"{len(new_files)} files; only from the older build: {', '.join(stale) or 'none'}; "
+            f"other extra: {', '.join(k for k in extra if k not in old_files) or 'none'}; "
+            f"missing: {', '.join(missing) or 'none'}; not the new build's copy: {', '.join(differ[:5]) or 'none'}")
+    listed = file_list(inst_dir())
+    log(listed == set(stage), f"{name}: Setup lists exactly the new build's files as the player's (VideoPlayer.files)",
+        "no list" if listed is None else f"{len(listed)} listed; not in the build: "
+        f"{', '.join(sorted(listed - set(stage))) or 'none'}; missing: {', '.join(sorted(set(stage) - listed)) or 'none'}")
+    aside = beside()
     log(not aside, f"{name}: nothing of the older build left beside the program folder", ", ".join(aside) or "nothing")
     unins = sorted(k for k in new_files if k.startswith("unins"))
     log(unins == ["unins000.dat", "unins000.exe"], f"{name}: one uninstaller", ", ".join(unins))
@@ -459,9 +519,7 @@ def scenario_running(a, name, old_setup):
         close_app(w, p)
     elif still:
         p.kill()
-    files = tree(inst_dir())
-    files.pop("unins000.exe", None)
-    files.pop("unins000.dat", None)
+    files = player_tree(inst_dir())
     if files == new:
         state = "the new build, complete"
     elif files == old:
@@ -502,25 +560,25 @@ def scenario_failed(a, name, old_setup):
     try:
         if not install_old(old_setup, out, name + " (small disk)"):
             return
-        old = tree(inst_dir())
+        old = player_tree(inst_dir())
         st = os.statvfs(a.small_disk)
         note(f"older build installed; {st.f_bavail * st.f_frsize / 1e6:.0f} MB free on the small disk")
         rc, secs, text = run_setup(a.new, out, "disk-full")
         for line in text.splitlines():
             if "Upgrade:" in line or "Rolling back" in line or "space" in line.lower():
                 note("setup log: " + line.split(" ", 2)[-1])
-        files = tree(inst_dir()) if os.path.isdir(inst_dir()) else {}
+        files = player_tree(inst_dir()) if os.path.isdir(inst_dir()) else {}
         new = tree(a.new_stage)
         if files == old:
             state = "the older build, unchanged"
-        elif {k: v for k, v in files.items() if not k.startswith("unins000.")} == new:
+        elif files == new:
             state = "the new build, complete (the upgrade did not fail)"
         elif not files:
             state = "empty: no player"
         else:
             n_new = sum(1 for k, v in files.items() if new.get(k) == v and old.get(k) != v)
             state = f"{len(files)} files, {n_new} of them the new build's"
-        aside = [d for d in os.listdir(os.path.dirname(inst_dir())) if d.lower().startswith("video player.")]
+        aside = beside()
         ok_key, _ = reg_query(uninstall_key())
         ow = open_with_state()
         whole = files == old if rc != 0 else state.startswith("the new build")
@@ -540,6 +598,181 @@ def scenario_failed(a, name, old_setup):
         INSTALL_DIR_WIN = saved
 
 
+# Files the installer never put there: the person's own, and another
+# program's, as when a shared folder (D:\Apps) was chosen at the first install.
+FOREIGN = {
+    "my-notes.txt": b"the person's own notes\r\n",
+    "Saved/playlist.m3u": b"#EXTM3U\r\nC:\\clips\\a.mp4\r\n",
+    "imageformats/README-mine.txt": b"a file of the person's in a folder of the player's\r\n",
+    "other-tool.exe": b"MZ another program, not the player",
+    "other-tool.dll": b"MZ another program's library",
+    "OtherApp/other.exe": b"MZ another program in its own folder",
+}
+
+
+def scenario_foreign(a, name, old_setup):
+    """The person's own files, and another program's, in the program folder:
+    an upgrade keeps every one of them as it was, and still installs the
+    whole new build. Once they are gone, the next upgrade sets the folder
+    aside again and removes the older build's files that the new one
+    doesn't ship (the list of the player's files kept them known)."""
+    out = os.path.join(a.out, name + "-foreign-files")
+    os.makedirs(out, exist_ok=True)
+    print(f"== {name}: files in the program folder that the installer never put there", flush=True)
+    clean_slate(out)
+    if not install_old(old_setup, out, name + " (foreign files)"):
+        return
+    d = inst_dir()
+    for rel, data in FOREIGN.items():
+        path = os.path.join(d, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    rc, secs, text = run_setup(a.new, out, "upgrade-foreign")
+    upgrade_notes(text)
+    kept, lost, changed = [], [], []
+    for rel, data in FOREIGN.items():
+        path = os.path.join(d, *rel.split("/"))
+        if not os.path.isfile(path):
+            lost.append(rel)
+        elif open(path, "rb").read() != data:
+            changed.append(rel)
+        else:
+            kept.append(rel)
+    log(rc == 0 and not lost and not changed,
+        f"{name}: an upgrade keeps every file the installer never put in the program folder, byte for byte",
+        f"exit {rc}; kept {len(kept)} of {len(FOREIGN)}; deleted: {', '.join(lost) or 'none'}; "
+        f"changed: {', '.join(changed) or 'none'}")
+    new = tree(a.new_stage)
+    files = player_tree(d)
+    wrong = sorted(k for k in new if files.get(k) != new[k])
+    log(rc == 0 and not wrong, f"{name}: ... and still installs every file of the new build",
+        f"not the new build's copy or missing: {', '.join(wrong[:5]) or 'none'}")
+    aside = beside()
+    log(not aside, f"{name}: ... and leaves nothing beside the program folder", ", ".join(aside) or "nothing")
+    stale = sorted(k for k in files if k not in new and k not in {f.lower() for f in FOREIGN})
+    note(f"replaced in place, as the installers before this change do: the older build's "
+         f"{', '.join(stale) or 'no'} file(s) stay while the person's files are there")
+    listed = file_list(d) or set()
+    log(set(new) <= listed and set(stale) <= listed and not listed & {f.lower() for f in FOREIGN},
+        f"{name}: the list of the player's files keeps the older build's files and none of the person's",
+        f"{len(listed)} listed")
+
+    # The person moves their files away; the next upgrade cleans up.
+    for rel in FOREIGN:
+        path = os.path.join(d, *rel.split("/"))
+        if os.path.exists(path):
+            os.remove(path)
+    for sub in ("Saved", "OtherApp"):
+        shutil.rmtree(os.path.join(d, sub), ignore_errors=True)
+    rc, secs, text = run_setup(a.new, out, "upgrade-after")
+    upgrade_notes(text)
+    files = player_tree(d)
+    log(rc == 0 and files == new and "set the previous version aside" in text,
+        f"{name}: once they are gone, the next upgrade sets the folder aside and removes the older build's files",
+        f"exit {rc}; {len(files)} files vs {len(new)}; left from the older build: "
+        f"{', '.join(sorted(set(files) - set(new))) or 'none'}")
+    rc, secs = run_uninstaller(out, "final")
+    log(rc == 0 and not os.path.exists(d), f"{name}: ... and uninstall then removes the program folder",
+        f"exit {rc}; folder {'still there' if os.path.exists(d) else 'gone'}")
+
+
+def scenario_killed(a, name, old_setup):
+    """Setup killed half way (a power cut, the task ended), after it set the
+    installed version aside: running it again must give the whole new build
+    and delete the set-aside copy. A folder with a name of that kind that
+    holds other files (no list of the player's files) is left alone."""
+    out = os.path.join(a.out, name + "-killed")
+    os.makedirs(out, exist_ok=True)
+    print(f"== {name}: setup killed half way, then run again", flush=True)
+    clean_slate(out)
+    if not install_old(old_setup, out, name + " (killed setup)"):
+        return
+    d = inst_dir()
+    parent = os.path.dirname(d)
+    decoy = os.path.join(parent, os.path.basename(d) + ".previous7")
+    os.makedirs(decoy, exist_ok=True)
+    with open(os.path.join(decoy, "my-notes.txt"), "wb") as f:
+        f.write(b"the person's own folder, with a name like a set-aside one\r\n")
+    logpath = os.path.join(out, "setup-killed.log")
+    p = subprocess.Popen(["wine", winpath(a.new), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", MODE["flag"],
+                          "/LOG=" + winpath(logpath)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    t0 = time.monotonic()
+    killed = False
+    while time.monotonic() - t0 < 300 and p.poll() is None:
+        n = sum(len(fs) for _, _, fs in os.walk(d)) if os.path.isdir(d) else 0
+        if os.path.isdir(d + ".previous") and n >= 2:
+            subprocess.run("pkill -9 -f 'setup.tmp'; pkill -9 -f 'setup.exe'", shell=True)
+            killed = True
+            break
+        time.sleep(0.05)
+    time.sleep(2)
+    subprocess.run(["wineserver", "-k"])
+    time.sleep(1)
+    n = sum(len(fs) for _, _, fs in os.walk(d)) if os.path.isdir(d) else 0
+    log(killed and os.path.isdir(d + ".previous"),
+        f"{name}: setup stopped half way, with the installed version set aside",
+        f"killed: {killed}; {n} files in the program folder; beside it: {', '.join(beside()) or 'nothing'}")
+    rc, secs, text = run_setup(a.new, out, "rerun")
+    upgrade_notes(text, "rerun setup log: ")
+    new = tree(a.new_stage)
+    files = player_tree(d)
+    log(rc == 0 and files == new, f"{name}: running setup again gives the whole new build",
+        f"exit {rc}; {len(files)} files vs {len(new)}")
+    left = [x for x in beside() if x.lower() != os.path.basename(decoy).lower()]
+    log(not left, f"{name}: ... and deletes the set-aside copy the stopped setup left", ", ".join(left) or "nothing left")
+    kept = os.path.isfile(os.path.join(decoy, "my-notes.txt"))
+    log(kept, f"{name}: ... and leaves alone a folder of that kind of name that holds other files",
+        f"{os.path.basename(decoy)}: {'kept' if kept else 'deleted'}")
+    rc, secs = run_uninstaller(out, "final")
+    left = [x for x in beside() if x.lower() != os.path.basename(decoy).lower()]
+    log(rc == 0 and not os.path.exists(d) and not left,
+        f"{name}: ... and after uninstall nothing of the player is left on disk",
+        f"exit {rc}; folder {'still there' if os.path.exists(d) else 'gone'}; beside it: {', '.join(left) or 'nothing'}")
+    shutil.rmtree(decoy, ignore_errors=True)
+
+
+def scenario_legacy(a, name, old_setup, same_files):
+    """An upgrade over a copy installed by an installer made before the list
+    of the player's files (VideoPlayer.files) existed, as on a PC today.
+    same_files: that copy has exactly the new build's file names, so Setup
+    can tell they are all the player's and sets the folder aside. Otherwise
+    it has files the new build doesn't ship, which Setup can't tell from the
+    person's own: it replaces files in place and keeps them all, as those
+    installers do."""
+    out = os.path.join(a.out, name)
+    os.makedirs(out, exist_ok=True)
+    print(f"== {name}: {os.path.basename(old_setup)} (made before the list of the player's files) -> "
+          f"{os.path.basename(a.new)}", flush=True)
+    clean_slate(out)
+    if not install_old(old_setup, out, name):
+        return
+    d = inst_dir()
+    before = tree(d)
+    log(file_list(d) is None, f"{name}: the older copy has no list of the player's files")
+    rc, secs, text = run_setup(a.new, out, "upgrade")
+    upgrade_notes(text)
+    new = tree(a.new_stage)
+    files = player_tree(d)
+    wrong = sorted(k for k in new if files.get(k) != new[k])
+    extra = sorted(set(files) - set(new))
+    if same_files:
+        log(rc == 0 and not wrong and not extra and "set the previous version aside" in text and not beside(),
+            f"{name}: the copy is set aside and replaced by exactly the new build",
+            f"exit {rc}; wrong or missing: {', '.join(wrong[:5]) or 'none'}; extra: {', '.join(extra) or 'none'}; "
+            f"beside it: {', '.join(beside()) or 'nothing'}")
+    else:
+        kept = all(k in files or k.startswith("unins000.") for k in before)
+        log(rc == 0 and not wrong and kept and "replacing files in place" in text and not beside(),
+            f"{name}: the new build replaces files in place and every other file stays, as with the older installers",
+            f"exit {rc}; wrong or missing: {', '.join(wrong[:5]) or 'none'}; kept from the older copy: "
+            f"{', '.join(extra) or 'none'}")
+    listed = file_list(d) or set()
+    log(set(new) <= listed, f"{name}: the new build's files are now listed as the player's", f"{len(listed)} listed")
+    rc, secs = run_uninstaller(out, "final")
+    log(rc == 0, f"{name}: uninstall runs", f"exit {rc}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--old", action="append", required=True, help="NAME=older installer (.exe)")
@@ -549,6 +782,10 @@ def main():
     ap.add_argument("--old-stage", help="the folder the first --old installer was made from")
     ap.add_argument("--small-disk", help="a folder in the prefix's drive C: on a file system with room "
                     "for one copy of the app only (the failed-upgrade check)")
+    ap.add_argument("--legacy-extra", help="an older installer made before VideoPlayer.files, of a build with "
+                    "files the new build doesn't ship")
+    ap.add_argument("--legacy-same", help="an older installer made before VideoPlayer.files, of a build with "
+                    "the new build's file names")
     ap.add_argument("--clip", required=True, help="a short video for the app to play")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -562,6 +799,13 @@ def main():
             scenario_running(a, name, setup)
         if i == 0 and a.small_disk:
             scenario_failed(a, name, setup)
+        if i == 0:
+            scenario_foreign(a, name, setup)
+            scenario_killed(a, name, setup)
+    if a.legacy_same:
+        scenario_legacy(a, "legacy-same-files", a.legacy_same, True)
+    if a.legacy_extra:
+        scenario_legacy(a, "legacy-extra-files", a.legacy_extra, False)
     json.dump({"results": results, "seconds": round(time.monotonic() - t0)},
               open(os.path.join(a.out, "upgrade-checks.json"), "w"), indent=1)
     failed = [r for r in results if not r["ok"]]

@@ -56,7 +56,15 @@ What it does:
   stays behind. Once the install succeeds it deletes the set-aside folder;
   if the install fails or is cancelled, it puts it back, so the installed
   version stays whole. This needs room for both versions for a moment
-  (about 160 MB more). The settings stay. Setup closes an open copy of the
+  (about 160 MB more). The settings stay. Only the player's own files are
+  ever set aside: Setup keeps a list of them in the program folder
+  (`VideoPlayer.files`), and when the folder holds anything else (your own
+  files, or other programs if you chose a shared folder such as `D:\Apps`),
+  it replaces the player's files in place instead, as installers before
+  this did, and keeps everything else. A setup stopped half way (killed, a
+  power cut) can leave a set-aside folder, `Video Player.previous`, behind:
+  the next install that succeeds deletes it, if every file in it is on its
+  own list. Setup closes an open copy of the
   app first, where Windows lets it; if the app is still open, Setup stops
   at its first file, the app itself, before any other file changes (Retry
   once it is closed; a silent install ends with an error).

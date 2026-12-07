@@ -16,6 +16,29 @@
 ; Never change it.
 #define AppGuid "6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4"
 
+; Every file this installer puts in the program folder (all of the stage),
+; as "|" + one lower-case path relative to the folder + "|" per file, for
+; the upgrade code below: it tells the player's own files from anything
+; else in the folder.
+#pragma parseroption -p+
+#define StageFilesFrom(str Dir, str Rel, int Handle, int Found) \
+  Found \
+    ? (Local[0] = FindGetFileName(Handle), \
+       (Local[0] == "." || Local[0] == ".." \
+          ? "" \
+          : (DirExists(Dir + "\" + Local[0]) \
+               ? StageFilesIn(Dir + "\" + Local[0], Rel + Local[0] + "\") \
+               : LowerCase(Rel + Local[0]) + "|")) \
+       + StageFilesFrom(Dir, Rel, Handle, FindNext(Handle))) \
+    : (Handle ? (FindClose(Handle), "") : "")
+#define StageFilesIn(str Dir, str Rel) \
+  Local[0] = FindFirst(Dir + "\*", faAnyFile), \
+  StageFilesFrom(Dir, Rel, Local[0], Local[0])
+#define StageFiles "|" + StageFilesIn(StageDir, "")
+#if Pos("|videoplayer.exe|", StageFiles) == 0
+  #error The stage has no VideoPlayer.exe: check /DStageDir
+#endif
+
 [Setup]
 AppId={{{#AppGuid}}
 AppName=Video Player
@@ -50,11 +73,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 ; Upgrade: before it copies its files, Setup sets the installed version's
-; program folder aside, and installs into an empty one (see
-; SetPreviousVersionAside below). This entry deletes nothing itself: it is
-; only the hook, as Inno Setup runs it after closing a running copy of the
-; app and before copying any file. scripts/wine/check-upgrade.sh checks all
-; this under Wine.
+; program folder aside, and installs into an empty one, when that folder
+; holds nothing but the player's own files (see SetPreviousVersionAside
+; below). This entry deletes nothing itself: it is only the hook, as Inno
+; Setup runs it after closing a running copy of the app and before copying
+; any file. scripts/wine/check-upgrade.sh checks all this under Wine.
 Type: files; Name: "{app}\VideoPlayer.upgrade-hook"; Check: SetPreviousVersionAside
 
 [Files]
@@ -95,6 +118,11 @@ Root: HKA; Subkey: "Software\VideoPlayer.App\Capabilities"; ValueType: string; V
 Root: HKA; Subkey: "Software\VideoPlayer.App\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plays video and audio files."; Tasks: openwith
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Video Player"; ValueData: "Software\VideoPlayer.App\Capabilities"; Flags: uninsdeletevalue; Tasks: openwith
 @VP_ISS_FILE_TYPES@
+[UninstallDelete]
+; The list of the player's own files that Setup keeps in the program folder
+; (see WriteFileList in the code below).
+Type: files; Name: "{app}\VideoPlayer.files"
+
 [Run]
 Filename: "{app}\VideoPlayer.exe"; Description: "{cm:LaunchProgram,Video Player}"; Flags: nowait postinstall skipifsilent
 
@@ -113,18 +141,234 @@ Filename: "{app}\VideoPlayer.exe"; Description: "{cm:LaunchProgram,Video Player}
 // The person's settings (window size and place, volume: HKCU\Software\
 // VideoPlayer, written by the app, not by Setup) are never touched.
 //
-// Only for the folder of the installed copy, and only when nothing in it is
-// in use (a copy of the app still open after Setup tried to close it).
-// Otherwise Setup replaces the files in place, as before; an app still open
-// then stops Setup at its first file (see [Files]).
+// Only the player's own files are ever set aside, and so deleted. A program
+// folder can also hold what Setup never put there: the person's own files,
+// or other programs, when a shared folder (such as D:\Apps) was chosen at
+// the first install. So Setup sets the folder aside only when every file and
+// folder in it is the player's: shipped by this installer (StageFiles), on
+// the list of the player's files that Setup keeps in the folder
+// (VideoPlayer.files, written since this change), or the installed copy's
+// uninstaller. Not moving anything else at all is simpler and safer than
+// moving it back afterwards: no setup stopped half way can leave the
+// person's files in a set-aside folder, and no other program in a shared
+// folder disappears while Setup runs.
+//
+// Only for the folder of the installed copy, only when it holds nothing but
+// the player's files, and only when nothing in it is in use (a copy of the
+// app still open after Setup tried to close it). Otherwise Setup replaces
+// the files in place, as before, and keeps everything else; an app still
+// open then stops Setup at its first file (see [Files]).
+//
+// A setup that was stopped half way (killed, a power cut) can leave a
+// set-aside folder behind ("Video Player.previous", "...previous2", ...).
+// After the next install that succeeds, Setup deletes such a folder, but
+// only when every file in it is on the list that Setup writes into the
+// folder just before setting it aside.
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+  FileListName = 'VideoPlayer.files';
+  StageFiles = '{#StageFiles}';   // see the #define at the top
+  ReparsePoint = $400;            // FILE_ATTRIBUTE_REPARSE_POINT (a link or junction)
 
 var
   Installing: Boolean;    // Setup has started installing (and closing the app)
   Installed: Boolean;     // ... and finished
   AppFolder: String;      // the program folder
   SetAside: String;       // where its previous version was set aside, or ''
+
+// The next path of a list ('a|b|...|', without the first '|'), taken off it.
+function NextItem(var Rest: String): String;
+var
+  P: Integer;
+begin
+  P := Pos('|', Rest);
+  if P = 0 then begin
+    Result := Rest;
+    Rest := '';
+  end else begin
+    Result := Copy(Rest, 1, P - 1);
+    Rest := Copy(Rest, P + 1, Length(Rest));
+  end;
+end;
+
+// Adds the paths on Dir's VideoPlayer.files to Owned ('|a|b|...|'). False
+// when Dir has no such list.
+function AddFileList(const Dir: String; var Owned: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Line: String;
+  I: Integer;
+begin
+  Result := LoadStringsFromFile(AddBackslash(Dir) + FileListName, Lines);
+  if not Result then
+    exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do begin
+    Line := LowerCase(Trim(Lines[I]));
+    if (Line <> '') and (Pos('|' + Line + '|', Owned) = 0) then
+      Owned := Owned + Line + '|';
+  end;
+end;
+
+// A temporary file of Inno Setup's own ("is-ABCDE.tmp"): Setup writes each
+// file under such a name first, so a setup that was stopped half way leaves
+// one behind in the program folder.
+function IsSetupTempFile(const Name: String): Boolean;
+begin
+  Result := (Length(Name) >= 9) and (Length(Name) <= 24) and
+            (CompareText(Copy(Name, 1, 3), 'is-') = 0) and
+            (CompareText(Copy(Name, Length(Name) - 3, 4), '.tmp') = 0);
+end;
+
+// The first file or folder under Dir that isn't the player's, or ''. Owned:
+// the player's files, as '|a|b\c|...|' relative to the program folder; Rel:
+// Dir's own path relative to it ('' or ending in '\'). A folder is the
+// player's when it holds one of its files; a link or junction never is.
+// Setup's own temporary files count as the player's.
+function ForeignItem(const Dir, Rel, Owned: String): String;
+var
+  Find: TFindRec;
+  Name: String;
+begin
+  Result := '';
+  if FindFirst(AddBackslash(Dir) + '*', Find) then
+  try
+    repeat
+      if (Find.Name = '.') or (Find.Name = '..') then
+        continue;
+      Name := LowerCase(Rel + Find.Name);
+      if Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then begin
+        if (Find.Attributes and ReparsePoint <> 0) or (Pos('|' + Name + '\', Owned) = 0) then
+          Result := Rel + Find.Name
+        else
+          Result := ForeignItem(AddBackslash(Dir) + Find.Name, Rel + Find.Name + '\', Owned);
+      end else if (Find.Attributes and ReparsePoint <> 0) or
+                  ((Pos('|' + Name + '|', Owned) = 0) and not IsSetupTempFile(Find.Name)) then
+        Result := Rel + Find.Name;
+    until (Result <> '') or not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+// Every file under Dir, added to Lines as paths relative to the program
+// folder (Rel: Dir's own, '' or ending in '\').
+procedure ListFiles(const Dir, Rel: String; var Lines: TArrayOfString);
+var
+  Find: TFindRec;
+  N: Integer;
+begin
+  if FindFirst(AddBackslash(Dir) + '*', Find) then
+  try
+    repeat
+      if (Find.Name = '.') or (Find.Name = '..') then
+        continue;
+      if Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+        ListFiles(AddBackslash(Dir) + Find.Name, Rel + Find.Name + '\', Lines)
+      else begin
+        N := GetArrayLength(Lines);
+        SetArrayLength(Lines, N + 1);
+        Lines[N] := Rel + Find.Name;
+      end;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+// The installed copy's uninstaller (unins000.exe, .dat, .msg), when it is in
+// Folder, as 'a|b|c|'; else ''.
+function UninstallerFiles(const Folder: String): String;
+var
+  Exe: String;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKA, UninstallKey, 'UninstallString', Exe) then
+    exit;
+  Exe := RemoveQuotes(Trim(Exe));
+  if CompareText(RemoveBackslash(ExtractFileDir(Exe)), Folder) <> 0 then
+    exit;
+  Exe := LowerCase(ExtractFileName(Exe));
+  Result := Exe + '|' + ChangeFileExt(Exe, '.dat') + '|' + ChangeFileExt(Exe, '.msg') + '|';
+end;
+
+// After an install: the list of the player's files in the program folder.
+// This build's, and those listed before that are still there: after files
+// were replaced in place, an older build's other files stay, and are still
+// the player's, so that a later upgrade can set them aside.
+procedure WriteFileList();
+var
+  Folder, Before, All, Item: String;
+  Lines: TArrayOfString;
+  N: Integer;
+begin
+  Folder := RemoveBackslash(ExpandConstant('{app}'));
+  All := StageFiles;
+  Before := '|';
+  AddFileList(Folder, Before);
+  Before := Copy(Before, 2, Length(Before));
+  while Before <> '' do begin
+    Item := NextItem(Before);
+    if (Item <> '') and (Item <> LowerCase(FileListName)) and (Pos('|' + Item + '|', All) = 0) and
+       FileExists(AddBackslash(Folder) + Item) then
+      All := All + Item + '|';
+  end;
+  All := Copy(All, 2, Length(All));
+  while All <> '' do begin
+    Item := NextItem(All);
+    if Item <> '' then begin
+      N := GetArrayLength(Lines);
+      SetArrayLength(Lines, N + 1);
+      Lines[N] := Item;
+    end;
+  end;
+  if SaveStringsToFile(AddBackslash(Folder) + FileListName, Lines, False) then
+    Log('Upgrade: listed the player''s ' + IntToStr(GetArrayLength(Lines)) + ' files in ' + FileListName)
+  else
+    Log('Upgrade: could not write ' + AddBackslash(Folder) + FileListName);
+end;
+
+// After an install that succeeded: deletes the set-aside folders that an
+// earlier setup, stopped half way, left beside the program folder, each only
+// when every file in it is on its own list.
+procedure RemoveLeftovers();
+var
+  Folder, Base, Names, Name, Suffix, Path, Owned, Foreign: String;
+  Find: TFindRec;
+begin
+  Folder := RemoveBackslash(ExpandConstant('{app}'));
+  Base := ExtractFileName(Folder) + '.previous';
+  Names := '';
+  if FindFirst(Folder + '.previous*', Find) then
+  try
+    repeat
+      Suffix := Copy(Find.Name, Length(Base) + 1, Length(Find.Name));
+      if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Find.Attributes and ReparsePoint = 0) and
+         (CompareText(Copy(Find.Name, 1, Length(Base)), Base) = 0) and
+         ((Suffix = '') or (StrToIntDef(Suffix, 0) >= 2)) then
+        Names := Names + Find.Name + '|';
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+  while Names <> '' do begin
+    Name := NextItem(Names);
+    if Name = '' then
+      continue;
+    Path := AddBackslash(ExtractFileDir(Folder)) + Name;
+    Owned := '|' + LowerCase(FileListName) + '|';
+    if not AddFileList(Path, Owned) then begin
+      Log('Upgrade: ' + Path + ' has no list of the player''s files; left as it is');
+      continue;
+    end;
+    Foreign := ForeignItem(Path, '', Owned);
+    if Foreign <> '' then
+      Log('Upgrade: ' + Path + ' holds ' + Foreign + ', which is not one of the player''s files; left as it is')
+    else if DelTree(Path, True, True, True) then
+      Log('Upgrade: deleted ' + Path + ', left behind by an earlier setup that did not finish')
+    else
+      Log('Upgrade: could not delete all of ' + Path);
+  end;
+end;
 
 function FileInUse(const Path: String): Boolean;
 var
@@ -178,6 +422,8 @@ begin
       else
         Log('Upgrade: could not delete all of ' + SetAside);
     end;
+    WriteFileList;
+    RemoveLeftovers;
   end;
 end;
 
@@ -197,7 +443,8 @@ end;
 
 function SetPreviousVersionAside(): Boolean;
 var
-  Location, Busy, Aside: String;
+  Location, Owned, Foreign, Busy, Aside: String;
+  Lines: TArrayOfString;
   I: Integer;
 begin
   Result := False;   // the [InstallDelete] entry never deletes anything itself
@@ -213,6 +460,15 @@ begin
     Log('Upgrade: the installed copy is in ' + Location + ', not here; its files stay');
     exit;
   end;
+  // Only a folder that holds nothing but the player's files is set aside.
+  Owned := StageFiles + UninstallerFiles(AppFolder) + LowerCase(FileListName) + '|';
+  AddFileList(AppFolder, Owned);
+  Foreign := ForeignItem(AppFolder, '', Owned);
+  if Foreign <> '' then begin
+    Log('Upgrade: ' + Foreign + ' in the program folder is not one of the player''s files; ' +
+        'replacing files in place, so that it stays');
+    exit;
+  end;
   // Setup has just closed the app, where it could: give it a moment to end.
   for I := 1 to 20 do begin
     Busy := FileInUseUnder(AppFolder);
@@ -222,6 +478,13 @@ begin
   end;
   if Busy <> '' then begin
     Log('Upgrade: ' + Busy + ' is in use; replacing files in place');
+    exit;
+  end;
+  // What is set aside, listed in the folder itself: a set-aside folder that
+  // a stopped setup leaves behind can then be told from anything else.
+  ListFiles(AppFolder, '', Lines);
+  if not SaveStringsToFile(AddBackslash(AppFolder) + FileListName, Lines, False) then begin
+    Log('Upgrade: could not list the files to set aside; replacing files in place');
     exit;
   end;
   Aside := AppFolder + '.previous';

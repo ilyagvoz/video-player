@@ -142,6 +142,9 @@ if ($script:PreviousDir -and -not $Install) {
         Write-Host 'Keeping your installed copy; the smoke test will be skipped.'
     }
 }
+if ($script:PreviousDir -and -not $script:KeepInstalled) {
+    $SmokeName = 'Smoke test (install over your copy, play 3 files, keep it)'
+}
 
 $Failed = $false    # any step or check failed: the verdict is FAIL
 $Blocked = $false   # a build step failed: later steps can't run
