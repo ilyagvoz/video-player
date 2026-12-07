@@ -33,6 +33,11 @@ in the dialog's file-type list.
   playlist panel (**L**) shows what is playing; double-click to jump, drag to
   reorder, **Delete** to remove. A file that can't be played stays in the
   list, dimmed with a warning mark; hold the pointer over it to see why.
+- **MIDI music too.** MIDI files (.mid, .midi, .kar, .rmi) hold notes, not
+  sound; the player plays them with its own synthesizer and built-in General
+  MIDI instrument sounds (TimGM6mb, see
+  [resources/soundfonts/README.md](resources/soundfonts/README.md)). The seek
+  bar, volume and playlist work as for any audio file.
 - **Controls that stay out of the way.** They float over the bottom of the
   video and fade, with the pointer, after 2 seconds without movement: play,
   previous/next, a seek bar to click or drag, volume and mute, playlist and
@@ -106,7 +111,9 @@ ctest --test-dir build --output-on-failure
 
 | Folder | What lives there |
 |---|---|
-| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). |
+| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). `MidiStream`: plays MIDI files' notes with TinySoundFont and hands mpv the sound as a WAV stream. |
+| `src/third_party/` | TinySoundFont, the MIDI synthesizer (MIT and zlib licences). |
+| `resources/soundfonts/` | `TimGM6mb.sf2`, the General MIDI instrument sounds (GPL-2.0). |
 | `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only), `WindowSizer` (applies the window-size rules to the window: remembered size and place, the Fit button). |
 | `src/sizing/` | Window-size rules as pure functions, unit-tested: the picture inside a kept window size, the Fit button's bar-free size (modelled on mpv's own arithmetic), remembered placement. |
 | `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. `FolderScan`: the same, read in the background for big folders. |

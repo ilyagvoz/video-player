@@ -30,6 +30,7 @@ function(vp_add_test name)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
         TIMEOUT 300)
     vp_copy_mpv_runtime(${name})
+    vp_copy_soundfont(${name})
 endfunction()
 
 vp_add_test(tst_player)     # MpvPlayer against real files, headless
@@ -110,6 +111,7 @@ if(VP_UI_TESTS)
                 TIMEOUT 300 COST 100)
         endif()
         vp_copy_mpv_runtime(${name})
+        vp_copy_soundfont(${name})
     endforeach()
 
     add_executable(tst_launch tst_launch.cpp)

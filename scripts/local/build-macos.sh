@@ -24,7 +24,7 @@
 #   6. cmake --install into stage/, then packaging/macos/make-dmg.sh:
 #      dist/VideoPlayer-<version>-macos.dmg (bundle checked for macOS 13).
 #   7. packaging/macos/smoke-test.sh: mounts the .dmg, copies the app out,
-#      checks its signature and notices, plays three sample files to the end
+#      checks its signature and notices, plays four sample files (one MIDI) to the end
 #      (and again as Intel code under Rosetta, if Rosetta is installed).
 #   8. Checks that an ordinary H.264 clip uses Apple's hardware decoder, and
 #      times a 1-second ProRes clip in the app, twice, and once more with
@@ -58,7 +58,7 @@ MAC_ARCHS=(arm64 x86_64)          # one universal app for Apple Silicon and Inte
 # Pillow 12 needs Python 3.10+; Apple's own python3 is 3.9.
 PIP_PACKAGES=(pip==25.2 aqtinstall==3.3.0 cmake==3.31.10 "pillow==11.3.0; python_version<'3.10'" "pillow==12.1.1; python_version>='3.10'")
 BREW_TOOLS=(meson ninja pkgconf nasm)
-SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4)
+SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4 tests/data/tune.mid)
 PRORES_CLIP=tests/data/prores_1s.mov
 
 CLEAN=0

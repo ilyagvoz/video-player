@@ -41,7 +41,8 @@ import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # Formats of the format test the app refuses on purpose (it says why).
-NOT_OFFERED = {"mid"}
+# None now: MIDI plays through the app's own synthesizer.
+NOT_OFFERED = set()
 
 failures = []
 
