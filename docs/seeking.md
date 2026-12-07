@@ -159,7 +159,13 @@ seek; that during playback the bar is never sent the old place while a seek
 runs; that a seek sent as a file opens isn't ended by the file's first
 picture (made sure with `tests/HoldMpv.h`, not left to timing); that exact
 seeks a few milliseconds apart aren't taken for late ones; and that a seek
-in a stream that can't be seeked there ends, with mpv's log on and off.
+in a stream that can't be seeked there ends, with mpv's log on and off (not
+sooner than a second without it), after which relative seeks count from the
+picture again. In about 2 s more it checks that a slow exact seek isn't cut
+short: a filter (`vf=lavfi=[realtime=speed=10]`, with
+`hr-seek-framedrop=no`) lets mpv decode at most ten times as fast as the file
+plays, so a seek 195 frames past its keyframe takes about 2 s on any machine,
+twice the player's wait for a seek mpv dropped.
 
 The small file decodes fast, so the held-key and drag checks there pass on
 the old player too; the difference they guard shows only on big files
