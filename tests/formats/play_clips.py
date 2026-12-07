@@ -20,8 +20,9 @@ for the expected reason; that proves on every machine that the checks bite.
 A clip passes when all of these hold:
   * the app exits by itself with code 0 (it reached the end, no error),
   * it played at least --min-played (default 75%) of the clip: seen playing
-    that far, or mpv reported the end of the file after at least that much
-    playing time (real time, from the first position seen to the app's quit),
+    that far, or, for audio-only files, mpv reported the end of the file
+    after at least that much playing time (real time, from the first
+    position seen to the app's quit),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -455,14 +456,21 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["problems"].append(f"app did not finish within {timeout:.0f} s (killed)")
     elif r["exit_code"] != 0:
         r["problems"].append(f"app exit code {r['exit_code']} (it reported a playback failure)")
-    # Played through: seen playing at least min_played of the clip, or mpv
-    # reported the end of the file (its end-file event, "eof") after long
-    # enough. The position alone can stop short: mpv reports the end while
-    # the last audio is still queued, then plays that out (up to 0.75 s of a
-    # 1 s WavPack clip, whose blocks are 0.5 s long) without answering
-    # requests, and the app quits. mpv's report alone is not enough either:
-    # a player that stops early ("length=", a file cut short) also reports
-    # "eof", so its playing time must cover min_played of the clip too.
+    # Played through: seen playing at least min_played of the clip, or, for
+    # audio only, mpv reported the end of the file (its end-file event,
+    # "eof") after long enough. On audio the position alone can stop short:
+    # mpv reports the end while the last audio is still queued, then plays
+    # that out (up to 0.75 s of a 1 s WavPack clip, whose blocks are 0.5 s
+    # long) without answering requests, and the app quits. mpv's report
+    # alone is not enough either: a player that stops early ("length=", a
+    # file cut short) also reports "eof", so its playing time must cover
+    # min_played of the clip too. That playing time runs to the app's quit,
+    # so it is loose by the quit (and, on video, by the picture requests):
+    # about 0.2 s on audio, 0.2-0.45 s on video, enough for a 1 s video that
+    # stops at 50-70% to pass. Video needs no such bound: its position is
+    # the last frame's, which mpv reports before the end (0.81-0.98 of every
+    # sample clip, also on a busy machine), so a video clip must be seen
+    # playing that far.
     limit = clip["duration"] * min_played
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):
@@ -475,6 +483,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         pass
     elif r["played"] >= limit:
         pass
+    elif want_video:
+        r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s"
+                             + (" (mpv reported the end of the file)" if r["reached_end"] else ""))
     elif not r["reached_end"]:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
     elif r.get("playing_time", 0.0) < limit:
