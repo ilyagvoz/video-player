@@ -356,6 +356,11 @@ void ControlBar::setNowPlaying(const QString &text, const QString &name)
     m_nowPlayingText = text;
     m_nowPlayingName = name;
     m_nowPlaying->setToolTip(text);
+    // The room the label needs may have changed ("9 of 12" to "10 of 12",
+    // or a list loaded into an empty window): weigh the volume slider
+    // again now, not at the next resize.
+    fitControlsToWidth();
+    m_buttons->activate();
     updateInfo();
 }
 
@@ -381,9 +386,22 @@ void ControlBar::updateInfo()
     m_message->setText(fitText(m_message->fontMetrics(), text, name,
                                std::max(0, m_message->contentsRect().width())));
     // "5 of 6 · name": the place in the list stays whole, the name shortens.
-    m_nowPlaying->setText(fitText(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName,
-                                  std::max(0, m_nowPlaying->contentsRect().width())));
+    // A label the row squeezed to nothing shows nothing (fitText() keeps
+    // the whole text for a label not laid out yet).
+    const int labelRoom = m_nowPlaying->contentsRect().width();
+    m_nowPlaying->setText(labelRoom > 0 ? fitText(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName, labelRoom)
+                                        : QString());
 }
+
+namespace {
+
+// Letters shown, not counting the ellipsis.
+qsizetype lettersIn(const QString &s)
+{
+    return s.size() - s.count(QChar(0x2026));
+}
+
+} // namespace
 
 QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room)
 {
@@ -391,6 +409,13 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
     // follows fits the text.
     if (room <= 0 || fm.horizontalAdvance(text) <= room)
         return text;
+    // Too little room for even a few letters ("…", "3 o…") says nothing,
+    // and "3 o…" can mislead: show nothing then; the tooltip has it all
+    // (the review of the third first-use walk).
+    const qsizetype fewest = std::min<qsizetype>(kNameLetters, lettersIn(text));
+    const auto readable = [fewest](const QString &shown) {
+        return lettersIn(shown) >= fewest ? shown : QString();
+    };
     // Text about a file ("Added <name> to the playlist", "5 of 6 · <name>")
     // keeps its words whole and shortens the name in the middle, so it
     // still reads as a sentence and the extension shows; the tooltip has it
@@ -404,22 +429,36 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
         const QString after = text.mid(at + name.size());
         const int rest = fm.horizontalAdvance(before) + fm.horizontalAdvance(after);
         const QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
-        const qsizetype letters = shortName.size() - (shortName.contains(QChar(0x2026)) ? 1 : 0);
-        if (letters >= kNameLetters)
+        if (lettersIn(shortName) >= kNameLetters)
             return before + shortName + after;
         // "3 of 8 · E…4" says nothing of the file (the first-use walk of
         // 7 December): the place in the list alone, "3 of 8", reads better.
+        // A place that doesn't fit whole shows not at all: "148 of 12…"
+        // would give a wrong number.
         const QString dot = QStringLiteral(" · ");
         if (after.isEmpty() && before.endsWith(dot)) {
             const QString place = before.chopped(dot.size());
-            if (fm.horizontalAdvance(place) <= room)
-                return place;
+            return fm.horizontalAdvance(place) <= room ? place : QString();
         }
         // Elsewhere at least a letter or two of the name besides the ellipsis.
         if (shortName.size() >= 3)
-            return before + shortName + after;
+            return readable(before + shortName + after);
     }
-    return fm.elidedText(text, Qt::ElideRight, room);
+    return readable(fm.elidedText(text, Qt::ElideRight, room));
+}
+
+int ControlBar::readableRoom(const QFontMetrics &fm, const QString &text, const QString &name)
+{
+    if (text.isEmpty())
+        return 0;
+    // The narrowest room at which fitText() shows something. Its rules
+    // decide, so the two never disagree; a few dozen short measurements.
+    const int whole = fm.horizontalAdvance(text);
+    for (int room = 1; room < whole; ++room) {
+        if (!fitText(fm, text, name, room).isEmpty())
+            return room;
+    }
+    return whole;
 }
 
 bool ControlBar::eventFilter(QObject *watched, QEvent *event)
@@ -499,12 +538,27 @@ void ControlBar::fitControlsToWidth()
         m_buttons->invalidate();
         layout()->invalidate();
     };
+    // What plays outranks the volume slider (the Up and Down keys and the
+    // mute button stand in for it): the slider shows only with room left for
+    // the label to read ("2 of 5", or a few letters of a lone file's name).
+    // At 590-620 px the slider used to fit and leave the label nothing.
+    // A message takes the label's place, and its own room counts instead.
+    // Measured once per text and font: resizing calls this often.
+    const QFont font = m_nowPlaying->font();
+    if (m_labelNeedFont != font || m_labelNeedText != m_nowPlayingText || m_labelNeedName != m_nowPlayingName) {
+        m_labelNeedFont = font;
+        m_labelNeedText = m_nowPlayingText;
+        m_labelNeedName = m_nowPlayingName;
+        m_labelNeed = readableRoom(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName);
+    }
+    const int labelRoom = m_messageRoom > 0 ? 0 : m_labelNeed;
     for (QWidget *w : optional)
         w->setVisible(false);
     for (QWidget *w : optional) {
         w->setVisible(true);
         updateGaps();
-        if (layout()->minimumSize().width() + m_messageRoom > width()) {
+        const int extra = m_messageRoom + (w == m_volume ? labelRoom : 0);
+        if (layout()->minimumSize().width() + extra > width()) {
             w->setVisible(false);
             break;
         }
