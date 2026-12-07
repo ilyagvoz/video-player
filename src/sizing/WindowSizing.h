@@ -147,6 +147,13 @@ struct FitRequest
     /// that large and the picture gets bars (FitResult::exact is false).
     QSize minimumSize;
     FitPlacement placement = FitPlacement::CenterOnScreen;
+    /// The window system makes only client areas whose physical size is a
+    /// whole number of logical pixels' worth: a multiple of qRound(dpr) on
+    /// each side (sizeStepFor()). True on Linux with X11, where Qt asks the
+    /// window manager for resize steps of one logical pixel and the window
+    /// manager cuts any other size down, a bar again (2 at 150 % and 175 %).
+    /// Fit then picks only such sizes. False on Windows and macOS: any size.
+    bool logicalPixelSteps = false;
 };
 
 struct FitResult
@@ -173,7 +180,30 @@ struct FitResult
     /// Copied from the request, so the result can be remembered (rule 4).
     QMargins frameMargins;
     QMargins hiddenFrame;
+    /// That screen's device pixel ratio, remembered with the size so a later
+    /// start at another scaling keeps the physical size (WindowMemory.h).
+    qreal devicePixelRatio = 1.0;
 };
+
+/// FitRequest::logicalPixelSteps for a platform (QGuiApplication::
+/// platformName()): true for X11 ("xcb"). Qt sets an X11 window's resize
+/// increment to one logical pixel in physical ones, qRound(dpr), with a base
+/// size of minus that, and window managers (openbox, KWin, Mutter...) honour
+/// it.
+bool usesLogicalPixelSteps(const QString &platformName);
+
+/// The physical step a client size snaps to: qRound(dpr) with
+/// logicalPixelSteps (2 at 150 % and 175 %, 3 at 250 %), else 1. At whole
+/// ratios every size is a multiple anyway.
+int sizeStepFor(bool logicalPixelSteps, qreal dpr);
+
+/// The smallest size at least `minimum` whose physical size is a multiple of
+/// `step` on each side. For the window's minimum size on X11: window managers
+/// count resize steps from Qt's base size (minus one step) or, if they take
+/// that for unset as openbox does, from the minimum size. With a minimum
+/// that is a whole number of steps both count the same, and Fit's sizes
+/// (logicalPixelSteps) are made exactly.
+QSize steppedMinimum(const QSize &minimum, qreal dpr, int step);
 
 /// How much the Fit window may give up to avoid a 1-pixel bar: the side that
 /// limits it (height for a video relatively wider than the free area, else

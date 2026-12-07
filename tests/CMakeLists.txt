@@ -132,6 +132,24 @@ if(VP_UI_TESTS)
         vp_copy_soundfont(${name})
     endforeach()
 
+    # The window-size rules at display scaling: 125 % and 150 % (common on
+    # Windows laptops), 175 %, and 200 % (a Retina Mac). A few cases each:
+    # Fit leaves no bar, checked on the screen's own pixels; the fitted size
+    # comes back after a restart; and a restart at another scaling keeps the
+    # physical size. Under openbox, if installed, so a window manager's
+    # resize steps apply as on a Linux desktop (VP_XVFB_WM).
+    foreach(scale 1.25 1.5 1.75 2)
+        set(test "tst_window_size_at_${scale}x")
+        add_test(NAME ${test}
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                         $<TARGET_FILE:tst_window_size>
+                         "fitGivesABarFreeWindow:2.39:1 film" "fitGivesABarFreeWindow:portrait phone video"
+                         fitIsRememberedAcrossRestarts restoreAtAnotherScalingKeepsPhysicalSize)
+        set_tests_properties(${test} PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox"
+            TIMEOUT 120 COST 50)
+    endforeach()
+
     # tst_seek times how fast the picture follows keys and drags, and waits
     # a fixed 300 ms after a key is let go for the app's last exact seek
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that

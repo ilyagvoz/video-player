@@ -152,6 +152,10 @@ private slots:
     void fitCommonShapesStayClose();
     void fitRandomCasesAreBarFree();
     void fitIsTheLargestBarFreeSize();
+    void fitInLogicalPixelSteps_data();
+    void fitInLogicalPixelSteps();
+    void fitInLogicalPixelStepsRandom();
+    void steppedMinimumSize();
 
     // ---- Rules 3 and 4: remembered placement ---------------------------------
     void restoreUnchangedWhenOnScreen();
@@ -168,6 +172,13 @@ private slots:
     void fitBecomesRememberedSize();
     void settingsRoundTrip();
     void settingsRejectGarbage();
+
+    // Scaling changed between two starts
+    void rescaleKeepsPhysicalSize_data();
+    void rescaleKeepsPhysicalSize();
+    void rescaleLeavesAloneWhenUnknown();
+    void restoreAtAnotherScalingKeepsHalfTheScreen();
+    void settingsKeepTheScale();
 };
 
 // ===========================================================================
@@ -1099,6 +1110,255 @@ void TestSizing::settingsRejectGarbage()
     const WindowPlacement p = loadPlacement(settings);
     QVERIFY(p.isValid());
     QCOMPARE(p.frameMargins, QMargins());
+}
+
+// ---------------------------------------------------------------------------
+// Linux (X11) at 150 % and 175 %: the window manager makes only sizes of
+// whole logical-pixel steps (FitRequest::logicalPixelSteps)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// 1920x1080 at 150 % and 175 % as Qt sees it under X11 (QT_SCALE_FACTOR),
+// openbox's frame in logical pixels: 1 px borders, 20 px title bar.
+Screen x11At(qreal dpr)
+{
+    const QRect g(0, 0, qRound(1920 / dpr), qRound(1080 / dpr));
+    return {QStringLiteral("screen"), g, g, dpr, true};
+}
+
+FitResult fitInSteps(const Screens &screens, const QSize &video, const QMargins &frame, bool steps)
+{
+    FitRequest r;
+    r.video = video;
+    r.frameGeometry = QRect(100, 100, 500, 400);
+    r.frameMargins = frame;
+    r.minimumSize = QSize(200, 152);
+    r.logicalPixelSteps = steps;
+    return fitWindowToVideo(r, screens);
+}
+
+} // namespace
+
+void TestSizing::fitInLogicalPixelSteps_data()
+{
+    QTest::addColumn<qreal>("dpr");
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<QMargins>("frame");
+    // Measured on Xvfb with openbox before the fix: the window manager cut
+    // each of these Fit sizes by a physical pixel, and a bar showed.
+    QTest::newRow("150 %, 2.39:1") << qreal(1.5) << QSize(1920, 804) << QMargins(1, 13, 1, 3);
+    QTest::newRow("150 %, 9:16") << qreal(1.5) << QSize(720, 1280) << QMargins(1, 13, 1, 3);
+    QTest::newRow("150 %, 16:9") << qreal(1.5) << QSize(3840, 2160) << QMargins(1, 13, 1, 3);
+    QTest::newRow("150 %, DVD tall pixels") << qreal(1.5) << QSize(720, 540) << QMargins(1, 13, 1, 3);
+    QTest::newRow("175 %, 9:16") << qreal(1.75) << QSize(720, 1280) << QMargins(1, 11, 1, 3);
+    QTest::newRow("175 %, DVD tall pixels") << qreal(1.75) << QSize(720, 540) << QMargins(1, 11, 1, 3);
+}
+
+void TestSizing::fitInLogicalPixelSteps()
+{
+    QFETCH(qreal, dpr);
+    QFETCH(QSize, video);
+    QFETCH(QMargins, frame);
+    const Screens screens{x11At(dpr)};
+    const int step = sizeStepFor(true, dpr);
+    QCOMPARE(step, 2);
+
+    const FitResult r = fitInSteps(screens, video, frame, true);
+    QVERIFY(r.valid);
+    QVERIFY(r.exact);
+    // A size the window manager makes as asked: both sides whole steps.
+    QCOMPARE(r.framebuffer.width() % step, 0);
+    QCOMPARE(r.framebuffer.height() % step, 0);
+    QVERIFY(mpvFillsFramebuffer(video, r.framebuffer));
+    QVERIFY(screens[0].available.contains(r.frameGeometry));
+
+    // Without steps (Windows, macOS) the same screen gives the size as before.
+    const FitResult free = fitInSteps(screens, video, frame, false);
+    QVERIFY(free.exact);
+    QVERIFY(free.videoArea.width() >= r.videoArea.width() && free.videoArea.height() >= r.videoArea.height());
+}
+
+void TestSizing::fitInLogicalPixelStepsRandom()
+{
+    // Random screens and common shapes at 150 % and 175 %: every bar-free
+    // result is made exactly by the window manager. Without steps three in
+    // four of them would be cut by a pixel.
+    QRandomGenerator g(77);
+    const QSize videos[] = {{1920, 1080}, {1920, 804}, {1440, 1080}, {720, 1280}, {1998, 1080},
+                            {2560, 1080}, {853, 480}, {1024, 576}};
+    int cases = 0, exact = 0, cutWithoutSteps = 0;
+    for (const qreal dpr : {1.5, 1.75}) {
+        const int step = sizeStepFor(true, dpr);
+        for (int i = 0; i < 150; ++i) {
+            const QSize physical(g.bounded(1000, 3841), g.bounded(700, 2161));
+            const QRect geometry(0, 0, qRound(physical.width() / dpr), qRound(physical.height() / dpr));
+            const Screens screens{{QStringLiteral("S"), geometry, geometry.adjusted(0, 0, 0, -g.bounded(0, 50)), dpr, true}};
+            for (const QSize &video : videos) {
+                ++cases;
+                const FitResult r = fitInSteps(screens, video, QMargins(1, 12, 1, 3), true);
+                QVERIFY(r.valid);
+                const bool whole = r.framebuffer.width() % step == 0 && r.framebuffer.height() % step == 0;
+                exact += r.exact && whole;
+                QVERIFY2(!r.exact || whole, qPrintable(QStringLiteral("%1x%2 at %3: %4x%5").arg(video.width())
+                         .arg(video.height()).arg(dpr).arg(r.framebuffer.width()).arg(r.framebuffer.height())));
+                const FitResult free = fitInSteps(screens, video, QMargins(1, 12, 1, 3), false);
+                cutWithoutSteps += free.framebuffer.width() % step || free.framebuffer.height() % step;
+            }
+        }
+    }
+    qInfo("%d of %d fits bar-free in whole steps; %d would be cut without them", exact, cases, cutWithoutSteps);
+    QVERIFY(exact >= cases * 95 / 100);
+    QVERIFY(cutWithoutSteps >= cases / 2);
+}
+
+void TestSizing::steppedMinimumSize()
+{
+    // 200 x 150 logical: at 150 % that is 300 x 225, an odd height.
+    QCOMPARE(steppedMinimum(QSize(200, 150), 1.5, 2), QSize(200, 152));
+    QCOMPARE(steppedMinimum(QSize(200, 150), 1.75, 2), QSize(200, 151));
+    for (const qreal dpr : {1.25, 1.5, 1.75, 2.5}) {
+        const int step = sizeStepFor(true, dpr);
+        const QSize m = steppedMinimum(QSize(333, 151), dpr, step);
+        QVERIFY(m.width() >= 333 && m.width() < 333 + 2 * step);
+        QCOMPARE(qRound(m.width() * dpr) % step, 0);
+        QCOMPARE(qRound(m.height() * dpr) % step, 0);
+    }
+    // Whole ratios and other platforms: as asked.
+    QCOMPARE(steppedMinimum(QSize(201, 151), 2.0, 2), QSize(201, 151));
+    QCOMPARE(steppedMinimum(QSize(201, 151), 1.5, 1), QSize(201, 151));
+    QCOMPARE(sizeStepFor(false, 1.5), 1);
+    QVERIFY(usesLogicalPixelSteps(QStringLiteral("xcb")));
+    QVERIFY(!usesLogicalPixelSteps(QStringLiteral("windows")));
+    QVERIFY(!usesLogicalPixelSteps(QStringLiteral("cocoa")));
+}
+
+// ---------------------------------------------------------------------------
+// The scaling changed between two starts
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A 1920 x 1080 laptop screen at `dpr`, 48 physical px of taskbar.
+Screen laptopAt(qreal dpr)
+{
+    const QRect g(0, 0, qRound(1920 / dpr), qRound(1080 / dpr));
+    return {QStringLiteral("\\\\.\\DISPLAY1"), g, g.adjusted(0, 0, 0, -qRound(48 / dpr)), dpr, true};
+}
+
+QSize physicalSize(const QSize &logical, qreal dpr)
+{
+    return framebufferSize(logical, dpr);
+}
+
+} // namespace
+
+void TestSizing::rescaleKeepsPhysicalSize_data()
+{
+    QTest::addColumn<qreal>("before");
+    QTest::addColumn<qreal>("after");
+    QTest::newRow("125 % -> 150 %") << qreal(1.25) << qreal(1.5);
+    QTest::newRow("150 % -> 125 %") << qreal(1.5) << qreal(1.25);
+    QTest::newRow("100 % -> 175 %") << qreal(1.0) << qreal(1.75);
+    QTest::newRow("200 % -> 100 %") << qreal(2.0) << qreal(1.0);
+    QTest::newRow("175 % -> 200 %") << qreal(1.75) << qreal(2.0);
+}
+
+void TestSizing::rescaleKeepsPhysicalSize()
+{
+    QFETCH(qreal, before);
+    QFETCH(qreal, after);
+    // Half of the screen, as the user snapped it: 958 x 1000 physical px at
+    // the left edge, below a title bar.
+    const QSize physical(958, 1000);
+    WindowPlacement saved;
+    saved.geometry = QRect(QPoint(0, qRound(31 / before)),
+                           QSize(qRound(physical.width() / before), qRound(physical.height() / before)));
+    saved.frameMargins = QMargins(0, qRound(31 / before), 0, 0);
+    saved.screenName = laptopAt(after).name;
+    saved.scale = before;
+    const Screens screens{laptopAt(after)};
+
+    const WindowPlacement now = rescaledPlacement(saved, screens);
+    QCOMPARE(now.scale, after);
+    const QSize was = physicalSize(saved.geometry.size(), before);
+    const QSize is = physicalSize(now.geometry.size(), after);
+    // The same physical size, to within the rounding of one logical pixel.
+    QVERIFY2(std::abs(is.width() - was.width()) <= std::ceil(after) && std::abs(is.height() - was.height()) <= std::ceil(after),
+             qPrintable(QStringLiteral("%1x%2 physical became %3x%4").arg(was.width()).arg(was.height())
+                            .arg(is.width()).arg(is.height())));
+    QVERIFY(std::abs(now.frameMargins.top() * after - 31) <= after);
+
+    // And restorePlacement() keeps it: it fits, so nothing is shrunk.
+    const RestoredPlacement r = restorePlacement(saved, screens, QSize(960, 600));
+    QCOMPARE(r.geometry, now.geometry);
+    QVERIFY(r.adjusted);
+}
+
+void TestSizing::rescaleLeavesAloneWhenUnknown()
+{
+    WindowPlacement saved;
+    saved.geometry = QRect(10, 40, 800, 450);
+    saved.screenName = laptopAt(1.5).name;
+    const Screens screens{laptopAt(1.5)};
+    // Saved by an older version: no scale.
+    QCOMPARE(rescaledPlacement(saved, screens).geometry, saved.geometry);
+    // Same scale.
+    saved.scale = 1.5;
+    QCOMPARE(rescaledPlacement(saved, screens).geometry, saved.geometry);
+    QVERIFY(!restorePlacement(saved, screens, QSize(960, 600)).adjusted);
+    // Its screen is gone: restorePlacement() decides where it goes.
+    saved.scale = 1.25;
+    saved.screenName = QStringLiteral("unplugged");
+    QCOMPARE(rescaledPlacement(saved, screens).geometry, saved.geometry);
+}
+
+void TestSizing::restoreAtAnotherScalingKeepsHalfTheScreen()
+{
+    // Measured before the fix: a window snapped to the left half at 125 %
+    // came back at 150 % a fifth larger, was shrunk to fit, and that size
+    // was what came back at 125 % again (841 x 879 physical, not 958 x 1000).
+    WindowPlacement saved;
+    saved.geometry = QRect(0, 25, 766, 800);   // 958 x 1000 physical at 125 %
+    saved.frameMargins = QMargins(1, 16, 1, 4);
+    saved.screenName = laptopAt(1.25).name;
+    saved.scale = 1.25;
+
+    const RestoredPlacement at150 = restorePlacement(saved, {laptopAt(1.5)}, QSize(960, 600));
+    const QSize physical150 = physicalSize(at150.geometry.size(), 1.5);
+    QVERIFY2(std::abs(physical150.width() - 958) <= 2 && std::abs(physical150.height() - 1000) <= 2,
+             qPrintable(QStringLiteral("%1x%2").arg(physical150.width()).arg(physical150.height())));
+    QCOMPARE(at150.geometry.topLeft(), QPoint(0, 21));   // the same place: 31 physical px down
+    // Still the left half of the screen (958 of 1920 physical px).
+    QVERIFY(std::abs(at150.geometry.width() * 2 - laptopAt(1.5).geometry.width()) <= 4);
+
+    // The saved placement itself is still the one from 125 %: back there, it
+    // comes back exactly (WindowSizer keeps it until the user changes it).
+    const RestoredPlacement at125 = restorePlacement(saved, {laptopAt(1.25)}, QSize(960, 600));
+    QCOMPARE(at125.geometry, saved.geometry);
+    QVERIFY(!at125.adjusted);
+}
+
+void TestSizing::settingsKeepTheScale()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings settings(dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    WindowPlacement p = placement(QRect(10, 20, 800, 450), QStringLiteral("S"));
+    p.scale = 1.75;
+    savePlacement(settings, p);
+    QCOMPARE(loadPlacement(settings).scale, 1.75);
+    // From an older version, or nonsense: unknown, and the rest still loads.
+    settings.remove(QStringLiteral("window/scale"));
+    QCOMPARE(loadPlacement(settings).scale, 0.0);
+    for (const QVariant &junk : {QVariant(QStringLiteral("big")), QVariant(0), QVariant(-2), QVariant(100)}) {
+        settings.setValue(QStringLiteral("window/scale"), junk);
+        QVERIFY(loadPlacement(settings).isValid());
+        QCOMPARE(loadPlacement(settings).scale, 0.0);
+    }
+    // Fit's result carries its screen's scale into what is remembered.
+    const FitResult r = fit({windows1440pAt150()}, QSize(1920, 1080), kWindowsFrame);
+    QCOMPARE(placementAfterFit(r).scale, 1.5);
 }
 
 QTEST_GUILESS_MAIN(TestSizing)

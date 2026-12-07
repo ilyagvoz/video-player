@@ -141,6 +141,31 @@ MacBook Pro 14" Retina (1512 x 982 points, 38 pt menu bar, 28 pt title bar):
 16:9 gives 1510 x 849 points (3020 x 1698 physical). The full 1512 or 1511
 would need an odd physical height, which a 2x screen cannot have.
 
+### Measured at 100-200 % scaling
+
+The real app on a 1920 x 1080 virtual screen at Qt's scale factors 1, 1.25,
+1.5, 1.75 and 2, with six clips (2.39:1, 4K 16:9, 9:16 portrait, DVD with
+tall pixels, 160 x 90, PAL with wide pixels), Fit pressed, and the screen's
+own pixels read afterwards:
+
+| | 100 % | 125 % | 150 % | 175 % | 200 % |
+|---|---|---|---|---|---|
+| No window manager (as Windows sizes windows) | 6 of 6 bar-free | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
+| openbox, before the step fix | 6 of 6 | 6 of 6 | 1 of 6 (1-2 px bars) | 4 of 6 | 6 of 6 |
+| openbox, after | 6 of 6 | 6 of 6 | 6 of 6 | 5 of 6 | 6 of 6 |
+
+The one left is the 2.39:1 clip at 175 % under openbox: no size within reach
+is both bar-free and a whole step there, so it gets a 1 px bar, and Fit says
+so (`exact` false). Over random screens, Fit in whole steps is bar-free in
+100 % of common-shape cases at 150 % and 98 % at 175 % (`tst_sizing`).
+
+Restarts, same clips and screen: at the same scaling the window comes back
+to the pixel. Across scalings, before the fix a fitted 1920 x 804 window
+saved at 125 % came back 1920 x 803 with a 1-2 px bar at 150 %, and
+1600 x 669 back at 125 %; a half-screen 958 x 1000 window came back
+841 x 879. After: 1920 x 804 at every scaling and back, and the half-screen
+window within 2 px at 150, 175, 200 and 100 %, exactly back at 125 %.
+
 The tests hold more: two monitors with different scaling, a menu bar and a
 docked control bar, minimum sizes, tall-pixel DVD video, thousands of random
 screens and videos, and a brute-force search proving no larger bar-free size
@@ -149,8 +174,16 @@ exists.
 ## Rule 3: remembered size and position
 
 Saved: the window's client geometry (its normal geometry while maximised or
-full screen), its frame margins, the name of its screen, and whether it was
-maximised. At start-up, `restorePlacement()` decides where it goes:
+full screen), its frame margins, the name of its screen, that screen's
+scaling, and whether it was maximised. At start-up, `restorePlacement()`
+decides where it goes:
+
+0. If that screen's scaling has changed since (Windows' display settings
+   went from 125 % to 150 %, say), the window keeps its *physical* size and
+   place on it (`rescaledPlacement()`): a window that filled the left half
+   of the screen still fills the left half, instead of coming back a fifth
+   larger and being shrunk to fit. Settings saved before the scaling was
+   remembered come back as before.
 
 1. If the saved window (client area and title bar) lies wholly on the screens'
    available areas as they are now, including across two monitors side by
@@ -169,8 +202,15 @@ maximised. At start-up, `restorePlacement()` decides where it goes:
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
 
+**What is saved stays until the user changes the window.** If the start had
+to adjust the saved placement (another scaling, other screens), the window
+saves nothing until it is moved, resized, maximised or fitted: a start at the
+old scaling, or with the old screens, gets the old placement back exactly,
+rather than a size rounded or shrunk at each start. (A window manager that
+nudges the window by a pixel or two doesn't count as a change.)
+
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
-`window/` (x, y, width, height, frame margins, screen, maximized). Missing or
+`window/` (x, y, width, height, frame margins, screen, scale, maximized). Missing or
 absurd positions and sizes count as nothing saved; unreadable frame margins
 as none; anything but `true` as not maximised.
 
@@ -226,9 +266,18 @@ only creates it and calls it. It never resizes the window when a file loads
     full-screen or maximised size, or a frame filling the free screen area
     (2 px of slack for rounding). A move, or a resize to any other size,
     even within those 0.4 s, is the user's and is kept.
+  - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
+    the window in steps of one logical pixel, which are 2 physical pixels
+    there, and the window manager cuts any other size down by a pixel: a bar
+    again. Fit then picks only sizes that are whole steps
+    (`FitRequest::logicalPixelSteps`), looking up to 32 logical pixels in,
+    and `WindowSizer` makes the window's minimum size a whole number of
+    steps too (window managers such as openbox count the steps from it).
+    Windows and macOS make any size asked for, so nothing changes there.
   - Each Fit logs the video size, the window chosen, the screen and whether
     there is a bar, and warns if the video area's physical size differs from
-    the one Fit computed.
+    the one Fit computed, or if 1 s later the window system has made the
+    video area another size than asked.
 
 `tests/tst_window_size.cpp` tests all this in the real window: on Linux
 under a virtual display (CI does), and on Windows and macOS on the real

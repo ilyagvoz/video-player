@@ -30,6 +30,10 @@ struct WindowPlacement
     /// The window was maximised: restore the geometry, then maximise.
     /// (Full screen is not restored; the window comes back at its normal size.)
     bool maximized = false;
+    /// That screen's device pixel ratio when saved (1.25 at 125 % scaling);
+    /// 0 if unknown (saved by an older version). restorePlacement() keeps the
+    /// window's physical size when the screen's scaling has changed since.
+    qreal scale = 0.0;
 
     bool isValid() const { return geometry.isValid(); }
     QRect frameGeometry() const { return geometry.marginsAdded(frameMargins); }
@@ -57,6 +61,15 @@ struct RestoredPlacement
 /// start, or saved without them). Windows' is about 31 px, macOS's 28 pt.
 constexpr int kAssumedTitleBarHeight = 40;
 
+/// `saved` as it is at the screens' scaling now. If the screen it was saved
+/// on (by name) now has another device pixel ratio, the window keeps its
+/// physical size and its physical place on that screen: logical sizes,
+/// position and frame margins are multiplied by the old ratio over the new
+/// one. A window that filled half of a screen at 125 % fills half of it at
+/// 150 % too, instead of growing by a fifth. Unchanged if the scale is not
+/// known, the screen is gone, or its ratio is the same.
+WindowPlacement rescaledPlacement(const WindowPlacement &saved, const Screens &screens);
+
 /// Rule 3: where the window goes at start-up. Only the client area and title
 /// bar count as the window here (visiblePart()), so side and bottom borders
 /// may reach past a screen's edge, as for a window Windows snapped.
@@ -72,6 +85,8 @@ constexpr int kAssumedTitleBarHeight = 40;
 ///   needed to lie inside the available area; otherwise it is centred there.
 /// - With no valid saved placement (first start, unreadable settings), a
 ///   window of `defaultSize` is centred on the primary screen.
+/// - All of this after rescaledPlacement(): a change of scaling keeps the
+///   physical size.
 ///
 /// Known limit: on Windows with monitors at different scaling, Qt's logical
 /// coordinates leave a gap between those screens, so a window spanning them
