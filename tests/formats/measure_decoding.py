@@ -174,7 +174,9 @@ def play(app, clip_path, extra_opts, seconds):
 
 
 def describe(decoder):
-    if not decoder or decoder in ("no", "software"):
+    if not decoder:
+        return "not known"
+    if decoder in ("no", "software"):
         return "software"
     if decoder.startswith("hardware"):
         return decoder
@@ -248,7 +250,9 @@ def main():
     parts = []
     for clip in CLIPS:
         mine = [r for r in rows if r["clip"] == clip["label"]]
-        if len(mine) == 2 and all(r["cpu_percent"] is not None for r in mine):
+        if any(not r["passed"] for r in mine):
+            parts.append(f"{clip['label']}: the app could not play it to the end")
+        elif len(mine) == 2 and all(r["cpu_percent"] is not None for r in mine):
             parts.append(f"{clip['label']}: {describe(mine[0]['decoder'])} {mine[0]['cpu_percent']:.0f}% CPU, "
                          f"{mine[0]['dropped']} dropped (software {mine[1]['cpu_percent']:.0f}%, "
                          f"{mine[1]['dropped']} dropped)")
