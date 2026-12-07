@@ -295,6 +295,31 @@ virtual Macs failed every ProRes frame, and each failure cost about 2 s. So:
   again. The app logs a line when it remembers one. A damaged frame in the
   middle of a file never counts.
 
+What these settings give with the app's drawing path (mpv's render API on
+the app's own OpenGL context), from mpv's source:
+
+- **Windows:** `d3d11va` and `dxva2` without copying need an ANGLE/EGL or
+  Direct3D context, or the `WGL_NV_DX_interop` extension in the extension
+  list, which mpv's render API never sees, so mpv skips them. `auto-safe`
+  then takes `nvdec` (direct, through CUDA's OpenGL interop) on an NVIDIA
+  card, and `d3d11va-copy` (the graphics chip decodes, the picture is copied
+  back) on any other chip. Both are hardware decoding.
+- **macOS:** `videotoolbox` maps the decoded picture straight into OpenGL;
+  it needs OpenGL 3.0 or newer, which the 3.2 core profile set in
+  `src/main.cpp` provides.
+- **Linux:** `vaapi` without copying needs EGL; on X11 the app's context is
+  GLX, so `auto-safe` takes `vaapi-copy` or `nvdec`.
+- Where no hardware decoder exists or works, mpv decodes in software (CI's
+  machines, which have no graphics chip; `app_hevc_decodes` plays a 10-bit
+  HEVC clip there).
+
+The app logs the decoder of each file: `[player] video decoder: software`
+or `... hardware (d3d11va-copy)`. The local build scripts' "4K decoding"
+step (`tests/formats/measure_decoding.py`) plays 4K HEVC 10-bit and AV1
+clips with the app's settings and with `hwdec=no`, and reports the decoder,
+the processor time and the dropped frames of each; the format test's
+table shows each clip's decoder too.
+
 `VP_MPV_LOG=v` shows mpv's choice ("Using hardware decoding (...)" or
 "Using software decoding", and "codec ... is not on whitelist" for a
 remembered codec).

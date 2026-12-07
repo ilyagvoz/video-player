@@ -29,6 +29,15 @@ private slots:
 #endif
     }
 
+    // The app's log line, which the owner's local checks read.
+    void decoderDescriptionNamesTheDecoder()
+    {
+        QCOMPARE(decoderDescription(QStringLiteral("no")), QStringLiteral("software"));
+        QCOMPARE(decoderDescription(QString()), QStringLiteral("software"));
+        QCOMPARE(decoderDescription(QStringLiteral("d3d11va-copy")), QStringLiteral("hardware (d3d11va-copy)"));
+        QCOMPARE(decoderDescription(QStringLiteral("videotoolbox")), QStringLiteral("hardware (videotoolbox)"));
+    }
+
     void codecListWithout_data()
     {
         QTest::addColumn<QString>("codecs");

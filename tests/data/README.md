@@ -56,6 +56,13 @@ ffmpeg -f lavfi -i "testsrc2=size=640x360:rate=25:duration=1" \
        -c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -profile:v high -an \
        -movflags +faststart h264_640x360.mp4
 
+# 1 s HEVC Main 10 (10-bit), video only: the app plays it with its own
+# decoder settings (app_hevc_decodes: hardware where the computer has one,
+# else software, e.g. on CI machines with no graphics chip)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
+       -c:v libx265 -preset veryslow -crf 40 -pix_fmt yuv420p10le \
+       -x265-params log-level=error -an hevc10_160x90.mkv
+
 # Solid colour, for the window-size test: a black row or column at the
 # picture's edge is a bar. tallpixels: 720x480 stored with 8:9 pixels, shown
 # as 720x540 (DVD-like).
