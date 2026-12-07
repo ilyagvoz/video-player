@@ -32,6 +32,10 @@ add_library(vp_core STATIC
 )
 target_include_directories(vp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
+if(WIN32)
+    # SingleInstance checks which account the running player belongs to.
+    target_link_libraries(vp_core PRIVATE advapi32)
+endif()
 
 # The General MIDI instrument set that MIDI files play with
 # (player/MidiStream.h): TimGM6mb, GPL-2.0, see resources/soundfonts/README.md.

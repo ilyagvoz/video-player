@@ -108,7 +108,12 @@ Linux is built for quick checks; Windows and macOS are the targets.
   start hands its files to the running app in order and is told to exit;
   starts that race each other (Explorer starts the app once per selected
   file) end with one window that gets every file; a lock or socket left by
-  a crash doesn't block the next start; a hung app doesn't stop a start.
+  a crash doesn't block the next start; a hung app doesn't stop a start;
+  a first start that is still building its window (seconds, on a slow PC)
+  answers the others at once, so they don't open windows of their own (for
+  its first 30 s only, so one stuck before its window stops taking files); a
+  start that gave up waiting never has its file played twice; a player run
+  by another user account is never handed files.
 - `installer_file_types` (Python): what the Windows installer script and
   the macOS Info.plist register, generated as a Windows or macOS build
   would (`cmake/FileTypes.cmake`): every format of the format test under
