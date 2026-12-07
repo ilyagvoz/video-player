@@ -200,6 +200,7 @@ struct Result {
     double landErr = 0;     ///< where it landed minus where it was asked to land (s)
     int tries = 0;
     int timeouts = 0;
+    int exactRepeats = 0;   ///< repeats of a held key, in a burst, that asked for an exact seek
 };
 
 } // namespace
@@ -394,6 +395,7 @@ private:
         const qint64 t0 = m_watch->now();
         press(key);
         int presses = 1;
+        qint64 lastPress = m_watch->now();
         // A keyboard waits ~500 ms, then repeats every `repeatMs` whether or
         // not the app keeps up: presses it was too busy for arrive late, in
         // a burst, as they would from the system's queue.
@@ -401,8 +403,15 @@ private:
             QTest::qWait(5);
             const qint64 due = 1 + std::max<qint64>(0, (m_watch->now() - t0 - 500) / repeatMs + 1);
             while (presses < due && m_watch->now() - t0 >= 500) {
+                const qint64 sinceLast = m_watch->now() - lastPress;
+                lastPress = m_watch->now();
                 press(key, Qt::NoModifier, true);
                 ++presses;
+                // A repeat that comes soon after the one before is a burst
+                // (the first comes 500 ms after the press, as a single
+                // press would; so may one after this machine stalled).
+                if (sinceLast < 150 && !m_window->player()->isKeyframeSeek())
+                    ++r.exactRepeats;
             }
         }
         const qint64 up = m_watch->now();
@@ -587,6 +596,7 @@ private slots:
             QSKIP("measuring");
         const Result r = keyHeld(QStringLiteral("Right held 1 s, paused"), Qt::Key_Right, 5, 5, 1000, true);
         report(r);
+        QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
         QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
         QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");
         QVERIFY2(std::abs(r.landErr) < 0.25, "every press counts 5 s, and the last lands exactly");

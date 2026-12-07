@@ -54,6 +54,24 @@ inline bool untilIdle(MpvPlayer &player, int ms = 10000)
     return false;
 }
 
+/// Holds this thread, without reading the player's reports, until mpv is
+/// (`seeking` true) or is no longer (false) busy with a seek or with a
+/// file's first picture (mpv's "seeking": from a seek, or a file's start,
+/// until its picture is there and its playback-restart is sent). The
+/// restart then waits unread. True if mpv got there within `ms`.
+inline bool untilSeeking(MpvPlayer &player, bool seeking, int ms = 10000)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < ms) {
+        const QVariant v = player.getMpvProperty(QStringLiteral("seeking"));
+        if (v.isValid() && v.toBool() == seeking)
+            return true;
+        QThread::msleep(1);
+    }
+    return false;
+}
+
 /// Holds mpv before it starts the next file it is asked for, as a busy
 /// computer can: the file waits, not started, until release() or the end
 /// of this object. Meanwhile the window reads what mpv reported before
