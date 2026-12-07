@@ -89,6 +89,7 @@ void MpvVideoWidget::initializeGL()
     // Called from mpv's render thread whenever a new frame is due.
     mpv_render_context_set_update_callback(m_ctx, [](void *ctx) {
         auto *self = static_cast<MpvVideoWidget *>(ctx);
+        self->m_framesAsked.fetch_add(1);
         QMetaObject::invokeMethod(self, [self] { self->update(); }, Qt::QueuedConnection);
     }, this);
 
@@ -101,6 +102,9 @@ void MpvVideoWidget::initializeGL()
 void MpvVideoWidget::paintGL()
 {
     if (m_ctx) {
+        // The asks made before this call are the ones it answers: mpv hands
+        // over each frame before it asks for it to be drawn.
+        const quint64 asked = m_framesAsked.load();
         // Always let mpv draw the frame it has ready, even when it is cleared
         // away below: mpv waits for each frame it hands over to be drawn (up
         // to 200 ms, "mpv_render_context_render() not being called"), and
@@ -119,6 +123,7 @@ void MpvVideoWidget::paintGL()
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
         mpv_render_context_render(m_ctx, params);
+        m_framesAnswered = asked;
     }
     if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
         // Nothing loaded, or no video (an audio file): black, so the last

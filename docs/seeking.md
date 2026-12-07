@@ -85,7 +85,8 @@ the keyframe gap and then again, which is worse than waiting.
 ## Measuring
 
 `tst_seek` drives the real window and times each input to the first new
-picture on screen (mpv's playback-restart, then the next frame Qt draws):
+picture on screen (mpv's playback-restart, and the frame the video widget
+drew for it; see "A busy machine" below):
 
 ```sh
 VP_SEEK_FILES=/path/a.mkv,/path/b.ts VP_SEEK_REPORT=seek.jsonl \
@@ -109,6 +110,15 @@ such a call waits for the next seek to finish, and held the window, and the
 input being measured, for 0.2 s at a time. `VP_SEEK_MPV="name=value ..."` sets
 mpv options for a run; `VP_SEEK_ONLY=drag` runs only the scenarios with
 that in their name; `VP_SEEK_TRACE=1` prints every picture.
+
+`QT_LOGGING_RULES="vp.seek.debug=true"` (the app, or any test) logs every
+seek the player handles: asked for (exact or keyframe, and from where),
+sent to mpv, taken, done, and where the picture landed; keyframe seeks not
+made because the picture is already past them; and seeks that waited too
+long for a picture. Its `[12345]` is the clock that `VP_SEEK_TRACE` prints
+too (milliseconds), so the two read together. That log is how a check that
+failed on a busy machine is told apart from a seek that was lost: see
+"A busy machine" below.
 
 The files we measure with are made with FFmpeg (they are too big for the
 repository):
@@ -171,3 +181,30 @@ The small file decodes fast, so the held-key and drag checks there pass on
 the old player too; the difference they guard shows only on big files
 (measured above). What the small file does catch: a click that seeks twice,
 a bar that lags its seek, and a burst that doesn't land exactly.
+
+### A busy machine
+
+Beside full CPU load on the two cores it ran on, `heldKeyShowsPicturesThenLandsExactly`
+and `timeShowsTheTargetAtOnce` failed in most runs: a held key "landed" 10.8
+or 15.8 s short, or the time check waited 20 s for a picture. The seek log
+showed the player right every time: the last seek landed exactly on its
+target and mpv drew it. The harness missed that picture. mpv sends
+playback-restart only once the window has drawn the seek's picture (it
+waits up to 0.2 s for that), so that frame came first; the harness counted
+the next one, and while paused there was a next one only if something else
+made the window draw again (on an idle machine something usually did,
+30-100 ms later; on a busy one often nothing did). Then the time check
+never saw its picture, and the held key's landing was read from the
+keyframe picture before it.
+
+The harness never asks for a repaint: one would draw mpv's newest frame
+itself and hide a video widget that stops drawing them (paused, the old
+picture would stay on screen while the checks passed). It counts only
+frames the widget drew for mpv. `MpvVideoWidget` counts mpv's requests to
+draw (its update callback) and how many of them its last render answered;
+a frame swap counts if that paint answered new requests, so a repaint of
+the window for the seek bar or the time doesn't. At playback-restart the
+seek's picture is the last such frame since the restart before, if every
+request is answered by then; otherwise it is the next one the widget
+draws. A widget that ignores mpv's requests while paused, or repaints
+without drawing mpv's frame, fails both checks.
