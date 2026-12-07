@@ -86,9 +86,11 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    (`-ExecutionPolicy Bypass` lets this one script run; it changes no
    setting.)
    If Video Player is already installed for you, it asks first: the test
-   install has to uninstall your copy, and the new build then takes its
-   place. Type `y` and **Enter** for that; just **Enter** keeps your copy as
-   it is and skips that one test.
+   install puts the new build over your copy, in its folder, as an upgrade
+   (your settings, such as the window size and volume, and the "Open with"
+   entries stay), checks it there and leaves it installed, even if a later
+   check fails. Type `y` and **Enter** for that; just **Enter** keeps your
+   copy as it is and skips that one test.
 2. Plug a laptop in, and leave the computer unlocked. The script asks
    Windows not to sleep or turn the screen off while it runs (a lock that
    your organisation forces may still happen). Once the player is built,

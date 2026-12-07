@@ -46,7 +46,30 @@ What it does:
   files selected in Explorer and opened together play as one playlist in
   one window, any number of them.
 - An uninstaller (Settings > Apps, or the Start menu), which removes the app
-  and those entries. Settings the app saved (window size) stay.
+  and those entries. Settings the app saved (window size and place, volume,
+  in the registry under `HKCU\Software\VideoPlayer`) stay, so a later
+  install remembers them.
+- Upgrades: a newer installer, run over an installed copy, installs into the
+  same folder with the same choices (it keeps the app id). Just before it
+  copies its files, it sets the installed version's program folder aside
+  and installs into an empty one, so nothing the new build no longer ships
+  stays behind. Once the install succeeds it deletes the set-aside folder;
+  if the install fails or is cancelled, it puts it back, so the installed
+  version stays whole. This needs room for both versions for a moment
+  (about 160 MB more). The settings stay. Only the player's own files are
+  ever set aside: Setup keeps a list of them in the program folder
+  (`VideoPlayer.files`), and when the folder holds anything else (your own
+  files, or other programs if you chose a shared folder such as `D:\Apps`),
+  it replaces the player's files in place instead, as installers before
+  this did, and keeps everything else. A setup stopped half way (killed, a
+  power cut) can leave a set-aside folder, `Video Player.previous`, behind:
+  the next install that succeeds deletes it, if every file in it is on its
+  own list. Setup closes an open copy of the
+  app first, where Windows lets it; if the app is still open, Setup stops
+  at its first file, the app itself, before any other file changes (Retry
+  once it is closed; a silent install ends with an error).
+  [`../scripts/wine/check-upgrade.sh`](../scripts/wine/check-upgrade.sh)
+  checks all this under Wine on Linux.
 
 Silent install, for scripts: `VideoPlayer-...-setup.exe /VERYSILENT /CURRENTUSER /TASKS="openwith"`.
 
@@ -122,7 +145,8 @@ PC and a real Mac:
 - Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
   install for the current user, check the "Open with" entries and that no
   default app changed, play sample files with the installed app, uninstall,
-  check that the app and its entries are gone. It also checks that the
+  check that the app and its entries are gone (with `-Upgrade <folder>`:
+  install over the copy installed there and keep it, no uninstall). It also checks that the
   notices file is installed, matches the one in the repository, and is the
   one the app finds.
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
