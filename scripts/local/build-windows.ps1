@@ -393,7 +393,7 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
         } finally {
             # The smoke test forces Qt's software OpenGL (CI machines have no
             # GPU). This PC has one: the checks below use it, as people will.
-            Remove-Item env:QT_OPENGL, env:VP_MPV_LOG, env:QT_FORCE_STDERR_LOGGING -ErrorAction SilentlyContinue
+            Remove-Item env:QT_OPENGL, env:VP_MPV_LOG, env:QT_FORCE_STDERR_LOGGING, env:VP_SETTINGS_DIR -ErrorAction SilentlyContinue
             Remove-SmokeLeftover
         }
     }

@@ -31,7 +31,9 @@ Phases (in this order; --phases picks some):
              makes the window as large as the free screen area allows with
              no black bars; a resize after Fit is kept; quitting (Ctrl+Q,
              else closing the window) ends the app with exit code 0
-  restart    the size from before quitting comes back on the next start
+  restart    the size from before quitting comes back on the next start;
+             the app kept it in its own settings folder (VP_SETTINGS_DIR),
+             and changed nothing in the registry
   uninstall  the uninstaller removes the app and its registry entries
 
 usage: check-wine.py --setup SETUP.exe --build DIR --qt DIR --runtime-bin DIR
@@ -649,6 +651,27 @@ def phase_restart(a):
     log(ok, "restart: window on screen", d)
     check_fill(w, "restart portrait", (720, 1280), shots)
     quit_app(w, p)
+    check_settings_kept_apart(a)
+
+
+# The app under test keeps its settings in VP_SETTINGS_DIR (set in main), so
+# a test run never changes the size, place and volume that a person's own
+# player keeps in the registry.
+SETTINGS_KEY = r"HKCU\Software\VideoPlayer"
+registry_before = None
+
+
+def settings_registry():
+    rc, out, _ = run(["wine", "reg", "query", SETTINGS_KEY, "/s", "/reg:64"], timeout=60)
+    return out if rc == 0 else ""
+
+
+def check_settings_kept_apart(a):
+    ini = os.path.join(a.out, "app-settings", "VideoPlayer", "Video Player.ini")
+    text = open(ini, errors="replace").read() if os.path.exists(ini) else ""
+    log("[window]" in text, "settings: the app kept its window size in its own settings file", ini)
+    log(settings_registry() == registry_before, "settings: the app changed nothing in the registry",
+        SETTINGS_KEY)
 
 
 # -------------------------------------------------------------- uninstall --
@@ -771,6 +794,11 @@ def main():
                     help="extra mpv option for every start, e.g. gpu-dumb-mode=yes")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    # Kept for the whole run: the restart phase needs the size that the
+    # window phase saved.
+    os.environ["VP_SETTINGS_DIR"] = winpath(os.path.join(a.out, "app-settings"))
+    global registry_before
+    registry_before = settings_registry()
     timings = {}
     unknown = [ph for ph in a.phases.split(",") if ph not in PHASES]
     if unknown:
