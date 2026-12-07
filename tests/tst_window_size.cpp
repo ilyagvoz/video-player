@@ -23,6 +23,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
@@ -314,7 +315,8 @@ private slots:
 #endif
         const int slackW = available.width() - visible.width();
         const int slackH = available.height() - visible.height();
-        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange,
+        // With size steps (X11 at 150 % and 175 %) Fit looks twice as far.
+        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange * sizeStep(),
                  qPrintable(QStringLiteral("not as large as the screen allows: %1 px spare across, %2 down")
                                 .arg(slackW).arg(slackH)));
 
@@ -340,6 +342,63 @@ private slots:
         QVERIFY2(img.size() == fb, "the drawn picture has the fitted size");
         QVERIFY2(clean, qPrintable(describe(bars)));
         QVERIFY2(!isBlack(img.pixel(img.width() / 2, img.height() / 2)), "a picture after Fit");
+
+        // The scaled runs (tests/CMakeLists.txt) also read the pixels on the
+        // screen itself: what the window system made of the window, not only
+        // what mpv drew.
+        if (qEnvironmentVariableIntValue("VP_SCREEN_PIXELS"))
+            STEP(checkScreenHasNoBars(fb));
+    }
+
+    // The scaling changed since the window was last closed (Windows' display
+    // settings, a Mac's other screen mode): it comes back at the same
+    // physical size and place, not a logical size that is now larger or
+    // smaller. And what was saved stays until the user changes the window,
+    // so a start at the old scaling gets it back exactly.
+    void restoreAtAnotherScalingKeepsPhysicalSize()
+    {
+        QScreen *screen = QGuiApplication::primaryScreen();
+        const qreal dpr = screen->devicePixelRatio();
+        const qreal before = qFuzzyCompare(dpr, 1.0) ? 2.0 : 1.0;
+        const QSize physical(900, 540);
+        const QPoint physicalOffset(120, 100);
+        sizing::WindowPlacement saved;
+        const QPoint origin = screen->geometry().topLeft();
+        saved.geometry = QRect(origin + QPoint(qRound(physicalOffset.x() / before), qRound(physicalOffset.y() / before)),
+                               QSize(qRound(physical.width() / before), qRound(physical.height() / before)));
+        saved.screenName = screen->name();
+        saved.scale = before;
+        {
+            QSettings settings;
+            sizing::savePlacement(settings, saved);
+        }
+
+        STEP(openWindow());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QSize shown = sizing::framebufferSize(m_window->size(), dpr);
+        const int slack = sizeStep() + 1;   // rounding, and a window manager's steps
+        QVERIFY2(std::abs(shown.width() - physical.width()) <= slack
+                     && std::abs(shown.height() - physical.height()) <= slack,
+                 qPrintable(QStringLiteral("saved %1x%2 physical px at %3x, shown %4x%5 at %6x")
+                                .arg(physical.width()).arg(physical.height()).arg(before)
+                                .arg(shown.width()).arg(shown.height()).arg(dpr)));
+        const QPoint offset = (m_window->geometry().topLeft() - origin) * dpr;
+        QVERIFY2((offset - physicalOffset).manhattanLength() <= 2 * slack + 2,
+                 qPrintable(QStringLiteral("placed %1,%2 physical px from the corner").arg(offset.x()).arg(offset.y())));
+
+        // Nothing written over what was saved: it is still the size at the
+        // old scaling.
+        sizing::WindowPlacement now = sizing::loadPlacement(QSettings());
+        QCOMPARE(now.geometry, saved.geometry);
+        QCOMPARE(now.scale, before);
+
+        // The user resizes it: from now on that size, at this scaling, is
+        // the one remembered.
+        STEP(setUserGeometry(QPoint(40, 60), QSize(700, 430)));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        now = sizing::loadPlacement(QSettings());
+        QCOMPARE(now.geometry, m_window->normalGeometry());
+        QCOMPARE(now.scale, dpr);
     }
 
     // A very thin strip of video still gets a usable window, one the window
@@ -820,6 +879,9 @@ private:
         // On a small screen (or at high scaling), smaller, so the window
         // with its frame stays on the screen.
         size = size.boundedTo(available.size() - QSize(offset.x() + 40, offset.y() + 60));
+        // A size the window manager makes as asked (X11 at 150 %: even
+        // physical sizes only).
+        size = sizing::steppedMinimum(size, m_window->devicePixelRatioF(), sizeStep());
         const QRect wanted(available.topLeft() + offset, size);
         m_window->setGeometry(wanted);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
@@ -856,6 +918,48 @@ private:
                 qWarning("mpv draws no picture here (software OpenGL?): pixel checks are skipped");
             }
         }
+    }
+
+    /// Physical pixels a window manager steps window sizes by: 2 on X11 at
+    /// 150 % and 175 %, else 1 (sizing::sizeStepFor()).
+    int sizeStep() const
+    {
+        return sizing::sizeStepFor(sizing::usesLogicalPixelSteps(QGuiApplication::platformName()),
+                                   QGuiApplication::primaryScreen()->devicePixelRatio());
+    }
+
+    /// The window's client area as the screen shows it, in physical pixels,
+    /// once the controls have faded: no black row or column at any edge.
+    void checkScreenHasNoBars(const QSize &framebuffer)
+    {
+        // The pointer off the window, so the controls fade.
+        const QRect frame = m_window->frameGeometry();
+        const QRect screen = m_window->screen()->geometry();
+        for (const QPoint &corner : {screen.bottomRight(), screen.topLeft(), screen.bottomLeft(), screen.topRight()}) {
+            if (!frame.contains(corner)) {
+                QCursor::setPos(m_window->screen(), corner);
+                break;
+            }
+        }
+        const bool faded = QTest::qWaitFor([&] { return !m_window->controlsShown(); }, 6000);
+        if (!faded)
+            stop();
+        QVERIFY2(faded, "the controls did not fade");
+        QTest::qWait(400);   // the fade itself
+        QImage img;
+        EdgeBars bars;
+        const bool clean = QTest::qWaitFor([&] {
+            img = m_window->screen()->grabWindow(m_window->winId()).toImage().convertToFormat(QImage::Format_RGB32);
+            bars = blackEdges(img);
+            return img.size() == framebuffer && bars.total() == 0;
+        }, 3000);
+        if (!clean)
+            stop();
+        QVERIFY2(img.size() == framebuffer,
+                 qPrintable(QStringLiteral("the window is %1x%2 physical px on screen, %3x%4 fitted")
+                                .arg(img.width()).arg(img.height()).arg(framebuffer.width()).arg(framebuffer.height())));
+        QVERIFY2(clean, qPrintable(QStringLiteral("on screen: ") + describe(bars)));
+        qInfo("On screen: %dx%d physical px, no bar", img.width(), img.height());
     }
 
     QImage grabPicture()
