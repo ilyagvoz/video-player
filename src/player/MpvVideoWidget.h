@@ -2,6 +2,8 @@
 
 #include <QOpenGLWidget>
 
+#include <atomic>
+
 class MpvPlayer;
 struct mpv_render_context;
 
@@ -29,6 +31,15 @@ public:
     /// True if the render context could not be created (no usable OpenGL).
     bool hasFailed() const { return m_failed; }
 
+    /// How many times mpv has asked for a frame to be drawn (its update
+    /// callback: a new picture, or the same one again), and how many of
+    /// those asks the last call into mpv's renderer answered. When the two
+    /// are equal, this widget has drawn the newest frame mpv gave it; until
+    /// then, what it shows is older. tst_seek uses these to tell a seek's
+    /// picture on screen from a frame that only repaints what was there.
+    quint64 framesAsked() const { return m_framesAsked.load(); }
+    quint64 framesAnswered() const { return m_framesAnswered; }
+
     /// Constant, so a new video's resolution never changes the layout.
     QSize sizeHint() const override { return {960, 540}; }
     QSize minimumSizeHint() const override { return {160, 90}; }
@@ -50,4 +61,6 @@ private:
     MpvPlayer *m_player;
     mpv_render_context *m_ctx = nullptr;
     bool m_failed = false;
+    std::atomic<quint64> m_framesAsked{0};   // counted on a thread of mpv's
+    quint64 m_framesAnswered = 0;
 };
