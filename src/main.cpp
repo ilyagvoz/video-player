@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QIcon>
+#include <QSettings>
 #include <QTextStream>
 #include <QSurfaceFormat>
 
@@ -28,6 +29,24 @@ bool isScriptedRun(const QCommandLineParser &parser, const QStringList &options)
     return false;
 }
 
+/// VP_SETTINGS_DIR: this run keeps its settings (window size and place,
+/// volume, decoder notes) in an INI file under that folder, not where a
+/// person's own copy keeps them (the registry on Windows, the Mac's
+/// preferences, ~/.config on Linux). Every test and script that starts the
+/// real app sets it, so a test run never changes what the person's player
+/// remembers. Unset, as for everyone else, nothing changes.
+void useSettingsDirFromEnvironment()
+{
+    const QString dir = qEnvironmentVariable("VP_SETTINGS_DIR");
+    if (dir.isEmpty())
+        return;
+    const QString path = QDir(dir).absolutePath();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, path + QStringLiteral("/system"));
+    qInfo("Settings: kept in %s (VP_SETTINGS_DIR)", qPrintable(QDir::toNativeSeparators(path)));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -45,6 +64,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("Video Player"));
     QApplication::setOrganizationName(QStringLiteral("VideoPlayer"));
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
+    useSettingsDirFromEnvironment();   // before anything reads a setting
 
     // The look (docs/design.md): stylesheet and window icon, compiled in.
     QFile qss(QStringLiteral(":/style/style.qss"));

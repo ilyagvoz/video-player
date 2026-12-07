@@ -25,6 +25,9 @@ for m in "$@"; do MEDIA+=("$(cd "$(dirname "$m")" && pwd)/$(basename "$m")"); do
 
 WORK="$(mktemp -d)"
 MNT="$WORK/mnt"
+# Settings of its own, so this run never changes the window size, place or
+# volume that the person's own copy keeps in the Mac's preferences.
+export VP_SETTINGS_DIR="$WORK/settings"
 mkdir -p "$MNT" "$WORK/Applications"
 cleanup() { hdiutil detach "$MNT" -quiet -force 2>/dev/null || true; }
 trap cleanup EXIT

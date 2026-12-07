@@ -34,6 +34,9 @@ $Media = $Media | ForEach-Object { (Resolve-Path $_).Path }
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("vp-smoke-" + [guid]::NewGuid())
 $dir = Join-Path $work 'Video Player'
 New-Item -ItemType Directory -Force $work | Out-Null
+# Settings of its own, so this run never changes the window size, place or
+# volume that the person's own copy keeps in the registry.
+$env:VP_SETTINGS_DIR = Join-Path $work 'settings'
 
 function Wait-Exit($proc, $seconds, $what) {
     if (-not $proc.WaitForExit($seconds * 1000)) {
