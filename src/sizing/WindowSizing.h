@@ -177,6 +177,9 @@ struct FitResult
     /// The screen the window was fitted to (index into the screens given).
     int screenIndex = -1;
     QString screenName;
+    /// That screen's top-left corner, remembered with the size so the window
+    /// follows its screen if the screens' positions change (WindowMemory.h).
+    QPoint screenOrigin;
     /// Copied from the request, so the result can be remembered (rule 4).
     QMargins frameMargins;
     QMargins hiddenFrame;
