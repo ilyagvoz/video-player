@@ -4,6 +4,21 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # tests/data/README.md).
 set(VP_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+# Linux CI: each test that opens a window runs on a virtual display of its
+# own (tests/tools/with-xvfb.sh), so `ctest -j` can run them side by side.
+# Off by default: then run ctest under one `xvfb-run` (or on a desktop) as
+# before. The tests themselves are the same either way.
+option(VP_TEST_OWN_DISPLAY "Give each window test its own Xvfb display (Linux)" OFF)
+set(VP_DISPLAY_LAUNCHER "")
+if(VP_TEST_OWN_DISPLAY)
+    set(VP_DISPLAY_LAUNCHER "${CMAKE_CURRENT_SOURCE_DIR}/tools/with-xvfb.sh")
+endif()
+# Linux CI: the two longest window tests (about 50 s each, mostly real-time
+# waits for timers and playback) run as this many processes each, every one
+# taking every N-th test function (tests/tools/qtest-shard.sh), so together
+# they still run every function. 1 (the default) runs each as one process.
+set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
+
 function(vp_add_test name)
     add_executable(${name} ${name}.cpp)
     target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
@@ -15,6 +30,7 @@ function(vp_add_test name)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
         TIMEOUT 300)
     vp_copy_mpv_runtime(${name})
+    vp_copy_soundfont(${name})
 endfunction()
 
 vp_add_test(tst_player)     # MpvPlayer against real files, headless
@@ -34,12 +50,17 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(installer_file_types PROPERTIES TIMEOUT 60)
 endif()
 
+# backgroundScanGivesTheSameListInBatches expects the window's thread to take
+# the first files before the background scan ends. Beside the window tests
+# (ctest -j on CI's 2 cores) it once didn't, so it runs alone.
+set_tests_properties(tst_playlist PROPERTIES RUN_SERIAL TRUE)
+
 # The whole app on a short clip: it must play it, quit on its own and exit 0.
 # A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
 # real window, so it is off by default; CI runs it in a Debug build under Xvfb.
 if(VP_APP_QUIT_TEST)
     add_test(NAME app_quit_clean
-             COMMAND $<TARGET_FILE:VideoPlayer> --exit-on-end
+             COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:VideoPlayer> --exit-on-end
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120)
@@ -66,17 +87,31 @@ if(VP_UI_TESTS)
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
         target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
-        add_test(NAME ${name} COMMAND ${name})
         # QTEST_FUNCTION_TIMEOUT is meant per test function, but Qt 6.4.2
         # (Ubuntu 24.04, the CI machine) never restarts its watchdog between
         # functions, so it caps the whole run: with 20 s, tst_window stops
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run.
-        set_tests_properties(${name} PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
-            TIMEOUT 300)
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^tst_window")
+            foreach(i RANGE 1 ${VP_TEST_SHARDS})
+                set(test "${name}_${i}of${VP_TEST_SHARDS}")
+                add_test(NAME ${test}
+                         COMMAND ${VP_DISPLAY_LAUNCHER}
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
+                                 ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+                set_tests_properties(${test} PROPERTIES
+                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
+                    TIMEOUT 300 COST 100)
+            endforeach()
+        else()
+            add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
+            set_tests_properties(${name} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
+                TIMEOUT 300 COST 100)
+        endif()
         vp_copy_mpv_runtime(${name})
+        vp_copy_soundfont(${name})
     endforeach()
 
     add_executable(tst_launch tst_launch.cpp)
@@ -84,8 +119,11 @@ if(VP_UI_TESTS)
     add_dependencies(tst_launch VideoPlayer)
     target_compile_definitions(tst_launch PRIVATE
         VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
-    add_test(NAME tst_launch COMMAND tst_launch)
+    add_test(NAME tst_launch COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_launch>)
+    # It starts four copies of the app at once, and the files they hand over
+    # must join one list in name order. Beside the other tests (ctest -j on
+    # CI's 2 cores) a hand-over once came too late for that, so it runs alone.
     set_tests_properties(tst_launch PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
-        TIMEOUT 300)
+        TIMEOUT 300 RUN_SERIAL TRUE)
 endif()

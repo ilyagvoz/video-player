@@ -1244,7 +1244,10 @@ void MainWindow::onFileLoaded(const QString &path)
     m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
-    if (m_resumeAt > 0 && path == m_resumePath)
+    // This event can arrive after Next has already asked mpv for the next
+    // file; a seek sent then would land in that file, so only seek while
+    // this file is still the one asked for.
+    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path)
         m_player->seek(m_resumeAt);
     m_resumeAt = -1;
     m_resumePath.clear();

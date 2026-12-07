@@ -1,5 +1,6 @@
 #include "MpvPlayer.h"
 
+#include "player/MidiStream.h"
 #include "player/PlaybackPolicy.h"
 
 #include <mpv/client.h>
@@ -281,6 +282,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
 
+    // MIDI files play through the app's own synthesizer (MidiStream.h).
+    if (!midi::registerProtocol(m_mpv))
+        qWarning("mpv: could not register the MIDI stream; MIDI files won't play");
+
     if (mode == Mode::Render) {
         // Codecs whose hardware decoder already failed on this computer go
         // straight to software (PlaybackPolicy.h, hwdecmemory).
@@ -377,7 +382,12 @@ void MpvPlayer::load(const QString &path)
     m_lastLoadToken = token;
     m_lastLoadEntry = -1;
     m_starting = true;
-    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), path, QStringLiteral("replace")});
+    // A MIDI file is notes, not sound: mpv gets the sound of those notes from
+    // the app's synthesizer (MidiStream.h). Everything reported about it
+    // still names `path`.
+    const QString target = !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)
+        ? midi::streamUrl(path) : path;
+    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
         m_pendingLoads.remove(token);
@@ -402,14 +412,19 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
         if (info.isFile() && info.size() == 0)
             return tr("the file is empty (0 bytes)");
     }
-    // Only when mpv didn't recognise it: a MIDI link that failed to load
-    // (a network error) keeps that reason.
-    const QString suffix = info.suffix().toLower();
-    if (mpvError == MPV_ERROR_UNKNOWN_FORMAT
-        && (suffix == QLatin1String("mid") || suffix == QLatin1String("midi")
-            || suffix == QLatin1String("kar") || suffix == QLatin1String("rmi"))) {
-        return tr("a MIDI file holds notes for a synthesizer, not recorded sound, "
-                  "and this player has no synthesizer");
+    // A local MIDI file that didn't play: either the instrument sounds are
+    // missing from this installation, or the file itself is broken. (A MIDI
+    // link that failed to load, a network error, keeps that reason.)
+    // Other failures, like a sound device that can't be opened, keep theirs.
+    if ((mpvError == MPV_ERROR_LOADING_FAILED || mpvError == MPV_ERROR_UNKNOWN_FORMAT)
+        && !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)) {
+        if (midi::findSoundFont().isEmpty() || midi::soundFontUnusable()) {
+            return tr("MIDI music needs the player's instrument sounds (%1), and they are "
+                      "missing or damaged in this installation; installing the player again "
+                      "brings them back")
+                .arg(midi::soundFontFileName());
+        }
+        return tr("it is a MIDI file, but it is damaged or has no notes to play");
     }
     switch (mpvError) {
     case MPV_ERROR_UNKNOWN_FORMAT:

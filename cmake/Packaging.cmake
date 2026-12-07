@@ -33,6 +33,10 @@ if(APPLE)
     target_sources(VideoPlayer PRIVATE "${VP_NOTICES}")
     set_source_files_properties("${VP_NOTICES}" TARGET_DIRECTORY VideoPlayer PROPERTIES
         MACOSX_PACKAGE_LOCATION "Resources")
+    # The instrument set for MIDI files (src/player/MidiStream.h), likewise.
+    target_sources(VideoPlayer PRIVATE "${VP_SOUNDFONT}")
+    set_source_files_properties("${VP_SOUNDFONT}" TARGET_DIRECTORY VideoPlayer PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources")
 
     install(TARGETS VideoPlayer BUNDLE DESTINATION .)
 
@@ -50,6 +54,8 @@ else()
     install(FILES "${MPV_RUNTIME_DLL}" DESTINATION .)
     install(FILES "${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-windows.txt"
             DESTINATION . RENAME THIRD-PARTY-NOTICES.txt)
+    # The instrument set for MIDI files (src/player/MidiStream.h).
+    install(FILES "${VP_SOUNDFONT}" DESTINATION .)
     # The MSVC runtime (msvcp140.dll, vcruntime140*.dll) goes next to the
     # .exe, so no separate "Visual C++ Redistributable" install is needed.
     # The Universal CRT is part of Windows 10 and later.
