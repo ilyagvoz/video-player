@@ -1,0 +1,182 @@
+#include "MediaLength.h"
+
+#include <QFile>
+
+#include <algorithm>
+#include <cstring>
+
+#include <array>
+
+namespace medialength {
+
+namespace {
+
+// Bitrates in kbit/s by [MPEG-1?][layer 1..3][index].
+constexpr std::array<std::array<std::array<int, 16>, 3>, 2> kBitrates{{
+    // MPEG-2 and 2.5
+    {{{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0},
+      {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0},
+      {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0}}},
+    // MPEG-1
+    {{{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0},
+      {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0},
+      {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}}},
+}};
+
+struct Frame {
+    int bytes = 0;
+    int samples = 0;
+    int sampleRate = 0;
+};
+
+// The frame whose 4-byte header is at `h`, or bytes == 0 if it isn't one.
+Frame parseHeader(const uchar *h)
+{
+    Frame f;
+    if (h[0] != 0xFF || (h[1] & 0xE0) != 0xE0)
+        return f;
+    const int version = (h[1] >> 3) & 3;   // 0: 2.5, 2: 2, 3: 1
+    const int layer = 4 - ((h[1] >> 1) & 3); // 1..3; 4 is reserved
+    const int bitrateIndex = h[2] >> 4;
+    const int rateIndex = (h[2] >> 2) & 3;
+    const int padding = (h[2] >> 1) & 1;
+    if (version == 1 || layer == 4 || bitrateIndex == 0 || bitrateIndex == 15 || rateIndex == 3)
+        return f;
+    static constexpr int kRates[3] = {44100, 48000, 32000};
+    const bool mpeg1 = version == 3;
+    f.sampleRate = kRates[rateIndex] >> (mpeg1 ? 0 : (version == 2 ? 1 : 2));
+    const int bitrate = kBitrates[mpeg1][layer - 1][bitrateIndex] * 1000;
+    if (layer == 1) {
+        f.samples = 384;
+        f.bytes = (12 * bitrate / f.sampleRate + padding) * 4;
+    } else {
+        f.samples = (layer == 3 && !mpeg1) ? 576 : 1152;
+        f.bytes = f.samples / 8 * bitrate / f.sampleRate + padding;
+    }
+    return f;
+}
+
+} // namespace
+
+std::optional<double> scanMpegAudio(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const qint64 size = file.size();
+    uchar *data = file.map(0, size);
+    QByteArray buffer;
+    if (!data) {
+        buffer = file.readAll();
+        data = reinterpret_cast<uchar *>(buffer.data());
+    }
+    qint64 pos = 0;
+    // An ID3v2 tag first (its size is "syncsafe": 7 bits a byte).
+    if (size >= 10 && data[0] == 'I' && data[1] == 'D' && data[2] == '3')
+        pos = 10 + ((qint64(data[6] & 0x7F) << 21) | ((data[7] & 0x7F) << 14) | ((data[8] & 0x7F) << 7)
+                    | (data[9] & 0x7F)) + ((data[5] & 0x10) ? 10 : 0);
+
+    double seconds = 0;
+    qint64 frames = 0;
+    int skipped = 0;
+    while (pos + 4 <= size) {
+        const Frame f = parseHeader(data + pos);
+        // A frame counts if the next one follows it (or the file ends),
+        // so stray 0xFF bytes in a tag or in damage don't.
+        if (f.bytes >= 4 && pos + f.bytes <= size
+            && (pos + f.bytes + 4 > size || parseHeader(data + pos + f.bytes).bytes > 0
+                || std::memcmp(data + pos + f.bytes, "TAG", 3) == 0)) {
+            seconds += double(f.samples) / f.sampleRate;
+            ++frames;
+            pos += f.bytes;
+            continue;
+        }
+        if (pos + 3 <= size && std::memcmp(data + pos, "TAG", 3) == 0 && size - pos == 128)
+            break;   // ID3v1 at the end
+        ++pos;
+        // Not MPEG audio, or not a file worth trusting: give up early.
+        if (++skipped > 64 * 1024 && frames < 16)
+            return std::nullopt;
+    }
+    if (frames < 16)
+        return std::nullopt;
+    return seconds;
+}
+
+std::optional<double> scanAvi(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const qint64 size = file.size();
+    const uchar *data = file.map(0, size);
+    // Reads `n` bytes at `pos` (mapped, or read where mapping fails).
+    uchar buf[64];
+    auto at = [&](qint64 pos, int n) -> const uchar * {
+        if (pos < 0 || pos + n > size)
+            return nullptr;
+        if (data)
+            return data + pos;
+        if (!file.seek(pos) || file.read(reinterpret_cast<char *>(buf), n) != n)
+            return nullptr;
+        return buf;
+    };
+    auto u32 = [](const uchar *p) { return quint32(p[0]) | quint32(p[1]) << 8 | quint32(p[2]) << 16 | quint32(p[3]) << 24; };
+    auto is = [](const uchar *p, const char *id) { return std::memcmp(p, id, 4) == 0; };
+
+    const uchar *head = at(0, 12);
+    if (!head || !is(head, "RIFF") || !is(head + 8, "AVI "))
+        return std::nullopt;
+
+    // Walk the chunks in order, stepping into every list (the header's,
+    // each stream's, `movi`, later `AVIX` parts of a big file): a list's own
+    // size is often wrong in such a file (0xFFFFFFFF here), a chunk's is not.
+    int stream = -1;        // the stream whose `strl` list this is
+    int video = -1;         // the first video stream
+    quint32 scale = 0, rate = 0;
+    quint32 microSecPerFrame = 0;
+    qint64 frames = 0;
+    qint64 pos = 12;
+    while (const uchar *c = at(pos, 12 <= size - pos ? 12 : 8)) {
+        const quint32 bytes = u32(c + 4);
+        if (is(c, "RIFF") || is(c, "LIST")) {
+            if (size - pos >= 12 && is(c + 8, "strl"))
+                ++stream;
+            pos += 12;
+            continue;
+        }
+        // Chunk names are four printable characters; anything else is
+        // damage or the end of what was written.
+        if (!std::all_of(c, c + 4, [](uchar ch) { return ch >= 0x20 && ch <= 0x7E; }))
+            break;
+        if (is(c, "avih")) {
+            if (const uchar *h = at(pos + 8, 4))
+                microSecPerFrame = u32(h);
+        } else if (is(c, "strh")) {
+            const uchar *h = at(pos + 8, 28);
+            if (h && video < 0 && is(h, "vids") && u32(h + 20) > 0 && u32(h + 24) > 0) {
+                video = stream;
+                scale = u32(h + 20);
+                rate = u32(h + 24);
+            }
+        } else if (video >= 0 && video < 100 && c[0] == '0' + video / 10 && c[1] == '0' + video % 10
+                   && c[2] == 'd' && (c[3] == 'c' || c[3] == 'b')) {
+            ++frames;   // one frame each, empty ones too (a repeated frame)
+        }
+        pos += 8 + qint64(bytes) + (bytes & 1);
+    }
+    if (frames < 1)
+        return std::nullopt;
+    if (scale > 0 && rate > 0)
+        return double(frames) * scale / rate;
+    if (microSecPerFrame > 0)
+        return double(frames) * microSecPerFrame / 1e6;
+    return std::nullopt;
+}
+
+bool implausibleVideoLength(double seconds, qint64 bytes)
+{
+    return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;
+}
+
+} // namespace medialength

@@ -146,6 +146,7 @@ private:
     int m_messageRoom = 0;      // room made for the message showing
     double m_duration = 0.0;
     double m_position = 0.0;
+    bool m_seekDragged = false;   // the handle moved since it was grabbed
     double m_volumeLevel = 100.0;
     bool m_muted = false;
 };

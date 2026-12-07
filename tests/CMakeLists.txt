@@ -85,9 +85,12 @@ endif()
 # display and OpenGL, so it is opt-in: -DVP_UI_TESTS=ON, and on Linux run
 # ctest under xvfb-run.
 #   tst_window       the window itself (playlist, controls, keyboard)
+#   tst_seek         how fast and where the picture follows keys, clicks on
+#                    the seek bar and drags (docs/seeking.md)
 #   tst_window_size  the window-size rules in the real window: the size is
 #                    kept across files and restarts, and Fit leaves no bar
 #                    (docs/sizing.md)
+#   tst_big_folder   big folders open in order without freezing the window
 #   tst_open_files   files from Finder (open events), from later starts of
 #                    the app and from the launch itself (src/ui/ExternalOpen)
 #   tst_launch       the app program itself: files given at launch play in
@@ -95,7 +98,7 @@ endif()
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder tst_open_files)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
@@ -128,6 +131,12 @@ if(VP_UI_TESTS)
         vp_copy_mpv_runtime(${name})
         vp_copy_soundfont(${name})
     endforeach()
+
+    # tst_seek times how fast the picture follows keys and drags, and waits
+    # a fixed 300 ms after a key is let go for the app's last exact seek
+    # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
+    # seek came late every time, so it runs alone (about 22 s).
+    set_tests_properties(tst_seek PROPERTIES RUN_SERIAL TRUE)
 
     add_executable(tst_launch tst_launch.cpp)
     target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)

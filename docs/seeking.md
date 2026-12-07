@@ -1,0 +1,148 @@
+# Seeking: keys, the seek bar, and files that are hard to seek in
+
+What happens when the user moves through a file, why, and how it is
+measured. The numbers are in the pull request that brought this in and in
+the project's seeking report; `tests/tst_seek.cpp` reproduces them.
+
+## The rules
+
+| Input | What the player does |
+|---|---|
+| Right / Left, one press | An **exact** seek 5 s on (Shift: 30 s). 5 s is 5 s, even where keyframes are far apart. |
+| Right / Left **held down** (or pressed faster than every 200 ms) | Each repeat is a **keyframe** seek, which shows a picture fast however far apart keyframes are; every press still counts 5 s. 250 ms after the last repeat, an exact seek lands exactly where the presses lead (ten repeats: exactly 50 s on). |
+| A click on the seek bar | One exact seek to the clicked time (it used to seek twice, on press and on release). |
+| Dragging the handle | Keyframe seeks while it moves, so the picture follows; letting go lands exactly where the handle is. |
+
+Two things make bursts (a held key, a drag) show pictures as they go:
+
+- **Pacing** (`MpvPlayer::seekTo`). While a keyframe seek runs, the next
+  one waits for it to show its picture, and only the newest waiting seek is
+  kept. Without this, each new seek cancels the one before it before
+  anything is drawn: holding Right on a 4K file with keyframes 20 s apart
+  showed no picture for as long as the key was held. An exact seek, which
+  can decode for seconds, is replaced at once by the next one instead.
+- **Never backwards.** Going forward from a picture at 20 s with the next
+  keyframe at 40 s, a keyframe seek to 25 s shows 40 s; the one to 30 s
+  would show 20 s again. A keyframe seek that would move the picture
+  against the way the seeks go is skipped; the picture waits until the
+  seeks pass it, and the final exact seek lands on the target.
+
+## The bar and the time stay honest
+
+- While a seek runs, the bar and the time show **where it goes**
+  (`MpvPlayer::position()`), and never jump back to where the picture was
+  before the seek finished. Once it is done they show where the picture is.
+- **MPEG-TS and MPEG-PS** files have no index; FFmpeg finds the keyframe
+  after the target, not before it, so an exact seek showed a picture up to
+  a keyframe gap too late (9 s in a TS with 10 s between keyframes). When an
+  exact seek lands more than 0.3 s late, the player seeks again starting
+  earlier (mpv's `hr-seek-demuxer-offset`: the lateness plus 1 s, doubling,
+  at most 60 s, for that file only). From then on that file's seeks land on
+  the first try.
+- **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
+  FFmpeg guesses from its first frames' bitrate: an hour-long file that is
+  quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
+  of the bar went past the end. The player counts the MP3's frames in the
+  background (`medialength::scanMpegAudio`, milliseconds per song) and uses
+  that length when it differs. Seeking itself is exact in those files
+  (checked by ear, see below).
+- **An AVI whose header was never filled in** (written to a pipe or by a
+  capture that stopped) claims 2^30 frames and has no index; FFmpeg then
+  says anything from an hour to 1035 hours. The player counts the AVI's
+  video frames in the background (`medialength::scanAvi`: it reads each
+  chunk's 8-byte header, 0.3 s for a 370 MB file read from disk) and uses
+  that length when it differs. Until the count is in, a length that claims
+  over a day at under 2 KB a second is replaced by an estimate from the
+  rate mpv reads the file at. The length grows if playback passes it (a
+  file still being written). Seeking in such a file works: FFmpeg reads
+  forward to the target, so a click far into a big one can take a few
+  seconds. A merely truncated AVI (an interrupted download) already gets a
+  sensible length from FFmpeg.
+
+## What stays slow
+
+An exact seek must decode every frame from the keyframe before the target.
+In a 4K 10-bit HEVC file with 20 s between keyframes, decoded in software
+on a 4-core machine, that is 2-4 s per press, and up to 6 s for the exact
+landing after a held key or a drag (the target can be nearly 20 s past the
+keyframe); the bar and time move at once, the picture follows when it is
+decoded. With hardware decoding (the default
+on Windows and macOS) it is several times faster, and ordinary files (a
+keyframe every 1-10 s) take a few hundred milliseconds or less. Showing a
+keyframe's picture first would jump the picture back or forward by up to
+the keyframe gap and then again, which is worse than waiting.
+
+## Measuring
+
+`tst_seek` drives the real window and times each input to the first new
+picture on screen (mpv's playback-restart, then the next frame Qt draws):
+
+```sh
+VP_SEEK_FILES=/path/a.mkv,/path/b.ts VP_SEEK_REPORT=seek.jsonl \
+QTEST_FUNCTION_TIMEOUT=3600000 xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./build/bin/tst_seek measure
+```
+
+Scenarios, per file: five single presses of Right, of Left and of
+Shift+Right; Right held for 3 s (a press every 33 ms after 500 ms, as a
+keyboard repeats); five clicks on the bar; a 2 s drag over half the bar.
+It prints one line each: time to the first picture (median and worst),
+pictures shown while a key was held or the handle dragged (and how many of
+them were new: a burst of keyframe seeks can show one keyframe many times;
+with `VP_SEEK_PIXELS=1` "new" is judged by what was on screen), the longest
+wait between them, the time from letting go to the last picture, and how
+far from the asked-for place it landed. The time to the last picture
+counts until the exact seek that ends a burst is done, which on a slow file
+can be seconds after the last keyframe picture. The harness reads where a
+seek landed when mpv says it is done, never with a call that waits on mpv:
+such a call waits for the next seek to finish, and held the window, and the
+input being measured, for 0.2 s at a time. `VP_SEEK_MPV="name=value ..."` sets
+mpv options for a run; `VP_SEEK_ONLY=drag` runs only the scenarios with
+that in their name; `VP_SEEK_TRACE=1` prints every picture.
+
+The files we measure with are made with FFmpeg (they are too big for the
+repository):
+
+```sh
+# a normal 1080p H.264 film-like file, 10 min
+ffmpeg -f lavfi -i "testsrc2=s=1920x1080:r=25,noise=alls=8:allf=t" -t 600 \
+  -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p base_1080p_h264.mp4
+# 4K 10-bit HEVC, 20 s between keyframes, 3 min
+ffmpeg -f lavfi -i "testsrc2=s=3840x2160:r=24,noise=alls=6:allf=t,format=yuv420p10le" -t 180 \
+  -c:v libx265 -preset ultrafast -crf 26 \
+  -x265-params "keyint=480:min-keyint=480:scenecut=0" -tag:v hvc1 hevc_4k_10bit_longgop.mp4
+# 2 hours, small
+ffmpeg -f lavfi -i "testsrc2=s=320x180:r=25" -f lavfi -i "sine=f=440:r=44100" -t 7200 \
+  -c:v libx264 -preset ultrafast -crf 28 -c:a aac -b:a 64k long_2h_180p.mp4
+# AVI with no index at all (written to a pipe)
+ffmpeg -f lavfi -i "testsrc2=s=640x360:r=25" -f lavfi -i "sine=f=440:r=44100" -t 1800 \
+  -c:v mpeg4 -q:v 5 -g 250 -c:a libmp3lame -b:a 128k -f avi pipe:1 > noindex_360p_mpeg4.avi
+# MPEG-TS, 720p, 10 s between keyframes, 30 min
+ffmpeg -f lavfi -i "testsrc2=s=1280x720:r=25,noise=alls=6:allf=t" -f lavfi -i "sine=f=440:r=48000" \
+  -t 1800 -c:v libx264 -preset ultrafast -crf 26 -g 250 -c:a aac -b:a 128k ts_720p_h264.ts
+# VBR MP3 without a Xing header, 60 min: a rising tone (its pitch tells the
+# true time: 100 + 3t Hz), quiet first half, noisy second half
+ffmpeg -f lavfi -i "aevalsrc='0.3*sin(2*PI*(100*t+1.5*t*t))+if(gte(t,1800),0.25*(2*random(0)-1),0)':s=44100:d=3600" \
+  -c:a libmp3lame -q:a 2 -write_xing 0 vbr_noxing_60min.mp3
+```
+
+The MP3's true position after a seek is checked by ear, in effect: decode
+half a second there (`mpv --start=T --length=0.6 --af=format=s16 --ao=pcm`)
+and read the tone's pitch; it matched every asked-for time to 0.3 s.
+
+## In CI
+
+`tst_seek` without `VP_SEEK_FILES` runs on `tests/data/seek_longgop.mp4`
+(640x360, a keyframe every 20 s, 540 KB), a small stand-in for big files, in
+about 20 s. It checks what can't depend on the machine's speed: a held key
+shows at least three new pictures and then lands exactly, a click seeks once, the bar
+shows the target at once and never jumps back, a drag shows pictures and
+lands on the handle; and, with loose limits, that a single exact press takes
+less than 4 s. `tst_player` checks that exact seeks land in an MPEG-TS
+(`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
+target-while-seeking position, and the AVI frame count (`noindex.avi`).
+
+The small file decodes fast, so the held-key and drag checks there pass on
+the old player too; the difference they guard shows only on big files
+(measured above). What the small file does catch: a click that seeks twice,
+a bar that lags its seek, and a burst that doesn't land exactly.

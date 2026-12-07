@@ -7,6 +7,8 @@
 #include <QString>
 #include <QVariant>
 
+class QTimer;
+
 #include "player/PlaybackPolicy.h"
 
 struct mpv_handle;
@@ -60,8 +62,20 @@ public:
     /// The file played to its end and is held there, paused on its last
     /// frame (only with setHoldAtEnd(true); mpv's eof-reached).
     bool isAtEnd() const { return m_atEnd; }
-    double duration() const { return m_duration; }  ///< seconds, 0 if unknown
-    double position() const { return m_position; }  ///< seconds
+    /// Seconds, 0 if unknown. Where the file's own header is wrong, the
+    /// length counted from its frames (VBR MP3 without a length header) or
+    /// estimated from its bitrate (an AVI that claims years), see
+    /// MediaLength.h.
+    double duration() const { return m_duration; }
+    /// Seconds. While a seek runs, the place it goes to (so the seek bar and
+    /// the time don't jump back to where the picture was before it); after,
+    /// where the picture is.
+    double position() const { return m_seeking ? m_seekTarget : m_position; }
+    /// Where the picture is, even while a seek runs (then: where it was
+    /// before). Read once a seek is done, it is where the seek landed.
+    double shownPosition() const { return m_position; }
+    /// A seek asked for has not finished yet (mpv's playback-restart).
+    bool isSeeking() const { return m_seeking; }
     double volume() const { return m_volume; }      ///< 0..100 (mpv allows up to 130)
     bool isMuted() const { return m_muted; }
     /// Display size of the current video: aspect ratio corrected and rotated
@@ -92,11 +106,28 @@ public slots:
     void play();
     void pause();
     void togglePause();
-    /// Absolute seek, in seconds.
+    /// Absolute seek to the exact time, in seconds.
     void seek(double seconds);
-    /// Relative seek, in seconds (negative goes back). By default it lands on
-    /// the nearest keyframe (fast); `exact` lands on the precise time.
+    /// Absolute seek. `exact` lands on that very frame, which can mean
+    /// decoding many frames from the keyframe before it; otherwise it lands
+    /// on a keyframe near it (forward of the picture shown when going
+    /// forward), which shows a picture fast however far apart keyframes are.
+    ///
+    /// Seeks are paced so a burst of them (a key held down, a drag of the
+    /// seek bar) shows pictures as it goes: while a keyframe seek runs, a new
+    /// one waits for it to show its picture, and only the newest waiting
+    /// seek is kept. An exact seek, which can take long, is replaced at once
+    /// by the next one (see docs/seeking.md).
+    void seekTo(double seconds, bool exact);
+    /// Relative seek, in seconds (negative goes back), from where the last
+    /// seek asked to go if one is still running or was a keyframe seek (so
+    /// five presses of +5 s go 25 s, however fast they come), else from the
+    /// picture shown. By default it lands on a keyframe near it (fast);
+    /// `exact` lands on the precise time.
     void seekRelative(double seconds, bool exact = false);
+    /// If the last seek was a keyframe seek, lands exactly where it was
+    /// asked to go (the end of a burst of keyframe seeks).
+    void finishSeek();
     void setVolume(double volume);
     void setMuted(bool muted);
     /// When on, a file that plays to its end stays loaded, paused on its
@@ -129,6 +160,10 @@ signals:
     void idleChanged(bool idle);
     /// The file reached its end and is held there (see setHoldAtEnd()).
     void reachedEnd();
+    /// mpv finished a seek (or the start of a file): the picture and sound
+    /// at the new place are ready and playback goes on from there (mpv's
+    /// playback-restart).
+    void playbackRestarted();
     void volumeChanged(double volume);
     void mutedChanged(bool muted);
     /// The file played without sound because no audio device could be opened.
@@ -145,6 +180,14 @@ private:
     void updateVideoSize(const QSize &size);
     void failLoad(const QString &path, int error);
     void onHwdecCurrent(const QString &hwdec);
+    void startSeek(double target, bool exact);
+    void checkLength();
+    void startLengthEstimate(double claimed);
+    void setDurationOverride(double seconds);
+    void estimateLengthFromBitrate();
+    void sendSeek(double target, bool exact);
+    void onSeekDone();
+    void resetSeeking();
     void applyHwdecCodecs();
 
     mpv_handle *m_mpv = nullptr;
@@ -170,7 +213,32 @@ private:
     bool m_atEnd = false;
     bool m_holdAtEnd = false;
     double m_duration = 0.0;
-    double m_position = 0.0;
+    double m_position = 0.0;   // mpv's time-pos
+
+    // Seek pacing (seekTo()).
+    bool m_seeking = false;          // a seek was sent and hasn't finished
+    bool m_seekExact = false;        // ... and it is an exact one
+    double m_seekTarget = 0.0;       // where the newest seek asked for goes
+    bool m_seekPending = false;      // a seek waits for the running one
+    double m_pendingTarget = 0.0;
+    bool m_pendingExact = false;
+    quint64 m_seekSerial = 0;        // numbers each seek command sent
+    bool m_seekTaken = true;         // mpv has replied to the newest one
+    bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
+    bool m_seekForward = true;       // the way the newest seek moves
+    QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
+    double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
+    int m_lateRetries = 0;           // seeks again to this target after landing late
+
+    // A length that corrects the file's own (duration()).
+    quint64 m_fileGeneration = 0;    // changes with each file started
+    double m_durationOverride = -1;  // < 0: none, mpv's duration stands
+    bool m_durationEstimated = false;
+    qint64 m_fileBytes = 0;
+    QTimer *m_bitrateTimer = nullptr;
+    int m_bitrateTicks = 0;
+    double m_bitsSum = 0;            // bit/s measured at each tick, summed
+    int m_bitSamples = 0;            // ticks that measured something
     double m_volume = 100.0;
     bool m_muted = false;
     QSize m_videoSize;

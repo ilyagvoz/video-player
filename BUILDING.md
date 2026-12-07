@@ -164,6 +164,12 @@ built only with `-DVP_UI_TESTS=ON`:
   Explorer (one start each, all at once) become one list in one window,
   with or without the player already open; a start after a crash plays as
   normal.
+- `tst_seek`: how the picture follows the arrow keys (one press, held down),
+  a click on the seek bar and a drag of its handle, on a file whose
+  keyframes are 20 s apart: pictures show while a key is held or the handle
+  moves, every press counts and the last lands exactly, a click seeks once,
+  and the bar shows where a seek goes at once. With `VP_SEEK_FILES` it
+  measures any files instead ([docs/seeking.md](docs/seeking.md)).
 
 On Linux run them under a virtual display:
 

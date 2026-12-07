@@ -35,6 +35,7 @@
 #include <QUrl>
 
 #include <condition_variable>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 
@@ -43,6 +44,14 @@ namespace {
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
 
 /// Longest time the event loop went without running, while it is watched.
+///
+/// On Linux, the time the window's thread was ready to run but waited for
+/// a CPU (the kernel's run-queue wait, /proc/thread-self/schedstat) is left
+/// out: on a busy machine the scheduler alone can hold a thread back for
+/// 200 ms or more, which is the machine, not the app. What is left is the
+/// thread's own work and the time it was blocked: reading a folder on the
+/// window's thread, or waiting for one to be read, still counts in full.
+/// Elsewhere (no schedstat) the plain wall-clock time is used.
 class StallMeter : public QObject
 {
 public:
@@ -54,8 +63,10 @@ public:
     void start()
     {
         m_longest = 0;
+        m_longestWall = 0;
         m_clock.start();
         m_last = 0;
+        m_lastWaitNs = runQueueWaitNs();
         m_timer.start();
     }
     /// Counts the time since the last tick too (a call that has just
@@ -63,17 +74,46 @@ public:
     void tick()
     {
         const qint64 now = m_clock.elapsed();
-        m_longest = std::max(m_longest, now - m_last);
+        const qint64 wall = now - m_last;
+        qint64 own = wall;
+        const qint64 waitNs = runQueueWaitNs();
+        if (waitNs >= 0 && m_lastWaitNs >= 0)
+            own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000);
+        m_longest = std::max(m_longest, own);
+        m_longestWall = std::max(m_longestWall, wall);
         m_last = now;
+        m_lastWaitNs = waitNs;
     }
+    /// The longest stall, waits for a CPU left out where they can be told.
     qint64 longest() const { return m_longest; }
+    /// The same, as the wall clock saw it.
+    qint64 longestWall() const { return m_longestWall; }
     void stop() { m_timer.stop(); }
 
 private:
+    /// Nanoseconds this thread has spent ready to run but waiting for a
+    /// CPU, or -1 where that can't be read.
+    static qint64 runQueueWaitNs()
+    {
+#ifdef Q_OS_LINUX
+        if (std::FILE *f = std::fopen("/proc/thread-self/schedstat", "r")) {
+            long long onCpu = 0;
+            long long waiting = -1;
+            if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) != 2)
+                waiting = -1;
+            std::fclose(f);
+            return waiting;
+        }
+#endif
+        return -1;
+    }
+
     QTimer m_timer;
     QElapsedTimer m_clock;
     qint64 m_last = 0;
+    qint64 m_lastWaitNs = -1;
     qint64 m_longest = 0;
+    qint64 m_longestWall = 0;
 };
 
 /// A drive that hangs where a test says: the reading stops before each
@@ -154,7 +194,8 @@ struct Times
     qint64 firstRow = -1;    // the first file is in the list
     qint64 allRows = -1;     // all of them
     qint64 playing = -1;     // the first file plays
-    qint64 longestStall = -1;
+    qint64 longestStall = -1;      // waits for a CPU left out (see StallMeter)
+    qint64 longestStallWall = -1;  // as the wall clock saw it
 };
 
 } // namespace
@@ -189,6 +230,12 @@ private slots:
     {
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        // A file that plays runs on until the test is over: the tests'
+        // clips last 1-2 s, and a check made once a folder is read ("the
+        // first file still plays") must not depend on the reading beating
+        // the clip's end, which it may not on a busy machine. A file that
+        // can't play still fails at once.
+        m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         auto *video = m_window->findChild<MpvVideoWidget *>();
@@ -232,9 +279,14 @@ private slots:
         QVERIFY2(t.firstRow < t.allRows / 2, "the list did not fill as the folders were read");
         // Read on the window's own thread, the window would stop for 800 ms
         // or more; read in the background, it stops for a few ms at a time
-        // (adding rows, starting the file). 400 ms leaves room for a slow
-        // CI machine.
-        QVERIFY2(t.longestStall < 400, "the window stopped answering while the folder was read");
+        // (adding rows, starting the file): under 100 ms even beside full
+        // CPU load on 2 cores, once the waits for a CPU are left out (with
+        // them, up to ~370 ms there). 400 ms leaves room for a slow CI
+        // machine.
+        QVERIFY2(t.longestStall < 400,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms while the folder was read "
+                                           "(%2 ms with waits for a CPU)")
+                                .arg(t.longestStall).arg(t.longestStallWall)));
     }
 
     void clearWhileReadingStopsIt()
@@ -900,6 +952,7 @@ private:
         look();
         stall.stop();
         t.longestStall = stall.longest();
+        t.longestStallWall = stall.longestWall();
         disconnect(conn);
         disconnect(rows);
         disconnect(reset);
@@ -909,9 +962,9 @@ private:
     void check(const Times &t, const QString &how)
     {
         report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6 ms, "
-                              "longest the window stopped answering %7 ms")
+                              "longest the window stopped answering %7 ms (%8 ms with waits for a CPU)")
                    .arg(how).arg(t.call).arg(t.firstRow).arg(m_tree.expected.size()).arg(t.allRows)
-                   .arg(t.playing).arg(t.longestStall));
+                   .arg(t.playing).arg(t.longestStall).arg(t.longestStallWall));
         // The whole list, in natural order, and the first file plays.
         QCOMPARE(m_window->playlist()->files(), m_tree.expected);
         QVERIFY2(t.playing >= 0, "the first file never played");
