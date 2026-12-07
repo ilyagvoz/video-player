@@ -916,6 +916,32 @@ private slots:
         QCOMPARE(m_window->playlist()->current(), a);
     }
 
+    void playingGoesOnWhenTheOnlyFileEndsWhileReading()
+    {
+        // The only file found so far plays to its end while a subfolder is
+        // still being read (held here until then); the next file found
+        // must still play. This test alone lets its file end.
+        m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Mix");
+        const QString first = root + QStringLiteral("/a.mp4");
+        const QString next = root + QStringLiteral("/sub/b.mp4");
+        QVERIFY(makeFile(first, kData + QStringLiteral("/h264_640x360.mp4")));   // 1 s
+        QVERIFY(makeFile(next, kData + QStringLiteral("/clip_30s.mp4")));
+        DriveGate gate;
+        gate.hold(root + QStringLiteral("/sub"));
+        QSignalSpy ended(m_window->player(), &MpvPlayer::reachedEnd);
+        m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/sub")));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), first, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        gate.releaseAll();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), next, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+    }
+
 private:
     Times measure(const std::function<void()> &act)
     {
