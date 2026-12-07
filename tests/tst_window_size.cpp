@@ -14,6 +14,7 @@
 // environment (as on CI), a machine where mpv draws nothing fails instead of
 // skipping the pixel checks.
 
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "sizing/WindowMemory.h"
@@ -143,6 +144,11 @@ class TestWindowSize : public QObject
 {
     Q_OBJECT
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -153,10 +159,8 @@ private slots:
         QSurfaceFormat::setDefaultFormat(format);
 #endif
         QGuiApplication::setQuitOnLastWindowClosed(false);   // a test closes the window
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_window_size"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_window_size"));
         const QScreen *screen = QGuiApplication::primaryScreen();
         QVERIFY(screen);
         qInfo("Screen %s: %dx%d, available %s, scaling %.2f, platform %s", qPrintable(screen->name()),

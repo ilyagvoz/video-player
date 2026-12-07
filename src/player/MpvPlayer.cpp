@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QPointer>
 #include <QSettings>
 #include <QThreadPool>
@@ -23,7 +24,18 @@
 #include <cstring>
 #include <utility>
 
+// Every seek: asked for, sent, taken by mpv, done, and where it landed. Off
+// by default; QT_LOGGING_RULES="vp.seek.debug=true" turns it on (docs/
+// seeking.md). Each line carries the wall clock's milliseconds mod 100000,
+// as tst_seek's VP_SEEK_TRACE lines do, so the two can be read together.
+Q_LOGGING_CATEGORY(lcSeek, "vp.seek", QtInfoMsg)
+
 namespace {
+
+qint64 seekLogClock()
+{
+    return QDateTime::currentMSecsSinceEpoch() % 100000;
+}
 
 // Observed property ids (reply_userdata of mpv_observe_property).
 enum PropertyId : quint64 {
@@ -37,6 +49,7 @@ enum PropertyId : quint64 {
     PropHwdecCurrent,
     PropEofReached,
 };
+static_assert(PropDuration == MpvPlayer::kLengthReportId);
 
 // Command replies for loadfile carry this bit so they can be told apart;
 // other commands and property writes use kOtherReply so failures get logged.
@@ -49,6 +62,8 @@ constexpr quint64 kSeekReplyTag = quint64(1) << 61;
 // bit and the file's generation, so a reply for a file already gone is
 // dropped.
 constexpr quint64 kFormatReplyTag = quint64(1) << 60;
+// The same for the read of a new file's length when it has loaded.
+constexpr quint64 kLengthReplyTag = quint64(1) << 59;
 
 // A keyframe seek that hasn't shown its picture after this long no longer
 // holds back the seeks that wait for it (a picture that never comes).
@@ -291,6 +306,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_seekWatchdog->setInterval(int(kSeekWaitMaxMs));
     connect(m_seekWatchdog, &QTimer::timeout, this, [this] {
         if (m_seeking && m_seekPending) {
+            qCDebug(lcSeek, "[%05lld] #%llu showed no picture in %lld ms: the waiting seek goes now", seekLogClock(),
+                    m_seekSerial, kSeekWaitMaxMs);
             m_seekPending = false;
             startSeek(m_pendingTarget, m_pendingExact);
             if (!m_seeking)
@@ -545,6 +562,9 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     if (m_duration > 0 && !m_durationEstimated)
         target = std::min(target, m_duration);
     const double from = (m_seeking || m_lastSeekWasKeyframe) ? m_seekTarget : m_position;
+    qCDebug(lcSeek, "[%05lld] asked: %.3f s %s, from %.3f s (picture at %.3f s)%s", seekLogClock(), target,
+            exact ? "exact" : "keyframe", from, m_position,
+            m_seeking && !m_seekExact ? ", waits for the running keyframe seek" : "");
     if (target != from)
         m_seekForward = target > from;
     m_seekTarget = target;
@@ -582,6 +602,8 @@ void MpvPlayer::startSeek(double target, bool exact)
     // Callers clear any waiting seek before calling this, and tell the
     // position after it.
     if (!exact && m_fileWasLoaded && (m_seekForward ? target <= m_position : target >= m_position)) {
+        qCDebug(lcSeek, "[%05lld] keyframe seek to %.3f s not made: the picture at %.3f s is past it", seekLogClock(),
+                target, m_position);
         m_seeking = false;
         m_seekWatchdog->stop();
         return;
@@ -609,6 +631,7 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // replaced), and must not end it.
     ++m_seekSerial;
     m_seekTaken = false;
+    qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s", seekLogClock(), m_seekSerial, target, exact ? "exact" : "keyframe");
     const int err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
     if (err < 0) {
         m_seekTaken = true;
@@ -622,8 +645,11 @@ void MpvPlayer::sendSeek(double target, bool exact)
 
 void MpvPlayer::onSeekDone()
 {
-    if (!m_seeking || !m_seekTaken)
+    if (!m_seeking || !m_seekTaken) {
+        qCDebug(lcSeek, "[%05lld] playback-restart, not for #%llu (%s)", seekLogClock(), m_seekSerial,
+                m_seeking ? "mpv hasn't taken it yet" : "no seek running");
         return;   // no seek, or a restart from before mpv took it (sendSeek())
+    }
     endSeek(true);
 }
 
@@ -657,6 +683,8 @@ void MpvPlayer::endSeek(bool landed)
     double pos = 0.0;
     if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0)
         m_position = pos;
+    qCDebug(lcSeek, "[%05lld] #%llu %s: target %.3f s, picture at %.3f s%s", seekLogClock(), m_seekSerial,
+            landed ? "done" : "not made", m_seekTarget, m_position, m_seekPending ? ", the waiting seek goes next" : "");
     // An exact seek that landed on a later keyframe: start further back and
     // seek again (see kLateSeek). The position stays the target meanwhile.
     if (landed && m_seekExact && !m_seekPending && m_position - m_seekTarget > kLateSeek
@@ -751,6 +779,20 @@ void MpvPlayer::startLengthEstimate(double claimed)
     m_bitrateTimer->start();
 }
 
+void MpvPlayer::applyDuration(double seconds)
+{
+    if (m_durationOverride >= 0)
+        return;   // the file's own length is wrong (checkLength())
+    if (m_fileWasLoaded && medialength::implausibleVideoLength(seconds, m_fileBytes)) {
+        startLengthEstimate(seconds);
+        return;
+    }
+    if (seconds != m_duration) {
+        m_duration = seconds;
+        emit durationChanged(seconds);
+    }
+}
+
 void MpvPlayer::setDurationOverride(double seconds)
 {
     m_durationOverride = seconds;
@@ -842,7 +884,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_GET_PROPERTY_REPLY:
-        if ((event.reply_userdata & kFormatReplyTag)
+        if ((event.reply_userdata & kLengthReplyTag)
+            && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_DOUBLE && prop->data)
+                applyDuration(*static_cast<double *>(prop->data));
+        } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
             QString format;
@@ -864,6 +911,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             // Only the newest seek's reply counts. A seek that mpv refused
             // (nothing to seek in, say) ends here; one that it took ends
             // with the playback-restart that follows this reply.
+            qCDebug(lcSeek, "[%05lld] #%llu %s by mpv%s", seekLogClock(), event.reply_userdata & ~kSeekReplyTag,
+                    event.error < 0 ? "refused" : "taken",
+                    (event.reply_userdata & ~kSeekReplyTag) != m_seekSerial ? " (replaced since)" : "");
             if ((event.reply_userdata & ~kSeekReplyTag) != m_seekSerial)
                 break;
             m_seekTaken = true;
@@ -918,6 +968,21 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         }
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        // The new file's length and place are not known yet. mpv reports
+        // them as gone and then as the new file's, but on a busy computer
+        // only once all its other events are read, well after "file
+        // loaded": the last file's would stand until then, and a seek made
+        // at once (the previous item, then a key) would be cut to the last
+        // file's length. As mpv says when it reports in time: no length, at
+        // the start. (The length is read again once the file has loaded.)
+        if (m_duration != 0.0) {
+            m_duration = 0.0;
+            emit durationChanged(0.0);
+        }
+        if (m_position != 0.0) {
+            m_position = 0.0;
+            emit positionChanged(0.0);
+        }
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
@@ -940,6 +1005,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         }
         emit fileLoaded(m_currentFile);
         checkLength();
+        // Its length, asked for without waiting (see checkLength()). mpv
+        // reports only changes: a file as long as the one before, whose
+        // report of no length in between came too late to be seen, would
+        // get no report at all and keep the length of none set above.
+        mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
         break;
 
     case MPV_EVENT_END_FILE: {
@@ -1036,20 +1106,9 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         }
         break;
     }
-    case PropDuration: {
-        const double v = has ? *static_cast<double *>(prop->data) : 0.0;
-        if (m_durationOverride >= 0)
-            break;   // the file's own length is wrong (checkLength())
-        if (m_fileWasLoaded && medialength::implausibleVideoLength(v, m_fileBytes)) {
-            startLengthEstimate(v);
-            break;
-        }
-        if (v != m_duration) {
-            m_duration = v;
-            emit durationChanged(v);
-        }
+    case PropDuration:
+        applyDuration(has ? *static_cast<double *>(prop->data) : 0.0);
         break;
-    }
     case PropTimePos: {
         const double v = has ? *static_cast<double *>(prop->data) : 0.0;
         if (v != m_position) {
