@@ -25,7 +25,8 @@ QStringList mediaNamePatterns();
 bool isKnownNonMedia(const QString &fileName);
 
 /// "Natural" order of names: digit runs compare as numbers ("ep2" before
-/// "ep10"), letters compare case-insensitively, then the plain text breaks
+/// "ep10"), letters compare case-insensitively and with accents aside ("é"
+/// sorts with "e", as Explorer and Finder sort), then the plain text breaks
 /// ties so the order is total and stable.
 bool naturalLess(const QString &a, const QString &b);
 int naturalCompare(const QString &a, const QString &b);

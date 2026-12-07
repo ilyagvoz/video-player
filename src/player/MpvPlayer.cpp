@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QPointer>
@@ -459,8 +460,13 @@ void MpvPlayer::load(const QString &path)
     // A MIDI file is notes, not sound: mpv gets the sound of those notes from
     // the app's synthesizer (MidiStream.h). Everything reported about it
     // still names `path`.
+#ifdef Q_OS_WIN
+    constexpr bool kWindows = true;
+#else
+    constexpr bool kWindows = false;
+#endif
     const QString target = !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)
-        ? midi::streamUrl(path) : path;
+        ? midi::streamUrl(path) : pathForMpv(path, kWindows);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
@@ -473,6 +479,31 @@ void MpvPlayer::load(const QString &path)
             failLoad(path, err);
         }, Qt::QueuedConnection);
     }
+}
+
+QString MpvPlayer::pathForMpv(const QString &path, bool forWindows)
+{
+    // 260 (MAX_PATH) less room for a file name of 8.3 characters: the
+    // longest folder path Windows takes without the prefix.
+    constexpr qsizetype kLongPath = 248;
+    if (!forWindows || path.size() < kLongPath || path.contains(QLatin1String("://")))
+        return path;
+    // The prefix takes a whole path with backslashes and nothing for
+    // Windows to clean up: no "/", ".." or ".". (Done by hand, not with
+    // QDir::toNativeSeparators(), so it is the same when tested on Linux.)
+    QString p = path;
+    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (p.startsWith(QLatin1String("//?/")) || p.startsWith(QLatin1String("//./")))
+        return p.replace(QLatin1Char('/'), QLatin1Char('\\'));   // already a device path
+    if (p.startsWith(QLatin1String("//"))) {                    // \\server\share\...
+        QString rest = QDir::cleanPath(p.mid(1));                 // /server/share/...
+        return QLatin1String("\\\\?\\UNC") + rest.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    }
+    if (p.size() >= 3 && p.at(0).isLetter() && p.at(1) == QLatin1Char(':') && p.at(2) == QLatin1Char('/')) {
+        QString whole = QDir::cleanPath(p);                       // C:/...
+        return QLatin1String("\\\\?\\") + whole.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    }
+    return path;   // relative: mpv makes it whole itself
 }
 
 QString MpvPlayer::describeLoadError(const QString &path, int mpvError)

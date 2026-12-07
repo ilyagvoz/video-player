@@ -13,14 +13,18 @@ Phases (in this order; --phases picks some):
              them) and the "Open with" registry entries (and that no default
              app changed)
   tests      the unit tests (sizing rules, playlist, libmpv player, the
-             single-instance hand-off over a named pipe) and the big-folder
+             single-instance hand-off over a named pipe), the big-folder
              window test (big folders open in order without freezing the
-             window; Clear and Undo) as Windows programs, from the build
-             folder
+             window; Clear and Undo) and the odd-names test (files and
+             folders named with accents, Asian scripts, emoji, # % & ' ;
+             [ ], and a path over 260 characters, open, play and list in
+             order from the Open dialog, a drop, the command line and a
+             second start) as Windows programs, from the build folder
   open       one window for all opens: with the installed app open, a second
              start with more files hands them over and ends at once, and the
              open window plays them; the registry's open command, run as
-             Explorer runs it, does the same
+             Explorer runs it, does the same for a file with an odd name
+             (accents, Japanese, emoji, # & %)
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
@@ -197,10 +201,13 @@ def phase_install(a):
 
 # ------------------------------------------------------------------ tests --
 # The window tests run as real Windows windows on the X display (Wine's
-# driver), with a UTF-8 locale: the big-folder test makes files with
-# non-ASCII names, which Wine passes to Linux in the locale's encoding.
+# driver), with a UTF-8 locale: the big-folder and odd-names tests make
+# files with non-ASCII names, which Wine passes to Linux in the locale's
+# encoding (Windows itself keeps every name in Unicode). tst_odd_names also
+# starts the app from the build folder, as Explorer would, with odd names on
+# its command line.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
-              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"))
+              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"), ("tst_odd_names", "windows"))
 
 
 def phase_tests(a):
@@ -696,7 +703,7 @@ def played_files(path):
     app's own console output is lost when it goes to a pipe)."""
     if not os.path.exists(path):
         return []
-    text = open(path, errors="replace").read()
+    text = open(path, encoding="utf-8", errors="replace").read()
     return re.findall(r'\[cplayer\] Run command: loadfile, .*?args=\[url="([^"]*)"', text)
 
 
@@ -705,8 +712,9 @@ def phase_open(a):
     outdir = os.path.join(a.out, "open")
     os.makedirs(outdir, exist_ok=True)
     # A key of this run's own (VP_INSTANCE_KEY): the hand-off is on even
-    # with --mpv-option, which otherwise marks a scripted run.
-    env = app_env({"VP_INSTANCE_KEY": f"vp-wine-{os.getpid()}"})
+    # with --mpv-option, which otherwise marks a scripted run. A UTF-8
+    # locale, so Wine can name the odd file below as Windows would.
+    env = app_env({"VP_INSTANCE_KEY": f"vp-wine-{os.getpid()}", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
     first_clip = os.path.join(REPO, "tests", "data", "clip_30s.mp4")
     second = [os.path.join(REPO, "tests", "data", "tone.mp3"), os.path.join(REPO, "tests", "data", "clip_160x90.mp4")]
     mpvlog = os.path.join(outdir, "first.mpv.log")
@@ -739,16 +747,21 @@ def phase_open(a):
         ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
         m = re.search(r'REG_SZ\s+"([^"]+)"\s+"%1"', out) if ok else None
         if m:
-            third = os.path.join(REPO, "tests", "data", "color_160x90.mp4")
+            # A name as real folders have them, in a folder named so too.
+            odd_name = "Café – 日本語 [1080p] #1 & 100% ✨ 🎬.mp4"
+            third = os.path.join(outdir, "Ünïcødé ✨ folder #2", odd_name)
+            os.makedirs(os.path.dirname(third), exist_ok=True)
+            shutil.copyfile(os.path.join(REPO, "tests", "data", "color_160x90.mp4"), third)
             rc, out, secs = run(["wine", m.group(1), winpath(third)], timeout=60, env=env,
                                 log_to=os.path.join(outdir, "explorer-open.log"))
             for _ in range(40):
-                if any(g.lower().endswith("color_160x90.mp4") for g in played_files(mpvlog)):
+                if any(g.endswith(odd_name) for g in played_files(mpvlog)):
                     break
                 time.sleep(0.5)
             got = played_files(mpvlog)
-            log(rc == 0 and any(g.lower().endswith("color_160x90.mp4") for g in got),
-                "a file opened with the registry's open command plays in the open window", f"exit {rc} in {secs:.1f} s")
+            log(rc == 0 and any(g.endswith(odd_name) for g in got),
+                "a file with an odd name opened with the registry's open command plays in the open window",
+                f"exit {rc} in {secs:.1f} s; asked for: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
         else:
             log(False, "a file opened with the registry's open command plays in the open window",
                 "no open command found")

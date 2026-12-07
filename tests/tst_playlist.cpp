@@ -353,6 +353,27 @@ private slots:
         QVERIFY(media::naturalLess("99999999999999999998", "99999999999999999999"));   // no overflow
     }
 
+    // Accented letters sort with their plain letter, as Explorer and Finder
+    // sort them, not after "z"; the accent only breaks a tie. The same
+    // whether "é" is one character or "e" and a mark (as macOS may store
+    // it). Scripts without such letters keep their own order.
+    void naturalOrderWithAccents()
+    {
+        const QStringList expected = {
+            "Apple.mp4",       "Cafe\u0301 2.mp4", "Cafe 3.mp4",  "Cafe.mp4",    "Café.mp4",
+            "écho.mp3",        "Élan.flac",         "émission 9.mp3", "Émission 10.mp3",
+            "Über.mp4",        "Zoë.mp4",           "Zoo.mp4",     "Привет.opus", "가다.m4a",   "각나.m4a",
+        };
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+        QVERIFY(media::naturalCompare("Café", "Cafe") != 0);   // still told apart
+        QVERIFY(media::naturalCompare("Cafe\u0301", "Café") != 0);
+    }
+
     // --- what counts as media -----------------------------------------------
 
     void mediaExtensions()

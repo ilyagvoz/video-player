@@ -161,6 +161,29 @@ private slots:
 
     // The reason shown for a file that can't be played says what is wrong
     // in plain words.
+    // Windows: a path too long for plain CreateFileW (what mpv opens files
+    // with) goes to mpv with the "\\?\" prefix, whole and with
+    // backslashes; short paths, links and other systems' paths as they are.
+    void longWindowsPathsGetThePrefix()
+    {
+        const QString dir = QStringLiteral("C:/Users/me/Videos/") + QString(240, QLatin1Char('x'));
+        const QString winDir = QStringLiteral("C:\\Users\\me\\Videos\\") + QString(240, QLatin1Char('x'));
+        QCOMPARE(MpvPlayer::pathForMpv(dir + QStringLiteral("/Ünï ✨ #1.mp4"), true),
+                 QStringLiteral("\\\\?\\") + winDir + QStringLiteral("\\Ünï ✨ #1.mp4"));
+        QCOMPARE(MpvPlayer::pathForMpv(dir + QStringLiteral("/sub/../a.mp4"), true),
+                 QStringLiteral("\\\\?\\") + winDir + QStringLiteral("\\a.mp4"));
+        QCOMPARE(MpvPlayer::pathForMpv(QStringLiteral("//server/share/") + QString(240, QLatin1Char('y')) + QStringLiteral("/a.mp4"), true),
+                 QStringLiteral("\\\\?\\UNC\\server\\share\\") + QString(240, QLatin1Char('y')) + QStringLiteral("\\a.mp4"));
+        const QString already = QStringLiteral("\\\\?\\") + winDir + QStringLiteral("\\a.mp4");
+        QCOMPARE(MpvPlayer::pathForMpv(already, true), already);
+        // Left as they are:
+        const QString shortPath = QStringLiteral("C:/Users/me/Videos/Café #1.mp4");
+        QCOMPARE(MpvPlayer::pathForMpv(shortPath, true), shortPath);
+        const QString url = QStringLiteral("https://example.com/") + QString(300, QLatin1Char('z')) + QStringLiteral(".mp4");
+        QCOMPARE(MpvPlayer::pathForMpv(url, true), url);
+        QCOMPARE(MpvPlayer::pathForMpv(dir + QStringLiteral("/a.mp4"), false), dir + QStringLiteral("/a.mp4"));
+    }
+
     void describesWhyAFileCantPlay()
     {
         QTemporaryDir dir;
