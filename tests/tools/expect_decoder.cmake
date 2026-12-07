@@ -3,14 +3,20 @@
 # decoder did it ("[player] video decoder: software" or "... hardware (NAME)",
 # src/player/MpvPlayer.cpp).
 #
-#   cmake -DAPP=<VideoPlayer> -DCLIP=<file> [-DLAUNCHER=<with-xvfb.sh>] -P expect_decoder.cmake
+#   cmake -DAPP=<VideoPlayer> -DCLIP=<file> -DSETTINGS=<folder> [-DLAUNCHER=<with-xvfb.sh>]
+#         -P expect_decoder.cmake
 #
+# SETTINGS: the app keeps its settings there (VP_SETTINGS_DIR), never where
+# the person's own copy keeps them; emptied first.
 # LAUNCHER, when set, starts the app on a virtual display of its own
 # (tests/tools/with-xvfb.sh, VP_TEST_OWN_DISPLAY).
 
-if(NOT APP OR NOT CLIP)
-    message(FATAL_ERROR "usage: cmake -DAPP=<app> -DCLIP=<file> [-DLAUNCHER=<launcher>] -P expect_decoder.cmake")
+if(NOT APP OR NOT CLIP OR NOT SETTINGS)
+    message(FATAL_ERROR "usage: cmake -DAPP=<app> -DCLIP=<file> -DSETTINGS=<folder> [-DLAUNCHER=<launcher>] -P expect_decoder.cmake")
 endif()
+
+file(REMOVE_RECURSE "${SETTINGS}")
+set(ENV{VP_SETTINGS_DIR} "${SETTINGS}")
 
 # Qt on Windows and macOS can send the app's messages elsewhere than stderr.
 set(ENV{QT_FORCE_STDERR_LOGGING} 1)

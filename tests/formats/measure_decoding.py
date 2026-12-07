@@ -106,7 +106,10 @@ def play(app, clip_path, extra_opts, seconds):
     for o in extra_opts:
         cmd += ["--mpv-option", o]
     cmd.append(clip_path)
-    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
+    # VP_SETTINGS_DIR: settings of its own, fresh for each run (no decoder
+    # failure remembered from the run before), never the person's own.
+    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1",
+               VP_SETTINGS_DIR=os.path.join(tmpdir, "settings"))
     log_path = os.path.join(tmpdir, "app.log")
     r = {"decoder": None, "played": 0.0, "dropped": None, "decoder_dropped": None,
          "exit_code": None, "wall": None, "cpu": None, "pixel_format": None, "problems": []}
