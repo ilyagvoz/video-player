@@ -19,7 +19,9 @@ for the expected reason; that proves on every machine that the checks bite.
 
 A clip passes when all of these hold:
   * the app exits by itself with code 0 (it reached the end, no error),
-  * it played at least --min-played (default 75%) of the clip,
+  * it played at least --min-played (default 75%) of the clip: seen playing
+    that far, or mpv reported the end of the file after at least that much
+    playing time (real time, from the first position seen to the app's quit),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -56,10 +58,15 @@ IS_WINDOWS = os.name == "nt"
 #                       mpv reports the end of an audio file while 0.4 s of it
 #                       is still queued, and the app then quits, so the
 #                       measured position stops short of the end
+#   ao-null-outburst    mpv's null output writes in bursts of 256 samples by
+#                       default; a 0.05 s buffer of an 8 kHz file is only 400
+#                       samples, and then mpv drops about 0.45 s of a 1 s
+#                       clip (plain mpv too: 0.66 s instead of 1.1 s). With
+#                       64-sample bursts it plays all of it.
 #   screenshot-format=jpg
 #                       a 4K PNG takes long enough to encode that a 1 s clip
 #                       ends meanwhile; JPEG is fast and fine for a black check
-BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "audio-buffer=0",
+BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
                 "screenshot-format=jpg", "screenshot-jpeg-quality=90"]
 
 
@@ -81,6 +88,7 @@ class MpvIpc:
         self.buf = b""
         self.next_id = 1
         self.events = []
+        self.closed = False   # the app's end of the connection is gone
         self.f = None
         self.sock = None
         if IS_WINDOWS:
@@ -100,19 +108,57 @@ class MpvIpc:
             pass
 
     def _send(self, data):
-        if self.sock:
-            self.sock.sendall(data)
-        else:
-            self.f.write(data)
+        try:
+            if self.sock:
+                self.sock.sendall(data)
+            else:
+                self.f.write(data)
+        except socket.timeout:
+            raise
+        except OSError:
+            self.closed = True   # a pipe or socket the app has closed
+            raise
 
     def _recv(self):
-        if self.sock:
-            data = self.sock.recv(65536)
-        else:
-            data = self.f.read(65536)
+        try:
+            if self.sock:
+                data = self.sock.recv(65536)
+            else:
+                data = self.f.read(65536)
+        except socket.timeout:
+            raise
+        except OSError:
+            self.closed = True   # a pipe or socket the app has closed
+            raise
         if not data:
+            self.closed = True
             raise IpcError("connection closed")
         return data
+
+    def take_rest(self):
+        """Once the app has closed the connection: keep the events it had
+        already sent. They can sit unread in two places: after a reply in
+        the last read (command() stops at its reply), and in the socket,
+        when the next request found the app gone. mpv's end-file event is
+        often one of them: when a request is in flight as mpv queues it,
+        mpv writes the reply first, and the app quits at once on the same
+        event."""
+        if self.closed:
+            try:
+                if self.sock:
+                    self.sock.settimeout(1.0)
+                for _ in range(64):
+                    self.buf += self._recv()
+            except (IpcError, OSError):
+                pass
+        for line in self.buf.split(b"\n"):
+            try:
+                msg = json.loads(line) if line.strip() else None
+            except ValueError:
+                continue   # a cut-off last line
+            if isinstance(msg, dict) and "event" in msg:
+                self.events.append(msg)
+        self.buf = b""
 
     def command(self, *args):
         rid = self.next_id
@@ -283,15 +329,21 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         threading.Thread(target=watchdog, daemon=True).start()
 
         ipc = None
+        first_pos = None      # (when asked, position): the first position seen
+        paused = 0.0          # seconds this script held the clip paused
+        ended_at = None       # when the app closed its player's connection
         shot_taken = False
         hw_settled = False
         window_asked = None
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
             while True:
+                asked = time.monotonic()
                 pos = ipc.get("time-pos")
                 if isinstance(pos, (int, float)):
                     r["played"] = max(r["played"], float(pos))
+                    if first_pos is None:
+                        first_pos = (asked, float(pos))
                 if r["decoder_video"] is None and want_video:
                     r["decoder_video"] = ipc.get("video-format")
                 if want_video and not hw_settled:
@@ -319,6 +371,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     # (a short clip on a slow machine could otherwise end
                     # first, and an idle player draws black).
                     ipc.command("set_property", "pause", True)
+                    paused_at = time.monotonic()   # paused by now, at the latest
                     # Ask the app for a picture of what its video area shows
                     # (needs --test-hooks) and wait for its answer.
                     # If the first picture is wrong, ask again a few times
@@ -345,15 +398,18 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["problems"].append(f"screenshot failed: {reply.get('error')}")
                     if SCREEN_GRAB:
                         grab_screen(os.path.join(out_dir, "screens", name + ".jpg"), r)
+                    paused += time.monotonic() - paused_at   # still paused until now
                     ipc.command("set_property", "pause", False)
                 time.sleep(0.03)
         except IpcError as e:
             # Normal end: the app quit at the end of the file and closed the
             # connection. Anything before a connection is a problem.
+            ended_at = time.monotonic()
             if ipc is None:
                 r["problems"].append(str(e))
         finally:
             if ipc:
+                ipc.take_rest()
                 for ev in ipc.events:
                     if ev.get("event") == "end-file":
                         r["end_reason"] = ev.get("reason")
@@ -368,6 +424,17 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             proc.wait()
     r["exit_code"] = proc.returncode
     r["seconds"] = round(time.monotonic() - start, 2)
+    if ended_at is not None:
+        # The most of the clip that can have played: playback runs in real
+        # time (ao=null keeps time like a sound card), so from the first
+        # position seen it can have moved on by no more than the time that
+        # passed, less the time this script held it paused, until the app
+        # closed its player. Without a position seen, from the app's start.
+        # A busy machine only makes this larger, never smaller; a player
+        # that stops early, even one that says it reached the end, makes it
+        # small.
+        since, at = first_pos if first_pos else (start, 0.0)
+        r["playing_time"] = round(at + (ended_at - since) - paused, 2)
     if window_asked is not None:
         # The app writes the file (atomically, by rename) before it quits.
         while not os.path.exists(window_png) and time.monotonic() - window_asked < 5:
@@ -388,9 +455,15 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["problems"].append(f"app did not finish within {timeout:.0f} s (killed)")
     elif r["exit_code"] != 0:
         r["problems"].append(f"app exit code {r['exit_code']} (it reported a playback failure)")
-    # mpv's own end-of-file report, when it arrived before the app quit,
-    # is the best proof that it played to the end; otherwise rely on the
-    # furthest position seen.
+    # Played through: seen playing at least min_played of the clip, or mpv
+    # reported the end of the file (its end-file event, "eof") after long
+    # enough. The position alone can stop short: mpv reports the end while
+    # the last audio is still queued, then plays that out (up to 0.75 s of a
+    # 1 s WavPack clip, whose blocks are 0.5 s long) without answering
+    # requests, and the app quits. mpv's report alone is not enough either:
+    # a player that stops early ("length=", a file cut short) also reports
+    # "eof", so its playing time must cover min_played of the clip too.
+    limit = clip["duration"] * min_played
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):
         r["problems"].append(f"playback ended with '{r['end_reason']}' {r.get('end_error', '')}".strip())
@@ -400,8 +473,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # this script. The app's exit code 0 says it played the file to its
         # end without a failure; the picture is checked below.
         pass
-    elif not r["reached_end"] and r["played"] < clip["duration"] * min_played:
+    elif r["played"] >= limit:
+        pass
+    elif not r["reached_end"]:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
+    elif r.get("playing_time", 0.0) < limit:
+        r["problems"].append(
+            f"ended too soon: mpv reported the end after at most {r.get('playing_time', 0.0):.2f} s "
+            f"of playing, for {clip['duration']:.1f} s of the clip (seen up to {r['played']:.2f} s)")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
     if clip.get("cut_short"):
