@@ -1483,7 +1483,11 @@ private slots:
                 const QString shown = label->isVisibleTo(bar) ? label->text() : QString();
                 const QByteArray at = QByteArray::number(width) + " px, " + place.toUtf8() + ": \"" + shown.toUtf8() + '"';
                 QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(), at.constData());
-                QVERIFY2(shown == place || shown.startsWith(place + QStringLiteral(" · ")), at.constData());
+                // Readable or nothing (with other fonts there may be no
+                // room), and never nothing beside the slider.
+                QVERIFY2(shown.isEmpty() || shown == place || shown.startsWith(place + QStringLiteral(" · ")),
+                         at.constData());
+                QVERIFY2(!volume->isVisibleTo(bar) || !shown.isEmpty(), at.constData());
             }
         }
     }
