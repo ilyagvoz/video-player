@@ -1406,7 +1406,7 @@ private slots:
         // of the name, or nothing; never a stub. And it outranks the volume
         // slider, which the keys and the mute button stand in for.
         QWidget host;
-        host.resize(1000, 200);
+        host.resize(1600, 200);
         auto *bar = new ControlBar(&host);
         host.show();
         QVERIFY(QTest::qWaitForWindowExposed(&host));
@@ -1462,8 +1462,9 @@ private slots:
                         volumeFrom = width;
                 }
             }
-            // Wide, it all shows.
-            bar->setGeometry(0, 0, 1000, bar->sizeHint().height());
+            // Wide, it all shows (wide enough for the longest name with any
+            // font: CI's fonts run wider than a desktop's).
+            bar->setGeometry(0, 0, 1600, bar->sizeHint().height());
             QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
             QCOMPARE(label->text(), text);
             QVERIFY(volume->isVisibleTo(bar) && time->isVisibleTo(bar));
