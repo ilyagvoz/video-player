@@ -64,6 +64,17 @@ if(VP_APP_QUIT_TEST)
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120)
+
+    # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
+    # a 10-bit HEVC clip, the kind 4K films are: it must play to the end and
+    # log which decoder did it. Where no hardware decoder exists (CI machines
+    # have no graphics chip) that is mpv's fall back to software.
+    add_test(NAME app_hevc_decodes
+             COMMAND ${CMAKE_COMMAND} "-DLAUNCHER=${VP_DISPLAY_LAUNCHER}"
+                     "-DAPP=$<TARGET_FILE:VideoPlayer>"
+                     "-DCLIP=${VP_TEST_DATA_DIR}/hevc10_160x90.mkv"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/expect_decoder.cmake")
+    set_tests_properties(app_hevc_decodes PROPERTIES TIMEOUT 120)
 endif()
 
 # The real window (video, controls, playlist panel, keyboard, drops). Needs a

@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""How hard does the computer work to play a big 4K video?
+
+Makes 4K sample clips with FFmpeg (HEVC 10-bit, the usual 4K film format,
+and AV1; about 25 Mbit/s, like a 4K download), then plays each one in the
+app twice: with the app's own decoder settings, and with hardware decoding
+off (--mpv-option hwdec=no). For each run it reports which video decoder
+mpv used (its `hwdec-current`, "software" when none), the processor time
+the app used (100% = one core busy all the time), and the frames mpv
+dropped because they were late.
+
+On a computer whose graphics chip decodes the format, the first run should
+name a hardware decoder and use far less processor time than the second.
+A clip that the app can't play to the end fails the run (exit code 1);
+the numbers themselves are reported, not judged.
+
+The owner's local checks run it (scripts/local/build-macos.sh,
+scripts/local/build-windows.ps1). By hand:
+
+    python3 tests/formats/measure_decoding.py --app PATH/TO/VideoPlayer \\
+        --work build/decoding-clips --out dist/decoding [--seconds 20]
+
+Writes decoding.md and decoding.json to --out. Needs FFmpeg with libx265
+(and libsvtav1 or libaom-av1 for the AV1 clip; skipped without either).
+"""
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from play_clips import IS_WINDOWS, IpcError, connect_ipc  # noqa: E402
+
+if not IS_WINDOWS:
+    import resource
+
+W, H, FPS = 3840, 2160, 24
+# A moving test pattern with a little film grain: about 25 Mbit/s in HEVC,
+# like a real 4K file, so the decoder has real work to do.
+PATTERN = f"testsrc2=size={W}x{H}:rate={FPS}:duration={{dur}},noise=alls=6:allf=t"
+
+CLIPS = [
+    dict(name="hevc10", label="4K HEVC 10-bit", ext="mp4",
+         video=["-c:v", "libx265", "-preset", "ultrafast", "-crf", "24",
+                "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params", "log-level=error"]),
+    dict(name="av1", label="4K AV1", ext="mkv",
+         video=["-c:v", "libsvtav1", "-preset", "12", "-crf", "30", "-pix_fmt", "yuv420p"],
+         alt_video=["-c:v", "libaom-av1", "-cpu-used", "8", "-row-mt", "1", "-crf", "34",
+                    "-pix_fmt", "yuv420p", "-usage", "realtime"]),
+]
+
+RUNS = [("app settings", []), ("hardware decoding off", ["hwdec=no"])]
+
+
+def make_clip(ffmpeg, clip, work, seconds):
+    path = os.path.join(work, f"{clip['name']}_4k_{seconds}s.{clip['ext']}")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return path, None
+    last_err = None
+    for video in (clip["video"], clip.get("alt_video")):
+        if not video:
+            continue
+        tmp = path + ".part." + clip["ext"]
+        cmd = [ffmpeg, "-v", "error", "-y",
+               "-f", "lavfi", "-i", PATTERN.format(dur=seconds),
+               "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+               *video, "-c:a", "aac", "-b:a", "96k", tmp]
+        t0 = time.monotonic()
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode == 0:
+            os.replace(tmp, path)
+            print(f"  made {os.path.basename(path)} in {time.monotonic() - t0:.0f} s")
+            return path, None
+        last_err = (p.stderr.strip().splitlines() or ["ffmpeg failed"])[-1]
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return None, last_err
+
+
+def cpu_seconds_windows(handle):
+    import ctypes
+    from ctypes import wintypes
+    ft = [wintypes.FILETIME() for _ in range(4)]
+    ok = ctypes.windll.kernel32.GetProcessTimes(
+        wintypes.HANDLE(int(handle)), *[ctypes.byref(f) for f in ft])
+    if not ok:
+        return None
+    def secs(f):
+        return ((f.dwHighDateTime << 32) | f.dwLowDateTime) / 1e7
+    return secs(ft[2]) + secs(ft[3])   # kernel + user
+
+
+def play(app, clip_path, extra_opts, seconds):
+    """Plays one clip; returns a dict of what was measured."""
+    tmpdir = tempfile.mkdtemp(prefix="vp-dec-")
+    ipc_path = (r"\\.\pipe\vp-dec-" + os.path.basename(tmpdir)) if IS_WINDOWS \
+        else os.path.join(tmpdir, "ipc.sock")
+    cmd = [app, "--exit-on-end", "--mpv-option", "ao=null",
+           "--mpv-option", f"input-ipc-server={ipc_path}"]
+    for o in extra_opts:
+        cmd += ["--mpv-option", o]
+    cmd.append(clip_path)
+    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
+    log_path = os.path.join(tmpdir, "app.log")
+    r = {"decoder": None, "played": 0.0, "dropped": None, "decoder_dropped": None,
+         "exit_code": None, "wall": None, "cpu": None, "pixel_format": None, "problems": []}
+    limit = seconds * 3 + 60
+    with open(log_path, "wb") as log:
+        before = None if IS_WINDOWS else resource.getrusage(resource.RUSAGE_CHILDREN)
+        t0 = time.monotonic()
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+        ipc = None
+        try:
+            ipc = connect_ipc(ipc_path, proc, t0 + 30)
+            while proc.poll() is None and time.monotonic() - t0 < limit:
+                pos = ipc.get("time-pos")
+                if isinstance(pos, (int, float)):
+                    r["played"] = max(r["played"], float(pos))
+                hw = ipc.get("hwdec-current")
+                if isinstance(hw, str) and hw:
+                    r["decoder"] = hw
+                for key, prop in (("dropped", "frame-drop-count"),
+                                  ("decoder_dropped", "decoder-frame-drop-count")):
+                    v = ipc.get(prop)
+                    if isinstance(v, int):
+                        r[key] = v
+                vp = ipc.get("video-params")
+                if isinstance(vp, dict) and vp.get("pixelformat"):
+                    r["pixel_format"] = vp.get("hw-pixelformat") or vp.get("pixelformat")
+                time.sleep(0.5)
+        except IpcError as e:
+            if proc.poll() is None:
+                r["problems"].append(str(e))
+        finally:
+            if ipc:
+                ipc.close()
+        if proc.poll() is None and time.monotonic() - t0 >= limit:
+            proc.kill()
+            r["problems"].append(f"did not finish within {limit} s")
+        if IS_WINDOWS:
+            proc.wait()
+            r["cpu"] = cpu_seconds_windows(proc._handle)
+        else:
+            # The app is this script's only child while it runs (the clips
+            # are made before), so the children's total grows by its use.
+            proc.wait()
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            r["cpu"] = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+        r["wall"] = time.monotonic() - t0
+        r["exit_code"] = proc.returncode
+    with open(log_path, "r", errors="replace") as f:
+        text = f.read()
+    # The app's own line (src/player/MpvPlayer.cpp) names the decoder too,
+    # also when the run ended before the player could be asked.
+    said = [ln.split("video decoder:", 1)[1].strip() for ln in text.splitlines()
+            if "[player] video decoder:" in ln]
+    r["app_said"] = said
+    if r["decoder"] is None and said:
+        r["decoder"] = said[-1]
+    if r["exit_code"] != 0:
+        r["problems"].append(f"the app exited with code {r['exit_code']}")
+        r["log_tail"] = text.splitlines()[-15:]
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    return r
+
+
+def describe(decoder):
+    if not decoder or decoder in ("no", "software"):
+        return "software"
+    if decoder.startswith("hardware"):
+        return decoder
+    return f"hardware ({decoder})"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--app", required=True)
+    ap.add_argument("--work", required=True, help="folder for the clips (kept, reused)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seconds", type=int, default=20)
+    ap.add_argument("--ffmpeg", default="ffmpeg")
+    ap.add_argument("--only", default="", help="clip names, comma-separated (hevc10, av1)")
+    ap.add_argument("--label", default=platform.system())
+    args = ap.parse_args()
+    # A Windows console can't print every character of the app's log.
+    sys.stdout.reconfigure(errors="replace")
+
+    os.makedirs(args.work, exist_ok=True)
+    os.makedirs(args.out, exist_ok=True)
+    only = {s for s in args.only.split(",") if s}
+    cores = os.cpu_count() or 1
+    rows, failed, skipped = [], False, []
+    for clip in CLIPS:
+        if only and clip["name"] not in only:
+            continue
+        print(f"{clip['label']}, {args.seconds} s:")
+        path, err = make_clip(args.ffmpeg, clip, args.work, args.seconds)
+        if not path:
+            skipped.append(f"{clip['label']}: FFmpeg could not make it ({err})")
+            print(f"  skipped: {err}")
+            continue
+        for run_label, opts in RUNS:
+            r = play(args.app, path, opts, args.seconds)
+            r.update(clip=clip["label"], run=run_label, seconds=args.seconds)
+            r["cpu_percent"] = (100.0 * r["cpu"] / r["wall"]) if r["cpu"] is not None and r["wall"] else None
+            ok = r["exit_code"] == 0 and not r["problems"] and r["played"] >= args.seconds * 0.9
+            if not ok and r["exit_code"] == 0 and not r["problems"]:
+                r["problems"].append(f"played {r['played']:.1f} of {args.seconds} s")
+            r["passed"] = ok
+            failed |= not ok
+            rows.append(r)
+            print("  {:<22} decoder: {:<28} processor: {:>5}  dropped frames: {}  {}".format(
+                run_label + ":", describe(r["decoder"]),
+                f"{r['cpu_percent']:.0f}%" if r["cpu_percent"] is not None else "?",
+                r["dropped"] if r["dropped"] is not None else "?",
+                "; ".join(r["problems"])))
+            for ln in r.get("log_tail", []):
+                print("    | " + ln)
+
+    lines = [f"### 4K decoding: {args.label}", "",
+             f"{cores} processor cores; 100% = one core busy all the time. "
+             f"Each clip {args.seconds} s, {W}x{H}, {FPS} frames a second.", "",
+             "| Clip | Run | Video decoder | Processor | Dropped frames | Result |",
+             "|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append("| {} | {} | {} | {} | {} | {} |".format(
+            r["clip"], r["run"], describe(r["decoder"]),
+            f"{r['cpu_percent']:.0f}% ({r['cpu']:.1f} s in {r['wall']:.1f} s)" if r["cpu_percent"] is not None else "?",
+            r["dropped"] if r["dropped"] is not None else "?",
+            "✅ played to the end" if r["passed"] else "❌ " + "; ".join(r["problems"])))
+    if skipped:
+        lines += ["", "Not measured:", ""] + [f"- {s}" for s in skipped]
+    with open(os.path.join(args.out, "decoding.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(args.out, "decoding.json"), "w", encoding="utf-8") as f:
+        json.dump({"label": args.label, "cores": cores, "runs": rows, "skipped": skipped}, f, indent=1)
+
+    # One line for the local check's summary.
+    parts = []
+    for clip in CLIPS:
+        mine = [r for r in rows if r["clip"] == clip["label"]]
+        if len(mine) == 2 and all(r["cpu_percent"] is not None for r in mine):
+            parts.append(f"{clip['label']}: {describe(mine[0]['decoder'])} {mine[0]['cpu_percent']:.0f}% CPU, "
+                         f"{mine[0]['dropped']} dropped (software {mine[1]['cpu_percent']:.0f}%, "
+                         f"{mine[1]['dropped']} dropped)")
+    summary = "; ".join(parts) or "nothing measured"
+    with open(os.path.join(args.out, "summary.txt"), "w", encoding="utf-8") as f:
+        f.write(summary + "\n")
+    print(summary)
+    return 1 if failed or not rows else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

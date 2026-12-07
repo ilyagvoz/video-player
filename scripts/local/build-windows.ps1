@@ -24,11 +24,16 @@
        "Open with" entries, plays four sample files to the end (one is MIDI music), uninstalls.
    10. The window-size test (when the code has it) in real windows on this
        PC's desktop.
-   11. The format test (when the code has it and FFmpeg is installed): makes
+   11. 4K decoding (when the code has it and FFmpeg is installed): makes a
+       4K HEVC 10-bit and a 4K AV1 clip (once), plays each for 20 s with the
+       app's settings and again with hardware decoding off, and reports the
+       decoder mpv used, the processor time and the dropped frames of each
+       (tests\formats\measure_decoding.py).
+   12. The format test (when the code has it and FFmpeg is installed): makes
        ~100 short clips in many video and audio formats and plays each one
        in the app.
 
-  Steps 9 to 11 are checks: one failing doesn't stop the others. Steps 3 to
+  Steps 9 to 12 are checks: one failing doesn't stop the others. Steps 3 to
   5 are skipped on later runs when nothing they depend on has changed, so a
   second run takes a few minutes.
 
@@ -428,7 +433,36 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
     Skip 'Window-size test on the desktop' 'not in this code yet: the window-size pull request'
 }
 
-# --- 11. format test ------------------------------------------------------------
+# --- 11. 4K decoding: which decoder, how much processor --------------------------
+# Big 4K films must play smoothly without the processor running flat out: the
+# graphics chip's decoder should take them (mpv's d3d11va-copy, or nvdec on an
+# NVIDIA card). Two 4K clips (HEVC 10-bit, AV1), 20 s each, made once and
+# kept in build\decoding-clips; each played with the app's settings, then
+# with hardware decoding off, for comparison. Reported, not judged, unless
+# the app can't play a clip to the end.
+$decName = '4K decoding: decoder and processor use'
+$decTool = Join-Path $Src 'tests\formats\measure_decoding.py'
+$decOut = Join-Path $Dist 'decoding-4k'
+if (Test-Path $decOut) { Remove-Item -Recurse -Force $decOut }
+if (-not (Test-Path $decTool)) {
+    Skip $decName 'not in this code yet: the hardware decoding pull request'
+} elseif (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    Skip $decName 'FFmpeg not installed: winget install Gyan.FFmpeg'
+} else {
+    Step $decName -Check {
+        Write-Host 'Video windows open and play 4K clips for about three minutes.' -ForegroundColor Yellow
+        Native 'measure_decoding.py' {
+            & $VenvPy $decTool --app $AppExe --work (Join-Path $Build 'decoding-clips') `
+                --out $decOut --seconds 20 --label 'Windows (this PC)'
+        }
+    }
+    $decSummary = Join-Path $decOut 'summary.txt'
+    if (Test-Path $decSummary) {
+        $Results[$decName] += ": $((Get-Content $decSummary | Select-Object -First 1)) (details: dist\decoding-4k\decoding.md)"
+    }
+}
+
+# --- 12. format test ------------------------------------------------------------
 $formatsDir = Join-Path $Src 'tests\formats'
 $fmtName = 'Format test (~100 clips)'
 if ($SkipFormats) {

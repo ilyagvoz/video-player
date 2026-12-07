@@ -284,6 +284,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
         ipc = None
         shot_taken = False
+        hw_settled = False
         window_asked = None
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
@@ -293,6 +294,15 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     r["played"] = max(r["played"], float(pos))
                 if r["decoder_video"] is None and want_video:
                     r["decoder_video"] = ipc.get("video-format")
+                if want_video and not hw_settled:
+                    # mpv's choice: "no" is software (no hardware decoder
+                    # for this format here, or it failed and mpv fell back,
+                    # which it does within the first frames: read again
+                    # once the clip has played a little).
+                    hw = ipc.get("hwdec-current")
+                    if isinstance(hw, str) and hw:
+                        r["hwdec"] = hw
+                        hw_settled = r["played"] >= 0.2
                 if r["decoder_audio"] is None and want_audio:
                     if ipc.get("audio-params"):
                         r["decoder_audio"] = ipc.get("audio-codec-name") or ipc.get("audio-codec")
@@ -541,7 +551,10 @@ def markdown(results, label, skipped, meta):
             pic = f"{f['shown_w']}x{f['shown_h']}, brightness {f['mean']:.0f}"
             if (f["shown_w"], f["shown_h"]) != (f["w"], f["h"]):
                 pic += f" (decoded {f['w']}x{f['h']}, turned)"
-        dec = " / ".join(d for d in (r.get("decoder_video"), r.get("decoder_audio")) if d) or "—"
+        vdec = r.get("decoder_video")
+        if vdec and r.get("hwdec"):
+            vdec += " (software)" if r["hwdec"] == "no" else f" (hardware: {r['hwdec']})"
+        dec = " / ".join(d for d in (vdec, r.get("decoder_audio")) if d) or "—"
         played = f"{r['played']:.2f} of {r['duration']:.1f} s"
         if r.get("reached_end"):
             played += ", to the end"

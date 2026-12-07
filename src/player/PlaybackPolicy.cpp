@@ -13,6 +13,14 @@ QString hwdecOption()
 #endif
 }
 
+QString decoderDescription(const QString &hwdecCurrent)
+{
+    const QString hw = hwdecCurrent.trimmed();
+    if (hw.isEmpty() || hw == QLatin1String("no"))
+        return QStringLiteral("software");
+    return QStringLiteral("hardware (%1)").arg(hw);
+}
+
 QStringList softwareFallbackOptionNames()
 {
     return {QStringLiteral("hwdec-software-fallback"),
