@@ -187,6 +187,7 @@ private:
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
+    void countFramesIfNeeded(const QString &format);
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
     void estimateLengthFromBitrate();

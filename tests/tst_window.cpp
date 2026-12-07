@@ -853,6 +853,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!undo->isVisible(), offerMs + 2000);
         // For all of its time (a coarse timer may end up to 5 % early).
         QVERIFY2(offered.elapsed() >= offerMs * 0.94, qPrintable(QString::number(offered.elapsed())));
+        // And no longer: once the button has gone, Ctrl+Z (Cmd+Z) does
+        // nothing either, from that moment on.
+        m_window->undoClear();
+        QVERIFY(m_window->playlist()->isEmpty());
         QTest::qWait(100);
         m_window->undoClear();
         QVERIFY(m_window->playlist()->isEmpty());

@@ -134,7 +134,10 @@ ControlBar::ControlBar(QWidget *parent)
     connect(m_messageTimer, &QTimer::timeout, this, &ControlBar::clearMessage);
     m_message->installEventFilter(this);   // fits the message on resize
     m_undoTimer->setSingleShot(true);
-    connect(m_undoTimer, &QTimer::timeout, this, &ControlBar::hideUndo);
+    connect(m_undoTimer, &QTimer::timeout, this, [this] {
+        hideUndo();
+        emit undoExpired();
+    });
 
     m_nowPlaying->setObjectName(QStringLiteral("NowPlayingLabel"));
     m_nowPlaying->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);

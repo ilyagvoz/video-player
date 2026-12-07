@@ -308,8 +308,10 @@ private slots:
         // or more; read in the background, it stops for a few ms at a time
         // (adding rows, starting the file): under 100 ms even beside full
         // CPU load on 2 cores, once the waits for a CPU are left out (with
-        // them, up to ~370 ms there). 400 ms leaves room for a slow CI
-        // machine.
+        // them, up to ~150 ms there). 400 ms leaves room for a slow CI
+        // machine. (It once saw 439 ms on GitHub: the window waited for mpv
+        // to answer a property read as the first file started, 0.2-0.5 s on
+        // a busy machine. MpvPlayer now asks without waiting.)
         QVERIFY2(t.longestStall < 400,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms while the folder was read "
                                            "(%2 ms with waits for a CPU)")
@@ -436,7 +438,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.first()));
-        QVERIFY(loads.onlyOnce(m_tree.expected.first()));   // ~1 s after Undo by now: rarely waits
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.first(), LoadsSince::kQuietMs));
     }
 
     void playingGoesOnWhenTheListRanOutWhileReading()
@@ -592,7 +594,7 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + otherFiles);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.at(0)));
-        QVERIFY(loads.onlyOnce(m_tree.expected.at(0), LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.at(0)));
         QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), m_tree.expected.at(0)));
     }
 
@@ -624,7 +626,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
         QVERIFY(loadedFirst(loads.spy(), a));
-        QVERIFY(loads.onlyOnce(a, LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(a));
         QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), a));
     }
 
@@ -663,7 +665,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
-        QVERIFY(loads.onlyOnce(a, LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(a));
         QCOMPARE(player->currentFile(), a);
     }
 
