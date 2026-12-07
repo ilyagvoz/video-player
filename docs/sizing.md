@@ -177,7 +177,11 @@ normal window that is lost (`isWindowLost()`: less than half of it on the
 screens' available areas, or under 100 px of its title bar, so it can't be
 grabbed) is placed again by the same steps 2-4. A window the user left
 hanging partly off an edge, title bar in reach, stays where it is.
-Maximised and full-screen windows are left to the system.
+Maximised and full-screen windows are left to the system, until they are
+made normal again: the system then puts back the normal place it
+remembered, which may be on the monitor that went (X11 window managers do
+this), so the same check runs 0.3 s after any change back to normal (from
+maximised, full screen or minimised).
 
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
 `window/` (x, y, width, height, frame margins, screen, maximized). Missing or
@@ -251,7 +255,8 @@ two monitors (Linux only: one virtual display split into two RandR monitors,
 which it unplugs and plugs back in with `xrandr`): restored on the second
 monitor; restored after that monitor is gone, at its size or shrunk to the
 screen that is left; brought back when the monitor is unplugged while the
-player runs; and Fit sized to the screen holding most of the window.
+player runs, also when the window was maximised there and is made normal
+afterwards; and Fit sized to the screen holding most of the window.
 
 ## Calling the rules directly
 

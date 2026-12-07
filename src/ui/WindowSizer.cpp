@@ -99,7 +99,9 @@ void WindowSizer::watchScreen(QScreen *screen)
 void WindowSizer::keepOnScreen()
 {
     // Maximised and full-screen windows follow their screen (the system
-    // moves them); a state change on its way is left to finish.
+    // moves them); a state change on its way is left to finish. Both are
+    // checked again once the window is normal (onWindowStateChanged(),
+    // confirmState()).
     if (!m_window->isVisible() || !isNormal() || m_stateUnconfirmed)
         return;
     const sizing::Screens screens = sizing::currentScreens();
@@ -215,6 +217,12 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
         m_requestedState = state & kSizeStates;
         m_stateTimeout.start();
     }
+    // Normal again after maximised, full screen or minimised: the system puts
+    // back the normal place it remembered, which may be on a monitor that
+    // went meanwhile (keepOnScreen() leaves those states alone). Check it
+    // once that place has arrived.
+    if ((oldState & kNotNormal) && !(state & kNotNormal))
+        m_screensTimer.start();
     m_saveTimer.start();
 }
 
@@ -238,6 +246,10 @@ void WindowSizer::confirmState(const char *how)
     m_stateUnconfirmed = false;
     m_stateTimeout.stop();
     m_saveTimer.start();
+    // A check after a monitor change skips a window on its way to another
+    // state: now that it is there, check again if it is normal.
+    if (isNormal())
+        m_screensTimer.start();
     if (!m_fitPending)
         return;
     qInfo("Fit: window state changed after %lld ms (%s)", static_cast<long long>(m_waitingSince.elapsed()), how);

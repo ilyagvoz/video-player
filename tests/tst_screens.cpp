@@ -6,7 +6,8 @@
 //    its big screen) comes back wholly on a screen that is there, at its size
 //    if that fits, else shrunk to the screen.
 //  - A monitor unplugged while the player runs: the window comes back onto a
-//    screen that is there.
+//    screen that is there, also when it was maximised there and is made
+//    normal again afterwards.
 //  - Fit sizes the window to the screen it is on (the one holding most of
 //    it), not the primary one.
 //
@@ -32,6 +33,14 @@
 #include <QTest>
 
 #include <memory>
+
+#ifdef VP_HAVE_XCB
+#include <QtGui/qguiapplication_platform.h>
+#include <xcb/xcb.h>
+
+#include <cstdlib>
+#include <cstring>
+#endif
 
 namespace {
 
@@ -192,6 +201,51 @@ private slots:
         QVERIFY(kLeftGeometry.contains(sizing::loadPlacement(QSettings()).geometry));
     }
 
+    // Maximised on the monitor that is then unplugged, and made normal again:
+    // the window comes back onto the screen that is left, at its own size,
+    // not at its old place off every screen. Both ways a window gets normal
+    // again: the player asks for it (Fit from maximised), or the window
+    // manager reports it (the user's click on the title bar). Without a
+    // window manager the window keeps its place while "maximised", as one
+    // that puts back the normal place it remembered would leave it.
+    void broughtBackWhenUnmaximisedAfterItsMonitorIsUnplugged_data()
+    {
+        QTest::addColumn<bool>("byWindowManager");
+        QTest::newRow("the player") << false;
+        QTest::newRow("the window manager") << true;
+    }
+
+    void broughtBackWhenUnmaximisedAfterItsMonitorIsUnplugged()
+    {
+        QFETCH(bool, byWindowManager);
+        const QRect saved(2000, 300, 900, 600);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        if (byWindowManager)
+            STEP(setMaximisedByWindowManager(true));
+        else
+            m_window->showMaximized();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !m_window->sizer()->stateChangePending(), 5000);
+        STEP(unplugRight());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->screenCheckPending(), 5000);
+        QVERIFY(m_window->isMaximized());
+        QCOMPARE(m_window->geometry(), saved);   // the system left it there
+        if (byWindowManager)
+            STEP(setMaximisedByWindowManager(false));
+        else
+            m_window->showNormal();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(kLeftGeometry.contains(m_window->geometry()), 5000);
+        STEP(checkOnScreen(kLeft));
+        QCOMPARE(m_window->size(), saved.size());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending() && !m_window->sizer()->screenCheckPending(),
+                                 WindowSizer::kSaveDelayMs + 2000);
+        const sizing::WindowPlacement remembered = sizing::loadPlacement(QSettings());
+        QVERIFY2(kLeftGeometry.contains(remembered.geometry), qPrintable(describe(remembered.geometry)));
+        QVERIFY(!remembered.maximized);
+    }
+
     // Fit uses the screen the window is on: on the taller right-hand monitor
     // a 9:16 video gets all of its 1200 px height, more than the primary
     // screen has.
@@ -256,6 +310,34 @@ private:
         }
         QTRY_VERIFY(!screenNamed(kRight));
         QCOMPARE(QGuiApplication::screens().size(), 1);
+    }
+
+    /// Does what a window manager does when the user maximises the window
+    /// or makes it normal again: sets the window's _NET_WM_STATE, which Qt
+    /// reports as a state change from the system (not one the player asked
+    /// for).
+    void setMaximisedByWindowManager(bool maximised)
+    {
+#ifdef VP_HAVE_XCB
+        auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+        QVERIFY(x11);
+        xcb_connection_t *c = x11->connection();
+        const auto atom = [c](const char *name) {
+            xcb_intern_atom_reply_t *reply =
+                xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, uint16_t(strlen(name)), name), nullptr);
+            const xcb_atom_t a = reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE);
+            free(reply);
+            return a;
+        };
+        const xcb_atom_t states[] = {atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ")};
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, xcb_window_t(m_window->winId()), atom("_NET_WM_STATE"),
+                            XCB_ATOM_ATOM, 32, maximised ? 2 : 0, states);
+        xcb_flush(c);
+#else
+        Q_UNUSED(maximised);
+        stop();
+        QFAIL("built without libxcb: cannot act as the window manager");
+#endif
     }
 
     void openWindow()

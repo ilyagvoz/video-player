@@ -141,6 +141,21 @@ if(VP_UI_TESTS)
     # seek came late every time, so it runs alone (about 22 s).
     set_tests_properties(tst_seek PROPERTIES RUN_SERIAL TRUE)
 
+    # tst_screens plays the window manager's part (maximised, then normal
+    # again, as a user's click on the title bar does) by setting the window's
+    # _NET_WM_STATE itself, with libxcb, which Qt's own X11 support uses
+    # (and libmpv-dev brings its headers).
+    if(UNIX AND NOT APPLE)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(VP_XCB QUIET IMPORTED_TARGET xcb)
+        endif()
+        if(VP_XCB_FOUND)
+            target_link_libraries(tst_screens PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_screens PRIVATE VP_HAVE_XCB=1)
+        endif()
+    endif()
+
     # tst_screens needs two monitors: on Linux CI one virtual display split
     # into a 1600x1000 primary and a 1600x1200 monitor on its right, which the
     # test unplugs and plugs back in (xrandr). There it must not skip. Run by
