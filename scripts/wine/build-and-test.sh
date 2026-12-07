@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # One command on a Linux machine (Ubuntu 24.04, x86-64): builds Video Player
 # for 64-bit Windows, makes the Windows installer with Inno Setup under Wine,
-# then, under Wine, installs it silently, runs the unit tests, plays the
-# format test's sample clips with the installed app, checks the window-size
-# and Fit rules, checks that the size comes back after a restart, and
-# uninstalls. Prints PASS/FAIL per check and the time of every step.
+# then, under Wine, installs it silently, runs the unit tests and the
+# big-folder window test, plays the format test's sample clips with the
+# installed app, checks the window-size and Fit rules, checks that the size
+# comes back after a restart, and uninstalls. Prints PASS/FAIL per check and the time of every step.
 #
 #   scripts/wine/build-and-test.sh            # everything
 #   scripts/wine/build-and-test.sh --no-apt   # don't install Ubuntu packages
@@ -201,11 +201,16 @@ qt_for_windows() {
 app() {
     # VP_QT_DEPLOY=OFF: there is no windeployqt here; stage() copies Qt.
     # --no-zstd: Ubuntu's rcc compresses with zstd, which this Qt can't read.
+    # VP_UI_TESTS=ON: the window tests are built too (the owner's Windows
+    # source build runs them), and check-wine.py runs the big-folder test;
+    # VP_TEST_DATA_DRIVE=Z: gives the tests their data path with Wine's drive
+    # letter, as a real Windows path has one (tests/CMakeLists.txt).
     cmake -G Ninja -S "$REPO" -B "$BUILD" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
         "-DVP_FIND_ROOTS=$QT_WIN;$MPV_DIR" -DCMAKE_PREFIX_PATH="$QT_WIN" \
         -DQT_HOST_PATH=/usr -DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake \
         -DMPV_DIR="$MPV_DIR" -DCMAKE_BUILD_TYPE=Release -DVP_QT_DEPLOY=OFF \
+        -DVP_UI_TESTS=ON -DVP_TEST_DATA_DRIVE=Z: \
         -DCMAKE_AUTORCC_OPTIONS=--no-zstd >"$WORK/app-configure.log" 2>&1 \
         || { tail -30 "$WORK/app-configure.log"; exit 1; }
     cmake --build "$BUILD" --parallel "$JOBS" 2>&1 | tail -3

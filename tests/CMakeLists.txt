@@ -3,6 +3,15 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # Sample media used by the tests (a few KB each, generated with ffmpeg; see
 # tests/data/README.md).
 set(VP_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
+# The Windows test build made on Linux (scripts/wine/build-and-test.sh) runs
+# its tests under Wine, where the source folder (/home/...) is on drive Z:.
+# A path with no drive letter comes back from Qt as Z:/home/..., so tests that
+# compare names would differ for Wine's sake; the Wine script sets "Z:" here.
+# Empty (the default) everywhere else: real Windows paths have their drive.
+set(VP_TEST_DATA_DRIVE "" CACHE STRING "Drive put before the test data path (Z: under Wine)")
+if(VP_TEST_DATA_DRIVE)
+    set(VP_TEST_DATA_DIR "${VP_TEST_DATA_DRIVE}${VP_TEST_DATA_DIR}")
+endif()
 
 # Linux CI: each test that opens a window runs on a virtual display of its
 # own (tests/tools/with-xvfb.sh), so `ctest -j` can run them side by side.
