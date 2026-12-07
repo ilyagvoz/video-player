@@ -9,11 +9,38 @@
 
 #include <mpv/client.h>
 
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QString>
 #include <QThread>
 
 namespace holdmpv {
+
+/// True if `reported`, a file's name as mpv gives it back, and `asked`, the
+/// name the test gave mpv, are the same file. mpv on Windows gives the name
+/// back rewritten: whole, with backslashes (C:\..., or Z:\... under Wine),
+/// so the two strings can differ for the same file.
+inline bool sameFile(const QString &reported, const QString &asked)
+{
+    if (reported.isEmpty() || asked.isEmpty())
+        return false;
+    if (reported == asked)
+        return true;
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+    // On Linux and macOS a backslash is part of a name, and stays.
+    const QFileInfo a(QDir::fromNativeSeparators(reported));
+    const QFileInfo b(QDir::fromNativeSeparators(asked));
+    const QString realA = a.canonicalFilePath();
+    const QString realB = b.canonicalFilePath();
+    if (!realA.isEmpty() && !realB.isEmpty())
+        return realA.compare(realB, cs) == 0;
+    return QDir::cleanPath(a.absoluteFilePath()).compare(QDir::cleanPath(b.absoluteFilePath()), cs) == 0;
+}
 
 /// Holds this thread, without reading the player's reports, until mpv plays
 /// `path`. Its "file loaded" and its new state (not idle, not at the end)
@@ -31,7 +58,7 @@ inline bool untilPlaying(MpvPlayer &player, const QString &path, int ms = 10000)
     while (clock.elapsed() < ms) {
         // mpv knows the time from the moment it reports the file loaded;
         // the file's name first, so the time is not the last file's.
-        if (player.getMpvProperty(QStringLiteral("path")).toString() == path
+        if (sameFile(player.getMpvProperty(QStringLiteral("path")).toString(), path)
             && player.getMpvProperty(QStringLiteral("time-pos")).isValid())
             return true;
         QThread::msleep(2);

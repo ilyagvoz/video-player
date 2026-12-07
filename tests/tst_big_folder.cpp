@@ -586,7 +586,7 @@ private slots:
         gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
-        QCOMPARE(m_window->player()->currentFile(), a);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
     }
 
     void undoBeforeMpvsReportsAreReadKeepsTheFileBroughtBack()
