@@ -13,8 +13,10 @@ Phases (in this order; --phases picks some):
              them) and the "Open with" registry entries (and that no default
              app changed)
   tests      the unit tests (sizing rules, playlist, libmpv player, the
-             single-instance hand-off over a named pipe) as Windows
-             programs, from the build folder
+             single-instance hand-off over a named pipe) and the big-folder
+             window test (big folders open in order without freezing the
+             window; Clear and Undo) as Windows programs, from the build
+             folder
   open       one window for all opens: with the installed app open, a second
              start with more files hands them over and ends at once, and the
              open window plays them; the registry's open command, run as
@@ -194,11 +196,24 @@ def phase_install(a):
 
 
 # ------------------------------------------------------------------ tests --
+# The window tests run as real Windows windows on the X display (Wine's
+# driver), with a UTF-8 locale: the big-folder test makes files with
+# non-ASCII names, which Wine passes to Linux in the locale's encoding.
+UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
+              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"))
+
+
 def phase_tests(a):
     bindir = os.path.join(a.build, "bin")
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTEST_FUNCTION_TIMEOUT="60000",
-               WINEPATH=winpath(os.path.join(a.qt, "bin")) + ";" + winpath(a.runtime_bin))
-    for name in ("tst_sizing", "tst_playlist", "tst_player", "tst_single_instance"):
+    for name, platform in UNIT_TESTS:
+        env = dict(os.environ, QT_QPA_PLATFORM=platform,
+                   WINEPATH=winpath(os.path.join(a.qt, "bin")) + ";" + winpath(a.runtime_bin))
+        if platform == "offscreen":
+            env["QTEST_FUNCTION_TIMEOUT"] = "60000"
+        else:
+            # as tests/CMakeLists.txt gives the window tests (Qt 6.4's
+            # watchdog caps the whole run, not each function)
+            env.update(QTEST_FUNCTION_TIMEOUT="240000", LANG="C.UTF-8", LC_ALL="C.UTF-8")
         exe = os.path.join(bindir, name + ".exe")
         if not os.path.isfile(exe):
             log(False, f"unit test {name}", "not built")
