@@ -1,8 +1,8 @@
 // How quickly the picture follows a seek, in the real window: the arrow keys
 // (one press, Shift for 30 s, a key held down), a click on the seek bar and a
 // drag of its handle. Each time is from the input to the first new picture
-// drawn on screen (mpv's playback-restart, then the next frame Qt shows,
-// which the watch asks for).
+// drawn on screen (mpv's playback-restart, and the frame the video widget
+// drew for it; see PictureWatch).
 //
 // Two ways to run it:
 //   * As a test (ctest, CI): on the small clips in tests/data, with limits
@@ -55,48 +55,55 @@ struct Picture {
 };
 
 /// Watches the window for new pictures after seeks.
+///
+/// A picture counts once mpv says the seek is done (playback-restart) and
+/// the video widget has drawn, through its own paint, every frame mpv asked
+/// it to draw. Only those frames count: never a repaint of the window for
+/// something else (the seek bar, the time), and never one this watch asks
+/// for, which would hide a widget that stops drawing mpv's frames and leaves
+/// the old picture on screen.
 class PictureWatch : public QObject
 {
 public:
     PictureWatch(MainWindow *window)
         : m_player(window->player())
+        , m_video(window->findChild<MpvVideoWidget *>())
     {
-        auto *video = window->findChild<MpvVideoWidget *>();
-        m_video = video;
         m_pixels = qEnvironmentVariableIsSet("VP_SEEK_PIXELS");
+        m_answered = m_video->framesAnswered();
         connect(m_player, &MpvPlayer::playbackRestarted, this, [this] {
             m_restartAt = m_clock.elapsed();
             // Where the seek landed. Not read from mpv at the picture: that
             // waits for mpv to finish the next seek, which held this thread
             // (and the input it should be measuring) for 0.2 s at a time.
             m_restartPos = m_player->shownPosition();
-            m_restarted = true;
             ++m_restarts;
-            // mpv sends playback-restart only once the seek's picture has
-            // been drawn (it waits, up to 0.2 s, for this window to render
-            // it: "first video frame after restart shown"), so that frame
-            // usually reached the screen just before this. Paused, no other frame may follow: the
-            // picture counted only if something else happened to repaint the
-            // window soon after, which on a busy machine often didn't, and
-            // the seek's picture was never seen. A repaint now shows mpv's
-            // current frame, the seek's picture, and is what gets counted.
-            m_video->update();
+            // mpv sends playback-restart only after this widget has drawn the
+            // seek's picture (it waits up to 0.2 s for that: "first video
+            // frame after restart shown"), so the picture is usually on
+            // screen already: the last frame drawn for mpv since the restart
+            // before. Paused, no frame may follow it. If mpv asked for a frame
+            // that isn't drawn yet (it stopped waiting, or a newer one is
+            // due), the next frame drawn for mpv is the picture.
+            if (m_mpvFrameSinceRestart && m_video->framesAnswered() == m_video->framesAsked())
+                record(m_lastMpvFrameAt);
+            else
+                m_restarted = true;
+            m_mpvFrameSinceRestart = false;
         });
-        connect(video, &QOpenGLWidget::frameSwapped, this, [this] {
-            if (!m_restarted)
+        connect(m_video, &QOpenGLWidget::frameSwapped, this, [this] {
+            // Only a frame the widget drew for mpv: its paint answered asks.
+            const quint64 answered = m_video->framesAnswered();
+            if (answered == m_answered)
                 return;
-            m_restarted = false;
-            m_pictures.append({m_clock.elapsed(), m_restartPos, m_restartAt});
-            // VP_SEEK_PIXELS=1: what the picture looks like, small, so
-            // pictures that only repeat the last one can be told apart
-            // from new ones whatever mpv says its time is.
-            if (m_pixels) {
-                const QImage small = m_video->grabFramebuffer().scaled(64, 36).convertToFormat(QImage::Format_RGB32);
-                m_pictures.last().look = qHashBits(small.constBits(), size_t(small.sizeInBytes()));
+            m_answered = answered;
+            if (m_restarted) {
+                m_restarted = false;
+                record(m_clock.elapsed());
+            } else {
+                m_mpvFrameSinceRestart = true;
+                m_lastMpvFrameAt = m_clock.elapsed();
             }
-            if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
-                qInfo("picture at %lld ms [%lld] (mpv ready at %lld ms), %.3f s", m_pictures.last().at, QDateTime::currentMSecsSinceEpoch() % 100000,
-                      m_restartAt, m_pictures.last().pos);
         });
         m_clock.start();
     }
@@ -108,6 +115,7 @@ public:
     {
         m_pictures.clear();
         m_restarted = false;
+        m_mpvFrameSinceRestart = false;
         m_restarts = 0;
     }
     const QList<Picture> &pictures() const { return m_pictures; }
@@ -148,13 +156,34 @@ public:
     }
 
 private:
+    /// The picture after the latest playback-restart is on screen since `at`.
+    void record(qint64 at)
+    {
+        m_pictures.append({at, m_restartPos, m_restartAt});
+        // VP_SEEK_PIXELS=1: what the picture looks like, small, so pictures
+        // that only repeat the last one can be told apart from new ones
+        // whatever mpv says its time is. (Grabbing draws mpv's frame again,
+        // off screen: that draw is not a frame on screen.)
+        if (m_pixels) {
+            const QImage small = m_video->grabFramebuffer().scaled(64, 36).convertToFormat(QImage::Format_RGB32);
+            m_pictures.last().look = qHashBits(small.constBits(), size_t(small.sizeInBytes()));
+            m_answered = m_video->framesAnswered();
+        }
+        if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+            qInfo("picture at %lld ms [%lld] (mpv ready at %lld ms), %.3f s", m_pictures.last().at, QDateTime::currentMSecsSinceEpoch() % 100000,
+                  m_restartAt, m_pictures.last().pos);
+    }
+
     MpvPlayer *m_player;
+    MpvVideoWidget *m_video;
     QElapsedTimer m_clock;
     QList<Picture> m_pictures;
-    bool m_restarted = false;
+    bool m_restarted = false;          // waits for the next frame drawn for mpv
     qint64 m_restartAt = -1;
     double m_restartPos = 0.0;
-    QOpenGLWidget *m_video = nullptr;
+    quint64 m_answered = 0;            // the widget's framesAnswered() at the last swap
+    bool m_mpvFrameSinceRestart = false;
+    qint64 m_lastMpvFrameAt = -1;
     bool m_pixels = false;
     int m_restarts = 0;
 };
