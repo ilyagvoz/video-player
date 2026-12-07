@@ -6,6 +6,7 @@
 // under xvfb-run). Sound goes nowhere (ao=null).
 
 #include "HoldMpv.h"
+#include "LoadsSince.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -818,6 +819,7 @@ private slots:
         QTRY_VERIFY(undo->isVisible());
         QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
 
+        LoadsSince loads(*player);
         undo->click();
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_160x90.mp4", "clip_30s.mp4"}));
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
@@ -825,6 +827,9 @@ private slots:
                                      && std::abs(player->position() - 12) < 0.5, 10000);
         QVERIFY(player->isPaused());
         QVERIFY(!undo->isVisible());
+        // Loaded once: a second load would start it over, losing the place.
+        QVERIFY(loads.onlyOnce(data("clip_30s.mp4")));
+        QVERIFY(player->isPaused() && std::abs(player->position() - 12) < 0.5);
 
         // Ctrl+Z (Cmd+Z) does it too, while it is offered.
         emit m_window->playlistPanel()->clearRequested();
@@ -871,13 +876,15 @@ private slots:
         QVERIFY(undo->isVisible());
         QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("Playlist cleared"), 2500);
         QVERIFY(undo->isVisible());
-        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        LoadsSince loads(*player);
         undo->click();
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4"}));
         QVERIFY(!undo->isVisible());
-        // The file comes back playing: loaded again, not only its name kept.
-        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
-        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), QStringLiteral("clip_30s.mp4"));
+        // The file comes back playing: loaded again, not only its name kept,
+        // and once.
+        QTRY_VERIFY_WITH_TIMEOUT(!loads.spy().isEmpty(), 10000);
+        QCOMPARE(QFileInfo(loads.spy().first().first().toString()).fileName(), QStringLiteral("clip_30s.mp4"));
+        QVERIFY(loads.onlyOnce(data("clip_30s.mp4"), LoadsSince::kNoWait));
         m_window->setVolumeLevel(100);
     }
 
@@ -1059,13 +1066,16 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 20) < 0.3, 5000);
         emit m_window->playlistPanel()->clearRequested();
         QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
-        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        LoadsSince loads(*player);
         m_window->undoClear();
         m_window->playNext();   // before Ep 1 has loaded
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 2.mp4"), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25, 5000);
         QTest::qWait(300);
         QVERIFY2(player->position() < 5, qPrintable(QString::number(player->position())));
+        // Ep 2 loaded once, and nothing after it (Ep 1 may load, or not, before).
+        QVERIFY(loads.onlyOnce(m_show + QStringLiteral("/Ep 2.mp4")));
+        QVERIFY(holdmpv::sameFile(loads.spy().last().first().toString(), m_show + QStringLiteral("/Ep 2.mp4")));
     }
 
     void volumeIsRemembered()
