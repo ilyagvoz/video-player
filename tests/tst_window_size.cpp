@@ -33,7 +33,9 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTest>
+#include <QTimer>
 
+#include <functional>
 #include <memory>
 
 namespace {
@@ -98,6 +100,30 @@ bool pixelsRequired()
 {
     return qEnvironmentVariableIntValue("VP_REQUIRE_PIXELS") != 0;
 }
+
+/// Calls `then` after each `type` event `watched` gets (and lets it through).
+class EventWatch : public QObject
+{
+public:
+    EventWatch(QObject *watched, QEvent::Type type, std::function<void()> then)
+        : m_type(type)
+        , m_then(std::move(then))
+    {
+        watched->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == m_type)
+            m_then();
+        return false;
+    }
+
+private:
+    QEvent::Type m_type;
+    std::function<void()> m_then;
+};
 
 } // namespace
 
@@ -406,42 +432,23 @@ private slots:
     void resizeRightAfterFitIsKept()
     {
         QFETCH(bool, fullScreen);
-        STEP(openWindow());
-        STEP(setUserGeometry());
-        STEP(play("color_1920x804.mp4", {1920, 804}));
-        STEP(enterState(fullScreen));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        QElapsedTimer sinceFit;
-        connect(m_window->sizer(), &WindowSizer::fitted, this, [&] { sinceFit.start(); });
-        m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
-        QCOMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
-
-        // The user resizes at once, to a size of neither the window's past
-        // nor the fit. (A window manager may round it: at 150 % on Linux
-        // to even physical pixels.)
-        const QSize asked(600, 350);
-        m_window->resize(asked);
-        const auto closeTo = [](QSize a, QSize b) {
-            return qAbs(a.width() - b.width()) <= 2 && qAbs(a.height() - b.height()) <= 2;
-        };
-        QTRY_VERIFY_WITH_TIMEOUT(closeTo(m_window->size(), asked), WindowSizer::kVerifyDelayMs);
-        const qint64 resizedAfter = sinceFit.elapsed();
-        qInfo("Resized %lld ms after the Fit", static_cast<long long>(resizedAfter));
-        QVERIFY2(resizedAfter < WindowSizer::kVerifyDelayMs - 50, "the resize came too late to test the check");
-
-        // Past the check (it fits again at once, if it does).
-        QTRY_VERIFY_WITH_TIMEOUT(sinceFit.elapsed() > WindowSizer::kVerifyDelayMs
-                                     && !m_window->sizer()->checkAfterFitPending(),
-                                 WindowSizer::kVerifyDelayMs + 2000);
-        QTest::qWait(100);
-        const QSize mine = m_window->size();
-        QVERIFY2(closeTo(mine, asked), qPrintable(QStringLiteral("%1x%2").arg(mine.width()).arg(mine.height())));
-        QCOMPARE(fitted.count(), 1);   // not fitted again
-        QVERIFY(!m_window->isFullScreen() && !m_window->isMaximized());
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
-        QCOMPARE(m_window->size(), mine);
-        QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);   // and remembered
+        // The resize must reach the window while the check still waits, or
+        // there is nothing to test. It is asked for on the turn of the event
+        // loop right after the Fit, and what decides is whether the check
+        // was still waiting when the window got the new size, not how many
+        // ms the wall clock says: on a busy machine the window system can
+        // still be too slow for that once, so it gets another go. A resize
+        // that was in time and not kept fails at once.
+        constexpr int kTries = 3;
+        for (int attempt = 1; attempt <= kTries; ++attempt) {
+            bool inTime = false;
+            STEP(resizeRightAfterFit(fullScreen, &inTime));
+            if (inTime)
+                return;
+            qInfo("Try %d: the resize reached the window after the check; trying again", attempt);
+            cleanup();
+        }
+        QFAIL("the resize never reached the window before the check after the Fit");
     }
 
     // ...while the normal size from before the Fit, put back late by the
@@ -692,6 +699,60 @@ private:
     {
         m_video = nullptr;
         m_window.reset();
+    }
+
+    /// resizeRightAfterFitIsKept(): Fit from full screen or maximised, then
+    /// the user resizes at once. `inTime` is false (and nothing is checked)
+    /// if the resize reached the window only after the check.
+    void resizeRightAfterFit(bool fullScreen, bool *inTime)
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        STEP(enterState(fullScreen));
+        WindowSizer *sizer = m_window->sizer();
+
+        // The user resizes at once, to a size of neither the window's past
+        // nor the fit. (A window manager may round it: at 150 % on Linux
+        // to even physical pixels.)
+        const QSize asked(600, 350);
+        const auto closeTo = [](QSize a, QSize b) {
+            return qAbs(a.width() - b.width()) <= 2 && qAbs(a.height() - b.height()) <= 2;
+        };
+        QObject scope;   // ends the connections below with this function
+        QSignalSpy fitted(sizer, &WindowSizer::fitted);
+        QElapsedTimer sinceFit;
+        connect(sizer, &WindowSizer::fitted, &scope, [&] {
+            sinceFit.start();
+            QTimer::singleShot(0, &scope, [&] { m_window->resize(asked); });
+        });
+        qint64 resizedAfter = -1;
+        bool checkWaiting = false;
+        EventWatch resized(m_window.get(), QEvent::Resize, [&] {
+            if (resizedAfter < 0 && closeTo(m_window->size(), asked)) {
+                resizedAfter = sinceFit.elapsed();
+                checkWaiting = sizer->checkAfterFitPending();
+            }
+        });
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(resizedAfter >= 0, 5000);
+        qInfo("Resized %lld ms after the Fit, %s the check", static_cast<long long>(resizedAfter),
+              checkWaiting ? "before" : "after");
+        if (!checkWaiting)
+            return;
+        *inTime = true;
+
+        // Past the check (it fits again at once, if it does).
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 2000);
+        QTest::qWait(100);
+        const QSize mine = m_window->size();
+        QVERIFY2(closeTo(mine, asked), qPrintable(QStringLiteral("%1x%2").arg(mine.width()).arg(mine.height())));
+        QCOMPARE(fitted.count(), 1);   // not fitted again
+        QVERIFY(!m_window->isFullScreen() && !m_window->isMaximized());
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(m_window->size(), mine);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);   // and remembered
     }
 
     void openWindow()

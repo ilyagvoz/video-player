@@ -112,7 +112,6 @@ MainWindow::MainWindow(QWidget *parent)
     , m_saveVolumeTimer(new QTimer(this))
     , m_fadeEffect(new QGraphicsOpacityEffect(m_controls))
     , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", this))
-    , m_undoTimer(new QTimer(this))
 {
     setAcceptDrops(true);
     // The window carries the app's icon itself, so its dialogs show it (the
@@ -211,8 +210,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_panel, &PlaylistPanel::addRequested, this, &MainWindow::showAddDialog);
     connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
     connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
-    m_undoTimer->setSingleShot(true);
-    connect(m_undoTimer, &QTimer::timeout, this, [this] {
+    // The bar's timer alone ends the offer, so the button and Ctrl+Z go
+    // together: two timers of the same length can end a few hundred ms
+    // apart (Qt lets a timer this long fire up to 5 % early or late).
+    connect(m_controls, &ControlBar::undoExpired, this, [this] {
         m_cleared = {};
         m_actUndo->setEnabled(false);
     });
@@ -1133,7 +1134,6 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
-    m_undoTimer->start(uitiming::ms(ControlBar::kUndoMs));
 }
 
 void MainWindow::undoClear()
@@ -1141,7 +1141,6 @@ void MainWindow::undoClear()
     if (m_cleared.files.isEmpty())
         return;
     const ClearedList cleared = std::exchange(m_cleared, {});
-    m_undoTimer->stop();
     m_actUndo->setEnabled(false);
     m_controls->hideUndo();
     // Whatever was opened since goes after the list that comes back.

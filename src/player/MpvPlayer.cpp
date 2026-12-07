@@ -45,6 +45,10 @@ constexpr quint64 kOtherReply = 1;
 // Seek commands carry this bit and a number of their own, so the reply to
 // the newest seek can be told from an older one's.
 constexpr quint64 kSeekReplyTag = quint64(1) << 61;
+// The reply to the file-format read that checkLength() sends carries this
+// bit and the file's generation, so a reply for a file already gone is
+// dropped.
+constexpr quint64 kFormatReplyTag = quint64(1) << 60;
 
 // A keyframe seek that hasn't shown its picture after this long no longer
 // holds back the seeks that wait for it (a picture that never comes).
@@ -697,7 +701,18 @@ void MpvPlayer::checkLength()
     // for a song, well under a second for a file of gigabytes). A VBR MP3
     // without a length header, or an AVI whose header was never filled in,
     // says a wrong length.
-    const QString format = getMpvProperty(QStringLiteral("file-format")).toString();
+    //
+    // The format is asked for without waiting: right after a file loads,
+    // mpv's core is busy starting the decoders and the video output, and a
+    // plain read waits for it, freezing the window for 0.2-0.5 s at the
+    // start of every file on a slow computer. The answer comes as an event
+    // (countFramesIfNeeded()).
+    mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+}
+
+void MpvPlayer::countFramesIfNeeded(const QString &format)
+{
+    const quint64 generation = m_fileGeneration;
     const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
     const bool avi = format.contains(QLatin1String("avi"));
     if (!mpegAudio && !avi)
@@ -824,6 +839,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     switch (event.event_id) {
     case MPV_EVENT_PROPERTY_CHANGE:
         handlePropertyChange(event);
+        break;
+
+    case MPV_EVENT_GET_PROPERTY_REPLY:
+        if ((event.reply_userdata & kFormatReplyTag)
+            && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            QString format;
+            if (event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data)
+                format = QString::fromUtf8(*static_cast<char **>(prop->data));
+            countFramesIfNeeded(format);
+        }
         break;
 
     case MPV_EVENT_SET_PROPERTY_REPLY:

@@ -308,8 +308,10 @@ private slots:
         // or more; read in the background, it stops for a few ms at a time
         // (adding rows, starting the file): under 100 ms even beside full
         // CPU load on 2 cores, once the waits for a CPU are left out (with
-        // them, up to ~370 ms there). 400 ms leaves room for a slow CI
-        // machine.
+        // them, up to ~150 ms there). 400 ms leaves room for a slow CI
+        // machine. (It once saw 439 ms on GitHub: the window waited for mpv
+        // to answer a property read as the first file started, 0.2-0.5 s on
+        // a busy machine. MpvPlayer now asks without waiting.)
         QVERIFY2(t.longestStall < 400,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms while the folder was read "
                                            "(%2 ms with waits for a CPU)")
