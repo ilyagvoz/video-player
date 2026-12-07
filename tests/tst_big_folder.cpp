@@ -43,6 +43,32 @@ namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
 
+/// Lets the window run until it has read mpv's report that `path` loaded.
+/// Before a Clear that Undo will take back: then no late report of this
+/// load can come after the Clear and pass for the load Undo asks for.
+bool untilLoaded(MpvPlayer &player, const QString &path, int ms = 10000)
+{
+    return QTest::qWaitFor([&] { return !player.isIdle() && holdmpv::sameFile(player.currentFile(), path); }, ms);
+}
+
+/// After Undo: true once the first file the player reports loaded since
+/// `loaded` started is `path`. The player's currentFile() can't tell this
+/// alone: it keeps the last file's name after a stop, so an Undo that
+/// loads nothing again leaves the right name there.
+bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
+{
+    if (!QTest::qWaitFor([&] { return !loaded.isEmpty(); }, ms)) {
+        qWarning("No file loaded again; expected %s", qPrintable(path));
+        return false;
+    }
+    const QString first = loaded.first().first().toString();
+    if (!holdmpv::sameFile(first, path)) {
+        qWarning("First file loaded again: %s; expected %s", qPrintable(first), qPrintable(path));
+        return false;
+    }
+    return true;
+}
+
 /// Longest time the event loop went without running, while it is watched.
 ///
 /// On Linux, the time the window's thread was ready to run but waited for
@@ -397,14 +423,18 @@ private slots:
     {
         media::setFolderDelayForTests(50);
         const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        MpvPlayer *player = m_window->player();
         m_window->openFiles({m_tree.root});
         QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(untilLoaded(*player, m_tree.expected.first()));
         QVERIFY(m_window->isReadingFolders());
         m_window->clearPlaylist();
         QVERIFY(m_window->playlist()->isEmpty());
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         m_window->undoClear();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected);
+        QVERIFY(loadedFirst(loaded, m_tree.expected.first()));
     }
 
     void playingGoesOnWhenTheListRanOutWhileReading()
@@ -548,16 +578,19 @@ private slots:
         m_window->openFiles({m_tree.root});
         QVERIFY(gate.waitUntilHeldAt(extras));
         QTRY_COMPARE(m_window->playlist()->count(), 13);
+        QVERIFY(untilLoaded(*m_window->player(), m_tree.expected.at(0)));
         m_window->clearPlaylist();
         m_window->openFiles({other});
         QVERIFY(gate.waitUntilHeldAt(other));
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         m_window->undoClear();
         QCOMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13));
         gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + otherFiles);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), m_tree.expected.at(0), 10000);
+        QVERIFY(loadedFirst(loaded, m_tree.expected.at(0)));
+        QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), m_tree.expected.at(0)));
     }
 
     void undoAfterClearAndOpeningAnotherFolderKeepsTheOrderMade()
@@ -572,7 +605,7 @@ private slots:
         QVERIFY(makeFile(otherFiles.at(0)));
         const QString a = kData + QStringLiteral("/clip_30s.mp4");
         m_window->openFiles({a});
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
 
         DriveGate gate;
         gate.hold(m_tree.root);
@@ -582,11 +615,13 @@ private slots:
         m_window->clearPlaylist();
         m_window->openFiles({other});
         QVERIFY(gate.waitUntilHeldAt(other));
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         m_window->undoClear();
         gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        QVERIFY(loadedFirst(loaded, a));
+        QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), a));
     }
 
     void undoBeforeMpvsReportsAreReadKeepsTheFileBroughtBack()

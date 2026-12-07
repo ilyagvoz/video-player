@@ -871,9 +871,13 @@ private slots:
         QVERIFY(undo->isVisible());
         QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("Playlist cleared"), 2500);
         QVERIFY(undo->isVisible());
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         undo->click();
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4"}));
         QVERIFY(!undo->isVisible());
+        // The file comes back playing: loaded again, not only its name kept.
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), QStringLiteral("clip_30s.mp4"));
         m_window->setVolumeLevel(100);
     }
 
