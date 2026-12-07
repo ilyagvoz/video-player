@@ -436,7 +436,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.first()));
-        QVERIFY(loads.onlyOnce(m_tree.expected.first()));   // ~1 s after Undo by now: rarely waits
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.first(), LoadsSince::kQuietMs));
     }
 
     void playingGoesOnWhenTheListRanOutWhileReading()
@@ -592,7 +592,7 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + otherFiles);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.at(0)));
-        QVERIFY(loads.onlyOnce(m_tree.expected.at(0), LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.at(0)));
         QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), m_tree.expected.at(0)));
     }
 
@@ -624,7 +624,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
         QVERIFY(loadedFirst(loads.spy(), a));
-        QVERIFY(loads.onlyOnce(a, LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(a));
         QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), a));
     }
 
@@ -663,7 +663,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
-        QVERIFY(loads.onlyOnce(a, LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(a));
         QCOMPARE(player->currentFile(), a);
     }
 
