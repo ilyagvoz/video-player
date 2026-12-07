@@ -398,6 +398,14 @@ void MpvPlayer::applyHwdecCodecs()
 
 void MpvPlayer::onHwdecCurrent(const QString &hwdec)
 {
+    // One line per file (and per change, e.g. a fall back to software), so a
+    // run's log says which decoder played it (tests/formats/measure_decoding.py).
+    const QString decoder = playback::decoderDescription(hwdec);
+    if (decoder != m_loggedHwdec) {
+        m_loggedHwdec = decoder;
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] video decoder: %1").arg(decoder));
+    }
     if (!m_hwdecDetector.hwdecReported(hwdec))
         return;
     const QString codec = getMpvProperty(QStringLiteral("video-format")).toString();
@@ -885,6 +893,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_hwdecDetector.fileStarted();
+        m_loggedHwdec.clear();
         m_fileCutShort = false;
         break;
     }

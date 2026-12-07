@@ -31,11 +31,16 @@
 #      hardware decoding off (GitHub's Mac took ~30 s to start one).
 #   9. The window-size test (when the code has it) in real windows on this
 #      Mac's desktop; on a crash, the crash report and an lldb backtrace.
-#  10. The format test (when the code has it): makes ~100 short clips in many
+#  10. 4K decoding (when the code has it): makes a 4K HEVC 10-bit and a 4K
+#      AV1 clip with FFmpeg (once; installed with Homebrew if missing), plays
+#      each for 20 s with the app's settings and again with hardware
+#      decoding off, and reports the decoder mpv used, the processor time
+#      and the dropped frames of each (tests/formats/measure_decoding.py).
+#  11. The format test (when the code has it): makes ~100 short clips in many
 #      video and audio formats with FFmpeg (installed with Homebrew if
 #      missing) and plays each one in the app.
 #
-# Steps 7 to 10 are checks: one failing doesn't stop the others.
+# Steps 7 to 11 are checks: one failing doesn't stop the others.
 #
 # Usage:  scripts/local/build-macos.sh [--branch NAME] [--clean] [--skip-formats]
 #   --branch NAME    build that branch of the GitHub repository (for example
@@ -93,7 +98,7 @@ STAGE="$SRC/stage"
 if [[ $CLEAN == 1 ]]; then rm -rf "${BUILD:?}" "${STAGE:?}" "${DIST:?}"; fi
 mkdir -p "$DIST" "$DEPS"
 # Results of an earlier run must not show up as this run's.
-rm -rf "${DIST:?}/format-results" "$DIST"/VideoPlayer-*-macos.dmg "$DIST"/prores-*.log "$DIST"/hwdec-*.log
+rm -rf "${DIST:?}/format-results" "$DIST"/VideoPlayer-*-macos.dmg "$DIST"/prores-*.log "$DIST"/hwdec-*.log "$DIST/decoding-4k"
 LOG="$DIST/local-build-log.txt"
 exec > >(tee "$LOG") 2>&1
 
@@ -410,13 +415,31 @@ window_size() {
     return 1
 }
 
-# --- 10. format test -----------------------------------------------------------------
-formats() {
+# --- 10. 4K decoding: which decoder, how much processor ---------------------------------
+# Big 4K films must play smoothly without the processor running flat out:
+# Apple's hardware decoder should take them. Two 4K clips (HEVC 10-bit, AV1),
+# 20 s each, made once and kept in build/decoding-clips; each played with
+# the app's settings, then with hardware decoding off, for comparison.
+# Reported, not judged, unless the app can't play a clip to the end. (AV1
+# needs an M3 or newer chip for hardware decoding.)
+need_ffmpeg() {
     with_brew
     if ! command -v ffmpeg >/dev/null; then
         echo "Installing FFmpeg with Homebrew (for making the sample clips)..."
         "$(cat "$STATE/brew")" install ffmpeg
     fi
+}
+decoding_4k() {
+    need_ffmpeg
+    echo "${C_YELLOW}Video windows open and play 4K clips for about three minutes.${C_OFF}"
+    "$VENV/bin/python" "$SRC/tests/formats/measure_decoding.py" --app "$(app_bin)" \
+        --work "$BUILD/decoding-clips" --out "$DIST/decoding-4k" --seconds 20 \
+        --label "macOS (this Mac)"
+}
+
+# --- 11. format test -----------------------------------------------------------------
+formats() {
+    need_ffmpeg
     local clips="$BUILD/format-clips" gen="$SRC/tests/formats/generate_clips.py" hash
     hash="$(shasum -a 256 "$gen" | cut -d' ' -f1)"
     if [[ ! -f "$clips/manifest.json" || "$(cat "$clips/.generator" 2>/dev/null)" != "$hash" ]]; then
@@ -465,6 +488,14 @@ if [[ -x "$BUILD/bin/tst_window_size" ]]; then
     step "Window-size test on the desktop" window_size check
 else
     skip "Window-size test on the desktop" "not in this code yet: the window-size pull request"
+fi
+
+if [[ -f "$SRC/tests/formats/measure_decoding.py" ]]; then
+    step "4K decoding: decoder and processor use" decoding_4k check
+    [[ -s "$DIST/decoding-4k/summary.txt" ]] && \
+        set_last "${RESULTS[${#RESULTS[@]} - 1]}: $(head -n1 "$DIST/decoding-4k/summary.txt") (details: dist/decoding-4k/decoding.md)"
+else
+    skip "4K decoding: decoder and processor use" "not in this code yet: the hardware decoding pull request"
 fi
 
 if [[ $FORMATS == 0 ]]; then

@@ -25,6 +25,12 @@ namespace playback {
 /// Elsewhere: "auto-safe" (mpv's list of decoders known to work).
 QString hwdecOption();
 
+/// How the app's log names mpv's `hwdec-current`: "software" for "no" or
+/// nothing, else "hardware (<mpv's name>)", e.g. "hardware (d3d11va-copy)".
+/// The app logs "[player] video decoder: <this>" once per file and decoder,
+/// and the owner's local checks read that line (tests/formats/measure_decoding.py).
+QString decoderDescription(const QString &hwdecCurrent);
+
 /// mpv option names, newest first, for "fall back to software after the
 /// first failed frame" (renamed in mpv 0.38; the old name is an alias there).
 QStringList softwareFallbackOptionNames();

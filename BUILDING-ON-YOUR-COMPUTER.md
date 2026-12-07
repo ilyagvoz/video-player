@@ -38,7 +38,8 @@ Windows, a test install that is removed again.
 
    Python 3.12 is the version the script looks for first, even if you have
    others. FFmpeg is only for the format test (about 48 kinds of video and audio
-   file); without it, that test is skipped and everything else still runs.
+   file) and the 4K decoding check; without it, those two are skipped and
+   everything else still runs.
 3. Close the PowerShell window and open a new one, so it finds the new tools.
 4. Get the project (about 30 MB):
 
@@ -145,6 +146,17 @@ installs a test copy in a temporary folder, which it deletes.
   play, a second play, and one with hardware decoding turned off. About 1–2
   seconds each is normal. **SLOW** means the second play still took over 6
   seconds: please paste the summary.
+- The line **4K decoding** says, for a 4K HEVC 10-bit video and a 4K AV1
+  video, which decoder played it and how hard the processor worked (100% is
+  one core busy all the time), first with the app's settings, then with
+  hardware decoding turned off. With the graphics chip decoding, expect a
+  "hardware" decoder, a small fraction of the processor use with it off, and
+  no or few dropped frames. "software" for HEVC means the graphics chip
+  didn't take it: please paste the summary. (AV1 needs a recent chip: an
+  Apple M3 or newer, an NVIDIA RTX 30, AMD RX 6000 or Intel 11th-generation
+  or newer; on older ones "software" for AV1 is normal.) The full table is in
+  `dist/decoding-4k/decoding.md`. The first run makes the two clips, which
+  takes a minute or two; the check then takes about two minutes.
 - If the window-size test crashes on the Mac, the script saves the crash
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger
@@ -193,7 +205,8 @@ checksummed sources by `packaging/macos/build-libmpv.sh` on the Mac,
 installers' smoke tests (`packaging/windows/smoke-test.ps1`,
 `packaging/macos/smoke-test.sh`). They add the window-size test on the real
 desktop (`tst_window_size` with `VP_REQUIRE_PIXELS=1`), the format test
-(`tests/formats/`) when present, and on the Mac the ProRes start-up timing
+(`tests/formats/`) when present, the 4K decoding check
+(`tests/formats/measure_decoding.py`) when present, and on the Mac the ProRes start-up timing
 (`tests/data/prores_1s.mov`). Each script's header lists its steps; `--help`
 (Mac) or `Get-Help scripts\local\build-windows.ps1 -Detailed` (Windows) shows
 it. See [packaging/README.md](packaging/README.md) for what the installers

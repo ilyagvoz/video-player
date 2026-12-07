@@ -66,6 +66,19 @@ if(VP_APP_QUIT_TEST)
     # Settings of its own (VP_SETTINGS_DIR), never the person's.
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
         ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings")
+
+    # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
+    # a 10-bit HEVC clip, the kind 4K films are: it must play to the end and
+    # log which decoder did it. Where no hardware decoder exists (CI machines
+    # have no graphics chip) that is mpv's fall back to software. Settings of
+    # its own, emptied before each run (no decoder failure remembered).
+    add_test(NAME app_hevc_decodes
+             COMMAND ${CMAKE_COMMAND} "-DLAUNCHER=${VP_DISPLAY_LAUNCHER}"
+                     "-DAPP=$<TARGET_FILE:VideoPlayer>"
+                     "-DCLIP=${VP_TEST_DATA_DIR}/hevc10_160x90.mkv"
+                     "-DSETTINGS=${CMAKE_CURRENT_BINARY_DIR}/app-hevc-settings"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/expect_decoder.cmake")
+    set_tests_properties(app_hevc_decodes PROPERTIES TIMEOUT 120)
 endif()
 
 # The real window (video, controls, playlist panel, keyboard, drops). Needs a
