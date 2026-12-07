@@ -261,6 +261,11 @@ int main(int argc, char **argv)
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(conn));
     for (int i = 0; i < screenNumber && it.rem; ++i)
         xcb_screen_next(&it);
+    if (!it.rem) {
+        std::fprintf(stderr, "vp_xrandr: screen %d does not exist\n", screenNumber);
+        xcb_disconnect(conn);
+        return 1;
+    }
     root = it.data->root;
 
     // RandR 1.5 is what has monitors; ask for it as xrandr does.

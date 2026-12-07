@@ -106,7 +106,7 @@ if [ "${VP_XVFB_WM:-}" = openbox ]; then
     if command -v openbox >/dev/null 2>&1; then
         # openbox runs its --startup command once it manages the screen.
         ready="$numfile.wm"
-        openbox --sm-disable --startup "touch $ready" >/dev/null 2>&1 &
+        openbox --sm-disable --startup "touch '$ready'" >/dev/null 2>&1 &
         wm_pid=$!
         for _ in $(seq 1 100); do      # up to 5 s
             if [ -e "$ready" ]; then break; fi
