@@ -169,6 +169,16 @@ maximised. At start-up, `restorePlacement()` decides where it goes:
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
 
+**While the player runs**, a monitor can go too (a laptop unplugged from its
+big screen, a resolution lowered, the screens rearranged). Windows and macOS
+move windows off a monitor that is gone; X11 window managers may not. So
+after any change to the screens, once they have kept still for 0.3 s, a
+normal window that is lost (`isWindowLost()`: less than half of it on the
+screens' available areas, or under 100 px of its title bar, so it can't be
+grabbed) is placed again by the same steps 2-4. A window the user left
+hanging partly off an edge, title bar in reach, stays where it is.
+Maximised and full-screen windows are left to the system.
+
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
 `window/` (x, y, width, height, frame margins, screen, maximized). Missing or
 absurd positions and sizes count as nothing saved; unreadable frame margins
@@ -192,6 +202,10 @@ only creates it and calls it. It never resizes the window when a file loads
 
 - **Start-up:** `restore()` sets the remembered geometry before the window is
   shown; `showRestored()` then shows it, maximised if it was.
+- **Monitors changing:** it listens for screens added or removed and for
+  screens' geometry and available-area changes, and 0.3 s after the last one
+  (`kScreenSettleMs`) brings a lost window back (rule 3, above). The move is
+  saved like any other.
 - **Remembering:** it watches the window's moves, resizes and state changes
   and saves the placement 0.4 s after they stop, on close, and when the
   window is destroyed. A minimised window is not saved. In full screen it
@@ -232,7 +246,12 @@ only creates it and calls it. It never resizes the window when a file loads
 
 `tests/tst_window_size.cpp` tests all this in the real window: on Linux
 under a virtual display (CI does), and on Windows and macOS on the real
-desktop (BUILDING.md, "Tests").
+desktop (BUILDING.md, "Tests"). `tests/tst_screens.cpp` does the same with
+two monitors (Linux only: one virtual display split into two RandR monitors,
+which it unplugs and plugs back in with `xrandr`): restored on the second
+monitor; restored after that monitor is gone, at its size or shrunk to the
+screen that is left; brought back when the monitor is unplugged while the
+player runs; and Fit sized to the screen holding most of the window.
 
 ## Calling the rules directly
 

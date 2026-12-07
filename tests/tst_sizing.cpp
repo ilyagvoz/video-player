@@ -165,6 +165,7 @@ private slots:
     void restoreFirstRunUsesDefault();
     void restoreKeepsMaximizedAndMinimum();
     void restoreWithoutScreens();
+    void windowLostAfterMonitorChange();
     void fitBecomesRememberedSize();
     void settingsRoundTrip();
     void settingsRejectGarbage();
@@ -989,6 +990,49 @@ void TestSizing::restoreKeepsMaximizedAndMinimum()
     r = restorePlacement(placement(QRect(100, 100, 300, 200)), screens, kDefault, QSize(480, 320));
     QCOMPARE(r.geometry, QRect(100, 100, 480, 320));
     QVERIFY(r.adjusted);
+}
+
+void TestSizing::windowLostAfterMonitorChange()
+{
+    // The player runs on a laptop (1920x1080, taskbar below) with a monitor
+    // on its right, which is unplugged: only the laptop is left.
+    const Screens both{windows1080p(), rightOf1080p()};
+    const Screens laptop{windows1080p()};
+    const int title = kWindowsFrame.top();
+
+    // On the laptop: not lost, with or without the monitor.
+    QVERIFY(!isWindowLost(QRect(100, 100, 960, 631), title, both));
+    QVERIFY(!isWindowLost(QRect(100, 100, 960, 631), title, laptop));
+    // Wholly on the monitor that is gone: lost.
+    QVERIFY(!isWindowLost(QRect(2400, 200, 960, 631), title, both));
+    QVERIFY(isWindowLost(QRect(2400, 200, 960, 631), title, laptop));
+    // Across both, mostly on the laptop: still there and grabbable.
+    QVERIFY(!isWindowLost(QRect(1300, 200, 960, 631), title, laptop));
+    // Across both, mostly on the monitor that is gone: lost.
+    QVERIFY(isWindowLost(QRect(1700, 200, 960, 631), title, laptop));
+
+    // Left hanging off a screen edge on purpose, title bar in reach: not lost.
+    QVERIFY(!isWindowLost(QRect(-300, 200, 960, 631), title, laptop));
+    // Over half on the laptop, but the title bar above its top edge (and
+    // so out of reach): lost.
+    QVERIFY(isWindowLost(QRect(100, -40, 960, 631), title, laptop));
+    // The right-hand monitor set 400 px lower: a window mostly on it, its
+    // title bar in the gap above it but for 70 px on the laptop, too little
+    // to grab. 120 px is enough.
+    Screen lower = rightOf1080p();
+    lower.geometry.moveTop(400);
+    lower.available.moveTop(400);
+    const Screens offset{windows1080p(), lower};
+    QVERIFY(isWindowLost(QRect(1850, 200, 960, 631), title, offset));
+    QVERIFY(!isWindowLost(QRect(1800, 200, 960, 631), title, offset));
+    // Under the taskbar but for 20 px: lost (under half visible).
+    QVERIFY(isWindowLost(QRect(300, 1020, 960, 631), title, laptop));
+
+    // No frame (a bare X display): the top pixel row counts as the title bar.
+    QVERIFY(!isWindowLost(QRect(0, 0, 800, 500), 0, laptop));
+    QVERIFY(isWindowLost(QRect(0, -1, 800, 500), 0, laptop));
+    // Nothing to check against.
+    QVERIFY(!isWindowLost(QRect(5000, 5000, 800, 500), title, Screens()));
 }
 
 void TestSizing::restoreWithoutScreens()

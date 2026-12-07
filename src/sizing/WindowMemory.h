@@ -79,6 +79,21 @@ constexpr int kAssumedTitleBarHeight = 40;
 RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &screens,
                                    const QSize &defaultSize, const QSize &minimumSize = QSize());
 
+/// Rule 3 while the player runs: after the monitors changed (one unplugged,
+/// its resolution lowered, the screens rearranged), is the window lost? True
+/// when less than half of `visible` (the window as the user sees it, see
+/// visiblePart()) lies on the screens' available areas, or when less than
+/// kGrabbableTitleBar pixels of its top strip (`titleBarHeight` high, at
+/// least 1 px) do, so the title bar can't be grabbed to drag it back. A
+/// window the user left hanging partly off a screen edge is not lost.
+/// Windows and macOS move windows off a monitor that goes away themselves;
+/// X11 window managers may not. False without screens.
+bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens);
+
+/// How much of the title bar must stay on a screen to grab it: this many
+/// pixels across, or its whole width if narrower.
+constexpr int kGrabbableTitleBar = 100;
+
 /// Settings keys live under this group ("window/x", "window/width", ...).
 inline constexpr char kSettingsGroup[] = "window";
 

@@ -3,6 +3,7 @@
 #include "player/MpvPlayer.h"
 
 #include <QEvent>
+#include <QGuiApplication>
 #include <QScreen>
 #include <QSettings>
 #include <QWidget>
@@ -71,8 +72,54 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
             cancelFit("the video changed");
     });
 
+    // Monitors unplugged, rearranged or set to a lower resolution while the
+    // player runs: keep the window where it can be seen and grabbed.
+    m_screensTimer.setSingleShot(true);
+    m_screensTimer.setInterval(kScreenSettleMs);
+    connect(&m_screensTimer, &QTimer::timeout, this, &WindowSizer::keepOnScreen);
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
+        watchScreen(screen);
+        m_screensTimer.start();
+    });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { m_screensTimer.start(); });
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    for (QScreen *screen : screens)
+        watchScreen(screen);
+
     m_window->installEventFilter(this);
     m_videoArea->installEventFilter(this);
+}
+
+void WindowSizer::watchScreen(QScreen *screen)
+{
+    connect(screen, &QScreen::geometryChanged, this, [this] { m_screensTimer.start(); });
+    connect(screen, &QScreen::availableGeometryChanged, this, [this] { m_screensTimer.start(); });
+}
+
+void WindowSizer::keepOnScreen()
+{
+    // Maximised and full-screen windows follow their screen (the system
+    // moves them); a state change on its way is left to finish.
+    if (!m_window->isVisible() || !isNormal() || m_stateUnconfirmed)
+        return;
+    const sizing::Screens screens = sizing::currentScreens();
+    const QMargins margins = marginsForFit();
+    if (!sizing::isWindowLost(visibleWindow(), margins.top(), screens))
+        return;
+    // Placed as at start-up: on the screen holding most of it, else the
+    // primary one; shrunk only if it is larger than that screen.
+    sizing::WindowPlacement here;
+    here.geometry = m_window->geometry();
+    here.frameMargins = margins;
+    const sizing::RestoredPlacement placed =
+        sizing::restorePlacement(here, screens, kDefaultSize, m_window->minimumSize());
+    if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
+        return;
+    qInfo("Window: off the screens after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
+          here.geometry.x(), here.geometry.y(), here.geometry.width(), here.geometry.height(),
+          placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
+          placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
+    m_window->setGeometry(placed.geometry);   // the move saves it (rule 3)
 }
 
 bool WindowSizer::isNormal() const

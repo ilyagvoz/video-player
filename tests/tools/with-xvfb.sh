@@ -12,6 +12,12 @@
 #
 # Screen: 1600x1000x24, the same as the plain `xvfb-run` the tests used before.
 # VP_XVFB_SCREEN overrides it.
+#
+# Monitors: VP_XVFB_MONITORS="NAME:WxH+X+Y NAME:WxH+X+Y ..." splits that
+# screen into monitors (RandR 1.5, `xrandr --setmonitor`), which Qt reports
+# as separate QScreens, the first one primary. Tests can then remove and add
+# monitors while they run (tst_screens). Xvfb runs with -noreset, or it would
+# forget the monitors when xrandr disconnects.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -38,8 +44,14 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+monitors="${VP_XVFB_MONITORS:-}"
+extra=()
+if [ -n "$monitors" ]; then
+    extra=(-noreset)
+fi
+
 # Xvfb writes the display number to fd 3 once it accepts connections.
-Xvfb -displayfd 3 -screen 0 "$screen" -nolisten tcp 3>"$numfile" 2>/dev/null &
+Xvfb -displayfd 3 -screen 0 "$screen" -nolisten tcp "${extra[@]}" 3>"$numfile" 2>/dev/null &
 xvfb_pid=$!
 
 for _ in $(seq 1 200); do              # up to 10 s
@@ -56,6 +68,20 @@ if [ ! -s "$numfile" ]; then
 fi
 
 export DISPLAY=":$(tr -d '[:space:]' < "$numfile")"
+
+# The first monitor takes over Xvfb's one output (so the whole-screen monitor
+# goes); the others have none.
+output=screen
+for m in $monitors; do
+    name="${m%%:*}"
+    geo="${m#*:}"                      # WxH+X+Y
+    w="${geo%%x*}"; rest="${geo#*x}"
+    h="${rest%%+*}"; pos="${rest#*+}"
+    x="${pos%%+*}"; y="${pos#*+}"
+    # Sizes in mm at 96 dpi, so Qt computes 96 dpi (scaling 1).
+    xrandr --setmonitor "$name" "$w/$((w * 254 / 960))x$h/$((h * 254 / 960))+$x+$y" "$output" > /dev/null
+    output=none
+done
 # The command runs in the background so a stop signal (ctest's timeout) is
 # handled at once: the trap stops the command and then the display.
 "$@" &

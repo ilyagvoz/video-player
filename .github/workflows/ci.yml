@@ -36,7 +36,7 @@ jobs:
     env:
       APT_PACKAGES: >-
         qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
-        xvfb xauth libgl1-mesa-dri ccache
+        xvfb xauth libgl1-mesa-dri ccache x11-xserver-utils
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 200M
     steps:

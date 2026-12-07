@@ -93,12 +93,15 @@ endif()
 #   tst_big_folder   big folders open in order without freezing the window
 #   tst_open_files   files from Finder (open events), from later starts of
 #                    the app and from the launch itself (src/ui/ExternalOpen)
+#   tst_screens      the remembered window and Fit with two monitors, one
+#                    unplugged before start or while running (Linux: needs
+#                    VP_TEST_OWN_DISPLAY for its two-monitor display)
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
@@ -137,6 +140,15 @@ if(VP_UI_TESTS)
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
     # seek came late every time, so it runs alone (about 22 s).
     set_tests_properties(tst_seek PROPERTIES RUN_SERIAL TRUE)
+
+    # tst_screens needs two monitors: on Linux CI one virtual display split
+    # into a 1600x1000 primary and a 1600x1200 monitor on its right, which the
+    # test unplugs and plugs back in (xrandr). There it must not skip. Run by
+    # hand without its own display, it skips unless the screens match.
+    if(VP_TEST_OWN_DISPLAY)
+        set_tests_properties(tst_screens PROPERTIES ENVIRONMENT
+            "QTEST_FUNCTION_TIMEOUT=240000;VP_REQUIRE_SCREENS=1;VP_XVFB_SCREEN=3200x1200x24;VP_XVFB_MONITORS=Left:1600x1000+0+0 Right:1600x1200+1600+0")
+    endif()
 
     add_executable(tst_launch tst_launch.cpp)
     target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)
