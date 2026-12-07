@@ -17,6 +17,7 @@
 // (scripts/wine/check-wine.py). Needs a display and OpenGL (opt-in:
 // -DVP_UI_TESTS=ON). Sound goes nowhere (ao=null).
 
+#include "DragPoint.h"
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -78,7 +79,7 @@ void drop(QWidget *target, const QStringList &paths)
         urls.append(QUrl::fromLocalFile(p));
     mime.setUrls(urls);
     const QPointF pos(target->width() / 2.0, target->height() / 2.0);
-    QDragEnterEvent enter(pos.toPoint(), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+    QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(target, &enter);
     QVERIFY(enter.isAccepted());
     QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);

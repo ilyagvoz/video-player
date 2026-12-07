@@ -5,9 +5,11 @@
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null).
 
+#include "DragPoint.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
 #include "OwnSettings.h"
+#include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -68,7 +70,7 @@ void drop(QWidget *target, const QStringList &paths, Qt::KeyboardModifiers mods 
         urls.append(QUrl::fromLocalFile(p));
     mime.setUrls(urls);
     const QPointF pos = where.x() < 0 ? QPointF(target->width() / 2.0, target->height() / 2.0) : where;
-    QDragEnterEvent enter(pos.toPoint(), Qt::CopyAction, &mime, Qt::NoButton, mods);
+    QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, mods);
     QApplication::sendEvent(target, &enter);
     QVERIFY(enter.isAccepted());
     QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, mods);
@@ -414,7 +416,7 @@ private slots:
         const QPoint right(m_window->width() * 3 / 4, m_window->height() / 2);
 
         // Nothing loaded: no choice to make, the start screen lights up.
-        QDragEnterEvent enterEmpty(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enterEmpty(dragPoint(left), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &enterEmpty);
         QVERIFY(enterEmpty.isAccepted());
         QVERIFY(!zone->isVisible());
@@ -424,12 +426,12 @@ private slots:
         // Over a video: two halves, the one under the pointer lit.
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
-        QDragEnterEvent enter(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragPoint(left), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &enter);
         QVERIFY(enter.isAccepted());
         QVERIFY(zone->isVisible());
         QCOMPARE(zone->highlighted(), DropZone::Choice::PlayNow);
-        QDragMoveEvent move(right, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragMoveEvent move(dragPoint(right), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &move);
         QVERIFY(move.isAccepted());
         QCOMPARE(zone->highlighted(), DropZone::Choice::AddToPlaylist);
@@ -520,9 +522,9 @@ private slots:
                       QUrl::fromLocalFile(m_show + QStringLiteral("/Ep 2.mp4"))});
         // Below the last row: added at the end.
         const QPoint pos(view->viewport()->width() / 2, view->viewport()->height() - 4);
-        QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(view->viewport(), &enter);
-        QDragMoveEvent move(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragMoveEvent move(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(view->viewport(), &move);
         QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(view->viewport(), &dropEvent);
@@ -542,9 +544,9 @@ private slots:
         mime.setUrls({QUrl::fromLocalFile(data("tone.opus"))});
         const QRect first = view->visualRect(m_window->playlist()->index(0));
         const QPoint pos(first.center().x(), first.top() + 1);
-        QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(view->viewport(), &enter);
-        QDragMoveEvent move(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragMoveEvent move(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(view->viewport(), &move);
         QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(view->viewport(), &dropEvent);
@@ -1080,7 +1082,7 @@ private slots:
         QMimeData mime;
         mime.setUrls({QUrl::fromLocalFile(data("clip_30s.mp4"))});
         const QPoint left(m_window->width() / 4, m_window->height() / 2);
-        QDragEnterEvent enter(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragPoint(left), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &enter);
         QVERIFY(enter.isAccepted());
         QVERIFY(zone->isVisible());
@@ -1095,7 +1097,7 @@ private slots:
         QTRY_VERIFY(!player->isPaused());
 
         // Playing again: the two halves are back.
-        QDragEnterEvent again(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent again(dragPoint(left), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &again);
         QVERIFY(zone->isVisible());
         QVERIFY(!zone->isSingle());
@@ -1139,7 +1141,7 @@ private slots:
     void altEnterInThePlaylistIsFullscreen()
     {
 #ifdef Q_OS_MACOS
-        QSKIP("Alt+Enter is a Windows and Linux key");
+        VP_SKIP("Alt+Enter is a Windows and Linux key");
 #endif
         MpvPlayer *player = m_window->player();
         m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
@@ -1301,7 +1303,7 @@ private slots:
     void controlsFadeAndReturn()
     {
         if (!m_hasVideo)
-            QSKIP("No OpenGL video here: the controls rightly stay up without a picture");
+            VP_SKIP("No OpenGL video here: the controls rightly stay up without a picture");
         const QuickerMessages quicker;
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
