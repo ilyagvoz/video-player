@@ -2,6 +2,7 @@
 // ao=null). Proves libmpv is linked, loads on this OS, decodes H.264/AAC/Opus
 // and reports what the UI and the window-size logic rely on.
 
+#include "HoldMpv.h"
 #include "player/MpvPlayer.h"
 
 #include <QFile>
@@ -40,12 +41,23 @@ private slots:
         showLog(player);
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy size(&player, &MpvPlayer::videoSizeChanged);
+        // When it says the file is loaded, the player is no longer idle,
+        // even if mpv's own word on that is still to come (held back here,
+        // as on a busy computer): a file added to a list in that moment
+        // would take over playback. First mpv settles, idle.
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle() && player.getMpvProperty(QStringLiteral("idle-active")).toBool(),
+                                 kTimeoutMs);
+        bool idleWhenLoaded = true;
+        QObject context;
+        connect(&player, &MpvPlayer::fileLoaded, &context, [&] { idleWhenLoaded = player.isIdle(); });
 
         // Paused, so a slow machine can't reach the end (which resets
         // these values) before they are checked.
         player.pause();
         player.load(media("clip_160x90.mp4"));
+        QVERIFY(holdmpv::untilPlaying(player, media("clip_160x90.mp4")));
         QVERIFY(loaded.wait(kTimeoutMs));
+        QVERIFY(!idleWhenLoaded);
         QCOMPARE(loaded.first().first().toString(), media("clip_160x90.mp4"));
         QCOMPARE(player.currentFile(), media("clip_160x90.mp4"));
 
@@ -165,10 +177,18 @@ private slots:
         QVERIFY(reached.wait(kTimeoutMs));
         QCOMPARE(reached.count(), 2);
 
-        // Turned off, the next end unloads the file as before.
+        // A file loaded there is no longer at the end, even if mpv's own
+        // word on that is still to come (held back here, as on a busy
+        // computer). Turned off, the next end unloads the file as before.
+        bool atEndWhenLoaded = true;
+        QObject context;
+        connect(&player, &MpvPlayer::fileLoaded, &context, [&] { atEndWhenLoaded = player.isAtEnd(); });
         player.setHoldAtEnd(false);
-        player.load(media("clip_160x90.mp4"));
+        player.load(media("tone.opus"));
         player.play();
+        QVERIFY(holdmpv::untilPlaying(player, media("tone.opus")));
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == media("tone.opus"), kTimeoutMs);
+        QVERIFY(!atEndWhenLoaded);
         QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty() && ended.last().at(0).value<MpvPlayer::EndReason>()
                                      == MpvPlayer::EndReason::Eof, kTimeoutMs);
         QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);

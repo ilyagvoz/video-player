@@ -5,6 +5,7 @@
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null).
 
+#include "HoldMpv.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -43,6 +44,7 @@
 
 #include <cmath>
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -371,11 +373,27 @@ private slots:
 
     void dropWhilePlayingAppends()
     {
-        m_window->openFiles({data("clip_30s.mp4")});
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        // Opened from the start screen, a file loads; mpv says it is no
+        // longer idle a moment later (on a busy computer, a long moment). A
+        // file added in that moment joins the list after it, as a drop
+        // while it plays does: neither takes over.
+        MpvPlayer *player = m_window->player();
+        const QString first = data("clip_30s.mp4");
+        QObject context;
+        bool addedOnLoad = false;
+        connect(player, &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+            if (path == first && !std::exchange(addedOnLoad, true))
+                m_window->addFiles({data("clip_160x90.mp4")});
+        });
+        m_window->openFiles({first});
+        QVERIFY(holdmpv::untilPlaying(*player, first));
+        QTRY_VERIFY_WITH_TIMEOUT(addedOnLoad, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(player->currentFile(), first);
         drop(m_window.get(), {m_show + QStringLiteral("/Extras"), data("tone.opus"), data("not_media.txt")});
         // Loose files of the drop first, then the folder's.
-        QTRY_COMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "tone.opus", "theme.opus"}));
+        QTRY_COMPARE(names(m_window->playlist()),
+                     QStringList({"clip_30s.mp4", "clip_160x90.mp4", "tone.opus", "theme.opus"}));
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY(m_window->controls()->message().contains(QStringLiteral("2 files")));
         QTest::qWait(300);
