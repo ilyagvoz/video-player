@@ -464,7 +464,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 # The app's own messages (qInfo/qWarning) must reach the log on every
 # system. A Windows GUI program sends them to the debugger, and on macOS (and
 # on Linux without a terminal) Qt can send them to the system log instead,
-# unless told to write them to stderr.
+# unless told to write them to stderr. VP_SETTINGS_DIR (set in main): the
+# app keeps its settings in the results folder, never where the person's own
+# copy keeps them.
 APP_ENV = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
 
 
@@ -596,6 +598,7 @@ def main():
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     os.makedirs(os.path.join(args.out, "frames"), exist_ok=True)
     os.makedirs(os.path.join(args.out, "window"), exist_ok=True)
+    APP_ENV["VP_SETTINGS_DIR"] = os.path.abspath(os.path.join(args.out, "app-settings"))
     if args.screen_grab:
         os.makedirs(os.path.join(args.out, "screens"), exist_ok=True)
     only = {n for n in args.only.split(",") if n}

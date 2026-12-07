@@ -329,7 +329,9 @@ run_app() {
     shift 2
     py="$(cat "$STATE/python")"
     t0=$("$py" -c 'import time; print(time.time())')
-    QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v "$(app_bin)" --exit-on-end --mpv-option ao=null "$@" >"$log" 2>&1 &
+    # VP_SETTINGS_DIR: settings of its own, never those of your own copy.
+    QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v VP_SETTINGS_DIR="$BUILD/decoding-settings" \
+        "$(app_bin)" --exit-on-end --mpv-option ao=null "$@" >"$log" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         if (( waited >= limit )); then
@@ -357,6 +359,7 @@ H264_CLIP=tests/data/h264_640x360.mp4
 decoding() {
     local secs log label rc
     : > "$STATE/decoding"
+    rm -rf "${BUILD:?}/decoding-settings"   # nothing remembered from an earlier run
 
     log="$DIST/hwdec-h264.log"
     rc=0; secs="$(run_app 120 "$log" "$(from_src "$H264_CLIP")")" || rc=$?
