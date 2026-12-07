@@ -45,6 +45,9 @@ public:
 
     /// The raw core, for MpvVideoWidget's render context. Never null.
     mpv_handle *handle() const { return m_mpv; }
+    /// The id mpv's reports of the length carry (mpv_observe_property), so
+    /// a test can stop them, as when mpv reports no change.
+    static constexpr quint64 kLengthReportId = 2;
     Mode mode() const { return m_mode; }
 
     // --- state (last values reported by mpv) --------------------------------
@@ -187,6 +190,8 @@ private:
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
+    /// The length mpv reports for the file playing (0: not known).
+    void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);

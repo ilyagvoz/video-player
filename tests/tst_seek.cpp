@@ -16,6 +16,7 @@
 // Needs a display and OpenGL (-DVP_UI_TESTS=ON; under xvfb-run on Linux).
 // Sound goes nowhere (ao=null).
 
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "ui/ControlBar.h"
@@ -596,6 +597,11 @@ private:
     }
 
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -604,10 +610,8 @@ private slots:
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
 #endif
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_seek"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_seek"));
         m_measureOnly = !qEnvironmentVariableIsEmpty("VP_SEEK_FILES");
     }
 

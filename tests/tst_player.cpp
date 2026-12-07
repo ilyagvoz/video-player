@@ -553,6 +553,63 @@ private slots:
         }
     }
 
+    // A seek just after switching from a short file to a long one (the
+    // previous item, then a key at once) goes where it was asked, not to
+    // the short file's end. mpv reports the new file's length only after
+    // "file loaded", and on a busy computer some time after it (held back
+    // here): until then the player must not cut seeks to the old length.
+    void seekRightAfterSwitchUsesTheNewLength()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("clip_160x90.mp4"));   // 2 s long
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(player.duration() - 2.0) < 0.1, kTimeoutMs);
+        player.seek(1.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() && qAbs(player.position() - 1.5) < 0.05, kTimeoutMs);
+
+        double lengthWhenLoaded = -1, placeWhenLoaded = -1, aimedAt = -1;
+        QObject context;
+        connect(&player, &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+            if (path != media("clip_30s.mp4"))
+                return;
+            lengthWhenLoaded = player.duration();
+            placeWhenLoaded = player.position();
+            player.seek(12);
+            aimedAt = player.position();   // the target, while the seek runs
+        });
+        player.load(media("clip_30s.mp4"));
+        // Its reports ("file loaded", then its length) wait unread together.
+        QVERIFY(holdmpv::untilPlaying(player, media("clip_30s.mp4")));
+        QTRY_VERIFY_WITH_TIMEOUT(aimedAt >= 0, kTimeoutMs);
+        qInfo("at \"file loaded\": length %.2f s, place %.2f s; a seek to 12 s aimed at %.2f s",
+              lengthWhenLoaded, placeWhenLoaded, aimedAt);
+        QCOMPARE(aimedAt, 12.0);
+        QVERIFY2(qAbs(lengthWhenLoaded - 2.0) > 0.1, "the length was still the last file's");
+        QVERIFY2(placeWhenLoaded < 1.0, "the place was still in the last file");
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(qAbs(player.position() - 12.0) < 0.1,
+                                  qPrintable(QString::number(player.position())), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(player.duration() - 30.0) < 0.1, kTimeoutMs);
+
+        // The next file is just as long: its length is known too. mpv
+        // reports the length only when it changes, and on a busy computer
+        // the "no length" between two files can go unseen, so a file as
+        // long as the last one may get no report at all: here mpv sends
+        // none.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString same = dir.filePath(QStringLiteral("same_30s.mp4"));
+        QVERIFY(QFile::copy(media("clip_30s.mp4"), same));
+        QCOMPARE(mpv_unobserve_property(player.handle(), MpvPlayer::kLengthReportId), 1);
+        player.load(same);
+        QTRY_VERIFY2_WITH_TIMEOUT(player.currentFile() == same && player.position() < 1.0,
+                                  qPrintable(QStringLiteral("%1 at %2 s").arg(player.currentFile()).arg(player.position())),
+                                  kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(qAbs(player.duration() - 30.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
     // Exact seeks a few milliseconds apart (faster than any hand): each
     // ends with its own picture, so none is taken for one that "landed
     // late", which would make every later seek in the file start earlier

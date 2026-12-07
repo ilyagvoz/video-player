@@ -7,6 +7,7 @@
 
 #include "HoldMpv.h"
 #include "LoadsSince.h"
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -183,6 +184,11 @@ class TestWindow : public QObject
 {
     Q_OBJECT
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -198,10 +204,8 @@ private slots:
         qApp->setStyleSheet(QString::fromUtf8(qss.readAll()));
         m_systemPalette = QApplication::palette();
 
-        QStandardPaths::setTestModeEnabled(true);   // settings go to a test folder
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_window"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_window"));
 
         // A folder as a user would have it: out of order names, a subfolder,
         // and files that are not media.
@@ -603,10 +607,16 @@ private slots:
         QTest::keyClick(m_window.get(), Qt::Key_P);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
 
-        // P more than 3 s into a file starts it again.
+        // P more than 3 s into a file starts it again. (Right after the
+        // switch back: the seek goes to 12 s, not to the 2 s clip's end.)
         player->pause();
         player->seek(12);
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 10, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 10,
+                                  qPrintable(QStringLiteral("at %1 s of %2 s, %3")
+                                                 .arg(player->position())
+                                                 .arg(player->duration())
+                                                 .arg(player->isSeeking() ? "seeking" : "not seeking")),
+                                  5000);
         QTest::keyClick(m_window.get(), Qt::Key_P);
         QTRY_VERIFY_WITH_TIMEOUT(player->position() < 1, 5000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
@@ -854,12 +864,55 @@ private slots:
         // For all of its time (a coarse timer may end up to 5 % early).
         QVERIFY2(offered.elapsed() >= offerMs * 0.94, qPrintable(QString::number(offered.elapsed())));
         // And no longer: once the button has gone, Ctrl+Z (Cmd+Z) does
-        // nothing either, from that moment on.
+        // nothing either, from that moment on: the key itself, and Undo.
+        QTest::keySequence(m_window.get(), QKeySequence::Undo);
+        QVERIFY(m_window->playlist()->isEmpty());
         m_window->undoClear();
         QVERIFY(m_window->playlist()->isEmpty());
         QTest::qWait(100);
+        QTest::keySequence(m_window.get(), QKeySequence::Undo);
         m_window->undoClear();
         QVERIFY(m_window->playlist()->isEmpty());
+    }
+
+    void ctrlZStillUndoesLateInTheOffer()
+    {
+        // Ctrl+Z (Cmd+Z) works for as long as the Undo button shows, not
+        // only right after the Clear: pressed at 85 % of the offer, the key
+        // itself brings the list back. The offer's timer can end up to 5 %
+        // early, so 85 % leaves 10 % (200 ms here) to spare; a press that a
+        // busy machine made later than 90 % proves nothing either way, and
+        // is tried again (twice at most).
+        const QuickerMessages quicker;
+        const int offerMs = uitiming::ms(ControlBar::kUndoMs);
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
+        QVERIFY(undo);
+        for (int attempt = 1;; ++attempt) {
+            QElapsedTimer offered;
+            offered.start();
+            emit m_window->playlistPanel()->clearRequested();
+            QVERIFY(m_window->playlist()->isEmpty());
+            const int pressAt = offerMs * 85 / 100;
+            while (offered.elapsed() < pressAt)
+                QTest::qWait(int(pressAt - offered.elapsed()));
+            const qint64 pressedAt = offered.elapsed();
+            const bool shown = undo->isVisible();
+            QTest::keySequence(m_window.get(), QKeySequence::Undo);
+            const bool back = m_window->playlist()->count() == 1;
+            if (pressedAt > offerMs * 90 / 100 && attempt < 3 && !back) {
+                qWarning("Ctrl+Z pressed late, at %lld of %d ms: trying again", pressedAt, offerMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!undo->isVisible(), offerMs + 2000);
+                m_window->openFiles({data("clip_30s.mp4")});
+                QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+                continue;
+            }
+            QVERIFY2(shown, qPrintable(QStringLiteral("Undo button gone at %1 of %2 ms").arg(pressedAt).arg(offerMs)));
+            QVERIFY2(back, qPrintable(QStringLiteral("Ctrl+Z did nothing at %1 of %2 ms").arg(pressedAt).arg(offerMs)));
+            QVERIFY(!undo->isVisible());
+            break;
+        }
     }
 
     void undoStaysWhileOtherMessagesShow()

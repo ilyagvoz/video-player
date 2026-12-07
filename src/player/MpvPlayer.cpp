@@ -49,6 +49,7 @@ enum PropertyId : quint64 {
     PropHwdecCurrent,
     PropEofReached,
 };
+static_assert(PropDuration == MpvPlayer::kLengthReportId);
 
 // Command replies for loadfile carry this bit so they can be told apart;
 // other commands and property writes use kOtherReply so failures get logged.
@@ -61,6 +62,8 @@ constexpr quint64 kSeekReplyTag = quint64(1) << 61;
 // bit and the file's generation, so a reply for a file already gone is
 // dropped.
 constexpr quint64 kFormatReplyTag = quint64(1) << 60;
+// The same for the read of a new file's length when it has loaded.
+constexpr quint64 kLengthReplyTag = quint64(1) << 59;
 
 // A keyframe seek that hasn't shown its picture after this long no longer
 // holds back the seeks that wait for it (a picture that never comes).
@@ -776,6 +779,20 @@ void MpvPlayer::startLengthEstimate(double claimed)
     m_bitrateTimer->start();
 }
 
+void MpvPlayer::applyDuration(double seconds)
+{
+    if (m_durationOverride >= 0)
+        return;   // the file's own length is wrong (checkLength())
+    if (m_fileWasLoaded && medialength::implausibleVideoLength(seconds, m_fileBytes)) {
+        startLengthEstimate(seconds);
+        return;
+    }
+    if (seconds != m_duration) {
+        m_duration = seconds;
+        emit durationChanged(seconds);
+    }
+}
+
 void MpvPlayer::setDurationOverride(double seconds)
 {
     m_durationOverride = seconds;
@@ -867,7 +884,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_GET_PROPERTY_REPLY:
-        if ((event.reply_userdata & kFormatReplyTag)
+        if ((event.reply_userdata & kLengthReplyTag)
+            && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_DOUBLE && prop->data)
+                applyDuration(*static_cast<double *>(prop->data));
+        } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
             QString format;
@@ -946,6 +968,21 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         }
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        // The new file's length and place are not known yet. mpv reports
+        // them as gone and then as the new file's, but on a busy computer
+        // only once all its other events are read, well after "file
+        // loaded": the last file's would stand until then, and a seek made
+        // at once (the previous item, then a key) would be cut to the last
+        // file's length. As mpv says when it reports in time: no length, at
+        // the start. (The length is read again once the file has loaded.)
+        if (m_duration != 0.0) {
+            m_duration = 0.0;
+            emit durationChanged(0.0);
+        }
+        if (m_position != 0.0) {
+            m_position = 0.0;
+            emit positionChanged(0.0);
+        }
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
@@ -968,6 +1005,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         }
         emit fileLoaded(m_currentFile);
         checkLength();
+        // Its length, asked for without waiting (see checkLength()). mpv
+        // reports only changes: a file as long as the one before, whose
+        // report of no length in between came too late to be seen, would
+        // get no report at all and keep the length of none set above.
+        mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
         break;
 
     case MPV_EVENT_END_FILE: {
@@ -1064,20 +1106,9 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         }
         break;
     }
-    case PropDuration: {
-        const double v = has ? *static_cast<double *>(prop->data) : 0.0;
-        if (m_durationOverride >= 0)
-            break;   // the file's own length is wrong (checkLength())
-        if (m_fileWasLoaded && medialength::implausibleVideoLength(v, m_fileBytes)) {
-            startLengthEstimate(v);
-            break;
-        }
-        if (v != m_duration) {
-            m_duration = v;
-            emit durationChanged(v);
-        }
+    case PropDuration:
+        applyDuration(has ? *static_cast<double *>(prop->data) : 0.0);
         break;
-    }
     case PropTimePos: {
         const double v = has ? *static_cast<double *>(prop->data) : 0.0;
         if (v != m_position) {
