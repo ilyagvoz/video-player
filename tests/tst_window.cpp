@@ -709,7 +709,8 @@ private slots:
         // made-up width: closed, the playlist leaves room for part of the
         // name, shortened in its middle so ".mp4" stays; open, it leaves so
         // little that only the place in the list and a letter or two fit,
-        // and "5 of 6 · " must stay whole (it used to read "5 of....mp4").
+        // and "5 of 6 · " must stay whole (it used to read "5 of....mp4");
+        // too little room for a few letters of the name leaves "5 of 6".
         QStringList six;
         for (int i = 1; i <= 6; ++i) {
             six.append(m_dir.path()
@@ -733,12 +734,79 @@ private slots:
         QTRY_VERIFY2(fits() && label->text().startsWith(place + QStringLiteral("My "))
                          && label->text().contains(QChar(0x2026)) && label->text().endsWith(QStringLiteral(".mp4")),
                      qPrintable(label->text()));
+        // Open, the playlist leaves room for a stub of the name at most
+        // ("5 of 6 · M…)"), which says nothing: the place alone shows.
         m_window->setPlaylistVisible(true);
-        QTRY_VERIFY2(fits() && label->text().startsWith(place) && label->text().contains(QChar(0x2026))
-                         && label->text().size() > place.size(),
+        QTRY_VERIFY2(fits()
+                         && (label->text() == QStringLiteral("5 of 6")
+                             || (label->text().startsWith(place) && label->text().contains(QChar(0x2026))
+                                 && label->text().size() > place.size() + ControlBar::kNameLetters)),
                      qPrintable(label->text()));
         qInfo("Now playing with the playlist open, %d px: \"%s\"", label->contentsRect().width(),
               qPrintable(label->text()));
+        m_window->setPlaylistVisible(false);
+    }
+
+    void nowPlayingDropsANameStub()
+    {
+        // The third first-use walk: a 576 px window (Fit on a portrait
+        // video) or the playlist open in the default window left
+        // "3 of 8 · E…4". The place in the list alone reads better; with a
+        // few letters' more room the shortened name comes back.
+        const QFontMetrics fm(m_window->font());
+        const QString name = QStringLiteral("Episode 10 of the long summer.mp4");
+        const QString text = QStringLiteral("3 of 8 · ") + name;
+        const int place = fm.horizontalAdvance(QStringLiteral("3 of 8 · "));
+        const int letter = fm.horizontalAdvance(QLatin1Char('M'));
+        QCOMPARE(ControlBar::fitText(fm, text, name, place + 3 * letter), QStringLiteral("3 of 8"));
+        const QString roomy = ControlBar::fitText(fm, text, name, place + 14 * letter);
+        QVERIFY2(roomy.startsWith(QStringLiteral("3 of 8 · Ep")) && roomy.contains(QChar(0x2026))
+                     && roomy.endsWith(QStringLiteral(".mp4")),
+                 qPrintable(roomy));
+        QCOMPARE(ControlBar::fitText(fm, text, name, 10000), text);
+        // A message keeps its words, as before: it is no place in a list.
+        const QString added = QStringLiteral("Added ") + name + QStringLiteral(" to the playlist");
+        const QString shortAdded = ControlBar::fitText(
+            fm, added, name, fm.horizontalAdvance(QStringLiteral("Added  to the playlist")) + 3 * letter);
+        QVERIFY2(shortAdded.startsWith(QStringLiteral("Added ")) && shortAdded.endsWith(QStringLiteral(" to the playlist")),
+                 qPrintable(shortAdded));
+    }
+
+    void playingRowStaysOrangeWhenSelected()
+    {
+        // Clicking the playing file's row (or double-clicking it to play)
+        // selects it; its text used to turn white then, like every other
+        // row, so nothing showed which file plays.
+        m_window->openFiles({m_show});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->setPlaylistVisible(true);
+        auto *view = m_window->findChild<QListView *>(QStringLiteral("PlaylistView"));
+        QVERIFY(view);
+        QTRY_VERIFY(view->isVisible());
+        const QModelIndex current = view->model()->index(m_window->playlist()->currentIndex(), 0);
+        const QModelIndex other = view->model()->index(m_window->playlist()->currentIndex() + 1, 0);
+        QVERIFY(current.isValid() && other.isValid());
+        const auto orangeIn = [view](const QModelIndex &index) {
+            // The text only, right of the row's icon.
+            const QRect row = view->visualRect(index).adjusted(view->iconSize().width() + 16, 0, 0, 0);
+            const QImage image = view->viewport()->grab(row).toImage();
+            int orange = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const QColor c = image.pixelColor(x, y);
+                    if (c.red() > 180 && c.green() > 80 && c.green() < 180 && c.blue() < 110
+                        && c.red() - c.blue() > 100)
+                        ++orange;
+                }
+            }
+            return orange;
+        };
+        view->selectionModel()->select(current, QItemSelectionModel::ClearAndSelect);
+        QTRY_VERIFY2(orangeIn(current) > 15, qPrintable(QString::number(orangeIn(current))));
+        // A selected row that doesn't play stays as it was: not orange.
+        view->selectionModel()->select(other, QItemSelectionModel::ClearAndSelect);
+        QCOMPARE(orangeIn(other), 0);
         m_window->setPlaylistVisible(false);
     }
 

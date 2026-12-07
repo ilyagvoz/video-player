@@ -43,7 +43,8 @@ in the dialog's file-type list.
   previous/next, a seek bar to click or drag, volume and mute, playlist and
   fullscreen.
 - **Keyboard**: Space play/pause · Left/Right 5 s · Shift+Left/Right 30 s ·
-  Up/Down volume · M mute · N/P next/previous · L playlist · F, F11, Enter or
+  Up/Down volume · M mute · N next · P back to the start of the file (in
+  its first 3 seconds: the previous file) · L playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
   Mac) quits. The volume is remembered.
