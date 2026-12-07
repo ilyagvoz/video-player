@@ -11,8 +11,10 @@ dropped because they were late.
 
 On a computer whose graphics chip decodes the format, the first run should
 name a hardware decoder and use far less processor time than the second.
-A clip that the app can't play to the end fails the run (exit code 1);
-the numbers themselves are reported, not judged.
+A clip that the app can't play to the end, or that is still playing at its
+limit (3 x its length + 60 s; the app is then stopped), fails the run (exit
+code 1). The numbers themselves are reported, not judged, and a clip that
+FFmpeg can't make is reported as not measured.
 
 The owner's local checks run it (scripts/local/build-macos.sh,
 scripts/local/build-windows.ps1). By hand:
@@ -32,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -55,6 +58,9 @@ CLIPS = [
                     "-pix_fmt", "yuv420p", "-usage", "realtime"]),
 ]
 
+# Making one clip takes under a minute on a recent computer; past this, give up on it.
+FFMPEG_LIMIT = 900
+
 RUNS = [("app settings", []), ("hardware decoding off", ["hwdec=no"])]
 
 
@@ -72,7 +78,13 @@ def make_clip(ffmpeg, clip, work, seconds):
                "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={seconds}",
                *video, "-c:a", "aac", "-b:a", "96k", tmp]
         t0 = time.monotonic()
-        p = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=FFMPEG_LIMIT)
+        except subprocess.TimeoutExpired:
+            last_err = f"FFmpeg took over {FFMPEG_LIMIT} s"
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            continue
         if p.returncode == 0:
             os.replace(tmp, path)
             print(f"  made {os.path.basename(path)} in {time.monotonic() - t0:.0f} s")
@@ -141,7 +153,20 @@ def play(app, clip_path, extra_opts, seconds):
         before = None if IS_WINDOWS else resource.getrusage(resource.RUSAGE_CHILDREN)
         t0 = time.monotonic()
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+        # Every run ends by `limit`, whatever the app or its player does: a
+        # watchdog kills the app then. That also ends a read from the player
+        # that never returns (a Windows named pipe has no read timeout).
+        killed = threading.Event()
+
+        def watchdog():
+            if proc.poll() is None:
+                killed.set()
+                proc.kill()
+        timer = threading.Timer(limit, watchdog)
+        timer.daemon = True
+        timer.start()
         ipc = None
+        ipc_error = None
         try:
             ipc = connect_ipc(ipc_path, proc, t0 + 30)
             while proc.poll() is None and time.monotonic() - t0 < limit:
@@ -161,21 +186,30 @@ def play(app, clip_path, extra_opts, seconds):
                     r["pixel_format"] = vp.get("hw-pixelformat") or vp.get("pixelformat")
                 time.sleep(0.5)
         except IpcError as e:
-            if proc.poll() is None:
-                r["problems"].append(str(e))
+            ipc_error = str(e)
         finally:
             if ipc:
                 ipc.close()
-        if proc.poll() is None and time.monotonic() - t0 >= limit:
+        # The player's connection can end a moment before the app exits at
+        # the clip's end (a broken pipe): wait for the exit, up to the limit,
+        # and count the connection's end as a problem only if the app then
+        # fails or doesn't exit. Too short a play is caught below either way.
+        try:
+            proc.wait(timeout=max(1.0, limit - (time.monotonic() - t0)))
+        except subprocess.TimeoutExpired:
+            killed.set()
             proc.kill()
-            r["problems"].append(f"did not finish within {limit} s")
+        timer.cancel()
+        proc.wait()   # killed: returns at once
+        if killed.is_set():
+            r["problems"].append(f"did not finish within {limit} s (stopped)")
+        elif ipc_error and proc.returncode != 0:
+            r["problems"].append(f"lost the player: {ipc_error}")
         if IS_WINDOWS:
-            proc.wait()
             r["cpu"] = cpu_seconds_windows(proc)
         else:
             # The app is this script's only child while it runs (the clips
             # are made before), so the children's total grows by its use.
-            proc.wait()
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             r["cpu"] = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
         r["wall"] = time.monotonic() - t0
@@ -237,7 +271,10 @@ def main():
             r = play(args.app, path, opts, args.seconds)
             r.update(clip=clip["label"], run=run_label, seconds=args.seconds)
             r["cpu_percent"] = (100.0 * r["cpu"] / r["wall"]) if r["cpu"] is not None and r["wall"] else None
-            ok = r["exit_code"] == 0 and not r["problems"] and r["played"] >= args.seconds * 0.9
+            # The position is read every half second or so, so the last
+            # reading can be up to about a second before the clip's end.
+            ok = r["exit_code"] == 0 and not r["problems"] \
+                and r["played"] >= min(args.seconds * 0.9, args.seconds - 1.5)
             if not ok and r["exit_code"] == 0 and not r["problems"]:
                 r["problems"].append(f"played {r['played']:.1f} of {args.seconds} s")
             r["passed"] = ok
@@ -279,11 +316,13 @@ def main():
             parts.append(f"{clip['label']}: {describe(mine[0]['decoder'])} {mine[0]['cpu_percent']:.0f}% CPU, "
                          f"{mine[0]['dropped']} dropped (software {mine[1]['cpu_percent']:.0f}%, "
                          f"{mine[1]['dropped']} dropped)")
-    summary = "; ".join(parts) or "nothing measured"
+    summary = "; ".join(parts) or ("nothing measured: " + "; ".join(skipped) if skipped else "nothing measured")
     with open(os.path.join(args.out, "summary.txt"), "w", encoding="utf-8") as f:
         f.write(summary + "\n")
     print(summary)
-    return 1 if failed or not rows else 0
+    # Reported, not judged: only a clip the app couldn't play fails the run.
+    # A clip FFmpeg couldn't make is reported as not measured.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
