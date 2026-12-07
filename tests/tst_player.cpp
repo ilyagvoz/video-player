@@ -575,6 +575,52 @@ private slots:
         QVERIFY2(std::abs(player.position() - 7) < 0.15, qPrintable(QString::number(player.position())));
     }
 
+    // A slow seek (a big 4K file, a file on a network drive) is never cut
+    // short. The player ends a seek mpv took but sent no playback-restart
+    // for (seekThatCantBeMadeEnds()) only once mpv is no longer seeking, a
+    // second after it took it. Slow on any machine: a filter lets mpv
+    // decode at most 10 times as fast as the file plays, and every frame
+    // from the keyframe on goes through it (hr-seek-framedrop=no), so the
+    // exact seek to 19.5 s, 195 frames past its keyframe, takes about 2 s.
+    void slowSeekIsNotCutShort()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("hr-seek-framedrop"), false);
+        player.setMpvProperty(QStringLiteral("vf"), QStringLiteral("lavfi=[realtime=speed=10]"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(media("seek_longgop.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 100 && player.isPaused() && !player.isSeeking()
+                                     && !restarted.isEmpty(), kTimeoutMs);
+        restarted.clear();
+        int endedEarly = 0;     // the player said done while mpv still sought
+        QList<double> sentTo;   // what the bar was told after the seek
+        connect(&player, &MpvPlayer::positionChanged, this, [&](double v) {
+            sentTo.append(v);
+            if (!player.isSeeking() && player.getMpvProperty(QStringLiteral("seeking")).toBool())
+                ++endedEarly;
+        });
+        QElapsedTimer clock;
+        clock.start();
+        player.seek(19.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 20000);
+        const qint64 took = clock.elapsed();
+        qInfo("the exact seek ended after %lld ms", took);
+        QCOMPARE(endedEarly, 0);
+        QVERIFY2(!player.getMpvProperty(QStringLiteral("seeking")).toBool(), "mpv was still seeking");
+        QCOMPARE(restarted.size(), 1);   // it ended with its own picture
+        for (double v : std::as_const(sentTo))
+            QVERIFY2(v > 19.4, qPrintable(QStringLiteral("the bar went to %1").arg(v)));
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(at - 19.5) < 0.15, qPrintable(QString::number(at)));
+        // The filter made the seek slower than the player's one-second wait;
+        // without it this test would prove nothing.
+        QVERIFY2(took > 1500, qPrintable(QString::number(took)));
+    }
+
     // A live stream, or a file read from a pipe, can't be seeked beyond
     // what mpv has read. mpv then drops the seek ("Cannot seek in this
     // stream") and sends no playback-restart; the seek must still end, or
@@ -637,10 +683,21 @@ private slots:
                 qInfo("log '%s', %s seek: ended after %lld ms", log, exact ? "exact" : "keyframe", took);
                 if (*log == '\0')
                     QVERIFY2(took < 900, "mpv's log says so at once");
+                else   // not sooner: mpv may not have run a seek it took yet
+                    QVERIFY2(took >= 1000, qPrintable(QStringLiteral("gave up after %1 ms").arg(took)));
                 QVERIFY2(std::abs(player.position() - at) < 0.15, qPrintable(QString::number(player.position())));
                 QVERIFY(!position.isEmpty());
                 QVERIFY2(std::abs(position.last().first().toDouble() - at) < 0.15, "the bar goes back to the picture");
+                // The picture stayed: there is nothing for finishSeek() to
+                // land, and relative seeks count from the picture again.
+                QVERIFY(!player.isKeyframeSeek());
             }
+            // A relative seek counts from the picture, not from the place
+            // that couldn't be reached.
+            player.seekRelative(1.0, /*exact=*/true);
+            QVERIFY2(std::abs(player.position() - (at + 1.0)) < 0.15, qPrintable(QString::number(player.position())));
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - (at + 1.0)) < 0.15, qPrintable(QString::number(player.position())));
             // A seek back, within what was read, is made as usual.
             player.seek(0.5);
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
