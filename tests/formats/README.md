@@ -20,8 +20,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
    (below). It also turns on the app's mpv IPC
    (`--mpv-option input-ipc-server=…`) to watch the app's own player.
 3. **Check.** A file passes when all of these hold:
-   - the app played it to the end by itself (exit code 0, mpv reported end
-     of file) and at least 75% of its length was seen playing;
+   - the app played it to the end by itself (exit code 0) and at least 75%
+     of its length played: it was seen playing that far, or mpv reported the
+     end of the file after at least that much playing time (real time from
+     the first position seen until the app quit). The position alone can
+     stop short: mpv reports the end while the last audio is still queued
+     and plays it out before the app quits (most of a 1 s WavPack clip,
+     whose blocks are 0.5 s long). mpv's end report alone is not enough
+     either: a player that stops early also reports it, and then its playing
+     time is too short;
    - an audio decoder ran (when the file has sound);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
@@ -124,9 +131,17 @@ picture of the whole screen per video clip.
 - With `ao=null` and mpv's default 0.4 s of audio buffering, mpv reports the
   end of an audio file while its last 0.4 s is still queued; the app then
   quits, so the last position seen is short of the end. The script shrinks
-  the buffers (`ao-null-buffer`, `audio-buffer`) and counts mpv's own
-  end-of-file report as proof of reaching the end. This is a test-only
-  effect: in normal use mpv plays out the buffer.
+  the buffers (`ao-null-buffer`, `audio-buffer`, with 64-sample bursts so an
+  8 kHz file is not cut) and counts mpv's own end-of-file report as proof of
+  reaching the end, when the playing time until the app quit also covers 75%
+  of the clip. This is a test-only effect: in normal use mpv plays out the
+  buffer. With large audio blocks (WavPack's are 0.5 s) the last position
+  seen stays near a quarter of a 1 s clip, so the end-of-file report decides;
+  the script keeps the events mpv sent before the app closed the connection,
+  even those behind the last reply. `force_end_race.py` forces that race
+  (no pause between requests) and, with `--mpv-option length=0.4`, a player
+  that stops early but still reports the end: the first must pass, the
+  second fail.
 - The CI machine has no GPU: Linux uses Mesa's software OpenGL on Xvfb,
   where mpv's full renderer draws some clips black or only partly though
   they decode fine, so the CI run uses mpv's `gpu-dumb-mode=yes`, which draws
