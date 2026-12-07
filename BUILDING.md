@@ -5,7 +5,7 @@ Video Player is C++17 + Qt 6 (Widgets) + libmpv, built with CMake.
 | Need | Version |
 |---|---|
 | CMake | 3.21 or newer |
-| C++ compiler | MSVC 2022, Apple Clang (Xcode 15+), GCC 11+ or Clang 14+ |
+| C++ compiler | MSVC 2022, Apple Clang (Xcode 15+, or just its command line tools: Qt needs the Xcode app only to build Qt itself), GCC 11+ or Clang 14+ |
 | Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). The Windows and macOS installers use 6.10.1 (macOS 26 needs 6.9.2 or newer). |
 | libmpv | mpv 0.33 or newer (client API 1.108) |
 | Ninja | recommended generator on every OS |
@@ -108,7 +108,12 @@ Linux is built for quick checks; Windows and macOS are the targets.
   start hands its files to the running app in order and is told to exit;
   starts that race each other (Explorer starts the app once per selected
   file) end with one window that gets every file; a lock or socket left by
-  a crash doesn't block the next start; a hung app doesn't stop a start.
+  a crash doesn't block the next start; a hung app doesn't stop a start;
+  a first start that is still building its window (seconds, on a slow PC)
+  answers the others at once, so they don't open windows of their own (for
+  its first 30 s only, so one stuck before its window stops taking files); a
+  start that gave up waiting never has its file played twice; a player run
+  by another user account is never handed files.
 - `installer_file_types` (Python): what the Windows installer script and
   the macOS Info.plist register, generated as a Windows or macOS build
   would (`cmake/FileTypes.cmake`): every format of the format test under
@@ -168,6 +173,21 @@ cmake -S . -B build -G Ninja -DVP_UI_TESTS=ON
 cmake --build build
 xvfb-run -a ctest --test-dir build --output-on-failure   # plain ctest on Windows/macOS
 ```
+
+Linux CI runs them faster, side by side, each window test on a virtual
+display of its own, and the two long window tests as two processes each
+that share out their test functions:
+
+```sh
+cmake -S . -B build -G Ninja -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
+  -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=2
+cmake --build build
+ctest --test-dir build --output-on-failure -j 12   # no xvfb-run: each test starts its own
+```
+
+`tests/tools/with-xvfb.sh` starts the display for one test, and
+`tests/tools/qtest-shard.sh` runs every N-th test function of a program, with
+a home folder of its own so the shares' saved settings stay apart.
 
 A bare virtual display has no window manager, so the window has no title bar
 and full screen changes nothing. To try the window-size rules with both, and

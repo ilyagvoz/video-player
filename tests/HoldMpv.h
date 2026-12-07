@@ -1,0 +1,105 @@
+#pragma once
+
+// For tests of what happens when mpv's reports come late, as on a busy
+// computer: holds the test's thread until mpv plays a file, without reading
+// mpv's reports meanwhile; or holds mpv itself before it starts the next
+// file, while the window reads what mpv reported before.
+
+#include "player/MpvPlayer.h"
+
+#include <mpv/client.h>
+
+#include <QElapsedTimer>
+#include <QString>
+#include <QThread>
+
+namespace holdmpv {
+
+/// Holds this thread, without reading the player's reports, until mpv plays
+/// `path`. Its "file loaded" and its new state (not idle, not at the end)
+/// then wait unread together. mpv sends changes of its state only once all
+/// its other reports are read, so the state comes after "file loaded"; on a
+/// busy computer that can be some time after. True if mpv got there within
+/// `ms`.
+///
+/// mpv starts playing only once the player has read its reports once: let
+/// the event loop run after making the player, before the file is loaded.
+inline bool untilPlaying(MpvPlayer &player, const QString &path, int ms = 10000)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < ms) {
+        // mpv knows the time from the moment it reports the file loaded;
+        // the file's name first, so the time is not the last file's.
+        if (player.getMpvProperty(QStringLiteral("path")).toString() == path
+            && player.getMpvProperty(QStringLiteral("time-pos")).isValid())
+            return true;
+        QThread::msleep(2);
+    }
+    return false;
+}
+
+/// Holds this thread, without reading the player's reports, until mpv has
+/// stopped and is idle: its reports of that then wait unread. True if mpv
+/// got there within `ms`.
+inline bool untilIdle(MpvPlayer &player, int ms = 10000)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < ms) {
+        if (player.getMpvProperty(QStringLiteral("idle-active")).toBool())
+            return true;
+        QThread::msleep(2);
+    }
+    return false;
+}
+
+/// Holds mpv before it starts the next file it is asked for, as a busy
+/// computer can: the file waits, not started, until release() or the end
+/// of this object. Meanwhile the window reads what mpv reported before
+/// (a file stopped, mpv idle), as it would on a busy computer.
+class BeforeNextFile
+{
+public:
+    explicit BeforeNextFile(MpvPlayer &player)
+        : m_client(mpv_create_client(player.handle(), "test-hold"))
+    {
+        if (m_client)
+            mpv_hook_add(m_client, 0, "on_before_start_file", 0);
+    }
+    ~BeforeNextFile() { release(); }
+    BeforeNextFile(const BeforeNextFile &) = delete;
+    BeforeNextFile &operator=(const BeforeNextFile &) = delete;
+
+    /// Holds this thread, without reading the player's reports, until mpv
+    /// waits here with the next file. True if it did within `ms`.
+    bool reached(int ms = 10000)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        while (m_client && !m_held && clock.elapsed() < ms) {
+            const mpv_event *event = mpv_wait_event(m_client, 0.05);
+            if (event->event_id == MPV_EVENT_HOOK)
+                m_held = static_cast<const mpv_event_hook *>(event->data)->id;
+        }
+        return m_held != 0;
+    }
+
+    /// mpv goes on, with this file and every later one.
+    void release()
+    {
+        if (!m_client)
+            return;
+        if (m_held)
+            mpv_hook_continue(m_client, m_held);
+        mpv_destroy(m_client);
+        m_client = nullptr;
+        m_held = 0;
+    }
+
+private:
+    mpv_handle *m_client;
+    uint64_t m_held = 0;   // the hook mpv waits on
+};
+
+} // namespace holdmpv

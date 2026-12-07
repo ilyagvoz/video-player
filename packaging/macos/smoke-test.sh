@@ -11,7 +11,9 @@
 # and Rosetta present, the Intel half is run too. Also checks that the app
 # carries the third-party notices (licence texts), the same text as
 # packaging/third-party/THIRD-PARTY-NOTICES-macos.txt, where its Help menu
-# looks for them.
+# looks for them, and the MIDI instrument sounds (TimGM6mb.sf2). A .mid among
+# the media files proves MIDI plays: without the sounds it fails to load and
+# the app exits 1.
 set -euo pipefail
 EXPECTED_NOTICES="$(cd "$(dirname "$0")/../third-party" && pwd)/THIRD-PARTY-NOTICES-macos.txt"
 
@@ -48,12 +50,19 @@ NOTICES="$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 cmp "$NOTICES" "$EXPECTED_NOTICES" || { echo "error: the app's notices differ from $EXPECTED_NOTICES" >&2; exit 1; }
 for want in "GNU General Public License, version 2" "GNU Lesser General Public License, version 2.1" \
             "GNU Lesser General Public License, version 3" "GNU General Public License, version 3" \
-            "FFmpeg" "libplacebo" "Qt Core"; do
+            "FFmpeg" "libplacebo" "Qt Core" "TinySoundFont" "TimGM6mb"; do
     grep -qF "$want" "$NOTICES" || { echo "error: the notices do not mention \"$want\"" >&2; exit 1; }
 done
 found="$("$BIN" --notices-path)" || { echo "error: the app did not find its notices (got: $found)" >&2; exit 1; }
 [[ "$found" -ef "$NOTICES" ]] || { echo "error: the app looks for its notices at $found" >&2; exit 1; }
 echo "ok: $(wc -c < "$NOTICES" | tr -d ' ') bytes of notices in the app, found by the app at $found"
+
+echo "== MIDI instrument sounds"
+SOUNDFONT="$APP/Contents/Resources/TimGM6mb.sf2"
+EXPECTED_SOUNDFONT="$(cd "$(dirname "$0")/../../resources/soundfonts" && pwd)/TimGM6mb.sf2"
+[[ -f "$SOUNDFONT" ]] || { echo "error: the app has no $SOUNDFONT" >&2; exit 1; }
+cmp "$SOUNDFONT" "$EXPECTED_SOUNDFONT" || { echo "error: the app's TimGM6mb.sf2 differs from $EXPECTED_SOUNDFONT" >&2; exit 1; }
+echo "ok: MIDI instrument sounds in the app ($(wc -c < "$SOUNDFONT" | tr -d ' ') bytes)"
 
 run_once() {   # run_once <label> [arch -x86_64]
     local label="$1"; shift

@@ -5,6 +5,7 @@
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null).
 
+#include "HoldMpv.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -12,12 +13,14 @@
 #include "ui/DropZone.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/UiTiming.h"
 
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QLabel>
@@ -37,9 +40,11 @@
 #include <QTest>
 #include <QTimer>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <cmath>
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -141,6 +146,28 @@ QList<QPair<QString, QPalette>> lightAndDark()
     return {{QStringLiteral("light"), light}, {QStringLiteral("dark"), dark}};
 }
 
+/// While it lives, the window's message, Undo and fade delays run at a
+/// quarter of their length (ui/UiTiming.h), for the checks that wait for a
+/// message to go or the controls to fade: the delays keep their order and
+/// their lengths against each other.
+class QuickerMessages
+{
+public:
+    QuickerMessages() { uitiming::setScaleForTests(0.25); }
+    ~QuickerMessages() { uitiming::setScaleForTests(1.0); }
+    QuickerMessages(const QuickerMessages &) = delete;
+    QuickerMessages &operator=(const QuickerMessages &) = delete;
+};
+
+/// Plays at `speed` times normal speed, for checks that wait for a file to
+/// play to its end: mpv gets there sooner, and the end, the next file and
+/// the hold on the last frame happen as they do at normal speed. Each test
+/// has a new window, so the next one starts at normal speed.
+void setSpeed(MpvPlayer *player, double speed)
+{
+    player->setMpvProperty(QStringLiteral("speed"), speed);
+}
+
 QStringList names(const Playlist *p)
 {
     QStringList out;
@@ -236,6 +263,7 @@ private slots:
     void autoAdvanceToTheEnd()
     {
         // Short files, played through: each one starts the next.
+        setSpeed(m_window->player(), 4);
         m_window->openFiles({data("clip_160x90.mp4"), data("tone.opus"), data("rotated_90.mp4")});
         QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 20000);
@@ -255,6 +283,7 @@ private slots:
         MpvPlayer *player = m_window->player();
         auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
         auto *seekBar = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        setSpeed(player, 3);   // the 2 s clip plays twice
         m_window->openFiles({data("clip_160x90.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         QTest::qWait(400);   // past the moment the start screen came back before
@@ -300,6 +329,7 @@ private slots:
     {
         // Held on the last frame, the list has finished: what is added plays.
         MpvPlayer *player = m_window->player();
+        setSpeed(player, 4);
         m_window->openFiles({data("clip_160x90.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         drop(m_window.get(), {data("clip_30s.mp4")});
@@ -313,6 +343,7 @@ private slots:
         // mpv may go idle for a moment between two files; the "drop files
         // here" screen must not flash up then.
         auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        setSpeed(m_window->player(), 4);
         m_window->openFiles({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!hint->isVisible(), 3000);
@@ -342,11 +373,27 @@ private slots:
 
     void dropWhilePlayingAppends()
     {
-        m_window->openFiles({data("clip_30s.mp4")});
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        // Opened from the start screen, a file loads; mpv says it is no
+        // longer idle a moment later (on a busy computer, a long moment). A
+        // file added in that moment joins the list after it, as a drop
+        // while it plays does: neither takes over.
+        MpvPlayer *player = m_window->player();
+        const QString first = data("clip_30s.mp4");
+        QObject context;
+        bool addedOnLoad = false;
+        connect(player, &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+            if (path == first && !std::exchange(addedOnLoad, true))
+                m_window->addFiles({data("clip_160x90.mp4")});
+        });
+        m_window->openFiles({first});
+        QVERIFY(holdmpv::untilPlaying(*player, first));
+        QTRY_VERIFY_WITH_TIMEOUT(addedOnLoad, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(player->currentFile(), first);
         drop(m_window.get(), {m_show + QStringLiteral("/Extras"), data("tone.opus"), data("not_media.txt")});
         // Loose files of the drop first, then the folder's.
-        QTRY_COMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "tone.opus", "theme.opus"}));
+        QTRY_COMPARE(names(m_window->playlist()),
+                     QStringList({"clip_30s.mp4", "clip_160x90.mp4", "tone.opus", "theme.opus"}));
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY(m_window->controls()->message().contains(QStringLiteral("2 files")));
         QTest::qWait(300);
@@ -723,6 +770,7 @@ private slots:
 
     void newFileShowsItsNameInFullscreen()
     {
+        const QuickerMessages quicker;
         MpvPlayer *player = m_window->player();
         m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->videoSize().isValid(), 10000);
@@ -740,6 +788,7 @@ private slots:
 
     void volumeMessageGoesAway()
     {
+        const QuickerMessages quicker;
         m_window->setVolumeLevel(40);
         m_window->changeVolume(5);
         QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
@@ -785,12 +834,18 @@ private slots:
 
     void undoIsOfferedForAFewSecondsOnly()
     {
+        const QuickerMessages quicker;
+        const int offerMs = uitiming::ms(ControlBar::kUndoMs);
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QElapsedTimer offered;
+        offered.start();
         emit m_window->playlistPanel()->clearRequested();
         auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
         QTRY_VERIFY(undo->isVisible());
-        QTRY_VERIFY_WITH_TIMEOUT(!undo->isVisible(), ControlBar::kUndoMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!undo->isVisible(), offerMs + 2000);
+        // For all of its time (a coarse timer may end up to 5 % early).
+        QVERIFY2(offered.elapsed() >= offerMs * 0.94, qPrintable(QString::number(offered.elapsed())));
         QTest::qWait(100);
         m_window->undoClear();
         QVERIFY(m_window->playlist()->isEmpty());
@@ -798,6 +853,7 @@ private slots:
 
     void undoStaysWhileOtherMessagesShow()
     {
+        const QuickerMessages quicker;
         MpvPlayer *player = m_window->player();
         ControlBar *bar = m_window->controls();
         m_window->openFiles({data("clip_30s.mp4")});
@@ -821,6 +877,7 @@ private slots:
 
     void briefMessageDoesNotCutALongOneShort()
     {
+        const QuickerMessages quicker;
         ControlBar *bar = m_window->controls();
         const QString longOne = QStringLiteral("Can't play broken.mkv: no video or audio");
         bar->showMessage(longOne);
@@ -829,7 +886,7 @@ private slots:
         // After the volume's second, the first message is back for the rest
         // of its time, then goes.
         QTRY_COMPARE_WITH_TIMEOUT(bar->message(), longOne, 2500);
-        QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), ControlBar::kMessageMs + 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), uitiming::ms(ControlBar::kMessageMs) + 1000);
         m_window->setVolumeLevel(100);
     }
 
@@ -838,6 +895,7 @@ private slots:
         // About 1000 px wide with the playlist open: the bar is narrow, and
         // a long file name is shortened in the middle while "Added ... to
         // the playlist" stays whole.
+        const QuickerMessages quicker;
         const QString longName = QStringLiteral("A rather long episode name - Season 1 Episode 10 (Director's cut).mp4");
         const QString longPath = m_dir.path() + QLatin1Char('/') + longName;
         QVERIFY(QFile::exists(longPath) || QFile::copy(data("clip_160x90.mp4"), longPath));
@@ -868,7 +926,7 @@ private slots:
             QVERIFY2(m_window->findChild<QWidget *>(QLatin1String(name))->isVisible(), name);
         // Once the message has gone, everything that fits is back.
         auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
-        QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), ControlBar::kMessageMs + 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), uitiming::ms(ControlBar::kMessageMs) + 1000);
         QTRY_VERIFY(time->isVisibleTo(bar));
     }
 
@@ -878,6 +936,7 @@ private slots:
         // zone is one panel, "Play", and a drop on either half plays.
         MpvPlayer *player = m_window->player();
         DropZone *zone = m_window->dropZone();
+        setSpeed(player, 4);
         m_window->openFiles({data("clip_160x90.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         QMimeData mime;
@@ -913,11 +972,13 @@ private slots:
         // under which Previous goes to the file before anyway: only the
         // end-of-list rule makes this press leave the last file.
         MpvPlayer *player = m_window->player();
+        setSpeed(player, 4);   // to the end sooner; normal speed for the presses
         m_window->openFiles({data("clip_160x90.mp4"), data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 1 && player->duration() > 25, 20000);
         player->seek(28.5);
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         QVERIFY(player->position() > MainWindow::kRestartThreshold);
+        setSpeed(player, 1);
         // One press: the file before plays, not a rewind of the last one.
         QTest::keyClick(m_window.get(), Qt::Key_P);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
@@ -926,11 +987,13 @@ private slots:
 
         // A single file, held at its end past 3 s: Previous plays it again
         // from the start, not paused.
+        setSpeed(player, 4);
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25 && !player->isIdle(), 10000);
         player->seek(28.5);
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         QVERIFY(player->position() > MainWindow::kRestartThreshold);
+        setSpeed(player, 1);
         m_window->playPrevious();
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isAtEnd() && player->position() < 1.5, 5000);
     }
@@ -1010,6 +1073,31 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // The wheel over the video turns the volume up when moved away from you,
+    // as on the volume slider, also with macOS's natural scrolling, where Qt
+    // reports the same movement with its sign turned round ("inverted").
+    void wheelOverVideoFollowsTheWheel()
+    {
+        m_window->setVolumeLevel(50);
+        auto *slider = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(slider);
+        const QPointF at(m_window->width() / 2.0, m_window->height() / 2.0);
+        auto wheel = [&](int dy, bool inverted) {
+            QWheelEvent e(at, m_window->mapToGlobal(at), QPoint(), QPoint(0, dy), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, inverted);
+            QApplication::sendEvent(m_window.get(), &e);
+        };
+        wheel(120, false);   // away from you
+        QCOMPARE(slider->value(), 55);
+        wheel(-120, true);   // away from you, natural scrolling
+        QCOMPARE(slider->value(), 60);
+        wheel(120, true);    // towards you, natural scrolling
+        QCOMPARE(slider->value(), 55);
+        wheel(-120, false);  // towards you
+        QCOMPARE(slider->value(), 50);
+        m_window->setVolumeLevel(100);
+    }
+
     void seekBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});
@@ -1073,14 +1161,15 @@ private slots:
     {
         if (!m_hasVideo)
             QSKIP("No OpenGL video here: the controls rightly stay up without a picture");
+        const QuickerMessages quicker;
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
         QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2, 60));
-        // Paused: they stay.
+        // Paused: they stay, well past the time they fade after.
         m_window->player()->pause();
-        QTest::qWait(2600);
+        QTest::qWait(uitiming::ms(2000) + 600);
         QVERIFY(m_window->controlsShown());
-        // Playing and the mouse still: they fade after 2 s.
+        // Playing and the mouse still: they fade after 2 s (here a quarter).
         m_window->player()->play();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controls()->isVisible(), 2000);
@@ -1166,8 +1255,11 @@ private slots:
         QCOMPARE(previouslyShown, 0);   // at the narrowest, only play, previous and next
     }
 
+    // The About box reads in both modes, and shows the app's icon also
+    // with no app-wide icon set, as on macOS (main.cpp sets none there).
     void aboutBoxReadsInLightAndDarkMode()
     {
+        QVERIFY(QApplication::windowIcon().isNull());   // as on macOS
         QAction *about = nullptr;
         for (QAction *a : m_window->actions()) {
             if (a->menuRole() == QAction::AboutRole)
@@ -1187,6 +1279,8 @@ private slots:
                 poll.stop();
                 seen = true;
                 bad = unreadable(box);
+                if (box->iconPixmap().isNull())
+                    bad << QStringLiteral("no icon");
                 if (qEnvironmentVariableIsSet("VP_SHOT_DIR"))
                     box->grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/about-" + mode + ".png");
                 box->accept();
@@ -1316,6 +1410,7 @@ private slots:
     {
         m_window->resize(700, 500);
         QTRY_COMPARE(m_window->size(), QSize(700, 500));
+        setSpeed(m_window->player(), 4);
         m_window->openFiles({data("clip_160x90.mp4"), data("rotated_90.mp4")});
         QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 15000);

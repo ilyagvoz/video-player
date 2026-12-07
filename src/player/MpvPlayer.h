@@ -46,8 +46,17 @@ public:
 
     // --- state (last values reported by mpv) --------------------------------
     QString currentFile() const { return m_currentFile; }
+    /// The file most recently asked for with load(). Differs from
+    /// currentFile() while a newer load is on its way: then mpv's events
+    /// about the earlier file arrive late, after mpv has moved on.
+    QString requestedFile() const { return m_lastRequested; }
     bool isPaused() const { return m_paused; }
     bool isIdle() const { return m_idle; }
+    /// A file asked for with load() that mpv hasn't started yet (nor
+    /// refused). Whatever mpv reports meanwhile, like a file that stopped
+    /// or ended, is about a file before it, even one of the same name
+    /// asked for again: mpv may report a file's end some time after it.
+    bool isStarting() const { return m_starting; }
     /// The file played to its end and is held there, paused on its last
     /// frame (only with setHoldAtEnd(true); mpv's eof-reached).
     bool isAtEnd() const { return m_atEnd; }
@@ -98,8 +107,8 @@ public slots:
 public:
     /// Why `path` can't be played, in words for the user, from mpv's error
     /// code and what can be seen of the file: missing, unreadable, empty,
-    /// a MIDI file (notes, not sound; mpv has no synthesizer), not a media
-    /// file or damaged.
+    /// a MIDI file that is damaged or whose instrument sounds are missing,
+    /// not a media file or damaged.
     static QString describeLoadError(const QString &path, int mpvError);
 
 signals:
@@ -147,6 +156,9 @@ private:
     QHash<quint64, QString> m_pendingLoads;   // command token -> path
     QHash<qint64, QString> m_entryPaths;      // playlist entry id -> path
     QString m_lastRequested;                  // fallback if ids are missing
+    quint64 m_lastLoadToken = 0;              // the last load() asked for
+    qint64 m_lastLoadEntry = -1;              // its entry id (-1: mpv hasn't said, 0: any)
+    bool m_starting = false;                  // isStarting()
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it

@@ -21,7 +21,7 @@
     8. Inno Setup: dist\VideoPlayer-<version>-windows-x64-setup.exe.
     9. packaging\windows\smoke-test.ps1: installs it for the current user,
        silently, into a temporary folder, checks the notices and the
-       "Open with" entries, plays three sample files to the end, uninstalls.
+       "Open with" entries, plays four sample files to the end (one is MIDI music), uninstalls.
    10. The window-size test (when the code has it) in real windows on this
        PC's desktop.
    11. The format test (when the code has it and FFmpeg is installed): makes
@@ -82,7 +82,7 @@ $PSDefaultParameterValues['Invoke-RestMethod:UseBasicParsing'] = $true
 $QtVersion   = '6.10.1'               # the installers' Qt (BUILDING.md)
 $QtArch      = 'win64_msvc2022_64'    # Qt for MSVC 2022, 64-bit
 $PipPackages = @('aqtinstall==3.3.0', 'cmake==3.31.10', 'ninja==1.13.2', 'pillow==12.1.1')
-$SmokeMedia  = @('tests\data\clip_160x90.mp4', 'tests\data\tone.opus', 'tests\data\rotated_90.mp4')
+$SmokeMedia  = @('tests\data\clip_160x90.mp4', 'tests\data\tone.opus', 'tests\data\rotated_90.mp4', 'tests\data\tune.mid')
 $AppId       = '{6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4}'   # packaging\windows\VideoPlayer.iss.in
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path   # this script's checkout

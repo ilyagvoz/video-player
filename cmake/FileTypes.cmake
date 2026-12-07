@@ -15,14 +15,16 @@
 
 # Every format the format test plays (tests/formats/generate_clips.py) is
 # here, and each of these is one the app plays from a folder too
-# (src/playlist/MediaFiles.cpp). Not here: .mid, which holds notes, not
-# sound (the app says so).
+# (src/playlist/MediaFiles.cpp). MIDI music (.mid .midi .kar .rmi) is here
+# too: it holds notes, not sound, and the app plays them with its own
+# synthesizer (src/player/MidiStream.h).
 set(VP_VIDEO_EXTENSIONS
     3g2 3gp asf avi divx dv f4v flv h264 h265 hevc m2t m2ts m2v m4v mk3d mkv
     mov mp4 mpe mpeg mpg mts mxf ogm ogv qt rm rmvb ts vob webm wmv y4m)
 set(VP_AUDIO_EXTENSIONS
     aac ac3 aif aifc aiff alac amr ape au caf dts eac3 flac m4a m4b mka mp2
-    mp3 mpa oga ogg opus ra spx tta voc w64 wav weba wma wv)
+    mp3 mpa oga ogg opus ra spx tta voc w64 wav weba wma wv
+    mid midi kar rmi)
 
 # Writes the Inno Setup script for this version to <out_file>.
 function(vp_write_iss out_file source_dir version)

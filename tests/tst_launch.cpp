@@ -154,7 +154,9 @@ private slots:
     // --exit-on-end.
     void launchWithFilesPlaysThemInOrder()
     {
-        auto app = start({QStringLiteral("--exit-on-end"), data("tone.mp3"), data("clip_160x90.mp4")});
+        // At four times normal speed: the files end sooner, in the same order.
+        auto app = start({QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=4"),
+                          data("tone.mp3"), data("clip_160x90.mp4")});
         QVERIFY(app->waitForFinished(60000));
         const QString log = QString::fromUtf8(app->readAll());
         QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(log));
@@ -257,7 +259,8 @@ private slots:
 
         QElapsedTimer timer;
         timer.start();
-        auto next = start({QStringLiteral("--exit-on-end"), data("clip_160x90.mp4")});
+        auto next = start({QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=4"),
+                           data("clip_160x90.mp4")});
         QVERIFY(next->waitForFinished(60000));
         const QString nextLog = QString::fromUtf8(next->readAll());
         QVERIFY2(next->exitCode() == 0, qPrintable(nextLog));

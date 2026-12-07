@@ -9,6 +9,7 @@
 // to print the times.
 
 #include "BigFolder.h"
+#include "HoldMpv.h"
 
 #include "playlist/MediaFiles.h"
 #include "player/MpvPlayer.h"
@@ -25,6 +26,7 @@
 #include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
@@ -356,8 +358,9 @@ private slots:
     void playingGoesOnWhenTheListRanOutWhileReading()
     {
         // The top folder holds one file that can't play; the real one is
-        // in a subfolder that takes a while to read. When the first fails
-        // the list has run out, and the next file found must still play.
+        // in a subfolder that takes a while to read (held here until the
+        // first has failed). When the first fails the list has run out, and
+        // the next file found must still play.
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const QString root = tmp.path() + QStringLiteral("/Mix");
@@ -368,9 +371,14 @@ private slots:
         broken.close();
         const QString good = root + QStringLiteral("/sub/clip.mp4");
         QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), good));
-        media::setFolderDelayForTests(1500);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        DriveGate gate;
+        gate.hold(root + QStringLiteral("/sub"));
         m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/sub")));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(broken.fileName()).isEmpty(), 10000);
+        QVERIFY(m_window->isReadingFolders());
+        QCOMPARE(m_window->playlist()->count(), 1);   // the list has run out
+        gate.releaseAll();
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), good, 15000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
     }
@@ -527,6 +535,44 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
         QCOMPARE(m_window->player()->currentFile(), a);
+    }
+
+    void undoBeforeMpvsReportsAreReadKeepsTheFileBroughtBack()
+    {
+        // A plays; the big folder is added, and the list cleared before any
+        // of its files came. Undo comes before the window has read mpv's
+        // reports that A loaded and then stopped, and mpv is slow to start A
+        // again: a busy computer. Those reports are about A before the
+        // Clear, not A asked for again, so A is still on its way: the
+        // folder's first files, read again meanwhile, join the list after A
+        // rather than taking over as if nothing played.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({a});
+        QVERIFY(holdmpv::untilPlaying(*player, a));   // its reports wait unread
+
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        m_window->clearPlaylist();
+        QVERIFY(holdmpv::untilIdle(*player));   // so does its report of that
+
+        holdmpv::BeforeNextFile hold(*player);
+        m_window->undoClear();
+        QVERIFY(hold.reached());
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 1, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        hold.release();
+        QVERIFY(loaded.wait(10000));
+        QCOMPARE(loaded.first().first().toString(), a);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(player->currentFile(), a);
     }
 
     void movingTheLastFileAddedWhileReadingKeepsTheFolderTogether()
