@@ -64,6 +64,8 @@ private slots:
         QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
 
         QSignalSpy idle(&player, &MpvPlayer::idleChanged);
+        // Four times normal speed: to the end sooner, the end the same.
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
         player.load(media("clip_160x90.mp4"));
         player.play();
         QVERIFY(ended.wait(kTimeoutMs));
@@ -144,6 +146,9 @@ private slots:
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy reached(&player, &MpvPlayer::reachedEnd);
         player.setHoldAtEnd(true);
+        // Four times normal speed: the 2 s clip is played to its end three
+        // times; the ends are the same.
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
         player.load(media("clip_160x90.mp4"));
         player.play();
         QVERIFY(reached.wait(kTimeoutMs));

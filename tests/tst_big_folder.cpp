@@ -356,8 +356,9 @@ private slots:
     void playingGoesOnWhenTheListRanOutWhileReading()
     {
         // The top folder holds one file that can't play; the real one is
-        // in a subfolder that takes a while to read. When the first fails
-        // the list has run out, and the next file found must still play.
+        // in a subfolder that takes a while to read (held here until the
+        // first has failed). When the first fails the list has run out, and
+        // the next file found must still play.
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const QString root = tmp.path() + QStringLiteral("/Mix");
@@ -368,9 +369,14 @@ private slots:
         broken.close();
         const QString good = root + QStringLiteral("/sub/clip.mp4");
         QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), good));
-        media::setFolderDelayForTests(1500);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        DriveGate gate;
+        gate.hold(root + QStringLiteral("/sub"));
         m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/sub")));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(broken.fileName()).isEmpty(), 10000);
+        QVERIFY(m_window->isReadingFolders());
+        QCOMPARE(m_window->playlist()->count(), 1);   // the list has run out
+        gate.releaseAll();
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), good, 15000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
     }
