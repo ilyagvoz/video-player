@@ -1224,6 +1224,17 @@ void TestSizing::steppedMinimumSize()
         QCOMPARE(qRound(m.width() * dpr) % step, 0);
         QCOMPARE(qRound(m.height() * dpr) % step, 0);
     }
+    // Just below a whole ratio long runs of sizes miss the step (at 1.95,
+    // 11 to 21 logical px are all odd physical sizes): still found.
+    for (int k = 101; k <= 197; ++k) {
+        const qreal dpr = k / 100.0;
+        const int step = sizeStepFor(true, dpr);
+        for (int v = 1; v < 400; ++v) {
+            const QSize m = steppedMinimum(QSize(v, v), dpr, step);
+            QVERIFY2(qRound(m.width() * dpr) % step == 0,
+                     qPrintable(QStringLiteral("%1 at %2").arg(v).arg(dpr)));
+        }
+    }
     // Whole ratios and other platforms: as asked.
     QCOMPARE(steppedMinimum(QSize(201, 151), 2.0, 2), QSize(201, 151));
     QCOMPARE(steppedMinimum(QSize(201, 151), 1.5, 1), QSize(201, 151));

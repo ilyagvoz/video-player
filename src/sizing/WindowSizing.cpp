@@ -423,12 +423,16 @@ int sizeStepFor(bool logicalPixelSteps, qreal dpr)
 
 QSize steppedMinimum(const QSize &minimum, qreal dpr, int step)
 {
+    constexpr int kMaxStepSearch = 64;
     if (step <= 1 || !(dpr > 0) || minimum.isEmpty())
         return minimum;
     const auto side = [dpr, step](int logical) {
-        // Within `step` logical pixels there is always one: each adds at
-        // least one physical pixel.
-        for (int v = logical; v < logical + 4 * step; ++v) {
+        // At 150 % or 175 % the next logical pixel or two has one. Just
+        // below a whole ratio (190 %: 1.9, 3.8, 5.7...) a run of sizes all
+        // miss the step, up to about 1 / (step - dpr) of them: look that far,
+        // but give up past kMaxStepSearch (beyond 198 %), where the window
+        // manager's step may then cost Fit a pixel (WindowSizer warns).
+        for (int v = logical; v <= logical + kMaxStepSearch; ++v) {
             if (qRound(v * dpr) % step == 0)
                 return v;
         }
