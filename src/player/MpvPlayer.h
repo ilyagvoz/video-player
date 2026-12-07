@@ -46,6 +46,10 @@ public:
 
     // --- state (last values reported by mpv) --------------------------------
     QString currentFile() const { return m_currentFile; }
+    /// The file most recently asked for with load(). Differs from
+    /// currentFile() while a newer load is on its way: then mpv's events
+    /// about the earlier file arrive late, after mpv has moved on.
+    QString requestedFile() const { return m_lastRequested; }
     bool isPaused() const { return m_paused; }
     bool isIdle() const { return m_idle; }
     /// The file played to its end and is held there, paused on its last
