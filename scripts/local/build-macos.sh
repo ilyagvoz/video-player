@@ -40,7 +40,8 @@
 #      video and audio formats with FFmpeg (installed with Homebrew if
 #      missing) and plays each one in the app.
 #
-# Steps 7 to 11 are checks: one failing doesn't stop the others.
+# The tests of step 5 and steps 7 to 11 are checks: one failing doesn't stop
+# the others.
 #
 # Usage:  scripts/local/build-macos.sh [--branch NAME] [--clean] [--skip-formats]
 #   --branch NAME    build that branch of the GitHub repository (for example
@@ -100,6 +101,11 @@ mkdir -p "$DIST" "$DEPS"
 # Results of an earlier run must not show up as this run's.
 rm -rf "${DIST:?}/format-results" "$DIST"/VideoPlayer-*-macos.dmg "$DIST"/prores-*.log "$DIST"/hwdec-*.log "$DIST/decoding-4k"
 LOG="$DIST/local-build-log.txt"
+# Colours only for a person at a terminal: decided before the output goes
+# through tee, so a run started by another program (Claude Code, a CI job)
+# keeps escape codes out of the log it reads back.
+ON_TERMINAL=0
+[[ -t 1 ]] && ON_TERMINAL=1
 exec > >(tee "$LOG") 2>&1
 
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
@@ -110,7 +116,7 @@ FAILED=0    # any step or check failed: the verdict is FAIL
 BLOCKED=0   # a build step failed: later steps can't run
 STARTED_ALL=$SECONDS
 
-if [[ -t 1 ]] || [[ -n ${TERM:-} && $TERM != dumb ]]; then
+if [[ $ON_TERMINAL == 1 && ${TERM:-dumb} != dumb ]]; then
     C_CYAN=$'\e[36m' C_GREEN=$'\e[32m' C_RED=$'\e[31m' C_YELLOW=$'\e[33m' C_OFF=$'\e[0m'
 else
     C_CYAN='' C_GREEN='' C_RED='' C_YELLOW='' C_OFF=''
@@ -390,6 +396,7 @@ decoding() {
 # desktop, with the menu bar and the Dock. It crashed once on GitHub's Mac
 # and the cause was never found, so a crash here prints the crash report and
 # a backtrace from a second run under lldb, and keeps both in dist/.
+LLDB_LIMIT=${VP_LLDB_LIMIT:-600}   # seconds for the run under lldb
 window_size() {
     local bin="$BUILD/bin/tst_window_size" status=0 started f
     echo "${C_YELLOW}Windows open, play short clips and resize themselves for about half a minute.${C_OFF}"
@@ -409,9 +416,23 @@ window_size() {
     echo "== again under lldb (backtrace of every thread if it crashes)"
     echo "(If macOS asks for your password to let lldb attach, type it: developer"
     echo " mode is off on this Mac. Or press Cancel: then only the backtrace is missing.)"
+    # With a time limit: if nobody answers macOS's password box for the
+    # debugger, the run must still end and write its summary.
+    local lldb_out="$DIST/tst_window_size-lldb.txt" lpid waited=0
     VP_REQUIRE_PIXELS=1 QTEST_FUNCTION_TIMEOUT=60000 \
-        lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$bin" 2>&1 \
-        | tee "$DIST/tst_window_size-lldb.txt" || true
+        lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$bin" >"$lldb_out" 2>&1 </dev/null &
+    lpid=$!
+    while kill -0 "$lpid" 2>/dev/null; do
+        if (( waited >= LLDB_LIMIT )); then
+            kill -9 "$lpid" 2>/dev/null || true
+            pkill -9 -x tst_window_size 2>/dev/null || true
+            echo "error: lldb did not finish within $LLDB_LIMIT s (a password box for the debugger may have been waiting); stopped it" >> "$lldb_out"
+            break
+        fi
+        sleep 1; waited=$((waited + 1))
+    done
+    wait "$lpid" 2>/dev/null || true
+    cat "$lldb_out"
     return 1
 }
 
@@ -461,7 +482,10 @@ step "Qt $QT_VERSION ($QT_ARCH)" qt
 step "libmpv for macOS $MIN_MACOS+ (${MAC_ARCHS[*]}, from source)" libmpv
 step "Configure (CMake)" configure
 step "Build" build
-step "Tests (ctest)" run_tests
+# A check, not a step: one test that fails on this desktop (a macOS
+# permission box left unanswered, a busy machine) must not stop the disk
+# image, the smoke test and the other checks from running.
+step "Tests (ctest)" run_tests check
 
 if [[ -x "$SRC/packaging/macos/make-dmg.sh" && -f "$SRC/cmake/Packaging.cmake" ]]; then
     step "Make the .dmg" make_dmg
