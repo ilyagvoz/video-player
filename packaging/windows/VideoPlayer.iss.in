@@ -49,12 +49,13 @@ Name: "openwith"; Description: "Add Video Player to ""Open with"" for video and 
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [InstallDelete]
-; Upgrade: before it copies its files, Setup lets the installed version's own
-; uninstaller remove that version's files (see RemovePreviousVersion below).
-; This entry deletes nothing itself: it is only the hook, as Inno Setup runs
-; it after closing a running copy of the app and before copying any file.
-; scripts/wine/check-upgrade.sh checks all this under Wine.
-Type: files; Name: "{app}\VideoPlayer.upgrade-hook"; Check: RemovePreviousVersion
+; Upgrade: before it copies its files, Setup sets the installed version's
+; program folder aside, and installs into an empty one (see
+; SetPreviousVersionAside below). This entry deletes nothing itself: it is
+; only the hook, as Inno Setup runs it after closing a running copy of the
+; app and before copying any file. scripts/wine/check-upgrade.sh checks all
+; this under Wine.
+Type: files; Name: "{app}\VideoPlayer.upgrade-hook"; Check: SetPreviousVersionAside
 
 [Files]
 ; The app first: if a copy of it is still open from this folder (Setup closes
@@ -101,20 +102,29 @@ Filename: "{app}\VideoPlayer.exe"; Description: "{cm:LaunchProgram,Video Player}
 // Upgrading over an installed copy (same folder): a file that the old version
 // shipped and the new one doesn't (a DLL or plugin dropped or renamed, as
 // when the build moves to another Qt or compiler) would otherwise stay in the
-// program folder, where the app could still load it. So Setup first runs the
-// installed version's own uninstaller, silently: it removes exactly the files,
-// shortcuts and "Open with" entries that version recorded, and nothing else,
-// and it leaves the person's settings alone (window size and place, volume:
-// HKCU\Software\VideoPlayer, written by the app, not by Setup). Setup then
-// installs as on a clean machine, in the same folder.
+// program folder, where the app could still load it. So, just before copying,
+// Setup renames the installed version's program folder (to "Video
+// Player.previous") and installs into a new, empty one:
+//   - when the install succeeds, it deletes the set-aside folder;
+//   - when it fails or is cancelled (its own rollback then removes what it
+//     copied), it puts the set-aside folder back, so the installed version
+//     stays whole. Setup writes the shortcuts, "Open with" entries and the
+//     uninstall entry only after the files, so a failure leaves the old ones.
+// The person's settings (window size and place, volume: HKCU\Software\
+// VideoPlayer, written by the app, not by Setup) are never touched.
 //
-// Only when the uninstall entry points at this same folder, its uninstaller
-// is there, and no program file is in use (a copy of the app still open after
-// Setup tried to close it). Otherwise Setup replaces the files in place, as
-// before, and nothing is uninstalled first; an app still open then stops
-// Setup at its first file (see [Files]).
+// Only for the folder of the installed copy, and only when nothing in it is
+// in use (a copy of the app still open after Setup tried to close it).
+// Otherwise Setup replaces the files in place, as before; an app still open
+// then stops Setup at its first file (see [Files]).
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+
+var
+  Installing: Boolean;    // Setup has started installing (and closing the app)
+  Installed: Boolean;     // ... and finished
+  AppFolder: String;      // the program folder
+  SetAside: String;       // where its previous version was set aside, or ''
 
 function FileInUse(const Path: String): Boolean;
 var
@@ -124,9 +134,8 @@ begin
   try
     // Write access, as replacing the file needs: a running program or a
     // loaded DLL refuses it. (Read access is granted even then: under Wine,
-    // an open app was not seen as in use with it, and the uninstaller ran.)
-    // A read-only file counts as in use too: files are then replaced in
-    // place, as before.
+    // an open app was not seen as in use with it.) A read-only file counts
+    // as in use too: files are then replaced in place, as before.
     Stream := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
     Stream.Free;
   except
@@ -134,11 +143,11 @@ begin
   end;
 end;
 
-// The first .exe or .dll under Dir (and its subfolders) that is in use, or ''.
-function ProgramFileInUse(const Dir: String): String;
+// The first file under Dir (and its subfolders) that is in use, or ''.
+function FileInUseUnder(const Dir: String): String;
 var
   Find: TFindRec;
-  Path, Ext: String;
+  Path: String;
 begin
   Result := '';
   if FindFirst(AddBackslash(Dir) + '*', Find) then
@@ -148,72 +157,82 @@ begin
         continue;
       Path := AddBackslash(Dir) + Find.Name;
       if Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
-        Result := ProgramFileInUse(Path)
-      else begin
-        Ext := Lowercase(ExtractFileExt(Find.Name));
-        if ((Ext = '.exe') or (Ext = '.dll')) and FileInUse(Path) then
-          Result := Path;
-      end;
+        Result := FileInUseUnder(Path)
+      else if FileInUse(Path) then
+        Result := Path;
     until (Result <> '') or not FindNext(Find);
   finally
     FindClose(Find);
   end;
 end;
 
-var
-  Installing: Boolean;   // Setup has started installing (and closing the app)
-
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
     Installing := True;
+  if CurStep = ssPostInstall then begin
+    Installed := True;
+    if SetAside <> '' then begin
+      if DelTree(SetAside, True, True, True) then
+        Log('Upgrade: deleted the previous version, set aside in ' + SetAside)
+      else
+        Log('Upgrade: could not delete all of ' + SetAside);
+    end;
+  end;
 end;
 
-function RemovePreviousVersion(): Boolean;
+procedure DeinitializeSetup();
+begin
+  if (SetAside = '') or Installed then
+    exit;
+  // The install failed or was cancelled, and its rollback has removed what
+  // it copied: put the previous version back.
+  if DirExists(AppFolder) then
+    DelTree(AppFolder, True, True, True);
+  if RenameFile(SetAside, AppFolder) then
+    Log('Upgrade: the install did not finish; put the previous version back in ' + AppFolder)
+  else
+    Log('Upgrade: the install did not finish, and the previous version could not be put back from ' + SetAside);
+end;
+
+function SetPreviousVersionAside(): Boolean;
 var
-  Location, Uninstaller, AppDir, Busy: String;
-  ResultCode, I: Integer;
+  Location, Busy, Aside: String;
+  I: Integer;
 begin
   Result := False;   // the [InstallDelete] entry never deletes anything itself
   // Setup also reads this entry earlier, on its "Preparing" step, before it
   // closes a running copy of the app: do nothing then.
-  if not Installing then
+  if not Installing or (SetAside <> '') then
     exit;
-  if not RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', Location) or
-     not RegQueryStringValue(HKA, UninstallKey, 'UninstallString', Uninstaller) then
-    exit;   // nothing installed in this mode: a clean install
-  AppDir := AddBackslash(ExpandConstant('{app}'));
-  Uninstaller := RemoveQuotes(Uninstaller);
-  if CompareText(AddBackslash(Location), AppDir) <> 0 then begin
+  AppFolder := RemoveBackslash(ExpandConstant('{app}'));
+  if not DirExists(AppFolder) or
+     not RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', Location) then
+    exit;   // a clean install
+  if CompareText(RemoveBackslash(Location), AppFolder) <> 0 then begin
     Log('Upgrade: the installed copy is in ' + Location + ', not here; its files stay');
-    exit;
-  end;
-  if not FileExists(Uninstaller) then begin
-    Log('Upgrade: no uninstaller at ' + Uninstaller + '; replacing files in place');
     exit;
   end;
   // Setup has just closed the app, where it could: give it a moment to end.
   for I := 1 to 20 do begin
-    Busy := ProgramFileInUse(AppDir);
+    Busy := FileInUseUnder(AppFolder);
     if Busy = '' then
       break;
     Sleep(250);
   end;
   if Busy <> '' then begin
-    Log('Upgrade: ' + Busy + ' is in use; nothing uninstalled first (replacing the app will stop Setup)');
+    Log('Upgrade: ' + Busy + ' is in use; replacing files in place');
     exit;
   end;
-  Log('Upgrade: removing the installed version''s files with its uninstaller: ' + Uninstaller);
-  if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE,
-              ewWaitUntilTerminated, ResultCode) then
-    Log('Upgrade: could not start the uninstaller: ' + SysErrorMessage(ResultCode))
-  else
-    Log('Upgrade: the uninstaller ended with exit code ' + IntToStr(ResultCode));
-  // It deletes its own .exe just after it ends: wait, so that it can't take
-  // the new version's uninstaller of the same name with it.
-  for I := 1 to 100 do begin
-    if not FileExists(Uninstaller) then
-      break;
-    Sleep(100);
+  Aside := AppFolder + '.previous';
+  I := 2;
+  while DirExists(Aside) or FileExists(Aside) do begin
+    Aside := AppFolder + '.previous' + IntToStr(I);
+    I := I + 1;
   end;
+  if RenameFile(AppFolder, Aside) then begin
+    SetAside := Aside;
+    Log('Upgrade: set the previous version aside in ' + Aside);
+  end else
+    Log('Upgrade: could not set the previous version aside; replacing files in place');
 end;

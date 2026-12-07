@@ -30,9 +30,12 @@ and an extra Qt plugin, which the new build doesn't ship):
      and with it open and playing, install the new build over it: Setup
      must either upgrade completely or stop and leave the older build as it
      was, never a mix of the two
+  7. (first --old only, with --small-disk) the older build installed on a
+     disk with room for one copy only, so the upgrade fails half way: the
+     older build must stay whole, listed in Apps and under "Open with"
 
 usage: check-upgrade.py --old NAME=SETUP.exe [--old NAME=SETUP.exe ...]
-                        [--old-stage DIR] --new SETUP.exe --new-stage DIR
+                        [--old-stage DIR] [--small-disk DIR] --new SETUP.exe --new-stage DIR
                         [--new-version X.Y.Z] --clip FILE --out DIR
 """
 
@@ -358,6 +361,8 @@ def scenario(a, name, old_setup):
         f"{len(new_files)} files; only from the older build: {', '.join(stale) or 'none'}; "
         f"other extra: {', '.join(k for k in extra if k not in old_files) or 'none'}; "
         f"missing: {', '.join(missing) or 'none'}; not the new build's copy: {', '.join(differ[:5]) or 'none'}")
+    aside = [d for d in os.listdir(os.path.dirname(inst_dir())) if d.lower().startswith("video player.")]
+    log(not aside, f"{name}: nothing of the older build left beside the program folder", ", ".join(aside) or "nothing")
     unins = sorted(k for k in new_files if k.startswith("unins"))
     log(unins == ["unins000.dat", "unins000.exe"], f"{name}: one uninstaller", ", ".join(unins))
     ok, out_ver = reg_query(uninstall_key(), "DisplayVersion")
@@ -482,6 +487,59 @@ def scenario_running(a, name, old_setup):
     run_uninstaller(out, "final")
 
 
+def scenario_failed(a, name, old_setup):
+    """An upgrade that fails half way (the disk fills up): the installed
+    version must stay whole, still listed in Apps, still under "Open with",
+    and start. a.small_disk: a folder of the Wine prefix's drive C: on a
+    small file system, with room for one copy of the app and not two."""
+    global INSTALL_DIR_WIN
+    out = os.path.join(a.out, name + "-disk-full")
+    os.makedirs(out, exist_ok=True)
+    print(f"== {name}: an upgrade that fails half way (disk full)", flush=True)
+    clean_slate(out)
+    saved = INSTALL_DIR_WIN
+    INSTALL_DIR_WIN = "C:\\" + os.path.basename(a.small_disk.rstrip("/")) + "\\Video Player"
+    try:
+        if not install_old(old_setup, out, name + " (small disk)"):
+            return
+        old = tree(inst_dir())
+        st = os.statvfs(a.small_disk)
+        note(f"older build installed; {st.f_bavail * st.f_frsize / 1e6:.0f} MB free on the small disk")
+        rc, secs, text = run_setup(a.new, out, "disk-full")
+        for line in text.splitlines():
+            if "Upgrade:" in line or "Rolling back" in line or "space" in line.lower():
+                note("setup log: " + line.split(" ", 2)[-1])
+        files = tree(inst_dir()) if os.path.isdir(inst_dir()) else {}
+        new = tree(a.new_stage)
+        if files == old:
+            state = "the older build, unchanged"
+        elif {k: v for k, v in files.items() if not k.startswith("unins000.")} == new:
+            state = "the new build, complete (the upgrade did not fail)"
+        elif not files:
+            state = "empty: no player"
+        else:
+            n_new = sum(1 for k, v in files.items() if new.get(k) == v and old.get(k) != v)
+            state = f"{len(files)} files, {n_new} of them the new build's"
+        aside = [d for d in os.listdir(os.path.dirname(inst_dir())) if d.lower().startswith("video player.")]
+        ok_key, _ = reg_query(uninstall_key())
+        ow = open_with_state()
+        whole = files == old if rc != 0 else state.startswith("the new build")
+        log(whole and ok_key and ow["command"] and not aside,
+            f"{name}: an upgrade that runs out of disk space leaves one whole version, listed",
+            f"setup exit {rc}; program folder: {state}; Apps entry {'there' if ok_key else 'missing'}; "
+            f"Open with {'there' if ow['command'] else 'missing'}; left beside it: {', '.join(aside) or 'nothing'}")
+        p = start_app(a.clip, "after.log", out)
+        w = find_window()
+        log(bool(w), f"{name}: the older build still starts after the failed upgrade")
+        if w:
+            close_app(w, p)
+        else:
+            p.kill()
+        run_uninstaller(out, "final")
+    finally:
+        INSTALL_DIR_WIN = saved
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--old", action="append", required=True, help="NAME=older installer (.exe)")
@@ -489,6 +547,8 @@ def main():
     ap.add_argument("--new-stage", required=True, help="the folder the new installer was made from")
     ap.add_argument("--new-version", default="0.1.0")
     ap.add_argument("--old-stage", help="the folder the first --old installer was made from")
+    ap.add_argument("--small-disk", help="a folder in the prefix's drive C: on a file system with room "
+                    "for one copy of the app only (the failed-upgrade check)")
     ap.add_argument("--clip", required=True, help="a short video for the app to play")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -500,6 +560,8 @@ def main():
         scenario(a, name, setup)
         if i == 0 and a.old_stage:
             scenario_running(a, name, setup)
+        if i == 0 and a.small_disk:
+            scenario_failed(a, name, setup)
     json.dump({"results": results, "seconds": round(time.monotonic() - t0)},
               open(os.path.join(a.out, "upgrade-checks.json"), "w"), indent=1)
     failed = [r for r in results if not r["ok"]]

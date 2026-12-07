@@ -50,14 +50,16 @@ What it does:
   in the registry under `HKCU\Software\VideoPlayer`) stay, so a later
   install remembers them.
 - Upgrades: a newer installer, run over an installed copy, installs into the
-  same folder with the same choices (it keeps the app id). Before copying
-  its files it lets the installed version's own uninstaller remove that
-  version's files, so nothing the new build no longer ships stays behind;
-  the settings stay. Setup closes an open copy of the app first, where
-  Windows lets it; if the app is still open, Setup stops at its first file,
-  the app itself, before any other file changes (Retry once it is closed;
-  a silent install ends with an error), so the installed version stays
-  whole.
+  same folder with the same choices (it keeps the app id). Just before it
+  copies its files, it sets the installed version's program folder aside
+  and installs into an empty one, so nothing the new build no longer ships
+  stays behind. Once the install succeeds it deletes the set-aside folder;
+  if the install fails or is cancelled, it puts it back, so the installed
+  version stays whole. This needs room for both versions for a moment
+  (about 160 MB more). The settings stay. Setup closes an open copy of the
+  app first, where Windows lets it; if the app is still open, Setup stops
+  at its first file, the app itself, before any other file changes (Retry
+  once it is closed; a silent install ends with an error).
   [`../scripts/wine/check-upgrade.sh`](../scripts/wine/check-upgrade.sh)
   checks all this under Wine on Linux.
 

@@ -20,7 +20,9 @@
 # volume, installs the new build over it as a double-click would, checks
 # settings, files, "Open with", the Start menu shortcut and the version, and
 # uninstalls; then installs the older build again and, with it open and
-# playing, installs the new build over it. Each --release adds
+# playing, installs the new build over it; and (as root, on a small disk
+# mounted for it) lets an upgrade fail half way for want of space.
+# Each --release adds
 # the same upgrade from a real older installer (no while-open step).
 #
 # Not part of GitHub's checks: Wine runs take far longer than the few
@@ -104,11 +106,24 @@ openbox --sm-disable >/dev/null 2>&1 & OPENBOX_PID=$!
 sleep 1
 tint2 >/dev/null 2>&1 & TINT2_PID=$!
 sleep 2
-stop() { wineserver -k 2>/dev/null || true; kill "$TINT2_PID" "$OPENBOX_PID" "$XVFB_PID" 2>/dev/null || true; }
+# A small disk for the failed-upgrade check: room for the older build and
+# 45 MB, not for a second copy (needs root, for mount).
+SMALL="$WINEPREFIX/drive_c/vp-small"
+SMALL_ARGS=()
+mkdir -p "$SMALL"
+if mountpoint -q "$SMALL" || mount -t tmpfs -o size=$(( $(du -sm "$UP/old-stage" | cut -f1) + 45 ))m tmpfs "$SMALL" 2>/dev/null; then
+    SMALL_ARGS=(--small-disk "$SMALL")
+else
+    echo "note: can't mount a small disk (not root?): the failed-upgrade check is skipped"
+fi
+stop() {
+    wineserver -k 2>/dev/null || true; kill "$TINT2_PID" "$OPENBOX_PID" "$XVFB_PID" 2>/dev/null || true
+    if mountpoint -q "$SMALL"; then umount "$SMALL" || true; fi
+}
 trap stop EXIT
 set +e
 /usr/bin/python3 "$REPO/scripts/wine/check-upgrade.py" "${OLDS[@]}" --new "$NEW_SETUP" --new-stage "$STAGE" \
-    --new-version "$VERSION" --old-stage "$UP/old-stage" --clip "$REPO/tests/data/clip_30s.mp4" --out "$UP/results" 2>&1 | tee "$UP/results.log"
+    --new-version "$VERSION" --old-stage "$UP/old-stage" "${SMALL_ARGS[@]}" --clip "$REPO/tests/data/clip_30s.mp4" --out "$UP/results" 2>&1 | tee "$UP/results.log"
 rc=${PIPESTATUS[0]}
 set -e
 echo "Results: $UP/results (results.log, upgrade-checks.json, the setup logs)"
