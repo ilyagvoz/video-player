@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Checks what the Windows and macOS installers register for opening files.
+
+Writes the Inno Setup script and Info.plist exactly as a Windows or macOS
+build does (cmake/FileTypes.cmake in script mode), then checks:
+
+  Windows (VideoPlayer.iss)
+    - every format the format test plays is offered under "Open with": an
+      OpenWithProgids value, SupportedTypes and the Default apps list
+      (Capabilities, RegisteredApplications);
+    - nothing takes over a type: no line writes a type's own default value
+      (Software\\Classes\\.mp4 itself) or touches UserChoice, and there is
+      no task that would;
+    - the uninstaller removes every entry: each line is our own value
+      (uninsdeletevalue) or lies under a key of ours that it deletes
+      (uninsdeletekey);
+    - the open command passes the file ("%1") and Explorer may open any
+      number of selected files at once (MultiSelectModel=Player).
+  macOS (Info.plist)
+    - it is a valid property list;
+    - every format the format test plays is listed, by extension or by a
+      type declared in the file;
+    - each document type is a Viewer, and each media type is "Alternate"
+      (never the default by itself);
+    - a folder dropped on the Dock icon is accepted (opens as a playlist):
+      one document type for plain folders (public.folder) alone, at rank
+      "None", so the app is never a folder's default app;
+    - each type the file declares is video or audio and is listed.
+  Both
+    - each registered extension is one the app plays from a folder too
+      (src/playlist/MediaFiles.cpp).
+
+Exit code 0 if all hold. Run by ctest (installer_file_types) on Linux:
+
+  python3 tests/packaging/check_file_types.py --cmake cmake --work <folder>
+"""
+
+import argparse
+import os
+import plistlib
+import re
+import subprocess
+import sys
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+# Formats of the format test the app refuses on purpose (it says why).
+# None now: MIDI plays through the app's own synthesizer.
+NOT_OFFERED = set()
+
+failures = []
+
+
+def check(ok, what, detail=""):
+    print(("PASS " if ok else "FAIL ") + what + (f"  -- {detail}" if detail and not ok else ""))
+    if not ok:
+        failures.append(what)
+
+
+def format_test_extensions():
+    text = open(os.path.join(REPO, "tests", "formats", "generate_clips.py"), encoding="utf-8").read()
+    exts = {name.rsplit(".", 1)[1].lower() for name in re.findall(r'file="([^"]+\.[A-Za-z0-9]+)"', text)}
+    return exts - NOT_OFFERED
+
+
+def app_extensions():
+    text = open(os.path.join(REPO, "src", "playlist", "MediaFiles.cpp"), encoding="utf-8").read()
+    block = text[text.index("mediaExtensions()"):text.index("nonMediaExtensions()")]
+    return set(re.findall(r'"([a-z0-9-]+)"', block))
+
+
+# ------------------------------------------------------------------ Windows --
+def parse_iss_registry(text):
+    """The [Registry] lines as dicts: Root, Subkey, ValueName, Flags, Tasks..."""
+    entries = []
+    section = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        if section != "Registry":
+            continue
+        entry = {}
+        for m in re.finditer(r'(\w+):\s*("(?:[^"]|"")*"|[^;]*)', line):
+            value = m.group(2).strip()
+            if value.startswith('"') and value.endswith('"'):
+                value = value[1:-1].replace('""', '"')
+            entry[m.group(1)] = value
+        entry["Flags"] = set(entry.get("Flags", "").split())
+        entry["_line"] = line
+        entries.append(entry)
+    return entries
+
+
+def check_windows(iss_text, exts):
+    reg = parse_iss_registry(iss_text)
+    check(len(reg) > 0, "Windows: the installer script has registry entries")
+
+    def has(pred):
+        return any(pred(e) for e in reg)
+
+    missing = {"OpenWithProgids": [], "SupportedTypes": [], "Default apps list": []}
+    for ext in sorted(exts):
+        if not has(lambda e: e["Subkey"].lower() == rf"software\classes\.{ext}\openwithprogids"
+                   and e.get("ValueName") == "VideoPlayer.media" and "uninsdeletevalue" in e["Flags"]):
+            missing["OpenWithProgids"].append(ext)
+        if not has(lambda e: e["Subkey"] == r"Software\Classes\Applications\VideoPlayer.exe\SupportedTypes"
+                   and e.get("ValueName") == "." + ext):
+            missing["SupportedTypes"].append(ext)
+        if not has(lambda e: e["Subkey"] == r"Software\VideoPlayer.App\Capabilities\FileAssociations"
+                   and e.get("ValueName") == "." + ext and e.get("ValueData") == "VideoPlayer.media"):
+            missing["Default apps list"].append(ext)
+    for what, lst in missing.items():
+        check(not lst, f'Windows: every format the format test plays is in "Open with" ({what})',
+              "missing: " + " ".join(lst))
+    check(has(lambda e: e["Subkey"] == r"Software\RegisteredApplications" and e.get("ValueName") == "Video Player"
+              and e.get("ValueData") == r"Software\VideoPlayer.App\Capabilities"),
+          "Windows: listed in Settings > Apps > Default apps (RegisteredApplications)")
+
+    # No takeover.
+    takeover = [e["_line"] for e in reg
+                if re.fullmatch(r"software\\classes\\\.[^\\]+", e["Subkey"].lower()) and not e.get("ValueName")]
+    check(not takeover, "Windows: no file type's default app is changed", "; ".join(takeover[:3]))
+    check(not any("userchoice" in e["Subkey"].lower() for e in reg), "Windows: UserChoice is never touched")
+    tasks = re.search(r"^\[Tasks\](.*?)^\[", iss_text, re.S | re.M)
+    names = set(re.findall(r'^Name:\s*"([^"]+)"', tasks.group(1), re.M)) if tasks else set()
+    check(names == {"openwith", "desktopicon"},
+          "Windows: the installer's options are \"Open with\" and a desktop icon (none makes it the default app)",
+          "options: " + " ".join(sorted(names)))
+
+    # The uninstaller removes everything.
+    deleted_keys = [e["Subkey"].lower() for e in reg if "uninsdeletekey" in e["Flags"]]
+
+    def removed(e):
+        if "uninsdeletevalue" in e["Flags"] and e.get("ValueName"):
+            return True
+        key = e["Subkey"].lower()
+        return any(key == k or key.startswith(k + "\\") for k in deleted_keys)
+
+    left = [e["_line"] for e in reg if not removed(e)]
+    check(not left, "Windows: the uninstaller removes every registry entry", "; ".join(left[:3]))
+    shared = [e["_line"] for e in reg if "uninsdeletekey" in e["Flags"]
+              and (re.fullmatch(r"software\\classes\\\.[^\\]+(\\openwithprogids)?", e["Subkey"].lower())
+                   or e["Subkey"].lower() in (r"software\registeredapplications", r"software\classes", "software"))]
+    check(not shared, "Windows: the uninstaller deletes no key shared with other apps", "; ".join(shared[:3]))
+
+    # Opening files.
+    for key in (r"Software\Classes\VideoPlayer.media\shell\open", r"Software\Classes\Applications\VideoPlayer.exe\shell\open"):
+        cmd = [e for e in reg if e["Subkey"] == key + r"\command"]
+        check(len(cmd) == 1 and r'\VideoPlayer.exe" "%1"' in cmd[0].get("ValueData", ""),
+              f"Windows: {key.split(chr(92))[2]} opens the file with VideoPlayer.exe \"%1\"")
+        check(has(lambda e: e["Subkey"] == key and e.get("ValueName") == "MultiSelectModel"
+                  and e.get("ValueData") == "Player"),
+              f"Windows: {key.split(chr(92))[2]} opens any number of selected files (MultiSelectModel=Player)")
+    check(re.search(r"^ChangesAssociations=yes", iss_text, re.M) is not None,
+          "Windows: Explorer is told that the associations changed")
+
+
+# -------------------------------------------------------------------- macOS --
+def check_macos(plist_text, exts):
+    filled = re.sub(r"\$\{MACOSX_BUNDLE_[A-Z_]+\}", "x", plist_text)
+    try:
+        info = plistlib.loads(filled.encode("utf-8"))
+    except Exception as e:  # noqa: BLE001
+        check(False, "macOS: Info.plist is a valid property list", str(e))
+        return
+    check(True, "macOS: Info.plist is a valid property list")
+    all_docs = info.get("CFBundleDocumentTypes", [])
+    check(len(all_docs) > 0, "macOS: Info.plist declares document types")
+    check(all(d.get("CFBundleTypeRole") == "Viewer" for d in all_docs), "macOS: the app opens them as a Viewer")
+
+    # Folders: accepted on the Dock icon, never opened by default.
+    folder_kinds = {"public.folder", "public.directory", "com.apple.package"}
+    folders = [d for d in all_docs if set(d.get("LSItemContentTypes", [])) & folder_kinds]
+    check(len(folders) == 1 and folders[0].get("LSItemContentTypes") == ["public.folder"]
+          and not folders[0].get("CFBundleTypeExtensions"),
+          "macOS: one document type for plain folders alone (a folder dropped on the Dock icon opens)")
+    check(all(d.get("LSHandlerRank") == "None" for d in folders),
+          'macOS: folders are at rank "None" (never the default app for a folder)')
+
+    docs = [d for d in all_docs if d not in folders]
+    check(len(docs) > 0 and all(d.get("LSHandlerRank") == "Alternate" for d in docs),
+          'macOS: every media document type is "Alternate" (never the default app by itself)')
+
+    by_ext = {e.lower() for d in docs for e in d.get("CFBundleTypeExtensions", [])}
+    content_types = {t for d in docs for t in d.get("LSItemContentTypes", [])}
+    check({"public.movie", "public.audio"} <= content_types, "macOS: all video and all audio types are listed")
+    imported = info.get("UTImportedTypeDeclarations", [])
+    by_uti = set()
+    for decl in imported:
+        uti = decl.get("UTTypeIdentifier", "")
+        conforms = set(decl.get("UTTypeConformsTo", []))
+        check(bool(conforms & {"public.movie", "public.audio", "public.audiovisual-content"}),
+              f"macOS: declared type {uti} is video or audio")
+        check(uti in content_types, f"macOS: declared type {uti} is listed in the document types")
+        by_uti |= {e.lower() for e in decl.get("UTTypeTagSpecification", {}).get("public.filename-extension", [])}
+    missing = sorted(exts - by_ext - by_uti)
+    check(not missing, "macOS: every format the format test plays is in Finder's Open With",
+          "missing: " + " ".join(missing))
+    return by_ext | by_uti
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cmake", default="cmake")
+    ap.add_argument("--work", required=True, help="folder for the generated files")
+    a = ap.parse_args()
+    os.makedirs(a.work, exist_ok=True)
+    subprocess.run([a.cmake, f"-DVP_SOURCE_DIR={REPO}", f"-DVP_OUT_DIR={os.path.abspath(a.work)}",
+                    "-DVP_VERSION=0.0.0", "-P", os.path.join(REPO, "cmake", "FileTypes.cmake")], check=True)
+    iss = open(os.path.join(a.work, "VideoPlayer.iss"), encoding="utf-8").read()
+    plist = open(os.path.join(a.work, "Info.plist.in"), encoding="utf-8").read()
+
+    exts = format_test_extensions()
+    print(f"     the format test plays {len(exts)} file types: {' '.join(sorted(exts))}")
+    check_windows(iss, exts)
+    mac_exts = check_macos(plist, exts) or set()
+
+    win_exts = {m.lower() for m in re.findall(r'Subkey: "Software\\Classes\\\.([^\\"]+)\\OpenWithProgids"', iss)}
+    playable = app_extensions()
+    for label, registered in (("Windows", win_exts), ("macOS", mac_exts)):
+        odd = sorted(registered - playable)
+        check(not odd, f"{label}: every registered type is one the app plays from a folder too",
+              "not in MediaFiles.cpp: " + " ".join(odd))
+
+    print(f"{'FAILED' if failures else 'OK'}: {len(failures)} failed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

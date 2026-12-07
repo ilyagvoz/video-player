@@ -11,6 +11,7 @@
 
 #include <deque>
 #include <optional>
+#include <vector>
 
 class ControlBar;
 class DropZone;
@@ -70,6 +71,10 @@ public:
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
 
+    /// The Open and Add dialogs' filters: "Video and audio files" (the
+    /// folder reader's extensions) first, then "All files".
+    static QString mediaDialogFilters();
+
     /// For automated tests (--test-hooks): a test client connected to mpv's
     /// IPC can send `script-message vp-test-grab <file.png>`, and the app
     /// saves what its video area shows right now (the OpenGL widget's own
@@ -82,6 +87,15 @@ public:
     /// of media::orderDroppedItems(), whatever order they came in.
     void openDropped(const QStringList &paths);
     void addDropped(const QStringList &paths);
+
+    /// Files opened from outside the window (ExternalOpen: the command line,
+    /// Explorer or Finder, a later start of the app). Into an empty window
+    /// they become the playlist; else they play at once, as "Play now" does:
+    /// right after the current file, the rest of the list staying.
+    void openFromOutside(const QStringList &paths, FolderScan::Order order);
+    /// Brings the window to the front: out of the Dock or taskbar if it was
+    /// minimised, as it was (fullscreen stays fullscreen).
+    void bringToFront();
 
     /// True while folders (or many files) opened or dropped are still being
     /// read; their files join the playlist as they are found.
@@ -166,6 +180,11 @@ private:
         bool replace = false;
         bool playNow = false;
         QPersistentModelIndex before;   // insert before this entry; none: at the end
+        // Files added at the same place after it, while it was still to
+        // come, newest last: it goes before the first of them still there.
+        // One dragged elsewhere is forgotten (onRowsAboutToMove()), so the
+        // folder stays where it was opened rather than following it.
+        std::vector<QPersistentModelIndex> later;
         // Undo of a Clear while a folder was being read: read it again,
         // leave out the files already back, and go on after this entry.
         int skip = 0;
@@ -177,9 +196,13 @@ private:
     /// while folders are being read.
     static bool isQuick(const AddRequest &request);
     /// Adds a quick request now. Opens still to come that were made before
-    /// it (the folder being read, and the first `ahead` that wait) go
-    /// before it if it went to the end.
+    /// it (the folder being read, and the first `ahead` that wait) and
+    /// were to go to the same place go before it; "Play now" goes before
+    /// them, right after the playing file.
     void runQuick(const AddRequest &request, size_t ahead);
+    /// Where a request still to come puts its files: before the first file
+    /// added later at its place that is still there, else at its place.
+    static QPersistentModelIndex placeBefore(const AddRequest &request);
     /// Runs the quick requests that wait, once the list they join is known.
     void runQuickWaiting();
     /// The folder being read will replace the list, and nothing of it has

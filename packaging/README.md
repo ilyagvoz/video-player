@@ -39,8 +39,12 @@ What it does:
 - Start menu shortcut; desktop shortcut if ticked (off by default).
 - "Add Video Player to Open with" (on by default): the app shows up in the
   **Open with** menu of the video and audio types listed in
-  `cmake/Packaging.cmake`, and in **Settings > Apps > Default apps**. It does
-  not make itself the default app for anything; people choose that.
+  `cmake/FileTypes.cmake` (every format the format test plays), and in
+  **Settings > Apps > Default apps**. It does not make itself the default
+  app for anything; people choose that (there is no installer option for
+  it: Windows 10 and 11 let only the person set a default app). Several
+  files selected in Explorer and opened together play as one playlist in
+  one window, any number of them.
 - An uninstaller (Settings > Apps, or the Start menu), which removes the app
   and those entries. Settings the app saved (window size) stay.
 
@@ -83,7 +87,17 @@ newer macOS than `--min-macos`. It reads the minimum version straight from
 each binary (`LC_BUILD_VERSION` / `minos`).
 
 The app registers for video and audio files in Finder's **Open With** menu
-(`macos/Info.plist.in`) without becoming the default app.
+(`macos/Info.plist.in`: all video and audio types, the extensions of
+`cmake/FileTypes.cmake`, and type declarations for Matroska, WebM, Ogg and
+Opus, which macOS has no name for) without becoming the default app. Files
+opened in Finder or dropped on the Dock icon play in the one window. It also
+declares folders, at rank `None`, so that a folder dropped on the Dock icon
+opens as a playlist, as Open Folder does, while Finder stays every folder's
+default app.
+
+`tests/packaging/check_file_types.py` (run by `ctest` on any machine) checks
+what both installers register: every format the format test plays, no
+default taken over, and on Windows that the uninstaller removes it all.
 
 ## Licences and third-party notices
 

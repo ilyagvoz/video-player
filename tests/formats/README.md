@@ -33,10 +33,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
    - for the subtitle clip, mpv must be showing its subtitle line.
 
    A **damaged or unplayable file** (cut off before its index, a
-   destroyed header, an empty file, a MIDI file) passes when the app gives
+   destroyed header, an empty file) passes when the app gives
    up within 10 s, exits with code 1 and shows a message saying why (the
    app also writes it to its log as `Can't play <file>: <reason>`); for the
-   empty and MIDI files the reason must say so. A file **cut off halfway**
+   empty file the reason must say so. A file **cut off halfway**
    (an interrupted download) must play up to the cut and the app must say
    that it ended early. A **one-frame** file is played at 1/25 speed, so
    its single frame stays up long enough to be checked.
@@ -49,8 +49,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
    `format-results-linux` artifact (with logs, the window pictures, the
    decoded frames, and pictures of the whole screen as extra evidence).
    `summarize.py` can join the results of several systems into one table.
-   Any failure fails the workflow. CI plays the clips in two halves at
-   once, each on its own virtual display, and joins the results. A clip
+   Any failure fails the workflow. CI plays the clips in four lanes at
+   once (`play_lanes.py`), each on its own virtual display, joins the
+   results, and fails unless every clip has exactly one result. A clip
    that takes more than 5× its length plus 5 s is flagged "slow" (not a
    failure; CI machines have no GPU).
 
@@ -85,7 +86,7 @@ small, so they add about 45 s to the run):
 | HEVC 10-bit HLG and HDR10 in MP4; VP9 10-bit, AV1 in WebM; AV1 10-bit | FLAC 24-bit 192 kHz, ALAC 24-bit 96 kHz | MKV named .mp4, MP3 named .wav (must play) |
 | H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV and MP4 cut off halfway (play to the cut, say "ended early") |
 | VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index, MP4 with its first 4 KB destroyed, empty file (refused with a message) |
-| DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1 | MIDI (refused: "a MIDI file holds notes ... no synthesizer") |
+| DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1, MIDI (played by the app's own synthesizer) | |
 | Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4 |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
 
@@ -95,7 +96,8 @@ files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
 AMR, WMA Pro/Lossless, image subtitles (PGS, VobSub), Dolby Vision. Also
 not covered: DTS-HD MA, H.266/VVC, long files and seeking. libmpv decodes
 most of these; they are not tested here. MIDI needs a synthesizer, which
-libmpv doesn't have: the app says so.
+libmpv doesn't have: the app plays MIDI notes with its own
+(src/player/MidiStream.h, TinySoundFont with the TimGM6mb instruments).
 
 ## Run it yourself
 

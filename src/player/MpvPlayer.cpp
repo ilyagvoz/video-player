@@ -1,6 +1,7 @@
 #include "MpvPlayer.h"
 
 #include "player/MediaLength.h"
+#include "player/MidiStream.h"
 #include "player/PlaybackPolicy.h"
 
 #include <mpv/client.h>
@@ -316,6 +317,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
 
+    // MIDI files play through the app's own synthesizer (MidiStream.h).
+    if (!midi::registerProtocol(m_mpv))
+        qWarning("mpv: could not register the MIDI stream; MIDI files won't play");
+
     if (mode == Mode::Render) {
         // Codecs whose hardware decoder already failed on this computer go
         // straight to software (PlaybackPolicy.h, hwdecmemory).
@@ -409,14 +414,25 @@ void MpvPlayer::load(const QString &path)
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
-    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), path, QStringLiteral("replace")});
+    m_lastLoadToken = token;
+    m_lastLoadEntry = -1;
+    m_starting = true;
+    // A MIDI file is notes, not sound: mpv gets the sound of those notes from
+    // the app's synthesizer (MidiStream.h). Everything reported about it
+    // still names `path`.
+    const QString target = !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)
+        ? midi::streamUrl(path) : path;
+    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
         m_pendingLoads.remove(token);
         // Report from the event loop, like every other result, so callers
         // that load the next file on failure do not recurse.
-        QMetaObject::invokeMethod(this, [this, path, err] { failLoad(path, err); },
-                                  Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, path, err, token] {
+            if (token == m_lastLoadToken)
+                m_starting = false;
+            failLoad(path, err);
+        }, Qt::QueuedConnection);
     }
 }
 
@@ -431,14 +447,19 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
         if (info.isFile() && info.size() == 0)
             return tr("the file is empty (0 bytes)");
     }
-    // Only when mpv didn't recognise it: a MIDI link that failed to load
-    // (a network error) keeps that reason.
-    const QString suffix = info.suffix().toLower();
-    if (mpvError == MPV_ERROR_UNKNOWN_FORMAT
-        && (suffix == QLatin1String("mid") || suffix == QLatin1String("midi")
-            || suffix == QLatin1String("kar") || suffix == QLatin1String("rmi"))) {
-        return tr("a MIDI file holds notes for a synthesizer, not recorded sound, "
-                  "and this player has no synthesizer");
+    // A local MIDI file that didn't play: either the instrument sounds are
+    // missing from this installation, or the file itself is broken. (A MIDI
+    // link that failed to load, a network error, keeps that reason.)
+    // Other failures, like a sound device that can't be opened, keep theirs.
+    if ((mpvError == MPV_ERROR_LOADING_FAILED || mpvError == MPV_ERROR_UNKNOWN_FORMAT)
+        && !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)) {
+        if (midi::findSoundFont().isEmpty() || midi::soundFontUnusable()) {
+            return tr("MIDI music needs the player's instrument sounds (%1), and they are "
+                      "missing or damaged in this installation; installing the player again "
+                      "brings them back")
+                .arg(midi::soundFontFileName());
+        }
+        return tr("it is a MIDI file, but it is damaged or has no notes to play");
     }
     switch (mpvError) {
     case MPV_ERROR_UNKNOWN_FORMAT:
@@ -464,6 +485,7 @@ void MpvPlayer::failLoad(const QString &path, int error)
 
 void MpvPlayer::stop()
 {
+    m_starting = false;   // nothing asked for starts now
     mpvCommand({QStringLiteral("stop")});
 }
 
@@ -771,8 +793,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                 QStringLiteral("command failed: %1")
                                     .arg(QString::fromUtf8(mpv_error_string(event.error))));
         } else {
-            const QString path = m_pendingLoads.take(event.reply_userdata & ~kLoadReplyTag);
+            const quint64 token = event.reply_userdata & ~kLoadReplyTag;
+            const bool last = token == m_lastLoadToken;
+            const QString path = m_pendingLoads.take(token);
             if (event.error < 0) {
+                if (last)
+                    m_starting = false;
                 failLoad(path.isEmpty() ? m_lastRequested : path, event.error);
                 break;
             }
@@ -781,11 +807,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             const QVariant id = result.value(QStringLiteral("playlist_entry_id"));
             if (id.isValid())
                 m_entryPaths.insert(id.toLongLong(), path);
+            // mpv starts a file only after its reply: the next start of
+            // that entry (of any, without an id) is the file asked for last.
+            if (last)
+                m_lastLoadEntry = id.isValid() ? id.toLongLong() : 0;
         }
         break;
 
     case MPV_EVENT_START_FILE: {
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
+            m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         resetSeeking();
         ++m_fileGeneration;
@@ -807,6 +839,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     case MPV_EVENT_FILE_LOADED:
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
+        // A file that has loaded plays from its start: it is neither idle
+        // nor at its end. mpv says so too, but only once all its other
+        // events are read (it sends property changes last), and on a busy
+        // computer some time after this one. Until then the file would look
+        // idle, or held at the end of the one before, and a file added in
+        // that moment would take over instead of joining the list.
+        m_atEnd = false;
+        if (m_idle) {
+            m_idle = false;
+            emit idleChanged(false);
+        }
         emit fileLoaded(m_currentFile);
         checkLength();
         break;

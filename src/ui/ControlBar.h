@@ -5,6 +5,7 @@
 
 class JumpSlider;
 class QHBoxLayout;
+class QFontMetrics;
 class QLabel;
 class QSpacerItem;
 class QTimer;
@@ -58,7 +59,9 @@ public:
     void hideUndo();
     bool isUndoShown() const;
     /// What plays: "2 of 8 · name", or the name alone; empty with nothing.
-    void setNowPlaying(const QString &text);
+    /// If `name` (the file name) is part of `text`, a bar too narrow for it
+    /// all shortens the name only and keeps "2 of 8 · " whole.
+    void setNowPlaying(const QString &text, const QString &name = QString());
     QString nowPlaying() const { return m_nowPlayingText; }
 
     static constexpr int kMessageMs = 6000;
@@ -73,6 +76,10 @@ public:
     int essentialWidth() const;
 
     static QString formatTime(double seconds);
+    /// `text` shortened to `room` pixels in `fm`: if `name` is part of it,
+    /// the name is shortened in the middle and the rest kept whole (while a
+    /// few letters of the name still fit); otherwise the end is cut.
+    static QString fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room);
 
 signals:
     void playPauseClicked();
@@ -108,7 +115,6 @@ private:
     void updateVolumeIcon();
     void updateInfo();
     void clearMessage();
-    QString fitMessage(const QString &text, const QString &name, int room) const;
 
     SeekSlider *m_seek;
     QToolButton *m_previous;
@@ -121,6 +127,7 @@ private:
     QLabel *m_nowPlaying;
     QToolButton *m_undo;
     QString m_nowPlayingText;
+    QString m_nowPlayingName;   // the file name within it
     QToolButton *m_fit;
     QToolButton *m_playlist;
     QToolButton *m_fullscreen;

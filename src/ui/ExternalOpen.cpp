@@ -1,0 +1,58 @@
+#include "ExternalOpen.h"
+
+#include "ui/MainWindow.h"
+
+#include <QFileOpenEvent>
+
+#include <utility>
+
+ExternalOpen::ExternalOpen(MainWindow *window, int batchMs)
+    : QObject(window)
+    , m_window(window)
+{
+    m_timer.setSingleShot(true);
+    m_timer.setInterval(batchMs);
+    connect(&m_timer, &QTimer::timeout, this, &ExternalOpen::flush);
+}
+
+void ExternalOpen::add(const QStringList &files)
+{
+    if (files.isEmpty())
+        return;
+    m_messages.append(files);
+    m_timer.start();   // restarts: the batch ends a moment after its last file
+}
+
+void ExternalOpen::addFromOtherStart(const QStringList &files)
+{
+    m_window->bringToFront();
+    add(files);
+}
+
+bool ExternalOpen::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::FileOpen) {
+        auto *open = static_cast<QFileOpenEvent *>(event);
+        // macOS brings the app forward, but leaves a window in the Dock
+        // there: the file would play unseen.
+        m_window->bringToFront();
+        add({open->file().isEmpty() ? open->url().toString() : open->file()});
+        return true;
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+void ExternalOpen::flush()
+{
+    const QList<QStringList> messages = std::exchange(m_messages, {});
+    if (messages.isEmpty())
+        return;
+    if (messages.size() == 1) {
+        m_window->openFromOutside(messages.first(), FolderScan::Order::AsGiven);
+        return;
+    }
+    QStringList files;
+    for (const QStringList &message : messages)
+        files += message;
+    m_window->openFromOutside(files, FolderScan::Order::AsDrop);
+}

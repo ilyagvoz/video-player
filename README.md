@@ -3,10 +3,26 @@
 A simple desktop video player for **Windows and macOS** that plays practically
 any video or audio file. Built with Qt 6 and libmpv (mpv's engine, on FFmpeg).
 
-What it does now:
+## Opening files
 
-- **Playlists without fuss.** Open a whole folder (**File > Open Folder**, or
-  drop it on the window) and every video and audio file in it, subfolders
+Drop files or a folder on the window, or:
+
+| | Windows (and Linux) | Mac |
+|---|---|---|
+| Open files | **Ctrl+O**, the start screen's **Open files…** button, or right-click the window > **Open Files…** | **Cmd+O**, the start screen's **Open files…** button, **File > Open Files…**, or Control-click (right-click) the window > **Open Files…** |
+| Open a folder | **Ctrl+Shift+O**, the start screen's **Open folder…** button, or right-click > **Open Folder…** | **Cmd+Shift+O**, the start screen's **Open folder…** button, **File > Open Folder…**, or Control-click > **Open Folder…** |
+| Add to the playlist | right-click > **Add to Playlist…**, or the playlist panel's **+** (Add files…) | **File > Add to Playlist…**, Control-click > **Add to Playlist…**, or the playlist panel's **+** (Add files…) |
+
+On Windows the window has no menu bar: every command is in the right-click
+menu, with its key beside it. On a Mac the same commands are also in the
+menu bar at the top of the screen. The Open dialogs show only video and
+audio files; to open a file with an unusual extension, choose **All files**
+in the dialog's file-type list.
+
+## What it does
+
+- **Playlists without fuss.** Open a whole folder (see above, or drop it on
+  the window) and every video and audio file in it, subfolders
   included, plays in name order ("Episode 2" before "Episode 10"). Dragging
   in a bunch of files puts them in name order too, and any folders in the
   same drag come after those files, also by name, whatever order the file
@@ -15,7 +31,13 @@ What it does now:
   list fills in as the folder is read. Drop more files while
   something plays and they join the end of the list. The
   playlist panel (**L**) shows what is playing; double-click to jump, drag to
-  reorder, **Delete** to remove.
+  reorder, **Delete** to remove. A file that can't be played stays in the
+  list, dimmed with a warning mark; hold the pointer over it to see why.
+- **MIDI music too.** MIDI files (.mid, .midi, .kar, .rmi) hold notes, not
+  sound; the player plays them with its own synthesizer and built-in General
+  MIDI instrument sounds (TimGM6mb, see
+  [resources/soundfonts/README.md](resources/soundfonts/README.md)). The seek
+  bar, volume and playlist work as for any audio file.
 - **Controls that stay out of the way.** They float over the bottom of the
   video and fade, with the pointer, after 2 seconds without movement: play,
   previous/next, a seek bar to click or drag, volume and mute, playlist and
@@ -30,6 +52,12 @@ What it does now:
 - **Dropping files on a playing video** shows two halves: "Play now" and
   "Add to playlist" (once the list has finished, one: "Play"). Clearing the
   playlist can be undone for a few seconds.
+- **Opens files the usual way**: double-click a video in Explorer or Finder
+  (once you have chosen Video Player for it), use **Open with**, drop files
+  or a folder on the Dock icon, or give them on the command line. There is one window: a
+  file opened while the player is open plays there at once, right after the
+  current one (as "Play now"), and several files opened together become one
+  playlist. `--new-instance` opens a separate window.
 - **Keeps the window size you set.** Loading a file never resizes the window;
   the picture is scaled up or down to fill it. The window comes back at the
   same size and place the next time the player starts (moved back onto the
@@ -42,11 +70,13 @@ What it does now:
 
 ## Install
 
-The installers are built on the owner's own Windows PC and Mac, not in
-GitHub Actions (which runs Linux checks only; [docs/ci.md](docs/ci.md));
-[packaging/README.md](packaging/README.md) has the steps, and
-[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) one command
-on each that runs them all:
+There is no download page: you make the installer yourself, on your own
+Windows PC or Mac, with one command that builds, installs and checks it.
+[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) has that
+command, what to install first, and where the finished installer is saved
+(the `dist` folder inside the project). GitHub Actions runs Linux checks
+only ([docs/ci.md](docs/ci.md)); [packaging/README.md](packaging/README.md)
+has the individual steps. What you get:
 
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in
@@ -81,7 +111,9 @@ ctest --test-dir build --output-on-failure
 
 | Folder | What lives there |
 |---|---|
-| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). |
+| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). `MidiStream`: plays MIDI files' notes with TinySoundFont and hands mpv the sound as a WAV stream. |
+| `src/third_party/` | TinySoundFont, the MIDI synthesizer (MIT and zlib licences). |
+| `resources/soundfonts/` | `TimGM6mb.sf2`, the General MIDI instrument sounds (GPL-2.0). |
 | `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only), `WindowSizer` (applies the window-size rules to the window: remembered size and place, the Fit button). |
 | `src/sizing/` | Window-size rules as pure functions, unit-tested: the picture inside a kept window size, the Fit button's bar-free size (modelled on mpv's own arithmetic), remembered placement. |
 | `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. `FolderScan`: the same, read in the background for big folders. |

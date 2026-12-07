@@ -34,6 +34,8 @@ const QSet<QString> &mediaExtensions()
         "mlp", "mp1", "mp2", "mp3", "mpa", "mpc", "oga", "ogg", "opus", "ra", "shn",
         "snd", "spx", "tak", "thd", "tta", "voc", "w64", "wav", "weba", "wma", "wv",
         "xm", "it", "s3m", "mod",
+        // MIDI music: notes the app plays with its own synthesizer (player/MidiStream.h)
+        "mid", "midi", "kar", "rmi",
     };
     return set;
 }
@@ -208,6 +210,16 @@ struct Scan
 };
 
 } // namespace
+
+QStringList mediaNamePatterns()
+{
+    QStringList patterns;
+    patterns.reserve(mediaExtensions().size());
+    for (const QString &ext : mediaExtensions())
+        patterns.append(QStringLiteral("*.") + ext);
+    patterns.sort();
+    return patterns;
+}
 
 bool hasMediaExtension(const QString &fileName)
 {

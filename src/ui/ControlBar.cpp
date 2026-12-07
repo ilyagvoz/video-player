@@ -3,6 +3,7 @@
 #include "ui/Icons.h"
 #include "ui/JumpSlider.h"
 #include "ui/SeekSlider.h"
+#include "ui/UiTiming.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -284,6 +285,7 @@ void ControlBar::showMessage(const QString &text, int ms, const QString &name)
     // A brief message (the volume) over a longer one (a file that can't be
     // played) doesn't cut it short: the longer one comes back for the rest
     // of its time.
+    ms = uitiming::ms(ms);
     const int left = m_messageTimer->isActive() ? m_messageTimer->remainingTime() : 0;
     if (!m_messageText.isEmpty() && m_messageText != text && left > ms) {
         m_heldText = m_messageText;
@@ -309,7 +311,7 @@ void ControlBar::showUndo(const QString &text, int ms)
     m_heldText.clear();
     m_heldName.clear();
     m_undoText = text;
-    m_undoTimer->start(ms);
+    m_undoTimer->start(uitiming::ms(ms));
     updateInfo();
     emit attentionNeeded();
 }
@@ -343,9 +345,10 @@ void ControlBar::clearMessage()
     updateInfo();
 }
 
-void ControlBar::setNowPlaying(const QString &text)
+void ControlBar::setNowPlaying(const QString &text, const QString &name)
 {
     m_nowPlayingText = text;
+    m_nowPlayingName = name;
     m_nowPlaying->setToolTip(text);
     updateInfo();
 }
@@ -369,22 +372,27 @@ void ControlBar::updateInfo()
         fitControlsToWidth();
         m_buttons->activate();   // the label gets its new width now
     }
-    m_message->setText(fitMessage(text, name, std::max(0, m_message->contentsRect().width())));
-    const int nameRoom = std::max(0, m_nowPlaying->contentsRect().width());
-    m_nowPlaying->setText(m_nowPlaying->fontMetrics().elidedText(m_nowPlayingText, Qt::ElideMiddle, nameRoom));
+    m_message->setText(fitText(m_message->fontMetrics(), text, name,
+                               std::max(0, m_message->contentsRect().width())));
+    // "5 of 6 · name": the place in the list stays whole, the name shortens.
+    m_nowPlaying->setText(fitText(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName,
+                                  std::max(0, m_nowPlaying->contentsRect().width())));
 }
 
-QString ControlBar::fitMessage(const QString &text, const QString &name, int room) const
+QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room)
 {
     // Before the first layout the label has no width yet: the resize that
     // follows fits the text.
-    const QFontMetrics fm = m_message->fontMetrics();
     if (room <= 0 || fm.horizontalAdvance(text) <= room)
         return text;
-    // A message about a file ("Added <name> to the playlist") keeps its
-    // words whole and shortens the name in the middle, so it still reads
-    // as a sentence; the tooltip has it all.
-    const qsizetype at = name.isEmpty() ? -1 : text.indexOf(name);
+    // Text about a file ("Added <name> to the playlist", "5 of 6 · <name>")
+    // keeps its words whole and shortens the name in the middle, so it
+    // still reads as a sentence and the extension shows; the tooltip has it
+    // all.
+    // A name at the end is that one ("5 of 6 · 6" has a "6" before it too).
+    const qsizetype at = name.isEmpty()         ? -1
+                         : text.endsWith(name) ? text.size() - name.size()
+                                               : text.indexOf(name);
     if (at >= 0) {
         const QString before = text.left(at);
         const QString after = text.mid(at + name.size());

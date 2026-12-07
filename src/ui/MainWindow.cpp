@@ -8,6 +8,7 @@
 #include "ui/EmptyState.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/UiTiming.h"
 #include "ui/WindowSizer.h"
 
 #include <QAction>
@@ -21,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsOpacityEffect>
+#include <QIcon>
 #include <QImage>
 #include <QMenu>
 #include <QMenuBar>
@@ -113,6 +115,14 @@ MainWindow::MainWindow(QWidget *parent)
     , m_undoTimer(new QTimer(this))
 {
     setAcceptDrops(true);
+    // The window carries the app's icon itself, so its dialogs show it (the
+    // About box's picture is its window's icon). On Windows and Linux this
+    // is the app-wide icon main.cpp sets anyway; on macOS main.cpp sets none
+    // (it would replace the Dock's icon), and a window's own icon shows
+    // nowhere else there: neither in the title bar, which shows one only
+    // for a document, nor in the Dock, while the bundle has its icon.icns.
+    if (QFile::exists(QStringLiteral(":/icons/app.png")))
+        setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 
     // --- layers: video at the bottom, then the hint, controls, playlist ----
     m_area->setObjectName(QStringLiteral("centralWidget"));
@@ -138,7 +148,6 @@ MainWindow::MainWindow(QWidget *parent)
             m_controls->hide();
     });
     m_hideTimer->setSingleShot(true);
-    m_hideTimer->setInterval(kHideDelayMs);
     m_seekSettleTimer = new QTimer(this);
     m_seekSettleTimer->setSingleShot(true);
     m_seekSettleTimer->setInterval(kSeekSettleMs);
@@ -203,18 +212,26 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
     connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
     m_undoTimer->setSingleShot(true);
-    m_undoTimer->setInterval(ControlBar::kUndoMs);
     connect(m_undoTimer, &QTimer::timeout, this, [this] {
         m_cleared = {};
         m_actUndo->setEnabled(false);
     });
     connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
     connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
-    // Queued: the file manager that started the drag waits for the drop to
-    // return, so read the folders afterwards.
+    // Handled on the next turn of the loop: the file manager that started
+    // the drag waits for the drop to return, so read the folders afterwards.
+    // The row is kept as the entry it was dropped before, taken now: files
+    // of a folder still being read can be added above it in that moment.
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
-        addPaths(paths, false, row, false, FolderScan::Order::AsDrop);
-    }, Qt::QueuedConnection);
+        const bool atEnd = row < 0 || row >= m_playlist->count();
+        const QPersistentModelIndex before = atEnd ? QPersistentModelIndex() : QPersistentModelIndex(m_playlist->index(row));
+        QMetaObject::invokeMethod(this, [this, paths, row, atEnd, before] {
+            // At the end stays at the end. If the entry was removed
+            // meanwhile, the same row number, as dropped.
+            const int at = atEnd ? -1 : before.isValid() ? before.row() : std::min(row, m_playlist->count());
+            addPaths(paths, false, at, false, FolderScan::Order::AsDrop);
+        }, Qt::QueuedConnection);
+    });
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
     connect(m_playlist, &Playlist::rowsAboutToMove, this, &MainWindow::onRowsAboutToMove);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
@@ -238,7 +255,10 @@ MainWindow::MainWindow(QWidget *parent)
             m_idleTimer->start();
             return;
         }
-        m_loadPending = false;
+        // Not idle with a file before the one asked for (onEndOfFile()):
+        // the one asked for is still to start.
+        if (!m_player->isStarting())
+            m_loadPending = false;
         m_idleTimer->stop();
         m_pictureTimer->start();
         m_controls->setPaused(m_player->isPaused());
@@ -494,6 +514,31 @@ void MainWindow::addDropped(const QStringList &paths)
     addPaths(paths, false, -1, false, FolderScan::Order::AsDrop);
 }
 
+void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order order)
+{
+    if (paths.isEmpty())
+        return;
+    const bool empty = m_playlist->count() == 0 && m_pendingPaths.isEmpty() && !isReadingFolders();
+    const int current = m_playlist->currentIndex();
+    if (empty)
+        addPaths(paths, true, -1, false, order);
+    else if (current >= 0)
+        addPaths(paths, false, current + 1, true, order);
+    else
+        addPaths(paths, false, -1, true, order);
+}
+
+void MainWindow::bringToFront()
+{
+    if (!isVisible())
+        return;   // not shown yet: it comes up in front anyway
+    if (isMinimized())
+        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    show();
+    raise();
+    activateWindow();
+}
+
 void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
                           FolderScan::Order order)
 {
@@ -594,17 +639,31 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst);
     if (!started && earlierFirst && nothingLoaded() && !m_heldStart.isValid())
         m_heldStart = QPersistentModelIndex(m_playlist->index(first));
-    if (row >= 0 || request.replace)
+    // "Play now" goes right after the playing file, ahead of anything still
+    // to come, as it does once a folder's first files show.
+    if (request.replace || request.playNow)
         return;
-    // It went to the end: opens made before it that are still to come go
-    // before it, as they would have had they come first.
+    // Opens made before it that are still to come, and were to go to the
+    // same place (the end, or the same row), go before it, as they would
+    // have had they come first.
     const QPersistentModelIndex at(m_playlist->index(first));
-    if (m_scan && !m_scan->request.before.isValid())
-        m_scan->request.before = at;
-    for (size_t i = 0; i < ahead; ++i) {
-        if (!m_queue[i].before.isValid())
-            m_queue[i].before = at;
+    const auto goesAfter = [&](AddRequest &earlier) {
+        if (earlier.before == request.before)
+            earlier.later.push_back(at);
+    };
+    if (m_scan)
+        goesAfter(m_scan->request);
+    for (size_t i = 0; i < ahead; ++i)
+        goesAfter(m_queue[i]);
+}
+
+QPersistentModelIndex MainWindow::placeBefore(const AddRequest &request)
+{
+    for (const QPersistentModelIndex &index : request.later) {
+        if (index.isValid())
+            return index;
     }
+    return request.before;
 }
 
 void MainWindow::runQuickWaiting()
@@ -678,15 +737,17 @@ void MainWindow::onScanFiles(const QStringList &files)
         // The first files: in place of the list, or where they were
         // dropped; the first one starts if nothing plays (or "Play now").
         // How many were added is said once all are read.
-        const int row = job.request.before.isValid() ? job.request.before.row() : -1;
+        const QPersistentModelIndex before = placeBefore(job.request);
+        const int row = before.isValid() ? before.row() : -1;
         firstRow = addFound(files, job.request.replace, row, job.request.playNow, false, &job.playing);
     } else {
         // The rest go right after what it added so far (where it was to go
         // if all of that was removed meanwhile).
         const QPersistentModelIndex after = placeAfter(job.recent);
-        firstRow = after.isValid()              ? after.row() + 1
-                   : job.request.before.isValid() ? job.request.before.row()
-                                                  : m_playlist->count();
+        const QPersistentModelIndex before = placeBefore(job.request);
+        firstRow = after.isValid()    ? after.row() + 1
+                   : before.isValid() ? before.row()
+                                      : m_playlist->count();
         // The list may have run out before these were found (a very short
         // or broken file): go on with the next one.
         const bool goOn = m_waitingForMore && m_playlist->currentIndex() == firstRow - 1;
@@ -707,8 +768,19 @@ void MainWindow::onScanFiles(const QStringList &files)
 
 void MainWindow::onRowsAboutToMove(const QList<int> &rows)
 {
+    // A file added after an open still to come, and dragged away, no
+    // longer marks where that open goes: it stays where it was opened.
+    const auto moved = [&rows](const QPersistentModelIndex &index) {
+        return index.isValid() && std::binary_search(rows.cbegin(), rows.cend(), index.row());
+    };
+    const auto forgetMoved = [&](AddRequest &request) {
+        request.later.erase(std::remove_if(request.later.begin(), request.later.end(), moved), request.later.end());
+    };
+    for (AddRequest &request : m_queue)
+        forgetMoved(request);
     if (!m_scan)
         return;
+    forgetMoved(m_scan->request);
     std::deque<QPersistentModelIndex> &recent = m_scan->recent;
     std::deque<QPersistentModelIndex> staying;
     size_t valid = 0;
@@ -758,7 +830,7 @@ void MainWindow::playHeldStart()
         return;
     }
     // Still something to come before it, that may play first.
-    if (m_scan && m_scan->added == 0 && (m_scan->request.before == m_heldStart || replacePending()))
+    if (m_scan && m_scan->added == 0 && (placeBefore(m_scan->request) == m_heldStart || replacePending()))
         return;
     const int row = m_heldStart.row();
     m_heldStart = QPersistentModelIndex();
@@ -812,12 +884,29 @@ void MainWindow::reportNothingToPlay(const QStringList &asked)
     }
 }
 
+QString MainWindow::mediaDialogFilters()
+{
+    // Video and audio first, from the folder reader's own list, so the
+    // dialog shows what plays; "All files" second, for a rare format with an
+    // unusual extension. Windows and macOS match the patterns in any case;
+    // elsewhere Qt's own dialog does not, so upper case is added there.
+    QStringList patterns = media::mediaNamePatterns();
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+    const QStringList lower = patterns;
+    for (const QString &pattern : lower)
+        patterns.append(pattern.toUpper());
+#endif
+    return tr("Video and audio files (%1)").arg(patterns.join(QLatin1Char(' ')))
+           + QStringLiteral(";;") + tr("All files (*)");
+}
+
 void MainWindow::showOpenDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, mediaDialogFilters(),
+                                                            nullptr, QFileDialog::HideNameFilterDetails);
     openDropped(files);   // the dialog gives the order of clicks
 }
 
@@ -836,7 +925,8 @@ void MainWindow::showAddDialog()
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (!m_player->currentFile().isEmpty())
         dir = QFileInfo(m_player->currentFile()).absolutePath();
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, tr("All files (*)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, mediaDialogFilters(),
+                                                            nullptr, QFileDialog::HideNameFilterDetails);
     addDropped(files);
 }
 
@@ -1012,7 +1102,8 @@ void MainWindow::clearPlaylist()
     if (m_scan) {
         ClearedList::Resume r;
         r.request = m_scan->request;
-        r.beforeRow = r.request.before.isValid() ? r.request.before.row() : -1;
+        const QPersistentModelIndex before = placeBefore(r.request);
+        r.beforeRow = before.isValid() ? before.row() : -1;
         if (m_scan->added > 0) {
             r.request.skip = m_scan->added;
             const QPersistentModelIndex after = placeAfter(m_scan->recent);
@@ -1023,7 +1114,8 @@ void MainWindow::clearPlaylist()
     for (const AddRequest &request : m_queue) {
         ClearedList::Resume r;
         r.request = request;
-        r.beforeRow = request.before.isValid() ? request.before.row() : -1;
+        const QPersistentModelIndex before = placeBefore(request);
+        r.beforeRow = before.isValid() ? before.row() : -1;
         resume.push_back(r);
     }
     stopScans();
@@ -1041,7 +1133,7 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
-    m_undoTimer->start();
+    m_undoTimer->start(uitiming::ms(ControlBar::kUndoMs));
 }
 
 void MainWindow::undoClear()
@@ -1053,7 +1145,6 @@ void MainWindow::undoClear()
     m_actUndo->setEnabled(false);
     m_controls->hideUndo();
     // Whatever was opened since goes after the list that comes back.
-    const QStringList since = m_playlist->files();
     const bool sincePlaying = !nothingLoaded();
     const int sinceCurrent = m_playlist->currentIndex();
     // A folder opened since whose first files haven't come yet would
@@ -1069,7 +1160,10 @@ void MainWindow::undoClear()
         m_scan->scan->deleteLater();
         m_scan.reset();
     }
-    m_playlist->setFiles(cleared.files + since);
+    // Put back in front of what was opened since, rather than replacing
+    // it all: a folder opened since and still being read keeps its place
+    // (the files it added, files added after it), so it stays whole.
+    m_playlist->insert(0, cleared.files);
     // A folder that was still being read when the list was cleared: read
     // the rest of it (and what waited for it), before anything opened since.
     std::deque<AddRequest> resume;
@@ -1077,6 +1171,7 @@ void MainWindow::undoClear()
         AddRequest request = r.request;
         request.replace = false;
         request.before = r.beforeRow >= 0 ? QPersistentModelIndex(m_playlist->index(r.beforeRow)) : QPersistentModelIndex();
+        request.later.clear();
         request.after = r.afterRow >= 0 ? QPersistentModelIndex(m_playlist->index(r.afterRow)) : QPersistentModelIndex();
         request.playNow = false;   // Undo brings back what played, below
         resume.push_back(request);
@@ -1101,9 +1196,11 @@ void MainWindow::undoClear()
     if (!cleared.loaded)
         return;
     m_anyFailed = false;
+    playCurrent();
+    // Set after playCurrent(), which drops any earlier way back: this one is
+    // for the load it has just asked for.
     m_resumeAt = cleared.position;
     m_resumePath = m_playlist->current();
-    playCurrent();
     if (cleared.paused)
         m_player->pause();
 }
@@ -1132,6 +1229,11 @@ void MainWindow::playCurrent()
     if (path.isEmpty())
         return;
     m_waitingForMore = false;
+    // Another file asked for (Next pressed before the file Undo brought back
+    // had loaded): Undo's way back is for that file's own load, so a late
+    // report that it loaded must not seek this one.
+    m_resumeAt = -1;
+    m_resumePath.clear();
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     m_loadPending = true;
@@ -1158,10 +1260,19 @@ void MainWindow::advanceOrFinish()
 
 void MainWindow::onFileLoaded(const QString &path)
 {
+    // A file before the one asked for has loaded, even the same file (see
+    // onEndOfFile()): the one asked for, and Undo's way back to where it
+    // was, are still to come.
+    if (m_player->isStarting())
+        return;
     m_loadPending = false;
+    m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
-    if (m_resumeAt > 0 && path == m_resumePath)
+    // This event can arrive after Next has already asked mpv for the next
+    // file; a seek sent then would land in that file, so only seek while
+    // this file is still the one asked for.
+    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path)
         m_player->seek(m_resumeAt);
     m_resumeAt = -1;
     m_resumePath.clear();
@@ -1203,12 +1314,18 @@ void MainWindow::updateNowPlaying()
     const QString name = QFileInfo(path).fileName().isEmpty() ? path : QFileInfo(path).fileName();
     m_controls->setNowPlaying(m_playlist->count() > 1
                                   ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
-                                  : name);
+                                  : name,
+                              name);
 }
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
 {
-    if (path == m_playlist->current())
+    // While the file asked for last hasn't started, an end is of a file
+    // before it, even of the same file: Undo of a Clear asks for the file
+    // that was stopped again, and on a busy computer mpv's word that it
+    // stopped can come after that. It says nothing of the file asked for.
+    const bool ofCurrent = path == m_playlist->current() && !m_player->isStarting();
+    if (ofCurrent)
         m_loadPending = false;
     updateTitle();
     // Stop/Redirect happen when we replace the file ourselves; only a file
@@ -1216,7 +1333,7 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // is still the current entry (not one from a list just replaced).
     if (reason != MpvPlayer::EndReason::Eof && reason != MpvPlayer::EndReason::Error)
         return;
-    if (path != m_playlist->current())
+    if (!ofCurrent)
         return;
     advanceOrFinish();
 }
@@ -1227,6 +1344,7 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
     m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
+    m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
 }
 
@@ -1330,7 +1448,7 @@ void MainWindow::showControls()
     m_area->unsetCursor();
     if (!m_controlsShown)
         fadeControls(true);
-    m_hideTimer->start();
+    m_hideTimer->start(uitiming::ms(kHideDelayMs));
 }
 
 bool MainWindow::controlsMustStay() const
@@ -1352,7 +1470,7 @@ bool MainWindow::controlsMustStay() const
 void MainWindow::hideControlsIfIdle()
 {
     if (controlsMustStay()) {
-        m_hideTimer->start();
+        m_hideTimer->start(uitiming::ms(kHideDelayMs));
         return;
     }
     fadeControls(false);
@@ -1369,7 +1487,7 @@ void MainWindow::fadeControls(bool show)
         m_controls->show();
     m_fadeAnimation->setStartValue(m_fadeEffect->opacity());
     m_fadeAnimation->setEndValue(show ? 1.0 : 0.0);
-    m_fadeAnimation->setDuration(show ? kFadeInMs : kFadeOutMs);
+    m_fadeAnimation->setDuration(uitiming::ms(show ? kFadeInMs : kFadeOutMs));
     m_fadeAnimation->start();
 }
 
@@ -1437,7 +1555,10 @@ void MainWindow::contextMenuEvent(QContextMenuEvent *event)
 void MainWindow::wheelEvent(QWheelEvent *event)
 {
     // Over the video: volume, 5 % per notch (trackpads add up small steps).
-    m_wheelAccum += event->angleDelta().y();
+    // Moving the wheel or fingers away from you turns it up, as on the volume
+    // slider: with macOS's natural scrolling the delta comes inverted.
+    const int dy = event->angleDelta().y();
+    m_wheelAccum += event->inverted() ? -dy : dy;
     const int notches = m_wheelAccum / 120;
     if (notches != 0) {
         m_wheelAccum -= notches * 120;

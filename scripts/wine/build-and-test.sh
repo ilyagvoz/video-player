@@ -65,7 +65,6 @@ INNO_SHA256=d243ce440c02705530699554fb9612b9b2bd7a2a90629cdb7f41e66f5faeb91f
 QT_SRC_VERSION=6.4.2+dfsg-21.1build5           # Ubuntu 24.04's qt6-base
 QT_ORIG_SHA256=4f14b89a9463a540fd84a6718b8519a2297119b454ef547721015a9e9019ae9e
 QT_DEBIAN_SHA256=80dcad2d79766b9dabe69b507f4622e7225be34d2c0ca6bdab77791f720f21fd
-FORMAT_TEST_COMMIT=12eae615d66da234b1472c021184236c35b79449   # claude/format-test (#3), for its clip generator
 MPV_GETTER="$REPO/scripts/ci/get-libmpv-windows.ps1"
 MPV_ASSET=$(sed -n "s/^\$PinnedAsset *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
 MPV_SHA256=$(sed -n "s/^\$PinnedSha256 *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
@@ -101,9 +100,9 @@ step() {   # step "name" command...  (times it; stops the script if it fails)
 # ---- 1. Ubuntu packages ------------------------------------------------------------
 packages() {
     # wine: the wine, wineserver and wineboot commands (wine64 and wine32
-    # are only the loaders); git: the clip generator's branch; xz-utils:
+    # are only the loaders); xz-utils:
     # llvm-mingw's .tar.xz
-    local pkgs=(wine wine64 wine32:i386 git xz-utils p7zip-full xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
+    local pkgs=(wine wine64 wine32:i386 xz-utils p7zip-full xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
                 qt6-base-dev qt6-base-dev-tools libgl1-mesa-dri ffmpeg dpkg-dev cmake ninja-build
                 python3 python3-pil curl ca-certificates)
     if [ $DO_APT -eq 1 ]; then
@@ -115,7 +114,7 @@ packages() {
         $SUDO apt-get update -qq
         DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
     fi
-    for c in wine wineserver wineboot git xz curl 7z Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source; do
+    for c in wine wineserver wineboot xz curl 7z Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source; do
         command -v "$c" >/dev/null || { echo "missing: $c (run without --no-apt, or install it)"; exit 1; }
     done
     /usr/bin/python3 -c 'import PIL' || { echo "missing: python3-pil"; exit 1; }
@@ -162,7 +161,9 @@ downloads() {
 
 # ---- 3. Qt for Windows, from Ubuntu's source package --------------------------
 qt_for_windows() {
-    local stamp="$QT_WIN/.built-$QT_SRC_VERSION"
+    # "-network": Qt Network is built too (the app's single-instance
+    # hand-off); a Qt built here before it was needs building again.
+    local stamp="$QT_WIN/.built-$QT_SRC_VERSION-network"
     if [ -f "$stamp" ]; then echo "Qt for Windows already built: $QT_WIN"; return; fi
     local src="$WORK/qt-src"
     rm -rf "$src"; mkdir -p "$src"
@@ -173,15 +174,17 @@ qt_for_windows() {
     # unpack with Ubuntu's patches (security fixes) applied
     ( cd "$src" && dpkg-source -x "qt6-base_${QT_SRC_VERSION}.dsc" qtbase >/dev/null )
     # Ubuntu's host Qt (same 6.4.2) provides moc, rcc and uic.
-    # Off: modules the app doesn't use; tablet support (its header,
+    # Off: modules the app doesn't use (Qt Network stays on: the app's
+    # single-instance hand-off uses its local sockets); tablet support (its header,
     # wintab.h, is not in Ubuntu's source); DirectWrite 3 (fails to link
     # with MinGW in 6.4.2).
-    cmake -G Ninja -S "$src/qtbase" -B "$WORK/qt-build" \
+    # --fresh: settings cached by an earlier, failed attempt don't count.
+    cmake --fresh -G Ninja -S "$src/qtbase" -B "$WORK/qt-build" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
         -DQT_HOST_PATH=/usr -DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake \
         -DCMAKE_INSTALL_PREFIX="$QT_WIN" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
         -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
-        -DFEATURE_sql=OFF -DFEATURE_network=OFF -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
+        -DFEATURE_sql=OFF -DFEATURE_network=ON -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
         -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_tabletevent=OFF \
         -DFEATURE_direct2d=OFF -DFEATURE_directwrite3=OFF -DFEATURE_vulkan=OFF \
         -DFEATURE_opengl_desktop=ON >"$WORK/qt-configure.log" 2>&1 \
@@ -294,15 +297,8 @@ installer() {
 
 # ---- 7. sample clips ------------------------------------------------------------------
 clips() {
-    # The format test's clips (tests/formats/generate_clips.py, pull request
-    # #3). Until it is merged, the generator is read from a fixed commit of
-    # its branch, so the clips can't change under this script.
+    # The format test's clips and their manifest (tests/formats/generate_clips.py).
     local gen="$REPO/tests/formats/generate_clips.py"
-    if [ ! -f "$gen" ]; then
-        gen="$WORK/generate_clips.py"
-        git -C "$REPO" fetch -q --depth 1 origin "$FORMAT_TEST_COMMIT"
-        git -C "$REPO" show "$FORMAT_TEST_COMMIT:tests/formats/generate_clips.py" > "$gen"
-    fi
     if [ ! -f "$CLIPS/manifest.json" ]; then
         /usr/bin/python3 "$gen" "$CLIPS" | tail -3
     fi

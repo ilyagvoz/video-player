@@ -3,7 +3,12 @@
 <!-- Info.plist of Video Player.app (cmake/Packaging.cmake fills it in).
      CFBundleDocumentTypes puts the app in Finder's "Open With" menu for
      video and audio files. LSHandlerRank "Alternate" means it never becomes
-     the default app by itself; people choose it with Get Info > Open with. -->
+     the default app by itself; people choose it with Get Info > Open with.
+     Folders are declared too, so that a folder dropped on the Dock icon
+     opens as a playlist (as File > Open Folder does), at LSHandlerRank
+     "None": the app accepts such a drop but is never a folder's default
+     app, so Finder keeps opening folders itself. Only plain folders
+     (public.folder): not packages such as apps or photo libraries. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
@@ -50,6 +55,12 @@
                 <string>public.movie</string>
                 <string>public.audio</string>
                 <string>public.audiovisual-content</string>
+                <string>org.matroska.mkv</string>
+                <string>org.matroska.mka</string>
+                <string>org.webmproject.webm</string>
+                <string>org.xiph.ogv</string>
+                <string>org.xiph.ogg</string>
+                <string>org.xiph.opus</string>
             </array>
         </dict>
         <dict>
@@ -63,6 +74,156 @@
             <array>
 @VP_PLIST_EXTENSIONS@
             </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Folder</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>None</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+    </array>
+    <!-- Types macOS has no name of its own for: declared here as video or
+         audio, so Finder treats such files as media (kind, Open With) and
+         the first entry above covers them. If macOS or another app declares
+         one too, macOS goes by that declaration. The extension list above
+         still catches every other type by its extension. -->
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.matroska.mkv</string>
+            <key>UTTypeDescription</key>
+            <string>Matroska video</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.movie</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>mkv</string>
+                    <string>mk3d</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>video/x-matroska</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.matroska.mka</string>
+            <key>UTTypeDescription</key>
+            <string>Matroska audio</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.audio</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>mka</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>audio/x-matroska</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.webmproject.webm</string>
+            <key>UTTypeDescription</key>
+            <string>WebM video</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.movie</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>webm</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>video/webm</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.xiph.ogv</string>
+            <key>UTTypeDescription</key>
+            <string>Ogg video</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.movie</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>ogv</string>
+                    <string>ogm</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>video/ogg</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.xiph.ogg</string>
+            <key>UTTypeDescription</key>
+            <string>Ogg audio</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.audio</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>ogg</string>
+                    <string>oga</string>
+                    <string>spx</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>audio/ogg</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.xiph.opus</string>
+            <key>UTTypeDescription</key>
+            <string>Opus audio</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.audio</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>opus</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>audio/opus</string>
+                </array>
+            </dict>
         </dict>
     </array>
 </dict>
