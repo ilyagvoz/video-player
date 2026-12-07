@@ -19,7 +19,29 @@ WindowPlacement placementAfterFit(const FitResult &fit)
     p.screenName = fit.screenName;
     p.maximized = false;
     p.scale = fit.devicePixelRatio;
+    p.screenOrigin = fit.screenOrigin;
+    p.hasScreenOrigin = true;
     return p;
+}
+
+WindowPlacement followedScreen(const WindowPlacement &saved, const Screens &screens)
+{
+    if (!saved.isValid() || !saved.hasScreenOrigin || saved.screenName.isEmpty())
+        return saved;
+    const Screen *screen = nullptr;
+    for (const Screen &s : screens) {
+        if (s.name != saved.screenName)
+            continue;
+        if (screen)
+            return saved;   // two screens of that name: which one is unknown
+        screen = &s;
+    }
+    if (!screen || screen->geometry.topLeft() == saved.screenOrigin)
+        return saved;
+    WindowPlacement out = saved;
+    out.geometry.translate(screen->geometry.topLeft() - saved.screenOrigin);
+    out.screenOrigin = screen->geometry.topLeft();
+    return out;
 }
 
 WindowPlacement rescaledPlacement(const WindowPlacement &saved, const Screens &screens)
@@ -80,7 +102,7 @@ int clampStart(int start, int length, int areaStart, int areaLength)
 RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const Screens &screens,
                                    const QSize &defaultSize, const QSize &minimumSize)
 {
-    const WindowPlacement saved = rescaledPlacement(savedAtItsScale, screens);
+    const WindowPlacement saved = rescaledPlacement(followedScreen(savedAtItsScale, screens), screens);
     RestoredPlacement out;
     const bool haveSaved = saved.isValid();
     const QSize fallbackSize = defaultSize.isValid() ? defaultSize : QSize(960, 600);
@@ -246,6 +268,13 @@ void savePlacement(QSettings &settings, const WindowPlacement &placement)
         settings.setValue(key("scale"), placement.scale);
     else
         settings.remove(key("scale"));
+    if (placement.hasScreenOrigin) {
+        settings.setValue(key("screenX"), placement.screenOrigin.x());
+        settings.setValue(key("screenY"), placement.screenOrigin.y());
+    } else {
+        settings.remove(key("screenX"));
+        settings.remove(key("screenY"));
+    }
 }
 
 WindowPlacement loadPlacement(const QSettings &settings)
@@ -279,6 +308,13 @@ WindowPlacement loadPlacement(const QSettings &settings)
     bool scaleOk = false;
     const double scale = settings.value(key("scale")).toDouble(&scaleOk);
     p.scale = scaleOk && scale >= kMinScale && scale <= kMaxScale ? scale : 0.0;
+    // So is the screen's corner: missing or unreadable counts as unknown.
+    int sx = 0, sy = 0;
+    if (readInt(settings, "screenX", -kMaxCoordinate, kMaxCoordinate, &sx)
+        && readInt(settings, "screenY", -kMaxCoordinate, kMaxCoordinate, &sy)) {
+        p.screenOrigin = QPoint(sx, sy);
+        p.hasScreenOrigin = true;
+    }
     return p;
 }
 

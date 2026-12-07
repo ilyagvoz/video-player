@@ -86,6 +86,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     for (QScreen *screen : screens)
         watchScreen(screen);
 
+    m_widgetState = m_window->windowState();
     m_window->installEventFilter(this);
     m_videoArea->installEventFilter(this);
     m_minimumWanted = m_window->minimumSize();
@@ -212,6 +213,8 @@ void WindowSizer::save()
     if (const QScreen *screen = m_window->screen()) {
         p.screenName = screen->name();
         p.scale = screen->devicePixelRatio();
+        p.screenOrigin = screen->geometry().topLeft();
+        p.hasScreenOrigin = true;
     }
     if (!p.isValid())
         return;
@@ -247,10 +250,21 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
         m_maximizedBeforeFullScreen = oldState & Qt::WindowMaximized;
     // The program asked for it (showNormal(), showFullScreen()...): Qt has
     // recorded the new state, the window system may still be on its way.
+    // Unless it is there already: macOS un-zooms a maximised window at once,
+    // and Qt reports that before this event (onSystemStateReported()).
+    const bool reportedEarly = m_reportedEarly && m_reportedEarlyState == (state & kSizeStates);
+    m_reportedEarly = false;
+    m_widgetState = state;
     if (!event->spontaneous() && ((oldState ^ state) & kSizeStates) && m_window->windowHandle()) {
-        m_stateUnconfirmed = true;
-        m_requestedState = state & kSizeStates;
-        m_stateTimeout.start();
+        if (reportedEarly) {
+            // Nothing to wait for. One asked for earlier and still waiting
+            // is over too (a Fit waiting for it goes ahead).
+            confirmState("the window system reported it at once");
+        } else {
+            m_stateUnconfirmed = true;
+            m_requestedState = state & kSizeStates;
+            m_stateTimeout.start();
+        }
     }
     // Normal again after maximised, full screen or minimised: the system puts
     // back the normal place it remembered, which may be on a monitor that
@@ -266,7 +280,20 @@ void WindowSizer::onSystemStateReported()
     // The state the window system has reached (QWindow keeps the reported
     // one; the widget may still show the one asked for).
     const QWindow *handle = m_window->windowHandle();
-    if (!m_stateUnconfirmed || !handle)
+    if (!handle)
+        return;
+    if ((m_window->windowState() ^ m_widgetState) & kSizeStates) {
+        // The widget has recorded a state the program asked for, and its
+        // event saying so (onWindowStateChanged()) is still to come: the
+        // window system reported while the change was being made. Qt on
+        // macOS does this when it un-zooms a maximised window (showNormal()),
+        // which happens at once. Without this, the change would wait for
+        // kStateChangeTimeoutMs, and a Fit from maximised with it.
+        m_reportedEarly = true;
+        m_reportedEarlyState = handle->windowStates() & kSizeStates;
+        return;
+    }
+    if (!m_stateUnconfirmed)
         return;
     if ((handle->windowStates() & kSizeStates) == m_requestedState)
         confirmState("the window system reported it");

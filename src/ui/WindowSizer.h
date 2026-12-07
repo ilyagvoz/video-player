@@ -165,6 +165,12 @@ private:
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
+    // The window's state as its last WindowStateChange event gave it. The
+    // widget records a state the program asks for before it tells anyone;
+    // macOS can report reaching it in between (onSystemStateReported()).
+    Qt::WindowStates m_widgetState;
+    bool m_reportedEarly = false;        // such a report came
+    Qt::WindowStates m_reportedEarlyState;
     bool m_restoredMaximized = false;
     // restore() adjusted the saved placement (another scaling, other
     // screens): keep the saved one until the window leaves m_restoredGeometry.
