@@ -102,12 +102,15 @@ endif()
 #   tst_big_folder   big folders open in order without freezing the window
 #   tst_open_files   files from Finder (open events), from later starts of
 #                    the app and from the launch itself (src/ui/ExternalOpen)
+#   tst_screens      the remembered window and Fit with two monitors, one
+#                    unplugged before start or while running (Linux: needs
+#                    VP_TEST_OWN_DISPLAY for its two-monitor display)
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
@@ -146,6 +149,63 @@ if(VP_UI_TESTS)
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
     # seek came late every time, so it runs alone (about 22 s).
     set_tests_properties(tst_seek PROPERTIES RUN_SERIAL TRUE)
+
+    # tst_screens plays the window manager's part (maximised, then normal
+    # again, as a user's click on the title bar does) by setting the window's
+    # _NET_WM_STATE itself, with libxcb, which Qt's own X11 support uses
+    # (and libmpv-dev brings its headers).
+    if(UNIX AND NOT APPLE)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(VP_XCB QUIET IMPORTED_TARGET xcb)
+        endif()
+        if(VP_XCB_FOUND)
+            target_link_libraries(tst_screens PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_screens PRIVATE VP_HAVE_XCB=1)
+        endif()
+    endif()
+
+    # tst_screens needs two monitors: on Linux CI one virtual display split
+    # into a 1600x1000 primary and a 1600x1200 monitor on its right, which the
+    # test unplugs and plugs back in. The monitor tool is the build's own
+    # vp_xrandr (tests/tools/vp_xrandr.cpp: xrandr's three monitor commands
+    # over libxcb), so no xrandr program (x11-xserver-utils) is needed; without
+    # libxcb, the xrandr program if there is one. With either, the test must
+    # not skip there (VP_REQUIRE_SCREENS). With neither, it skips and says
+    # why. Run by hand without its own display, it skips unless the screens
+    # match.
+    if(VP_XCB_FOUND)
+        add_executable(vp_xrandr tools/vp_xrandr.cpp)
+        target_link_libraries(vp_xrandr PRIVATE PkgConfig::VP_XCB)
+        add_dependencies(tst_screens vp_xrandr)
+        set(vp_xrandr_env "VP_XRANDR=$<TARGET_FILE:vp_xrandr>")
+        set(vp_screens_tool ON)
+    else()
+        set(vp_xrandr_env "")
+        find_program(VP_XRANDR_PROGRAM xrandr)
+        set(vp_screens_tool OFF)
+        if(VP_XRANDR_PROGRAM)
+            set(vp_screens_tool ON)
+        endif()
+    endif()
+    if(VP_TEST_OWN_DISPLAY)
+        set(vp_screens_env
+            "QTEST_FUNCTION_TIMEOUT=240000"
+            "VP_XVFB_SCREEN=3200x1200x24"
+            "VP_XVFB_MONITORS=Left:1600x1000+0+0 Right:1600x1200+1600+0")
+        if(vp_screens_tool)
+            list(APPEND vp_screens_env "VP_REQUIRE_SCREENS=1")
+        else()
+            message(STATUS "tst_screens: no libxcb and no xrandr, so it will skip (install x11-xserver-utils)")
+        endif()
+        if(vp_xrandr_env)
+            list(APPEND vp_screens_env "${vp_xrandr_env}")
+        endif()
+        set_tests_properties(tst_screens PROPERTIES ENVIRONMENT "${vp_screens_env}")
+    elseif(vp_xrandr_env)
+        set_tests_properties(tst_screens PROPERTIES ENVIRONMENT
+            "QTEST_FUNCTION_TIMEOUT=240000;${vp_xrandr_env}")
+    endif()
 
     add_executable(tst_launch tst_launch.cpp)
     target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)

@@ -9,6 +9,7 @@
 #include <QTimer>
 
 class MpvPlayer;
+class QScreen;
 class QWidget;
 
 /// Applies the window-size rules (docs/sizing.md) to the real window, so
@@ -22,6 +23,13 @@ class QWidget;
 ///  3. Every size and position the user gives the window is remembered, and
 ///     restore() puts it back at the next start (clamped onto the screens).
 ///  4. After fit() the fitted size is the remembered one.
+///
+/// When the monitors change while it runs (one unplugged, a resolution
+/// lowered), a window left mostly off the screens, or with its title bar out
+/// of reach, is brought back onto a screen the way restore() would place it
+/// (sizing::isWindowLost()). A maximised, full-screen or minimised window is
+/// checked when it becomes normal again: the system puts back the place it
+/// had, which may be on the monitor that went.
 ///
 /// It watches the window's own events (move, resize, state changes, close)
 /// to remember the placement, so MainWindow needs no code for that.
@@ -50,6 +58,11 @@ public:
     /// After a Fit that followed leaving full screen or maximised, how long
     /// before checking that the system kept the size (fit()).
     static constexpr int kVerifyDelayMs = 400;
+    /// After the monitors change, how long to wait for the system to finish
+    /// (it reports a change in several steps, and Windows and macOS move
+    /// windows off a removed monitor themselves) before checking that the
+    /// window is still on a screen.
+    static constexpr int kScreenSettleMs = 300;
     /// How long a state change the program asked for (full screen, maximised,
     /// normal) may take before it counts as done anyway: the window system
     /// reports most changes, but not all (Windows, leaving full screen; Linux
@@ -84,6 +97,8 @@ public:
     bool stateChangePending() const { return m_stateUnconfirmed; }
     bool checkAfterFitPending() const { return m_verifyTimer.isActive(); }
     bool savePending() const { return m_saveTimer.isActive(); }
+    /// True while a check after a monitor change waits for kScreenSettleMs.
+    bool screenCheckPending() const { return m_screensTimer.isActive(); }
 
     /// Writes a placement change that is still waiting for kSaveDelayMs.
     /// Call before the window is destroyed.
@@ -116,6 +131,8 @@ private:
     void confirmState(const char *how);
     void save();
     void checkFramebuffer();
+    void watchScreen(QScreen *screen);
+    void keepOnScreen();
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
@@ -130,6 +147,7 @@ private:
     QTimer m_saveTimer;
     QTimer m_stateTimeout;      // ends an unconfirmed state change
     QTimer m_verifyTimer;       // checks a Fit once the platform has applied it
+    QTimer m_screensTimer;      // checks the window is on a screen after the monitors change
     QElapsedTimer m_waitingSince;   // a Fit waiting for the window to be normal
 
     QMargins m_margins;         // frame margins last measured while normal

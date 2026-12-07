@@ -142,6 +142,27 @@ RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &
     return out;
 }
 
+bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens)
+{
+    if (screens.isEmpty() || visible.isEmpty())
+        return false;
+    QRegion available;
+    for (const Screen &s : screens)
+        available += s.available;
+    const auto areaOn = [&available](const QRect &r) {
+        qint64 a = 0;
+        for (const QRect &part : QRegion(r).intersected(available))
+            a += rectArea(part);
+        return a;
+    };
+    if (2 * areaOn(visible) < rectArea(visible))
+        return true;
+    const int stripHeight = std::clamp(titleBarHeight, 1, visible.height());
+    const QRect strip(visible.topLeft(), QSize(visible.width(), stripHeight));
+    const qint64 grabbable = qint64(std::min(kGrabbableTitleBar, visible.width())) * stripHeight;
+    return areaOn(strip) < grabbable;
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
