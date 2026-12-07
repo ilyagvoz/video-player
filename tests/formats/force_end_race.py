@@ -52,6 +52,10 @@ def main():
     for d in ("logs", "frames", "window"):
         os.makedirs(os.path.join(args.out, d), exist_ok=True)
     play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.abspath(os.path.join(args.out, "app-settings"))
+    unknown = [n for n in args.only.split(",") if n not in clips]
+    if unknown:
+        print(f"not in the manifest: {', '.join(unknown)}", file=sys.stderr)
+        return 2
     failed = 0
     for name in args.only.split(","):
         bad = 0
