@@ -122,6 +122,11 @@ var
 begin
   Result := False;
   try
+    // Write access, as replacing the file needs: a running program or a
+    // loaded DLL refuses it. (Read access is granted even then: under Wine,
+    // an open app was not seen as in use with it, and the uninstaller ran.)
+    // A read-only file counts as in use too: files are then replaced in
+    // place, as before.
     Stream := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
     Stream.Free;
   except

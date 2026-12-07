@@ -81,7 +81,8 @@ make_setup() {   # make_setup <iss dir> <stage> <out dir>
 echo "=== installers"
 # The older build: the same app, two more files, an older version number.
 cp -a "$STAGE" "$UP/old-stage"
-cp "$STAGE/imageformats/qgif.dll" "$UP/old-stage/imageformats/qoldformat.dll"
+plugin=$(ls "$STAGE"/imageformats/*.dll | head -1)   # any Qt image plugin, under a name of its own
+cp "$plugin" "$UP/old-stage/imageformats/qoldformat.dll"
 printf 'a file only the older build shipped\n' > "$UP/old-stage/old-only.dll"
 # Its own copies of the app and of Qt's core (a few bytes added at the end,
 # which Windows ignores), so the checks can tell which version each file is.

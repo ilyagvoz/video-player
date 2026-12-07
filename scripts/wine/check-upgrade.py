@@ -80,7 +80,8 @@ def run(args, timeout=120, env=None, log_to=None):
         rc, out = r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired as e:
         rc = "timeout"
-        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        out = "".join(x.decode(errors="replace") if isinstance(x, bytes) else (x or "")
+                      for x in (e.stdout, e.stderr))
     if log_to:
         with open(log_to, "w") as f:
             f.write(out)
@@ -176,7 +177,8 @@ def geom(w):
         for k in ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"):
             if line.startswith(k + ":"):
                 d[k] = int(line.split(":")[1])
-    return (d["Absolute upper-left X"], d["Absolute upper-left Y"], d["Width"], d["Height"])
+    keys = ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height")
+    return tuple(d.get(k, 0) for k in keys)   # all 0: the window is gone
 
 
 def key(w, k):

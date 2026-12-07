@@ -399,8 +399,10 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
             Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build is installed over it there, as you chose." -ForegroundColor Yellow
         }
         try {
-            & (Join-Path $Src 'packaging\windows\smoke-test.ps1') -Installer $script:Setup `
-                -Media ($SmokeMedia | ForEach-Object { From-Src $_ }) -Upgrade "$script:PreviousDir"
+            $smokeArgs = @{ Installer = $script:Setup; Media = @($SmokeMedia | ForEach-Object { From-Src $_ }) }
+            # With your installed copy: install over it, in its folder, and keep it.
+            if ($script:PreviousDir) { $smokeArgs['Upgrade'] = $script:PreviousDir }
+            & (Join-Path $Src 'packaging\windows\smoke-test.ps1') @smokeArgs
         } finally {
             # The smoke test forces Qt's software OpenGL (CI machines have no
             # GPU). This PC has one: the checks below use it, as people will.
