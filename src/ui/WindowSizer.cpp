@@ -3,6 +3,7 @@
 #include "player/MpvPlayer.h"
 
 #include <QEvent>
+#include <QGuiApplication>
 #include <QScreen>
 #include <QSettings>
 #include <QWidget>
@@ -71,8 +72,72 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
             cancelFit("the video changed");
     });
 
+    // Monitors unplugged, rearranged or set to a lower resolution while the
+    // player runs: keep the window where it can be seen and grabbed.
+    m_screensTimer.setSingleShot(true);
+    m_screensTimer.setInterval(kScreenSettleMs);
+    connect(&m_screensTimer, &QTimer::timeout, this, &WindowSizer::keepOnScreen);
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
+        watchScreen(screen);
+        m_screensTimer.start();
+    });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { m_screensTimer.start(); });
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    for (QScreen *screen : screens)
+        watchScreen(screen);
+
     m_window->installEventFilter(this);
     m_videoArea->installEventFilter(this);
+    m_minimumWanted = m_window->minimumSize();
+    applySteppedMinimum();
+}
+
+void WindowSizer::applySteppedMinimum()
+{
+    // On X11 at 150 % or 175 % every window size the window manager makes
+    // is a whole number of steps from the minimum size, or from Qt's base
+    // size: make both count alike, so Fit's sizes are made exactly
+    // (sizing::steppedMinimum()). Elsewhere this leaves the minimum as is.
+    if (!sizing::usesLogicalPixelSteps(QGuiApplication::platformName()) || m_minimumWanted.isEmpty())
+        return;
+    const QSize stepped = sizing::steppedMinimum(
+        m_minimumWanted, m_window->devicePixelRatioF(), sizing::sizeStepFor(true, m_window->devicePixelRatioF()));
+    if (m_window->minimumSize() != stepped)
+        m_window->setMinimumSize(stepped);
+}
+
+void WindowSizer::watchScreen(QScreen *screen)
+{
+    connect(screen, &QScreen::geometryChanged, this, [this] { m_screensTimer.start(); });
+    connect(screen, &QScreen::availableGeometryChanged, this, [this] { m_screensTimer.start(); });
+}
+
+void WindowSizer::keepOnScreen()
+{
+    // Maximised and full-screen windows follow their screen (the system
+    // moves them); a state change on its way is left to finish. Both are
+    // checked again once the window is normal (onWindowStateChanged(),
+    // confirmState()).
+    if (!m_window->isVisible() || !isNormal() || m_stateUnconfirmed)
+        return;
+    const sizing::Screens screens = sizing::currentScreens();
+    const QMargins margins = marginsForFit();
+    if (!sizing::isWindowLost(visibleWindow(), margins.top(), screens))
+        return;
+    // Placed as at start-up: on the screen holding most of it, else the
+    // primary one; shrunk only if it is larger than that screen.
+    sizing::WindowPlacement here;
+    here.geometry = m_window->geometry();
+    here.frameMargins = margins;
+    const sizing::RestoredPlacement placed =
+        sizing::restorePlacement(here, screens, kDefaultSize, m_window->minimumSize());
+    if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
+        return;
+    qInfo("Window: off the screens after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
+          here.geometry.x(), here.geometry.y(), here.geometry.width(), here.geometry.height(),
+          placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
+          placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
+    m_window->setGeometry(placed.geometry);   // the move saves it (rule 3)
 }
 
 bool WindowSizer::isNormal() const
@@ -96,6 +161,12 @@ void WindowSizer::restore()
     else
         m_window->resize(kDefaultSize);
     m_restoredMaximized = placed.maximized;
+    // Until the user changes it, a window that had to be adjusted (another
+    // scaling, other screens) keeps the saved placement as it was: the next
+    // start, at the old scaling or with the old screens, gets it back
+    // exactly, rather than a size rounded or shrunk each time (save()).
+    m_keepSaved = placed.adjusted && saved.isValid() && placed.geometry.isValid();
+    m_restoredGeometry = placed.geometry;
     if (placed.adjusted && saved.isValid())
         qInfo("Window: the remembered place did not fit the screens as they are now; moved to %d,%d %dx%d",
               placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height());
@@ -138,10 +209,23 @@ void WindowSizer::save()
     p.frameMargins = m_margins;
     // Full screen is not restored: the window comes back as it was before.
     p.maximized = m_window->isFullScreen() ? m_maximizedBeforeFullScreen : m_window->isMaximized();
-    if (const QScreen *screen = m_window->screen())
+    if (const QScreen *screen = m_window->screen()) {
         p.screenName = screen->name();
+        p.scale = screen->devicePixelRatio();
+    }
     if (!p.isValid())
         return;
+    if (m_keepSaved) {
+        // Still where restore() put it: what was saved stands. A pixel or
+        // two of slack for a window manager that rounds the size to its own
+        // steps (X11 at 150 %); nobody drags a window by so little.
+        const auto nearly = [](int a, int b) { return std::abs(a - b) <= 2; };
+        const QRect &r = m_restoredGeometry;
+        if (nearly(p.geometry.x(), r.x()) && nearly(p.geometry.y(), r.y()) && nearly(p.geometry.width(), r.width())
+            && nearly(p.geometry.height(), r.height()) && p.maximized == m_restoredMaximized)
+            return;
+        m_keepSaved = false;
+    }
     QSettings settings;
     sizing::savePlacement(settings, p);
 }
@@ -168,6 +252,12 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
         m_requestedState = state & kSizeStates;
         m_stateTimeout.start();
     }
+    // Normal again after maximised, full screen or minimised: the system puts
+    // back the normal place it remembered, which may be on a monitor that
+    // went meanwhile (keepOnScreen() leaves those states alone). Check it
+    // once that place has arrived.
+    if ((oldState & kNotNormal) && !(state & kNotNormal))
+        m_screensTimer.start();
     m_saveTimer.start();
 }
 
@@ -191,6 +281,10 @@ void WindowSizer::confirmState(const char *how)
     m_stateUnconfirmed = false;
     m_stateTimeout.stop();
     m_saveTimer.start();
+    // A check after a monitor change skips a window on its way to another
+    // state: now that it is there, check again if it is normal.
+    if (isNormal())
+        m_screensTimer.start();
     if (!m_fitPending)
         return;
     qInfo("Fit: window state changed after %lld ms (%s)", static_cast<long long>(m_waitingSince.elapsed()), how);
@@ -387,6 +481,7 @@ void WindowSizer::applyFit(bool afterStateChange)
     request.hiddenFrame = hiddenFrame();
     request.chrome = chrome();
     request.minimumSize = minimumClientSize(request.frameMargins);
+    request.logicalPixelSteps = sizing::usesLogicalPixelSteps(QGuiApplication::platformName());
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
     m_lastFit = fit;
     if (!fit.valid) {
@@ -403,8 +498,17 @@ void WindowSizer::applyFit(bool afterStateChange)
           shown.top(), shown.right(), shown.bottom());
     m_checkFramebuffer = true;
     m_window->setGeometry(fit.geometry);
+    // The window system may make another size than asked (a window manager
+    // with its own resize steps, a screen edge): then the picture may get a
+    // bar after all. Say so, for bug reports and tests.
+    QTimer::singleShot(kSettleCheckMs, this, [this, asked = fit.videoArea] {
+        if (m_lastFit.valid && m_lastFit.videoArea == asked && m_videoArea->size() != asked && isNormal())
+            qWarning("Fit: the window system made the video area %dx%d, not the %dx%d asked for",
+                     m_videoArea->width(), m_videoArea->height(), asked.width(), asked.height());
+    });
     // Rule 4: the fitted size is the one remembered. (The move and resize
     // that follow save the window's actual geometry again.)
+    m_keepSaved = false;
     QSettings settings;
     sizing::savePlacement(settings, sizing::placementAfterFit(fit));
     if (afterStateChange)
@@ -447,6 +551,9 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
             break;
         case QEvent::WindowStateChange:
             onWindowStateChanged(event);
+            break;
+        case QEvent::ScreenChangeInternal:
+            applySteppedMinimum();   // another scaling, other steps
             break;
         case QEvent::Close:
             save();

@@ -214,14 +214,27 @@ struct AreaSearch
 // a small range of other-side sizes (it stretches the picture by up to one
 // physical pixel); of those, the one closest to the video's true shape wins,
 // the larger on a tie.
-AreaSearch largestFilledArea(const QSize &video, int sourceHeight, const QSize &max, qreal dpr)
+// Whether the window system makes a client area of logical size `client`
+// at exactly that physical size (FitRequest::logicalPixelSteps).
+bool reachable(const QSize &client, qreal dpr, int step)
+{
+    if (step <= 1)
+        return true;
+    const QSize physical = framebufferSize(client, dpr);
+    return physical.width() % step == 0 && physical.height() % step == 0;
+}
+
+AreaSearch largestFilledArea(const QSize &video, int sourceHeight, const QSize &max, qreal dpr,
+                             const QMargins &chrome, int step)
 {
     const double aspect = double(video.width()) / video.height();
     // The free area is relatively wider than the video: height limits.
     const bool heightBound = double(max.width()) / max.height() >= aspect;
     const int boundMax = heightBound ? max.height() : max.width();
     const int otherMax = heightBound ? max.width() : max.height();
-    const int boundMin = std::max(1, boundMax - kFitSearchRange);
+    // With size steps only every other size or so is made: look as far in
+    // steps as without them in pixels.
+    const int boundMin = std::max(1, boundMax - kFitSearchRange * step);
     // How far (logical px) from the ideal other side mpv may still fill:
     // up to one physical pixel of the limiting side, times the aspect ratio,
     // plus rounding to physical pixels. Generous; the check below is exact.
@@ -239,7 +252,8 @@ AreaSearch largestFilledArea(const QSize &video, int sourceHeight, const QSize &
             if (deviation >= bestDeviation)
                 continue;
             const QSize candidate = heightBound ? QSize(o, b) : QSize(b, o);
-            if (mpvFillsFramebuffer(video, framebufferSize(candidate, dpr), sourceHeight)) {
+            if (reachable(candidate.grownBy(chrome), dpr, step)
+                && mpvFillsFramebuffer(video, framebufferSize(candidate, dpr), sourceHeight)) {
                 best = {candidate, true};
                 bestDeviation = deviation;
             }
@@ -251,18 +265,26 @@ AreaSearch largestFilledArea(const QSize &video, int sourceHeight, const QSize &
     // No bar-free size this close (some videos at 200 % or 300 % scaling,
     // where only every other physical size exists). Take the full size and,
     // of the sizes around the ideal shape, the one whose bar is thinnest.
-    const double ideal = heightBound ? boundMax * aspect : boundMax / aspect;
+    // With a size step (X11), a size the window system makes exactly comes
+    // first: one it would cut down gets a thicker bar than planned. So the
+    // length goes down by at most a step to find one.
     int thinnest = std::numeric_limits<int>::max();
-    for (int o = std::min(otherMax, int(std::ceil(ideal)) + 1);
-         o >= std::max(1, int(std::floor(ideal)) - 1); --o) {
-        const QSize candidate = heightBound ? QSize(o, boundMax) : QSize(boundMax, o);
-        const QSize fb = framebufferSize(candidate, dpr);
-        const QSize picture = mpvPictureSize(video, fb, sourceHeight);
-        const int bar = std::abs(fb.width() - picture.width()) + std::abs(fb.height() - picture.height());
-        if (bar < thinnest) {
-            thinnest = bar;
-            best.area = candidate;
+    for (int b = boundMax; b >= std::max(1, boundMax - step + 1); --b) {
+        const double ideal = heightBound ? b * aspect : b / aspect;
+        for (int o = std::min(otherMax, int(std::ceil(ideal)) + 1);
+             o >= std::max(1, int(std::floor(ideal)) - 1); --o) {
+            const QSize candidate = heightBound ? QSize(o, b) : QSize(b, o);
+            const QSize fb = framebufferSize(candidate, dpr);
+            const QSize picture = mpvPictureSize(video, fb, sourceHeight);
+            const int bar = std::abs(fb.width() - picture.width()) + std::abs(fb.height() - picture.height())
+                + (reachable(candidate.grownBy(chrome), dpr, step) ? 0 : 1000);
+            if (bar < thinnest) {
+                thinnest = bar;
+                best.area = candidate;
+            }
         }
+        if (thinnest < 1000)
+            break;
     }
     best.exact = false;
     return best;
@@ -320,7 +342,8 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     if (maxArea.width() < 1 || maxArea.height() < 1)
         return out;
 
-    const AreaSearch found = largestFilledArea(request.video, request.sourceHeight, maxArea, dpr);
+    const AreaSearch found = largestFilledArea(request.video, request.sourceHeight, maxArea, dpr, chrome,
+                                               sizeStepFor(request.logicalPixelSteps, dpr));
     QSize videoArea = found.area;
     bool exact = found.exact;
 
@@ -331,6 +354,30 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
                         std::max(1, request.minimumSize.height() - chrome.top() - chrome.bottom()));
     if (videoArea.width() < minArea.width() || videoArea.height() < minArea.height()) {
         videoArea = fittedVideoRect(request.video, QRect(QPoint(0, 0), maxArea)).size().expandedTo(minArea);
+        // With size steps (X11), a pixel more or less on a side the minimum
+        // doesn't hold, so the window manager makes the size as asked.
+        const int step = sizeStepFor(request.logicalPixelSteps, dpr);
+        if (!reachable(videoArea.grownBy(chrome), dpr, step)) {
+            // Each logical pixel adds at least one physical one, so a few
+            // pixels either way hold one; the closest wins, smaller first.
+            QSize found;
+            for (int distance = 1; distance <= 2 * step && !found.isValid(); ++distance) {
+                for (int dx = -distance; dx <= distance && !found.isValid(); ++dx) {
+                    for (const int dy : {std::abs(dx) - distance, distance - std::abs(dx)}) {
+                        const QSize candidate = videoArea + QSize(dx, dy);
+                        if (candidate.width() >= minArea.width() && candidate.height() >= minArea.height()
+                            && candidate.width() <= std::max(maxArea.width(), minArea.width())
+                            && candidate.height() <= std::max(maxArea.height(), minArea.height())
+                            && reachable(candidate.grownBy(chrome), dpr, step)) {
+                            found = candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (found.isValid())
+                videoArea = found;
+        }
         exact = mpvFillsFramebuffer(request.video, framebufferSize(videoArea, dpr),
                                     request.sourceHeight);
     }
@@ -360,7 +407,38 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     out.exact = exact;
     out.screenIndex = index;
     out.screenName = screen.name;
+    out.devicePixelRatio = dpr;
     return out;
+}
+
+bool usesLogicalPixelSteps(const QString &platformName)
+{
+    return platformName == QLatin1String("xcb");
+}
+
+int sizeStepFor(bool logicalPixelSteps, qreal dpr)
+{
+    return logicalPixelSteps && dpr > 0 ? std::max(1, qRound(dpr)) : 1;
+}
+
+QSize steppedMinimum(const QSize &minimum, qreal dpr, int step)
+{
+    constexpr int kMaxStepSearch = 64;
+    if (step <= 1 || !(dpr > 0) || minimum.isEmpty())
+        return minimum;
+    const auto side = [dpr, step](int logical) {
+        // At 150 % or 175 % the next logical pixel or two has one. Just
+        // below a whole ratio (190 %: 1.9, 3.8, 5.7...) a run of sizes all
+        // miss the step, up to about 1 / (step - dpr) of them: look that far,
+        // but give up past kMaxStepSearch (beyond 198 %), where the window
+        // manager's step may then cost Fit a pixel (WindowSizer warns).
+        for (int v = logical; v <= logical + kMaxStepSearch; ++v) {
+            if (qRound(v * dpr) % step == 0)
+                return v;
+        }
+        return logical;
+    };
+    return QSize(side(minimum.width()), side(minimum.height()));
 }
 
 } // namespace sizing

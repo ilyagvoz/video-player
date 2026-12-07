@@ -5,6 +5,7 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <cmath>
 
 namespace sizing {
 
@@ -17,7 +18,37 @@ WindowPlacement placementAfterFit(const FitResult &fit)
     p.frameMargins = fit.frameMargins;
     p.screenName = fit.screenName;
     p.maximized = false;
+    p.scale = fit.devicePixelRatio;
     return p;
+}
+
+WindowPlacement rescaledPlacement(const WindowPlacement &saved, const Screens &screens)
+{
+    if (!saved.isValid() || !(saved.scale > 0) || saved.screenName.isEmpty())
+        return saved;
+    const Screen *screen = nullptr;
+    for (const Screen &s : screens) {
+        if (s.name == saved.screenName) {
+            screen = &s;
+            break;
+        }
+    }
+    if (!screen || !(screen->devicePixelRatio > 0) || qFuzzyCompare(screen->devicePixelRatio, saved.scale))
+        return saved;
+    const qreal factor = saved.scale / screen->devicePixelRatio;
+    const auto scaled = [factor](int v) { return int(std::lround(v * factor)); };
+    // Positions relative to the screen's corner, which keeps its place in
+    // logical coordinates when its own scaling changes (Windows, macOS, X11).
+    const QPoint origin = screen->geometry.topLeft();
+    const QPoint offset = saved.geometry.topLeft() - origin;
+    WindowPlacement out = saved;
+    out.geometry = QRect(origin + QPoint(scaled(offset.x()), scaled(offset.y())),
+                         QSize(std::max(1, scaled(saved.geometry.width())),
+                               std::max(1, scaled(saved.geometry.height()))));
+    const QMargins &m = saved.frameMargins;
+    out.frameMargins = QMargins(scaled(m.left()), scaled(m.top()), scaled(m.right()), scaled(m.bottom()));
+    out.scale = screen->devicePixelRatio;
+    return out;
 }
 
 namespace {
@@ -46,15 +77,16 @@ int clampStart(int start, int length, int areaStart, int areaLength)
 
 } // namespace
 
-RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &screens,
+RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const Screens &screens,
                                    const QSize &defaultSize, const QSize &minimumSize)
 {
+    const WindowPlacement saved = rescaledPlacement(savedAtItsScale, screens);
     RestoredPlacement out;
     const bool haveSaved = saved.isValid();
     const QSize fallbackSize = defaultSize.isValid() ? defaultSize : QSize(960, 600);
     QSize client = (haveSaved ? saved.geometry.size() : fallbackSize).expandedTo(minimumSize);
     out.maximized = haveSaved && saved.maximized;
-    out.adjusted = !haveSaved || client != saved.geometry.size();
+    out.adjusted = !haveSaved || client != saved.geometry.size() || saved.geometry != savedAtItsScale.geometry;
 
     if (screens.isEmpty()) {
         // Nothing to check against (no GUI yet?): use what we have.
@@ -142,6 +174,27 @@ RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &
     return out;
 }
 
+bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens)
+{
+    if (screens.isEmpty() || visible.isEmpty())
+        return false;
+    QRegion available;
+    for (const Screen &s : screens)
+        available += s.available;
+    const auto areaOn = [&available](const QRect &r) {
+        qint64 a = 0;
+        for (const QRect &part : QRegion(r).intersected(available))
+            a += rectArea(part);
+        return a;
+    };
+    if (2 * areaOn(visible) < rectArea(visible))
+        return true;
+    const int stripHeight = std::clamp(titleBarHeight, 1, visible.height());
+    const QRect strip(visible.topLeft(), QSize(visible.width(), stripHeight));
+    const qint64 grabbable = qint64(std::min(kGrabbableTitleBar, visible.width())) * stripHeight;
+    return areaOn(strip) < grabbable;
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -171,6 +224,8 @@ constexpr int kMaxCoordinate = 1000000;
 constexpr int kMaxSize = 100000;
 constexpr int kMaxMargin = 1000;
 constexpr int kFormatVersion = 1;
+constexpr double kMinScale = 0.25;
+constexpr double kMaxScale = 8.0;
 
 } // namespace
 
@@ -187,6 +242,10 @@ void savePlacement(QSettings &settings, const WindowPlacement &placement)
     settings.setValue(key("frameBottom"), placement.frameMargins.bottom());
     settings.setValue(key("screen"), placement.screenName);
     settings.setValue(key("maximized"), placement.maximized);
+    if (placement.scale > 0)
+        settings.setValue(key("scale"), placement.scale);
+    else
+        settings.remove(key("scale"));
 }
 
 WindowPlacement loadPlacement(const QSettings &settings)
@@ -216,6 +275,10 @@ WindowPlacement loadPlacement(const QSettings &settings)
         p.maximized = maximized.toBool();
     else
         p.maximized = maximized.toString().trimmed().toLower() == QLatin1String("true");
+    // The scale is a hint too: missing, unreadable or absurd counts as unknown.
+    bool scaleOk = false;
+    const double scale = settings.value(key("scale")).toDouble(&scaleOk);
+    p.scale = scaleOk && scale >= kMinScale && scale <= kMaxScale ? scale : 0.0;
     return p;
 }
 
