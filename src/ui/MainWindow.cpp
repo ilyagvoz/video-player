@@ -238,7 +238,10 @@ MainWindow::MainWindow(QWidget *parent)
             m_idleTimer->start();
             return;
         }
-        m_loadPending = false;
+        // Not idle with a file before the one asked for (onEndOfFile()):
+        // the one asked for is still to start.
+        if (!m_player->isStarting())
+            m_loadPending = false;
         m_idleTimer->stop();
         m_pictureTimer->start();
         m_controls->setPaused(m_player->isPaused());
@@ -1232,6 +1235,11 @@ void MainWindow::advanceOrFinish()
 
 void MainWindow::onFileLoaded(const QString &path)
 {
+    // A file before the one asked for has loaded, even the same file (see
+    // onEndOfFile()): the one asked for, and Undo's way back to where it
+    // was, are still to come.
+    if (m_player->isStarting())
+        return;
     m_loadPending = false;
     m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
@@ -1284,7 +1292,12 @@ void MainWindow::updateNowPlaying()
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
 {
-    if (path == m_playlist->current())
+    // While the file asked for last hasn't started, an end is of a file
+    // before it, even of the same file: Undo of a Clear asks for the file
+    // that was stopped again, and on a busy computer mpv's word that it
+    // stopped can come after that. It says nothing of the file asked for.
+    const bool ofCurrent = path == m_playlist->current() && !m_player->isStarting();
+    if (ofCurrent)
         m_loadPending = false;
     updateTitle();
     // Stop/Redirect happen when we replace the file ourselves; only a file
@@ -1292,7 +1305,7 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // is still the current entry (not one from a list just replaced).
     if (reason != MpvPlayer::EndReason::Eof && reason != MpvPlayer::EndReason::Error)
         return;
-    if (path != m_playlist->current())
+    if (!ofCurrent)
         return;
     advanceOrFinish();
 }

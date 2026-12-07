@@ -9,6 +9,7 @@
 // to print the times.
 
 #include "BigFolder.h"
+#include "HoldMpv.h"
 
 #include "playlist/MediaFiles.h"
 #include "player/MpvPlayer.h"
@@ -25,6 +26,7 @@
 #include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
@@ -533,6 +535,44 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
         QCOMPARE(m_window->player()->currentFile(), a);
+    }
+
+    void undoBeforeMpvsReportsAreReadKeepsTheFileBroughtBack()
+    {
+        // A plays; the big folder is added, and the list cleared before any
+        // of its files came. Undo comes before the window has read mpv's
+        // reports that A loaded and then stopped, and mpv is slow to start A
+        // again: a busy computer. Those reports are about A before the
+        // Clear, not A asked for again, so A is still on its way: the
+        // folder's first files, read again meanwhile, join the list after A
+        // rather than taking over as if nothing played.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({a});
+        QVERIFY(holdmpv::untilPlaying(*player, a));   // its reports wait unread
+
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        m_window->clearPlaylist();
+        QVERIFY(holdmpv::untilIdle(*player));   // so does its report of that
+
+        holdmpv::BeforeNextFile hold(*player);
+        m_window->undoClear();
+        QVERIFY(hold.reached());
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 1, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        hold.release();
+        QVERIFY(loaded.wait(10000));
+        QCOMPARE(loaded.first().first().toString(), a);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(player->currentFile(), a);
     }
 
     void movingTheLastFileAddedWhileReadingKeepsTheFolderTogether()

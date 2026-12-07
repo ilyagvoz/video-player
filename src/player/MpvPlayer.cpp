@@ -374,14 +374,20 @@ void MpvPlayer::load(const QString &path)
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
+    m_lastLoadToken = token;
+    m_lastLoadEntry = -1;
+    m_starting = true;
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), path, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
         m_pendingLoads.remove(token);
         // Report from the event loop, like every other result, so callers
         // that load the next file on failure do not recurse.
-        QMetaObject::invokeMethod(this, [this, path, err] { failLoad(path, err); },
-                                  Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, path, err, token] {
+            if (token == m_lastLoadToken)
+                m_starting = false;
+            failLoad(path, err);
+        }, Qt::QueuedConnection);
     }
 }
 
@@ -429,6 +435,7 @@ void MpvPlayer::failLoad(const QString &path, int error)
 
 void MpvPlayer::stop()
 {
+    m_starting = false;   // nothing asked for starts now
     mpvCommand({QStringLiteral("stop")});
 }
 
@@ -512,8 +519,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                 QStringLiteral("command failed: %1")
                                     .arg(QString::fromUtf8(mpv_error_string(event.error))));
         } else {
-            const QString path = m_pendingLoads.take(event.reply_userdata & ~kLoadReplyTag);
+            const quint64 token = event.reply_userdata & ~kLoadReplyTag;
+            const bool last = token == m_lastLoadToken;
+            const QString path = m_pendingLoads.take(token);
             if (event.error < 0) {
+                if (last)
+                    m_starting = false;
                 failLoad(path.isEmpty() ? m_lastRequested : path, event.error);
                 break;
             }
@@ -522,11 +533,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             const QVariant id = result.value(QStringLiteral("playlist_entry_id"));
             if (id.isValid())
                 m_entryPaths.insert(id.toLongLong(), path);
+            // mpv starts a file only after its reply: the next start of
+            // that entry (of any, without an id) is the file asked for last.
+            if (last)
+                m_lastLoadEntry = id.isValid() ? id.toLongLong() : 0;
         }
         break;
 
     case MPV_EVENT_START_FILE: {
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
+            m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
