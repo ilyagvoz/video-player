@@ -21,14 +21,20 @@ same scripts run on the owner's own computers (see "Run it yourself").
    (`--mpv-option input-ipc-server=…`) to watch the app's own player.
 3. **Check.** A file passes when all of these hold:
    - the app played it to the end by itself (exit code 0) and at least 75%
-     of its length played: it was seen playing that far, or mpv reported the
-     end of the file after at least that much playing time (real time from
-     the first position seen until the app quit). The position alone can
-     stop short: mpv reports the end while the last audio is still queued
-     and plays it out before the app quits (most of a 1 s WavPack clip,
-     whose blocks are 0.5 s long). mpv's end report alone is not enough
-     either: a player that stops early also reports it, and then its playing
-     time is too short;
+     of its length played. A **video** file must be seen playing that far:
+     the position is the last frame's, which mpv reports before the end
+     (81–98% of every sample clip, also on a busy machine). An
+     **audio-only** file passes that way too, or when mpv reported
+     the end of the file after at least that much playing time (real time
+     from the first position seen until the app quit). Its position alone
+     can stop short: mpv reports the end while the last audio is still
+     queued and plays it out before the app quits (most of a 1 s WavPack
+     clip, whose blocks are 0.5 s long). mpv's end report alone is not
+     enough either: a player that stops early also reports it, and then its
+     playing time is too short. That playing time runs until the app quit,
+     so it counts the quit too (about 0.2 s): on video, with the picture
+     requests, that was 0.2–0.45 s, enough for a 1 s video stopped at 50–70%
+     to pass, which is why video goes by its position alone;
    - an audio decoder ran (when the file has sound);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
@@ -141,7 +147,7 @@ picture of the whole screen per video clip.
   even those behind the last reply. `force_end_race.py` forces that race
   (no pause between requests) and, with `--mpv-option length=0.4`, a player
   that stops early but still reports the end: the first must pass, the
-  second fail.
+  second fail, on audio and on video clips.
 - The CI machine has no GPU: Linux uses Mesa's software OpenGL on Xvfb,
   where mpv's full renderer draws some clips black or only partly though
   they decode fine, so the CI run uses mpv's `gpu-dumb-mode=yes`, which draws
