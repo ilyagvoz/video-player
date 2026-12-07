@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsOpacityEffect>
+#include <QIcon>
 #include <QImage>
 #include <QMenu>
 #include <QMenuBar>
@@ -109,6 +110,14 @@ MainWindow::MainWindow(QWidget *parent)
     , m_undoTimer(new QTimer(this))
 {
     setAcceptDrops(true);
+    // The window carries the app's icon itself, so its dialogs show it (the
+    // About box's picture is its window's icon). On Windows and Linux this
+    // is the app-wide icon main.cpp sets anyway; on macOS main.cpp sets none
+    // (it would replace the Dock's icon), and a window's own icon shows
+    // nowhere else there: neither in the title bar, which shows one only
+    // for a document, nor in the Dock, while the bundle has its icon.icns.
+    if (QFile::exists(QStringLiteral(":/icons/app.png")))
+        setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 
     // --- layers: video at the bottom, then the hint, controls, playlist ----
     m_area->setObjectName(QStringLiteral("centralWidget"));

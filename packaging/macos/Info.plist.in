@@ -3,7 +3,12 @@
 <!-- Info.plist of Video Player.app (cmake/Packaging.cmake fills it in).
      CFBundleDocumentTypes puts the app in Finder's "Open With" menu for
      video and audio files. LSHandlerRank "Alternate" means it never becomes
-     the default app by itself; people choose it with Get Info > Open with. -->
+     the default app by itself; people choose it with Get Info > Open with.
+     Folders are declared too, so that a folder dropped on the Dock icon
+     opens as a playlist (as File > Open Folder does), at LSHandlerRank
+     "None": the app accepts such a drop but is never a folder's default
+     app, so Finder keeps opening folders itself. Only plain folders
+     (public.folder): not packages such as apps or photo libraries. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
@@ -68,6 +73,18 @@
             <key>CFBundleTypeExtensions</key>
             <array>
 @VP_PLIST_EXTENSIONS@
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Folder</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>None</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
             </array>
         </dict>
     </array>

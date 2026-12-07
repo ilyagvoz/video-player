@@ -1237,8 +1237,11 @@ private slots:
         QCOMPARE(previouslyShown, 0);   // at the narrowest, only play, previous and next
     }
 
+    // The About box reads in both modes, and shows the app's icon also
+    // with no app-wide icon set, as on macOS (main.cpp sets none there).
     void aboutBoxReadsInLightAndDarkMode()
     {
+        QVERIFY(QApplication::windowIcon().isNull());   // as on macOS
         QAction *about = nullptr;
         for (QAction *a : m_window->actions()) {
             if (a->menuRole() == QAction::AboutRole)
@@ -1258,6 +1261,8 @@ private slots:
                 poll.stop();
                 seen = true;
                 bad = unreadable(box);
+                if (box->iconPixmap().isNull())
+                    bad << QStringLiteral("no icon");
                 if (qEnvironmentVariableIsSet("VP_SHOT_DIR"))
                     box->grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/about-" + mode + ".png");
                 box->accept();
