@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDeadlineTimer>
+#include <QFont>
 #include <QWidget>
 
 class JumpSlider;
@@ -81,8 +82,15 @@ public:
     /// few letters of the name still fit); otherwise the end is cut. For
     /// "2 of 8 · name", fewer than kNameLetters letters of the name leave
     /// "2 of 8" alone.
+    /// Too little room for even that many letters (or all of a shorter
+    /// text) gives an empty string, never a stub like "…" or "3 o…"; and
+    /// the place in the list shows whole or not at all.
     static constexpr int kNameLetters = 6;
     static QString fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room);
+    /// The narrowest room in which fitText() shows `text` readably (0 for
+    /// none): what the bar keeps for the label before it shows the volume
+    /// slider.
+    static int readableRoom(const QFontMetrics &fm, const QString &text, const QString &name);
 
 signals:
     void playPauseClicked();
@@ -112,8 +120,9 @@ protected:
 
 private:
     /// In a narrow window, hides the least needed controls first: the volume
-    /// slider, then the time, Fit, mute, the playlist button and fullscreen
-    /// (each has a key). Play, previous and next are never hidden.
+    /// slider (as soon as it would leave what plays no readable room), then
+    /// the time, Fit, mute, the playlist button and fullscreen (each has a
+    /// key). Play, previous and next are never hidden.
     void fitControlsToWidth();
 
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
@@ -150,6 +159,10 @@ private:
     QString m_heldName;
     QDeadlineTimer m_heldUntil; // when it would have ended
     int m_messageRoom = 0;      // room made for the message showing
+    int m_labelNeed = 0;        // readableRoom() of what plays, for:
+    QString m_labelNeedText;
+    QString m_labelNeedName;
+    QFont m_labelNeedFont;
     double m_duration = 0.0;
     double m_position = 0.0;
     bool m_seekDragged = false;   // the handle moved since it was grabbed

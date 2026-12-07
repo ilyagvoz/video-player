@@ -1396,6 +1396,98 @@ private slots:
         QCOMPARE(previouslyShown, 0);   // at the narrowest, only play, previous and next
     }
 
+    void nowPlayingReadsAtEveryWidth()
+    {
+        // The review of the third first-use walk: about 590-620 px wide the
+        // volume slider still fitted and left the label by the clock no room
+        // at all, so even "2 of 5" went; about 520 px wide it read "…". Half
+        // of a laptop screen is that wide. At every width the bar can have,
+        // the label must read: the place in the list whole, or a few letters
+        // of the name, or nothing; never a stub. And it outranks the volume
+        // slider, which the keys and the mute button stand in for.
+        QWidget host;
+        host.resize(1000, 200);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        auto *label = bar->findChild<QLabel *>(QStringLiteral("NowPlayingLabel"));
+        auto *volume = bar->findChild<QWidget *>(QStringLiteral("VolumeSlider"));
+        auto *time = bar->findChild<QWidget *>(QStringLiteral("TimeLabel"));
+        QVERIFY(label && volume && time);
+        const QChar ellipsis(0x2026);
+        const auto letters = [ellipsis](const QString &s) { return s.size() - s.count(ellipsis); };
+
+        struct Case
+        {
+            QString place;   // "2 of 5", or empty for a single file
+            QString name;
+        };
+        const QList<Case> cases = {
+            {QString(), QString()},   // nothing loaded
+            {QString(), QStringLiteral("Just one film with a fairly long name.mp4")},
+            {QStringLiteral("2 of 5"), QStringLiteral("Episode 01 - The long summer (director's cut).mkv")},
+            {QStringLiteral("148 of 1203"), QStringLiteral("Concert recording, second night, encore and credits.mp4")},
+            {QStringLiteral("3 of 8"), QStringLiteral("a.mp4")},
+        };
+        int volumeFrom = 0;   // the narrowest width that showed the slider, for the log
+        for (const Case &c : cases) {
+            const QString text = c.place.isEmpty() ? c.name : c.place + QStringLiteral(" · ") + c.name;
+            bar->setNowPlaying(text, c.name);
+            for (int width = 900; width >= bar->essentialWidth(); --width) {
+                bar->setGeometry(0, 0, width, bar->sizeHint().height());
+                // The row lays out again for what the bar hid or showed.
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+                const QString shown = label->isVisibleTo(bar) ? label->text() : QString();
+                const QByteArray at = QByteArray::number(width) + " px, \"" + text.toUtf8() + "\": \""
+                                      + shown.toUtf8() + '"';
+                // What shows fits the label (no clipped letters).
+                QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(), at.constData());
+                if (text.isEmpty()) {
+                    QVERIFY2(shown.isEmpty(), at.constData());
+                    continue;
+                }
+                // Readable or nothing: never a lone "…" or "3 o…".
+                if (!shown.isEmpty()) {
+                    QVERIFY2(letters(shown) >= std::min<qsizetype>(ControlBar::kNameLetters, text.size()), at.constData());
+                    if (!c.place.isEmpty())
+                        QVERIFY2(shown == c.place || shown.startsWith(c.place + QStringLiteral(" · ")), at.constData());
+                }
+                // Not hidden for nothing: at 760 px there is room for both.
+                if (width >= 760)
+                    QVERIFY2(volume->isVisibleTo(bar), at.constData());
+                // The slider only with the label readable beside it.
+                if (volume->isVisibleTo(bar)) {
+                    QVERIFY2(!shown.isEmpty(), at.constData());
+                    if (volumeFrom == 0 || width < volumeFrom)
+                        volumeFrom = width;
+                }
+            }
+            // Wide, it all shows.
+            bar->setGeometry(0, 0, 1000, bar->sizeHint().height());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            QCOMPARE(label->text(), text);
+            QVERIFY(volume->isVisibleTo(bar) && time->isVisibleTo(bar));
+        }
+        qInfo("With something playing, the volume slider shows from %d px", volumeFrom);
+
+        // A new text at the same width weighs the slider again: a list
+        // loaded into an empty window, or the place gaining a digit.
+        const QString name = QStringLiteral("Episode 01 - The long summer.mkv");
+        for (int width = 560; width <= 720; ++width) {
+            bar->setNowPlaying(QString());
+            bar->setGeometry(0, 0, width, bar->sizeHint().height());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            for (const QString &place : {QStringLiteral("9 of 12"), QStringLiteral("10 of 12")}) {
+                bar->setNowPlaying(place + QStringLiteral(" · ") + name, name);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+                const QString shown = label->isVisibleTo(bar) ? label->text() : QString();
+                const QByteArray at = QByteArray::number(width) + " px, " + place.toUtf8() + ": \"" + shown.toUtf8() + '"';
+                QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(), at.constData());
+                QVERIFY2(shown == place || shown.startsWith(place + QStringLiteral(" · ")), at.constData());
+            }
+        }
+    }
+
     // The About box reads in both modes, and shows the app's icon also
     // with no app-wide icon set, as on macOS (main.cpp sets none there).
     void aboutBoxReadsInLightAndDarkMode()
