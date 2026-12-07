@@ -83,17 +83,40 @@ def make_clip(ffmpeg, clip, work, seconds):
     return None, last_err
 
 
-def cpu_seconds_windows(handle):
-    import ctypes
-    from ctypes import wintypes
-    ft = [wintypes.FILETIME() for _ in range(4)]
-    ok = ctypes.windll.kernel32.GetProcessTimes(
-        wintypes.HANDLE(int(handle)), *[ctypes.byref(f) for f in ft])
-    if not ok:
+def cpu_seconds_windows(proc):
+    """Processor time (kernel + user) of a finished child, or None.
+
+    Uses Popen's own process handle (CPython keeps it open until the Popen
+    object goes away, so the times are still there after wait()); else opens
+    one from the PID. Never raises: a missing number shows as "?"."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle, opened = getattr(proc, "_handle", None), False
+        if handle is None:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, proc.pid)
+            opened = bool(handle)
+            if not handle:
+                return None
+        try:
+            ft = [wintypes.FILETIME() for _ in range(4)]
+            if not k32.GetProcessTimes(wintypes.HANDLE(int(handle)), *[ctypes.byref(f) for f in ft]):
+                return None
+        finally:
+            if opened:
+                k32.CloseHandle(handle)
+
+        def secs(f):
+            return ((f.dwHighDateTime << 32) | f.dwLowDateTime) / 1e7
+        return secs(ft[2]) + secs(ft[3])   # kernel + user
+    except Exception:   # noqa: BLE001 (a report without this number is still a report)
         return None
-    def secs(f):
-        return ((f.dwHighDateTime << 32) | f.dwLowDateTime) / 1e7
-    return secs(ft[2]) + secs(ft[3])   # kernel + user
 
 
 def play(app, clip_path, extra_opts, seconds):
@@ -148,7 +171,7 @@ def play(app, clip_path, extra_opts, seconds):
             r["problems"].append(f"did not finish within {limit} s")
         if IS_WINDOWS:
             proc.wait()
-            r["cpu"] = cpu_seconds_windows(proc._handle)
+            r["cpu"] = cpu_seconds_windows(proc)
         else:
             # The app is this script's only child while it runs (the clips
             # are made before), so the children's total grows by its use.
