@@ -85,10 +85,8 @@ the keyframe gap and then again, which is worse than waiting.
 ## Measuring
 
 `tst_seek` drives the real window and times each input to the first new
-picture on screen (mpv's playback-restart, then the next frame Qt draws,
-which the harness asks for: mpv sends playback-restart only after the window
-has drawn the seek's picture, and while paused nothing else may draw again;
-see "A busy machine" below):
+picture on screen (mpv's playback-restart, and the frame the video widget
+drew for it; see "A busy machine" below):
 
 ```sh
 VP_SEEK_FILES=/path/a.mkv,/path/b.ts VP_SEEK_REPORT=seek.jsonl \
@@ -192,9 +190,21 @@ or 15.8 s short, or the time check waited 20 s for a picture. The seek log
 showed the player right every time: the last seek landed exactly on its
 target and mpv drew it. The harness missed that picture. mpv sends
 playback-restart only once the window has drawn the seek's picture (it
-waits up to 0.2 s for that), so that frame came first; the harness counted the next one, and while paused there
-was a next one only if something else made the window draw again (on an
-idle machine something usually did, 30-100 ms later; on a busy one often
-nothing did). Then the time check never saw its picture, and the held
-key's landing was read from the keyframe picture before it. The harness
-now has the window draw once more at each playback-restart.
+waits up to 0.2 s for that), so that frame came first; the harness counted
+the next one, and while paused there was a next one only if something else
+made the window draw again (on an idle machine something usually did,
+30-100 ms later; on a busy one often nothing did). Then the time check
+never saw its picture, and the held key's landing was read from the
+keyframe picture before it.
+
+The harness never asks for a repaint: one would draw mpv's newest frame
+itself and hide a video widget that stops drawing them (paused, the old
+picture would stay on screen while the checks passed). It counts only
+frames the widget drew for mpv. `MpvVideoWidget` counts mpv's requests to
+draw (its update callback) and how many of them its last render answered;
+a frame swap counts if that paint answered new requests, so a repaint of
+the window for the seek bar or the time doesn't. At playback-restart the
+seek's picture is the last such frame since the restart before, if every
+request is answered by then; otherwise it is the next one the widget
+draws. A widget that ignores mpv's requests while paused, or repaints
+without drawing mpv's frame, fails both checks.
