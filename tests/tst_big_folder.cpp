@@ -8,6 +8,7 @@
 // under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
 // to print the times.
 
+#include "OwnSettings.h"
 #include "BigFolder.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
@@ -231,6 +232,11 @@ class TestBigFolder : public QObject
 {
     Q_OBJECT
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -239,10 +245,8 @@ private slots:
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
 #endif
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_big_folder"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_big_folder"));
 
         QVERIFY(m_dir.isValid());
         QElapsedTimer made;

@@ -7,6 +7,7 @@
 
 #include "HoldMpv.h"
 #include "LoadsSince.h"
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -183,6 +184,11 @@ class TestWindow : public QObject
 {
     Q_OBJECT
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -198,10 +204,8 @@ private slots:
         qApp->setStyleSheet(QString::fromUtf8(qss.readAll()));
         m_systemPalette = QApplication::palette();
 
-        QStandardPaths::setTestModeEnabled(true);   // settings go to a test folder
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_window"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_window"));
 
         // A folder as a user would have it: out of order names, a subfolder,
         // and files that are not media.
@@ -603,10 +607,16 @@ private slots:
         QTest::keyClick(m_window.get(), Qt::Key_P);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
 
-        // P more than 3 s into a file starts it again.
+        // P more than 3 s into a file starts it again. (Right after the
+        // switch back: the seek goes to 12 s, not to the 2 s clip's end.)
         player->pause();
         player->seek(12);
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 10, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 10,
+                                  qPrintable(QStringLiteral("at %1 s of %2 s, %3")
+                                                 .arg(player->position())
+                                                 .arg(player->duration())
+                                                 .arg(player->isSeeking() ? "seeking" : "not seeking")),
+                                  5000);
         QTest::keyClick(m_window.get(), Qt::Key_P);
         QTRY_VERIFY_WITH_TIMEOUT(player->position() < 1, 5000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);

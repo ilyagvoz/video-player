@@ -3,6 +3,7 @@
 // gets mpv's simple drawing mode. No media or display needed, except the last
 // test, which checks the options reach a real (headless) libmpv.
 
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
 
@@ -186,10 +187,8 @@ private slots:
     // left out of hwdec-codecs.
     void renderPlayerSetsOptions()
     {
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_playback"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_playback"));
         {
             MpvPlayer player(MpvPlayer::Mode::Render);
             // A string list in mpv 0.36 and later, a string before.
@@ -220,7 +219,7 @@ private slots:
             QVERIFY2(!codecs.contains(QStringLiteral("h264")), qPrintable(codecs.join(',')));
             QVERIFY(codecs.contains(QStringLiteral("hevc")));
         }
-        QSettings().clear();
+        ownsettings::remove();
     }
 };
 
