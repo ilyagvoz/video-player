@@ -5,6 +5,7 @@
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null).
 
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -52,6 +53,11 @@ class TestOpenFiles : public QObject
     }
 
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -60,10 +66,8 @@ private slots:
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
 #endif
-        QStandardPaths::setTestModeEnabled(true);   // settings go to a test folder
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_open_files"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_open_files"));
         // Long enough clips that the first is still playing when the next
         // ones arrive, under names that sort differently from how they come.
         QVERIFY(m_dir.isValid());
