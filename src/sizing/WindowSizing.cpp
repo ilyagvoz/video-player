@@ -407,6 +407,7 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     out.exact = exact;
     out.screenIndex = index;
     out.screenName = screen.name;
+    out.screenOrigin = screen.geometry.topLeft();
     out.devicePixelRatio = dpr;
     return out;
 }

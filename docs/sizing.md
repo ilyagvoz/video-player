@@ -175,10 +175,20 @@ exists.
 
 Saved: the window's client geometry (its normal geometry while maximised or
 full screen), its frame margins, the name of its screen, that screen's
-scaling, and whether it was maximised. At start-up, `restorePlacement()`
-decides where it goes:
+scaling and top-left corner, and whether it was maximised. At start-up,
+`restorePlacement()` decides where it goes:
 
-0. If that screen's scaling has changed since (Windows' display settings
+0. If that screen has moved since (`followedScreen()`), the window moves
+   with it. Global coordinates start at the primary screen's corner (on
+   macOS the display with the menu bar), so every screen's position changes
+   when another one becomes primary: a MacBook closed with an external
+   display attached, the menu bar dragged to another display, a laptop
+   unplugged from its big screen. The window then comes back at the same
+   place on the same screen, rather than at its old coordinates. Not when
+   two screens share the name (two monitors of one model), or for settings
+   saved before the corner was.
+
+   If that screen's scaling has changed since (Windows' display settings
    went from 125 % to 150 %, say), the window keeps its *physical* size and
    place on it (`rescaledPlacement()`): a window that filled the left half
    of the screen still fills the left half, instead of coming back a fifth
@@ -224,7 +234,8 @@ rather than a size rounded or shrunk at each start. (A window manager that
 nudges the window by a pixel or two doesn't count as a change.)
 
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
-`window/` (x, y, width, height, frame margins, screen, scale, maximized). Missing or
+`window/` (x, y, width, height, frame margins, screen, scale, screenX,
+screenY, maximized). Missing or
 absurd positions and sizes count as nothing saved; unreadable frame margins
 as none; anything but `true` as not maximised.
 
@@ -261,7 +272,10 @@ only creates it and calls it. It never resizes the window when a file loads
   state, or 2 s pass on macOS (0.3 s elsewhere, where some changes are
   never reported: Windows leaving full screen, Linux without a window
   manager), the change is unconfirmed: the placement is not saved and a Fit
-  waits.
+  waits. If the system reports the state while the change is being made
+  (Qt on macOS un-zooms a maximised window at once, and says so before the
+  window's own state event), the change counts as done straight away, so a
+  Fit from maximised doesn't wait the 2 s.
 - **Fit** (the control bar's button, **W**, the right-click and macOS menus):
   - Nothing inside the window counts as chrome: the controls and the
     playlist float over the video. Chrome is measured as whatever the window holds around

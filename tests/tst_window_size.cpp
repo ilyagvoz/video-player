@@ -36,6 +36,8 @@
 #include <QSurfaceFormat>
 #include <QTest>
 #include <QTimer>
+#include <QWindow>
+#include <QWindowStateChangeEvent>
 
 #include <functional>
 #include <memory>
@@ -488,6 +490,45 @@ private slots:
         QVERIFY(!m_window->sizer()->fitPending());
     }
 
+    // macOS un-zooms a maximised window at once, inside showNormal(), and Qt
+    // reports that before the window's own state event. Fit from maximised
+    // then must not wait for the time limit of an unconfirmed change: here
+    // made 10 s, so only the early report can confirm the change in time.
+    void fitFromMaximisedReportedAtOnce()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        STEP(enterState(false));
+        QWindow *handle = m_window->windowHandle();
+        QVERIFY(handle);
+        WindowSizer *sizer = m_window->sizer();
+        sizer->setStateChangeTimeoutForTests(10000);
+        // As Qt's macOS code does: while QWindow::setWindowStates() runs,
+        // tell the window it has reached the normal state.
+        QObject scope;
+        bool reported = false;
+        connect(handle, &QWindow::windowStateChanged, &scope, [&](Qt::WindowState state) {
+            if (reported || state != Qt::WindowNoState)
+                return;
+            reported = true;
+            QWindowStateChangeEvent event(Qt::WindowMaximized);
+            QCoreApplication::sendEvent(handle, &event);
+        }, Qt::DirectConnection);
+        QSignalSpy fitted(sizer, &WindowSizer::fitted);
+        QElapsedTimer clock;
+        clock.start();
+        m_window->fitWindowToVideo();
+        QVERIFY(reported);
+        QVERIFY(!sizer->stateChangePending());
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 3000);
+        qInfo("Fitted %lld ms after Fit was pressed", static_cast<long long>(clock.elapsed()));
+        const sizing::FitResult fit = sizer->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QVERIFY(!m_window->isMaximized());
+    }
+
     // After Fit from full screen or maximised, the program checks the size
     // once more WindowSizer::kVerifyDelayMs later, in case the system put its
     // own size back. A resize the user makes before that check is kept...
@@ -696,7 +737,12 @@ private slots:
         const QRect chosen = m_window->geometry();
         // Closed before the save delay has passed: closing saves it.
         m_window->close();
-        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, chosen);
+        const sizing::WindowPlacement saved = sizing::loadPlacement(QSettings());
+        QCOMPARE(saved.geometry, chosen);
+        // With its screen's corner, so it follows that screen if the
+        // screens' positions change (a Mac closed with a display attached).
+        QVERIFY(saved.hasScreenOrigin);
+        QCOMPARE(saved.screenOrigin, QGuiApplication::primaryScreen()->geometry().topLeft());
         cleanupWindow();   // quit
 
         STEP(openWindow());

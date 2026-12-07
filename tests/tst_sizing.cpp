@@ -166,6 +166,9 @@ private slots:
     void restoreAfterResolutionLowered();
     void restorePartlyOffScreen();
     void restoreFindsMovedMonitorByName();
+    void restoreFollowsItsScreen_data();
+    void restoreFollowsItsScreen();
+    void restoreFollowsNoScreenOfTwoWithOneName();
     void restoreFirstRunUsesDefault();
     void restoreKeepsMaximizedAndMinimum();
     void restoreWithoutScreens();
@@ -180,6 +183,7 @@ private slots:
     void rescaleLeavesAloneWhenUnknown();
     void restoreAtAnotherScalingKeepsHalfTheScreen();
     void settingsKeepTheScale();
+    void settingsKeepTheScreenOrigin();
 };
 
 // ===========================================================================
@@ -972,6 +976,86 @@ void TestSizing::restoreFindsMovedMonitorByName()
     QCOMPARE(r.geometry, QRect(-1440, 235, 960, 600));
 }
 
+// MacBook (main display, menu bar) with a 27" display to its right, saved
+// there. Global coordinates start at the main display's corner.
+Screen macExternalAt(const QPoint &origin, bool primary)
+{
+    const QRect geometry(origin, QSize(2560, 1440));
+    return {QStringLiteral("DELL U2720Q"), geometry, geometry.adjusted(0, 25, 0, 0), 1.0, primary};
+}
+
+Screen macRetinaAt(const QPoint &origin, bool primary)
+{
+    Screen s = macRetina();
+    s.geometry.moveTopLeft(origin);
+    s.available.moveTopLeft(origin + QPoint(0, 38));
+    s.primary = primary;
+    return s;
+}
+
+Screens arrangement(const QString &name)
+{
+    // Saved on the external display at 1512,0, 188 pt from its left edge.
+    if (name == QLatin1String("laptop closed"))
+        return {macExternalAt(QPoint(0, 0), true)};
+    if (name == QLatin1String("menu bar moved"))
+        return {macRetinaAt(QPoint(-1512, 458), false), macExternalAt(QPoint(0, 0), true)};
+    if (name == QLatin1String("rearranged"))
+        return {macRetinaAt(QPoint(0, 0), true), macExternalAt(QPoint(-524, -1440), false)};
+    return {macRetinaAt(QPoint(0, 0), true), macExternalAt(QPoint(1512, 0), false)};
+}
+
+void TestSizing::restoreFollowsItsScreen_data()
+{
+    QTest::addColumn<QString>("screens");
+    QTest::addColumn<QRect>("expected");
+    // The laptop closed (clamshell): the external display is the only one,
+    // so the main one, and its corner is 0,0. Before, the window kept its
+    // old coordinates, hung 340 pt off the right edge and was pushed back.
+    QTest::newRow("laptop closed") << QStringLiteral("laptop closed") << QRect(188, 200, 1200, 700);
+    // The menu bar dragged to the external display: it is the main one now,
+    // the laptop's display sits to its left.
+    QTest::newRow("menu bar moved") << QStringLiteral("menu bar moved") << QRect(188, 200, 1200, 700);
+    // Rearranged: the external display placed above the laptop's.
+    QTest::newRow("rearranged") << QStringLiteral("rearranged") << QRect(-336, -1240, 1200, 700);
+    // Nothing moved: exactly as saved.
+    QTest::newRow("as saved") << QStringLiteral("as saved") << QRect(1700, 200, 1200, 700);
+}
+
+void TestSizing::restoreFollowsItsScreen()
+{
+    QFETCH(QString, screens);
+    QFETCH(QRect, expected);
+    const Screens now = arrangement(screens);
+    WindowPlacement saved = placement(QRect(1700, 200, 1200, 700), QStringLiteral("DELL U2720Q"), kMacFrame);
+    saved.scale = 1.0;
+    saved.screenOrigin = QPoint(1512, 0);
+    saved.hasScreenOrigin = true;
+    const RestoredPlacement r = restorePlacement(saved, now, kDefault);
+    QCOMPARE(r.geometry, expected);
+    QCOMPARE(now[r.screenIndex].name, QStringLiteral("DELL U2720Q"));
+    QCOMPARE(r.adjusted, expected != saved.geometry);
+
+    // Saved by an older version, without the corner: as before (the moved
+    // display's coordinates are taken as they were).
+    saved.hasScreenOrigin = false;
+    QCOMPARE(followedScreen(saved, now).geometry, saved.geometry);
+}
+
+void TestSizing::restoreFollowsNoScreenOfTwoWithOneName()
+{
+    // Two displays of one model share a name: which one was meant is
+    // unknown, so the window keeps its coordinates.
+    Screen left = macExternalAt(QPoint(0, 0), true);
+    Screen right = macExternalAt(QPoint(2560, 0), false);
+    WindowPlacement saved = placement(QRect(2700, 200, 1200, 700), left.name, kMacFrame);
+    saved.screenOrigin = QPoint(5000, 0);
+    saved.hasScreenOrigin = true;
+    QCOMPARE(followedScreen(saved, {left, right}).geometry, saved.geometry);
+    // With one of them, it follows.
+    QCOMPARE(followedScreen(saved, {right}).geometry, QRect(260, 200, 1200, 700));
+}
+
 void TestSizing::restoreFirstRunUsesDefault()
 {
     // Nothing saved: the default size, centred on the primary screen, even
@@ -1414,6 +1498,34 @@ void TestSizing::settingsKeepTheScale()
     // Fit's result carries its screen's scale into what is remembered.
     const FitResult r = fit({windows1440pAt150()}, QSize(1920, 1080), kWindowsFrame);
     QCOMPARE(placementAfterFit(r).scale, 1.5);
+}
+
+void TestSizing::settingsKeepTheScreenOrigin()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings settings(dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    WindowPlacement p = placement(QRect(10, 20, 800, 450), QStringLiteral("S"));
+    p.screenOrigin = QPoint(-1512, 458);
+    p.hasScreenOrigin = true;
+    savePlacement(settings, p);
+    QVERIFY(loadPlacement(settings).hasScreenOrigin);
+    QCOMPARE(loadPlacement(settings).screenOrigin, QPoint(-1512, 458));
+    // From an older version, half there, or nonsense: unknown, the rest loads.
+    settings.remove(QStringLiteral("window/screenY"));
+    QVERIFY(loadPlacement(settings).isValid());
+    QVERIFY(!loadPlacement(settings).hasScreenOrigin);
+    settings.setValue(QStringLiteral("window/screenY"), QStringLiteral("top"));
+    QVERIFY(!loadPlacement(settings).hasScreenOrigin);
+    p.hasScreenOrigin = false;
+    savePlacement(settings, p);
+    QVERIFY(!settings.contains(QStringLiteral("window/screenX")));
+    QVERIFY(!loadPlacement(settings).hasScreenOrigin);
+    // Fit's result carries its screen's corner into what is remembered.
+    const FitResult r = fit({windows1080p(), rightOf1080p()}, QSize(1920, 1080), kWindowsFrame, QRect(2200, 300, 976, 639));
+    QVERIFY(r.valid);
+    QVERIFY(placementAfterFit(r).hasScreenOrigin);
+    QCOMPARE(placementAfterFit(r).screenOrigin, rightOf1080p().geometry.topLeft());
 }
 
 QTEST_GUILESS_MAIN(TestSizing)
