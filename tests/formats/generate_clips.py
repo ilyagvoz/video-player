@@ -22,11 +22,20 @@ A clip that this FFmpeg can't encode (no such encoder) is listed under
 "skipped" with FFmpeg's reason, and the script fails, unless that clip is
 named in --allow-skip. It also fails if fewer than --min-clips (default 20)
 clips were made.
+
+    python3 tests/formats/generate_clips.py --check-encoders [--ffmpeg PATH]
+
+makes no clips: it checks that this FFmpeg has every encoder the clips ask
+for by name, prints the missing ones, and exits 1 if any is missing (2 if
+FFmpeg doesn't run). The Mac build script uses it to pick an FFmpeg that can
+make all of them (Homebrew's plain ffmpeg has no Vorbis, Theora or Speex
+encoder).
 """
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -343,15 +352,68 @@ def last_error(text):
     return lines[-1] if lines else "ffmpeg failed"
 
 
+def needed_encoders():
+    """The encoders the clips ask for by name (-c:v, -c:a, -c:s, -c)."""
+    names = set()
+    for c in CLIPS + CONTROLS:
+        a = c.get("args", [])
+        for i, x in enumerate(a[:-1]):
+            if x == "-c" or x.startswith("-c:"):
+                names.add(a[i + 1])
+    names.discard("copy")
+    return sorted(names)
+
+
+def check_encoders(ffmpeg):
+    """0: this FFmpeg has every encoder needed_encoders() names; 1: some are
+    missing (printed); 2: FFmpeg didn't run."""
+    try:
+        p = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"error: could not run {ffmpeg}: {e}", file=sys.stderr)
+        return 2
+    have, listing = set(), False
+    for line in p.stdout.splitlines():
+        if line.strip().startswith("------"):
+            listing = True
+        elif listing and line.split():
+            # " V....D msmpeg4   MPEG-4 part 2 Microsoft variant version 3 (codec msmpeg4v3)":
+            # FFmpeg takes an encoder's name, or the name of the codec it
+            # encodes (that is what -c:v msmpeg4v3 means).
+            parts = line.split()
+            if len(parts) >= 2:
+                have.add(parts[1])
+                m = re.search(r"\(codec (\S+)\)\s*$", line)
+                if m:
+                    have.add(m.group(1))
+    if p.returncode != 0 or not have:
+        print(f"error: {ffmpeg} -encoders failed: {(p.stdout.strip().splitlines() or ['no output'])[-1]}",
+              file=sys.stderr)
+        return 2
+    missing = [e for e in needed_encoders() if e not in have]
+    if missing:
+        print(f"missing encoders: {' '.join(missing)}")
+        return 1
+    print(f"all {len(needed_encoders())} encoders the clips need are there")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out_dir")
+    ap.add_argument("out_dir", nargs="?")
+    ap.add_argument("--check-encoders", action="store_true",
+                    help="make no clips: check that --ffmpeg has every encoder the clips need")
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     ap.add_argument("--only", default="", help="comma-separated clip names")
     ap.add_argument("--min-clips", type=int, default=20)
     ap.add_argument("--allow-skip", default="",
                     help="comma-separated clip names that may be skipped; any other skip fails")
     args = ap.parse_args()
+    if args.check_encoders:
+        return check_encoders(args.ffmpeg)
+    if not args.out_dir:
+        ap.error("OUT_DIR is needed (or --check-encoders)")
 
     os.makedirs(args.out_dir, exist_ok=True)
     only = {n for n in args.only.split(",") if n}
