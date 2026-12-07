@@ -24,6 +24,12 @@
 /// long (it would add ~0.5 s to each), and the rest check, with kNoWait,
 /// that no second load came while they ran.
 ///
+/// A folder that Undo resumes is read on after it, and its reading ends
+/// later still, a second or more on a busy computer: past that window. A
+/// test that waits for that end checks with onlyOnceAfterReading() instead,
+/// which watches kAfterReadingMs more from the end, so a load asked for when
+/// the reading ends is reported before the test passes.
+///
 /// Make it before the Undo, after the window has read mpv's report of the
 /// load before the Clear (untilLoaded() or a wait as long): a late report
 /// of that load would count as a second one.
@@ -32,6 +38,9 @@ class LoadsSince
 public:
     static constexpr int kQuietMs = 700;
     static constexpr int kNoWait = 0;
+    /// A load asked for as the reading ends is reported 0.1-0.3 s later with
+    /// all cores busy; 500 ms leaves room. Only the four folder tests wait it.
+    static constexpr int kAfterReadingMs = 500;
 
     explicit LoadsSince(MpvPlayer &player)
         : m_spy(&player, &MpvPlayer::fileLoaded)
@@ -67,6 +76,14 @@ public:
             return false;
         }
         return true;
+    }
+
+    /// Call right when the reading that Undo resumed has ended: as
+    /// onlyOnce(), watching `moreMs` from now, and at least until `quietMs`
+    /// after this was made.
+    bool onlyOnceAfterReading(const QString &path, int quietMs = kNoWait, int moreMs = kAfterReadingMs)
+    {
+        return onlyOnce(path, static_cast<int>(qMax<qint64>(quietMs, m_clock.elapsed() + moreMs)));
     }
 
 private:
