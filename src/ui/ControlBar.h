@@ -95,6 +95,9 @@ signals:
     void playlistClicked();
     void fullscreenClicked();
     void undoClicked();
+    /// The Undo offer's time ran out (showUndo()): the button has gone.
+    /// Not sent when hideUndo() or a press takes it away.
+    void undoExpired();
     /// Something the user should see appeared (a message).
     void attentionNeeded();
 

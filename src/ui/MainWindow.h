@@ -330,7 +330,6 @@ private:
         std::vector<Resume> resume;
     };
     ClearedList m_cleared;
-    QTimer *m_undoTimer;          // Undo is offered this long
     double m_resumeAt = -1;       // seek here once m_resumePath loads (Undo)
     QString m_resumePath;
 };
