@@ -23,6 +23,11 @@
 # vp_xrandr, which needs only libxcb), else `xrandr` (x11-xserver-utils). With
 # neither, the display stays one monitor and a warning says why; a test that
 # needs two then skips, or fails where it is told to (VP_REQUIRE_SCREENS).
+#
+# No window manager, unless VP_XVFB_WM=openbox: then openbox runs on the
+# display first (frames, and the resize steps X11 window managers apply), if
+# it is installed; without it the command runs on the bare display and says
+# so.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -33,11 +38,15 @@ fi
 screen="${VP_XVFB_SCREEN:-1600x1000x24}"
 numfile="$(mktemp)"
 xvfb_pid=""
+wm_pid=""
 cmd_pid=""
 
 cleanup() {
     if [ -n "$cmd_pid" ]; then
         kill "$cmd_pid" 2>/dev/null || true
+    fi
+    if [ -n "$wm_pid" ]; then
+        kill "$wm_pid" 2>/dev/null || true
     fi
     if [ -n "$xvfb_pid" ]; then
         kill "$xvfb_pid" 2>/dev/null || true
@@ -92,6 +101,22 @@ for m in $monitors; do
     "$xrandr_tool" --setmonitor "$name" "$w/$((w * 254 / 960))x$h/$((h * 254 / 960))+$x+$y" "$output" > /dev/null
     output=none
 done
+#
+if [ "${VP_XVFB_WM:-}" = openbox ]; then
+    if command -v openbox >/dev/null 2>&1; then
+        # openbox runs its --startup command once it manages the screen.
+        ready="$numfile.wm"
+        openbox --sm-disable --startup "touch $ready" >/dev/null 2>&1 &
+        wm_pid=$!
+        for _ in $(seq 1 100); do      # up to 5 s
+            if [ -e "$ready" ]; then break; fi
+            sleep 0.05
+        done
+        rm -f "$ready"
+    else
+        echo "with-xvfb: openbox is not installed; no window manager" >&2
+    fi
+fi
 # The command runs in the background so a stop signal (ctest's timeout) is
 # handled at once: the trap stops the command and then the display.
 "$@" &

@@ -63,6 +63,9 @@ public:
     /// windows off a removed monitor themselves) before checking that the
     /// window is still on a screen.
     static constexpr int kScreenSettleMs = 300;
+    /// How long after a Fit the video area is compared with the size asked
+    /// for (a warning in the log if the window system made another).
+    static constexpr int kSettleCheckMs = 1000;
     /// How long a state change the program asked for (full screen, maximised,
     /// normal) may take before it counts as done anyway: the window system
     /// reports most changes, but not all (Windows, leaving full screen; Linux
@@ -133,6 +136,7 @@ private:
     void checkFramebuffer();
     void watchScreen(QScreen *screen);
     void keepOnScreen();
+    void applySteppedMinimum();
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
@@ -150,11 +154,16 @@ private:
     QTimer m_screensTimer;      // checks the window is on a screen after the monitors change
     QElapsedTimer m_waitingSince;   // a Fit waiting for the window to be normal
 
+    QSize m_minimumWanted;      // the window's own minimum size (MainWindow's)
     QMargins m_margins;         // frame margins last measured while normal
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
     bool m_restoredMaximized = false;
+    // restore() adjusted the saved placement (another scaling, other
+    // screens): keep the saved one until the window leaves m_restoredGeometry.
+    bool m_keepSaved = false;
+    QRect m_restoredGeometry;
     bool m_maximizedBeforeFullScreen = false;
     bool m_fitPending = false;
     bool m_fitRetried = false;

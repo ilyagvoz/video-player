@@ -205,6 +205,10 @@ QT_SCALE_FACTOR=1.5 xvfb-run -a -s "-screen 0 1920x1080x24" \
   sh -c 'openbox --sm-disable & sleep 2; exec ./build/bin/tst_window_size'
 ```
 
+With `-DVP_TEST_OWN_DISPLAY=ON`, ctest does this itself for a few cases at
+125, 150, 175 and 200 % (`tst_window_size_at_1.25x` to `_at_2x`, under
+openbox if it is installed, checking the screen's own pixels): what CI runs.
+
 On Windows and macOS, `tst_window_size` runs on the real desktop (title bar,
 taskbar or Dock): `ctest --test-dir build -V -R tst_window_size`.
 `tst_window` depends on keyboard focus and is meant for Linux.
