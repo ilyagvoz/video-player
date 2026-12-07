@@ -59,6 +59,16 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   seconds. A merely truncated AVI (an interrupted download) already gets a
   sensible length from FFmpeg.
 
+## A seek that can't be made
+
+A live stream, or a file read from a pipe, can be seeked only within what
+mpv has already read. Farther, mpv drops the seek ("Cannot seek in this
+stream" in its log) and never says it is done. The player ends such a seek
+itself, so the clock and the bar go back to where the picture is and play on:
+at once when mpv's log says so, and otherwise a second after mpv took the
+seek, once mpv is no longer seeking (`MpvPlayer::checkSeekIgnored`; a long
+exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
+
 ## What stays slow
 
 An exact seek must decode every frame from the keyframe before the target.
@@ -138,9 +148,18 @@ about 20 s. It checks what can't depend on the machine's speed: a held key
 shows at least three new pictures and then lands exactly, a click seeks once, the bar
 shows the target at once and never jumps back, a drag shows pictures and
 lands on the handle; and, with loose limits, that a single exact press takes
-less than 4 s. `tst_player` checks that exact seeks land in an MPEG-TS
+less than 4 s; and that a held key's repeats ask for keyframe seeks, not
+exact ones. `tst_player` checks that exact seeks land in an MPEG-TS
 (`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
-target-while-seeking position, and the AVI frame count (`noindex.avi`).
+target-while-seeking position, and the AVI frame count (`noindex.avi`). It
+also checks, in about 6 s, what holds on any machine and fails if its part
+of the player is taken out: pacing (three keyframe seeks at once show the
+first one's picture, then the last one's) and the skipped backward keyframe
+seek; that during playback the bar is never sent the old place while a seek
+runs; that a seek sent as a file opens isn't ended by the file's first
+picture (made sure with `tests/HoldMpv.h`, not left to timing); that exact
+seeks a few milliseconds apart aren't taken for late ones; and that a seek
+in a stream that can't be seeked there ends, with mpv's log on and off.
 
 The small file decodes fast, so the held-key and drag checks there pass on
 the old player too; the difference they guard shows only on big files

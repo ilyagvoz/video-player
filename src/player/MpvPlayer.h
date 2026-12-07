@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QStringList>
@@ -76,6 +77,10 @@ public:
     double shownPosition() const { return m_position; }
     /// A seek asked for has not finished yet (mpv's playback-restart).
     bool isSeeking() const { return m_seeking; }
+    /// The newest seek asked for goes to a keyframe near its target (within
+    /// a burst: a key held down, a drag), and finishSeek() would land it
+    /// exactly.
+    bool isKeyframeSeek() const { return m_lastSeekWasKeyframe; }
     double volume() const { return m_volume; }      ///< 0..100 (mpv allows up to 130)
     bool isMuted() const { return m_muted; }
     /// Display size of the current video: aspect ratio corrected and rotated
@@ -187,6 +192,8 @@ private:
     void estimateLengthFromBitrate();
     void sendSeek(double target, bool exact);
     void onSeekDone();
+    void endSeek(bool landed);
+    void checkSeekIgnored();
     void resetSeeking();
     void applyHwdecCodecs();
 
@@ -227,6 +234,8 @@ private:
     bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
     bool m_seekForward = true;       // the way the newest seek moves
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
+    QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
+    QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
     int m_lateRetries = 0;           // seeks again to this target after landing late
 

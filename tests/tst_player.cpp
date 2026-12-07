@@ -11,15 +11,22 @@
 #include <mpv/client.h>
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <thread>
+
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
 
 namespace {
 QString media(const char *name)
@@ -430,6 +437,217 @@ private slots:
         player.finishSeek();
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.position() - 55) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
+    // A burst of keyframe seeks (a key held down, a drag) shows a picture
+    // as it goes: a seek that comes while one runs waits for its picture,
+    // and only the newest waiting one is kept. A keyframe seek that would
+    // move the picture against the way the seeks go is not made.
+    // seek_longgop.mp4 has a keyframe every 20 s.
+    void burstOfKeyframeSeeksShowsPictures()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(media("seek_longgop.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 100 && player.isPaused() && !player.isSeeking(), kTimeoutMs);
+        QTest::qWait(200);
+        QList<double> shown;   // where each picture is, as it comes
+        connect(&player, &MpvPlayer::playbackRestarted, this, [&] { shown.append(player.shownPosition()); });
+
+        // Three seeks at once: the first is made, the second waits and is
+        // replaced by the third, which is made once the first one's picture
+        // is there. Unpaced, each would cancel the one before it and only
+        // the last picture would show.
+        player.seekTo(25, false);
+        player.seekTo(45, false);
+        player.seekTo(65, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(100);
+        qInfo() << "pictures at" << shown;
+        QCOMPARE(shown.size(), 2);
+        QVERIFY2(shown[0] > 15 && shown[0] < 45, "the first seek's picture shows");
+        QVERIFY2(shown[1] > 55 && shown[1] < 85, "then the last one's");
+
+        // Back to just past the picture: the keyframe there is the one
+        // shown, and a seek to it would not move the picture back. It is
+        // not made; finishSeek() lands exactly.
+        const double at = player.shownPosition();
+        shown.clear();
+        player.seekTo(at + 1, false);
+        QVERIFY(!player.isSeeking());
+        QTest::qWait(300);
+        QVERIFY2(shown.isEmpty(), qPrintable(QString::number(shown.value(0))));
+        player.finishSeek();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - (at + 1)) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
+    // While a seek runs during playback, the bar is told only where it
+    // goes, never the place the picture plays on from before it lands.
+    // mpv's reports of that place come late, after the seek was sent: the
+    // test holds its thread a moment before each seek so they pile up.
+    void playingSeekHoldsBackTheOldPlace()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(media("seek_longgop.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 100 && player.position() > 0.5 && !player.isSeeking(), kTimeoutMs);
+        QSignalSpy position(&player, &MpvPlayer::positionChanged);
+        for (double target : {30.0, 75.0, 15.0}) {
+            QThread::msleep(150);   // playing on, mpv's reports unread
+            const double before = player.shownPosition();
+            position.clear();
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            for (const QList<QVariant> &args : position)
+                QVERIFY2(std::abs(args.first().toDouble() - target) < 1.0,
+                         qPrintable(QStringLiteral("seek from %1 to %2: the bar was sent to %3")
+                                        .arg(before).arg(target).arg(args.first().toDouble())));
+            QTest::qWait(100);
+        }
+    }
+
+    // A seek sent the moment a file opens (Undo after clearing the list
+    // goes back to the old place then) ends with its own picture, not the
+    // file's first one: the bar never goes back to the start meanwhile.
+    // The case, made sure: the file's first picture is there and its
+    // report waits unread when the seek is sent, and mpv is busy with the
+    // seek when that report is read.
+    void seekAsAFileOpensLandsThere()
+    {
+        for (int i = 0; i < 3; ++i) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            bool firstPicture = false, seekRuns = false, sent = false;
+            int endedEarly = 0;     // the player said done while mpv still sought
+            QList<double> sentTo;   // what the bar was told after the seek
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] {
+                firstPicture = holdmpv::untilSeeking(player, false);
+                player.seek(19.5);   // 195 frames from the keyframe: mpv takes a while
+                sent = true;
+                seekRuns = holdmpv::untilSeeking(player, true);
+            });
+            connect(&player, &MpvPlayer::playbackRestarted, this, [&] {
+                if (sent && !player.isSeeking() && player.getMpvProperty(QStringLiteral("seeking")).toBool())
+                    ++endedEarly;
+            });
+            connect(&player, &MpvPlayer::positionChanged, this, [&](double v) {
+                if (sent)
+                    sentTo.append(v);
+            });
+            player.pause();
+            player.load(media("seek_longgop.mp4"));
+            QTRY_VERIFY_WITH_TIMEOUT(sent && !player.isSeeking(), kTimeoutMs);
+            QVERIFY(firstPicture && seekRuns);
+            QCOMPARE(endedEarly, 0);
+            QTest::qWait(50);   // mpv's late reports of where the picture was
+            const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            QVERIFY2(std::abs(at - 19.5) < 0.15, qPrintable(QStringLiteral("try %1: ended with the picture at %2").arg(i).arg(at)));
+            for (double v : std::as_const(sentTo))
+                QVERIFY2(v > 19.4, qPrintable(QStringLiteral("try %1: the bar went to %2").arg(i).arg(v)));
+        }
+    }
+
+    // Exact seeks a few milliseconds apart (faster than any hand): each
+    // ends with its own picture, so none is taken for one that "landed
+    // late", which would make every later seek in the file start earlier
+    // and decode more.
+    void quickExactSeeksAreNotTakenForLate()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(media("seek_longgop.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 100 && player.isPaused() && !player.isSeeking(), kTimeoutMs);
+        for (double target = 115; target > 5; target -= 3) {
+            player.seek(target);
+            QTest::qWait(5);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(), 0.0);
+        QVERIFY2(std::abs(player.position() - 7) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
+    // A live stream, or a file read from a pipe, can't be seeked beyond
+    // what mpv has read. mpv then drops the seek ("Cannot seek in this
+    // stream") and sends no playback-restart; the seek must still end, or
+    // the clock and bar would stay at the target until the next file. With
+    // mpv's log off, the player sees it a second later by itself.
+    void seekThatCantBeMadeEnds()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("reads the file through a POSIX pipe (fd://)");
+#else
+        for (const char *log : {"", "no"}) {
+            qputenv("VP_MPV_LOG", log);
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            qunsetenv("VP_MPV_LOG");
+            QFile file(media("seek_gop10s.ts"));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            // The first 90 KB of the 25 s file (about 13 s) go down a pipe
+            // that stays open: what comes after is not there yet.
+            const QByteArray part = file.read(90000);
+            int fds[2];
+            QVERIFY(::pipe(fds) == 0);
+            std::thread writer([fd = fds[1], part] {
+                for (qsizetype done = 0; done < part.size();) {
+                    const ssize_t n = ::write(fd, part.constData() + done, size_t(part.size() - done));
+                    if (n <= 0)
+                        break;
+                    done += n;
+                }
+            });
+            struct Closer {
+                int fd;
+                std::thread &writer;
+                ~Closer() { writer.join(); ::close(fd); }
+            } closer{fds[1], writer};
+
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy position(&player, &MpvPlayer::positionChanged);
+            player.pause();
+            player.load(QStringLiteral("fdclose://%1").arg(fds[0]));
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY_WITH_TIMEOUT(player.isPaused() && !player.isSeeking(), kTimeoutMs);
+            QTest::qWait(300);
+            const double at = player.shownPosition();
+            QVERIFY(at < 2);
+            // An exact seek (a key press), then a keyframe one (a drag);
+            // without the log, the first is enough.
+            for (bool exact : {true, false}) {
+                if (!exact && *log != '\0')
+                    break;
+                position.clear();
+                QElapsedTimer clock;
+                clock.start();
+                // Past what was read (the length mpv knows grows with it).
+                const double target = player.duration();
+                QVERIFY2(target > at + 8, qPrintable(QString::number(target)));
+                player.seekTo(target, exact);
+                QCOMPARE(player.position(), target);
+                QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3000);
+                const qint64 took = clock.elapsed();
+                qInfo("log '%s', %s seek: ended after %lld ms", log, exact ? "exact" : "keyframe", took);
+                if (*log == '\0')
+                    QVERIFY2(took < 900, "mpv's log says so at once");
+                QVERIFY2(std::abs(player.position() - at) < 0.15, qPrintable(QString::number(player.position())));
+                QVERIFY(!position.isEmpty());
+                QVERIFY2(std::abs(position.last().first().toDouble() - at) < 0.15, "the bar goes back to the picture");
+            }
+            // A seek back, within what was read, is made as usual.
+            player.seek(0.5);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - 0.5) < 0.15, qPrintable(QString::number(player.position())));
+            player.stop();
+        }
+#endif
     }
 
     // A VBR MP3 without a Xing header doesn't say its length; FFmpeg

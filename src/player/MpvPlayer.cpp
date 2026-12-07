@@ -50,6 +50,12 @@ constexpr quint64 kSeekReplyTag = quint64(1) << 61;
 // holds back the seeks that wait for it (a picture that never comes).
 constexpr qint64 kSeekWaitMaxMs = 1500;
 
+// A seek mpv took but did nothing with (a stream that can't be seeked to
+// there: a live stream, a pipe) sends no playback-restart. Once mpv has had
+// this long since it took the seek and isn't seeking, the seek is over.
+constexpr qint64 kSeekIgnoredMs = 1000;
+constexpr int kSeekCheckMs = 250;
+
 // An exact seek that shows a picture more than this after its target landed
 // on a later keyframe: the demuxer (MPEG-TS, MPEG-PS) can't find the one
 // before the target. Seeks then start this much earlier (mpv's
@@ -287,6 +293,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
                 emit positionChanged(m_position);   // skipped: the picture stays
         }
     });
+
+    m_seekCheck = new QTimer(this);
+    m_seekCheck->setInterval(kSeekCheckMs);
+    connect(m_seekCheck, &QTimer::timeout, this, &MpvPlayer::checkSeekIgnored);
 
     m_bitrateTimer = new QTimer(this);
     m_bitrateTimer->setInterval(1000);
@@ -598,7 +608,11 @@ void MpvPlayer::sendSeek(double target, bool exact)
     const int err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
     if (err < 0) {
         m_seekTaken = true;
-        QMetaObject::invokeMethod(this, &MpvPlayer::onSeekDone, Qt::QueuedConnection);
+        const quint64 serial = m_seekSerial;
+        QMetaObject::invokeMethod(this, [this, serial] {
+            if (m_seeking && m_seekSerial == serial)
+                endSeek(false);
+        }, Qt::QueuedConnection);
     }
 }
 
@@ -606,6 +620,34 @@ void MpvPlayer::onSeekDone()
 {
     if (!m_seeking || !m_seekTaken)
         return;   // no seek, or a restart from before mpv took it (sendSeek())
+    endSeek(true);
+}
+
+void MpvPlayer::checkSeekIgnored()
+{
+    if (!m_seeking) {
+        m_seekCheck->stop();
+        return;
+    }
+    if (!m_seekTaken || m_seekTakenClock.elapsed() < kSeekIgnoredMs)
+        return;
+    // mpv runs a seek it took on its next turn, and is "seeking" from then
+    // until the picture is there (and its playback-restart is sent). Not
+    // seeking a second later: it dropped the seek ("Cannot seek in this
+    // stream"), or it is done and its restart waits unread. Read what it
+    // sent first, then end the seek if it is still open.
+    if (getMpvProperty(QStringLiteral("seeking")).toBool())
+        return;
+    const quint64 serial = m_seekSerial;
+    onWakeup();
+    if (m_seeking && m_seekTaken && m_seekSerial == serial) {
+        qInfo("mpv: a seek to %.1f s was not made (the file can't be seeked there)", m_seekTarget);
+        endSeek(false);
+    }
+}
+
+void MpvPlayer::endSeek(bool landed)
+{
     // time-pos changes that came during the seek were not passed on; this
     // is where the picture is now (it may not change again while paused).
     double pos = 0.0;
@@ -613,7 +655,7 @@ void MpvPlayer::onSeekDone()
         m_position = pos;
     // An exact seek that landed on a later keyframe: start further back and
     // seek again (see kLateSeek). The position stays the target meanwhile.
-    if (m_seekExact && !m_seekPending && m_position - m_seekTarget > kLateSeek
+    if (landed && m_seekExact && !m_seekPending && m_position - m_seekTarget > kLateSeek
         && m_seekTarget >= 1.0 && m_lateRetries < 3 && m_demuxerOffset < kMaxDemuxerOffset
         && (m_duration <= 0 || m_seekTarget < m_duration - 1.0)) {
         const double late = m_position - m_seekTarget;
@@ -626,6 +668,11 @@ void MpvPlayer::onSeekDone()
     }
     m_seeking = false;
     m_seekWatchdog->stop();
+    m_seekCheck->stop();
+    // A seek that wasn't made leaves the picture where it was: relative
+    // seeks count from there again, and there is nothing to finish.
+    if (!landed && !m_seekPending)
+        m_lastSeekWasKeyframe = false;
     if (m_seekPending) {
         m_seekPending = false;
         startSeek(m_pendingTarget, m_pendingExact);
@@ -733,6 +780,7 @@ void MpvPlayer::estimateLengthFromBitrate()
 void MpvPlayer::resetSeeking()
 {
     m_seekWatchdog->stop();
+    m_seekCheck->stop();
     m_seeking = false;
     m_seekPending = false;
     m_lastSeekWasKeyframe = false;
@@ -793,8 +841,13 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             if ((event.reply_userdata & ~kSeekReplyTag) != m_seekSerial)
                 break;
             m_seekTaken = true;
-            if (event.error < 0)
-                onSeekDone();
+            if (event.error < 0) {
+                if (m_seeking)
+                    endSeek(false);
+            } else {
+                m_seekTakenClock.start();
+                m_seekCheck->start();
+            }
         } else if (!(event.reply_userdata & kLoadReplyTag)) {
             if (event.error < 0)
                 emit logMessage(QStringLiteral("error"),
@@ -910,6 +963,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // incomplete file?".
         if (std::strstr(msg->text, "partial file") || std::strstr(msg->text, "incomplete file"))
             m_fileCutShort = true;
+        // mpv dropped the seek it took last: a stream it can't seek in to
+        // there (a live stream, a pipe). No playback-restart follows; the
+        // picture stays and plays on. checkSeekIgnored() catches this too,
+        // a second later, should mpv's words change.
+        if (m_seeking && m_seekTaken && std::strstr(msg->text, "Cannot seek in this stream"))
+            endSeek(false);
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
                                       QString::fromUtf8(msg->text).trimmed());
