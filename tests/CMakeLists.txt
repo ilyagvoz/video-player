@@ -105,12 +105,16 @@ endif()
 #   tst_screens      the remembered window and Fit with two monitors, one
 #                    unplugged before start or while running (Linux: needs
 #                    VP_TEST_OWN_DISPLAY for its two-monitor display)
+#   tst_odd_names    files and folders with odd names (accents, Asian
+#                    scripts, emoji, # % & ' ; [ ], a path over 260
+#                    characters) open, play and list in order from every
+#                    way in: dialog, drop, command line, second start
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
@@ -234,6 +238,12 @@ if(VP_UI_TESTS)
         set_tests_properties(tst_screens PROPERTIES ENVIRONMENT
             "QTEST_FUNCTION_TIMEOUT=240000;${vp_xrandr_env}")
     endif()
+
+    # tst_odd_names also starts the app itself, as Explorer does. Under Wine
+    # its path needs Wine's drive letter, as the test data's does.
+    add_dependencies(tst_odd_names VideoPlayer)
+    target_compile_definitions(tst_odd_names PRIVATE
+        VP_APP_PATH="${VP_TEST_DATA_DRIVE}$<TARGET_FILE:VideoPlayer>")
 
     add_executable(tst_launch tst_launch.cpp)
     target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)
