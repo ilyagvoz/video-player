@@ -802,6 +802,44 @@ def phase_uninstall(a):
         f"left: {', '.join(left) or 'none'}")
 
 
+# ------------------------------------------------------------------ fonts --
+def hide_colour_emoji_fonts(work):
+    """Under Wine, Qt 6.4.2's GDI font code (this test build's) can crash
+    drawing an emoji with a colour bitmap font such as Noto Color Emoji
+    (fonts-noto-color-emoji, on many Linux desktops): Wine gives it no
+    usable outline metrics, and Qt reads past them. Windows' own emoji font,
+    Segoe UI Emoji, has outlines, and the release build's Qt draws with
+    DirectWrite, so this is Wine's alone. Wine reads fonts through
+    fontconfig and the XDG data folders; this gives it every font of the
+    machine but those, from a folder of links. Emoji then draw as boxes,
+    which the checks don't look at."""
+    try:
+        colour = set(subprocess.run(["fc-list", ":color=true", "--format", "%{file}\n"], capture_output=True,
+                                    text=True).stdout.split("\n")) - {""}
+        every = set(subprocess.run(["fc-list", "--format", "%{file}\n"], capture_output=True,
+                                   text=True).stdout.split("\n")) - {""}
+    except OSError:
+        return
+    if not colour:
+        return
+    base = os.path.join(work, "wine-fonts")
+    links = os.path.join(base, "fonts")
+    shutil.rmtree(base, ignore_errors=True)
+    os.makedirs(links)
+    os.makedirs(os.path.join(base, "xdg"))
+    for i, f in enumerate(sorted(every - colour)):
+        os.symlink(f, os.path.join(links, f"{i:04d}-{os.path.basename(f)}"))
+    with open(os.path.join(base, "fonts.conf"), "w") as conf:
+        conf.write('<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n'
+                   f"  <dir>{links}</dir>\n  <cachedir>{base}/cache</cachedir>\n</fontconfig>\n")
+    os.environ.update(FONTCONFIG_FILE=os.path.join(base, "fonts.conf"),
+                      XDG_DATA_DIRS=os.path.join(base, "xdg"), XDG_DATA_HOME=os.path.join(base, "xdg"))
+    # Wine keeps its font list for as long as its server runs.
+    subprocess.run(["wineserver", "-k"], capture_output=True)
+    note("Wine runs without the colour emoji font(s) " + ", ".join(os.path.basename(f) for f in sorted(colour))
+         + " (Qt 6.4.2's GDI font code crashes on them under Wine)")
+
+
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
           "window": phase_window, "restart": phase_restart, "open": phase_open,
           "uninstall": phase_uninstall}
@@ -824,6 +862,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     # Kept for the whole run: the restart phase needs the size that the
     # window phase saved.
+    hide_colour_emoji_fonts(a.out)
     os.environ["VP_SETTINGS_DIR"] = winpath(os.path.join(a.out, "app-settings"))
     global registry_before
     registry_before = settings_registry()

@@ -95,10 +95,26 @@ QStringList loadedInMpvLog(const QString &logFile)
     if (!f.open(QIODevice::ReadOnly))
         return {};
     const QString text = QString::fromUtf8(f.readAll());
-    static const QRegularExpression re(QStringLiteral("Run command: loadfile, .*?args=\\[url=\"([^\"]*)\""));
+    static const QRegularExpression re(QStringLiteral("Run command: loadfile, .*?args=\\[url=\"((?:[^\"\\\\]|\\\\.)*)\""));
     QStringList out;
-    for (auto it = re.globalMatch(text); it.hasNext();)
-        out.append(nfc(QDir::fromNativeSeparators(it.next().captured(1))));
+    for (auto it = re.globalMatch(text); it.hasNext();) {
+        // mpv's log writes a backslash in a string as two.
+        const QString logged = it.next().captured(1);
+        QString path;
+        for (qsizetype i = 0; i < logged.size(); ++i) {
+            if (logged.at(i) == QLatin1Char('\\') && i + 1 < logged.size())
+                ++i;
+            path.append(logged.at(i));
+        }
+        path = QDir::fromNativeSeparators(path);
+        // A long path goes to mpv on Windows with the "\\?\" prefix
+        // (MpvPlayer::pathForMpv()): compare the path itself.
+        if (path.startsWith(QLatin1String("//?/UNC/")))
+            path = QLatin1String("//") + path.mid(8);
+        else if (path.startsWith(QLatin1String("//?/")))
+            path = path.mid(4);
+        out.append(nfc(path));
+    }
     return out;
 }
 
