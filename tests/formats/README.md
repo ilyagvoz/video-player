@@ -115,7 +115,11 @@ libmpv doesn't have: the app plays MIDI notes with its own
 ## Run it yourself
 
 ```sh
+python3 tests/formats/generate_clips.py --check-encoders      # does this ffmpeg have every encoder?
 python3 tests/formats/generate_clips.py /tmp/clips            # needs ffmpeg
+#   macOS: Homebrew's plain ffmpeg has no Vorbis, Theora or Speex encoder;
+#   use ffmpeg-full:  --ffmpeg "$(brew --prefix ffmpeg-full)/bin/ffmpeg"
+#   (scripts/local/build-macos.sh finds, installs or builds one by itself)
 pip install pillow
 python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
     --clips /tmp/clips --out /tmp/results --label "my machine"

@@ -133,8 +133,18 @@ script install it for you at the end, add `-Install` to the last command.
    ```
 
 The script installs the rest itself with Homebrew (meson, ninja, pkgconf,
-nasm, and FFmpeg for the format test). You need about 10 GB of free disk space
-in all.
+nasm, and FFmpeg for the 4K check and the format test). You need about 15 GB
+of free disk space in all.
+
+The format test needs an FFmpeg with Vorbis, Theora and Speex encoders, which
+Homebrew's plain `ffmpeg` leaves out. On an Apple Silicon Mac with macOS 15 or
+later the script installs Homebrew's `ffmpeg-full` for it (ready-made, about
+100 packages; to have that done before a run: `brew install ffmpeg-full`). On
+an Intel Mac, or macOS 13 or 14, Homebrew would compile `ffmpeg-full` and
+most of what it needs from source, which takes hours, so the script instead
+installs `libvorbis theora speex` and builds a small FFmpeg itself, once,
+into `deps/ffmpeg-clips` (5–20 minutes, from the same source as Homebrew's
+FFmpeg).
 
 ### Each run
 

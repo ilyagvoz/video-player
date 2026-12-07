@@ -37,8 +37,13 @@
 #      decoding off, and reports the decoder mpv used, the processor time
 #      and the dropped frames of each (tests/formats/measure_decoding.py).
 #  11. The format test (when the code has it): makes ~100 short clips in many
-#      video and audio formats with FFmpeg (installed with Homebrew if
-#      missing) and plays each one in the app.
+#      video and audio formats with FFmpeg and plays each one in the app.
+#      The clips need encoders that Homebrew's plain ffmpeg leaves out
+#      (Vorbis, Theora, Speex), so this step uses an FFmpeg that has them
+#      all: Homebrew's ffmpeg-full (installed if missing on an Apple Silicon
+#      Mac with macOS 15 or later, where Homebrew has it ready-made), else
+#      FFmpeg built once by this script into deps/ffmpeg-clips (see
+#      clip_ffmpeg below).
 #
 # The tests of step 5 and steps 7 to 11 are checks: one failing doesn't stop
 # the others.
@@ -459,14 +464,150 @@ decoding_4k() {
 }
 
 # --- 11. format test -----------------------------------------------------------------
+# The clips ask for some encoders by name that Homebrew's plain ffmpeg leaves
+# out (libvorbis, libtheora and libspeex, in ffmpeg 9.1): with it, 4 formats
+# can't be made and the format test fails. Those 4 formats stay in the test:
+# this step finds, or makes, an FFmpeg that has every encoder the clips need
+# (generate_clips.py --check-encoders says which), the first of:
+#   1. $VP_FFMPEG, when it is set (then that one only);
+#   2. ffmpeg on the PATH;
+#   3. Homebrew's ffmpeg-full (keg-only, so never on the PATH by itself);
+#   4. deps/ffmpeg-clips, which an earlier run of this script built.
+# With none of them: on an Apple Silicon Mac with macOS 15 or later, where
+# Homebrew has ffmpeg-full and every package it needs ready-made (about 100
+# packages), it installs ffmpeg-full. On an Intel Mac or macOS 13/14, where
+# Homebrew would compile most of those packages from source (hours), it
+# builds FFmpeg (CLIP_FFMPEG_VER) itself, once, into deps/ffmpeg-clips: the
+# same source as Homebrew's ffmpeg (checked by SHA-256), the same codec
+# libraries from Homebrew, plus libvorbis, theora and speex (small, and
+# ready-made for those Macs too). 5-20 minutes, once.
+CLIP_FFMPEG_VER=9.1
+CLIP_FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433   # = homebrew-core's ffmpeg.rb 9.1
+CLIP_FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-$CLIP_FFMPEG_VER.tar.xz"
+CLIP_FFMPEG_LIBS=(x264 x265 libvpx svt-av1 opus lame libvorbis theora speex)
+CLIP_FFMPEG_DIR="$DEPS/ffmpeg-clips"
+
+# has_clip_encoders <generate_clips.py> <ffmpeg>: 0 when that FFmpeg has every
+# encoder the clips need; else prints what is missing.
+has_clip_encoders() { "$VENV/bin/python" "$1" --check-encoders --ffmpeg "$2" 2>&1; }
+
+# Does Homebrew have ffmpeg-full ready-made for this Mac? Its bottles (and
+# those of its ~100 dependencies) are made for Apple Silicon on macOS 15 and
+# later only.
+ffmpeg_full_ready_made() {
+    local major
+    major="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
+    [[ $(uname -m) == arm64 && ${major:-0} -ge 15 ]]
+}
+
+build_clip_ffmpeg() {
+    local brew prefix f need=() tarball src="$DEPS/ffmpeg-clips-src" work="$DEPS/ffmpeg-clips-build" jobs
+    brew="$(cat "$STATE/brew")"
+    prefix="$("$brew" --prefix)"
+    for f in "${CLIP_FFMPEG_LIBS[@]}"; do
+        "$brew" list --formula "$f" >/dev/null 2>&1 || need+=("$f")
+    done
+    if [[ ${#need[@]} -gt 0 ]]; then
+        echo "Installing with Homebrew (codec libraries for FFmpeg): ${need[*]}"
+        "$brew" install "${need[@]}" || return 1
+    fi
+    mkdir -p "$src" || return 1
+    tarball="$src/ffmpeg-$CLIP_FFMPEG_VER.tar.xz"
+    if [[ ! -f $tarball || "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$CLIP_FFMPEG_SHA256" ]]; then
+        echo "Downloading $CLIP_FFMPEG_URL"
+        curl -fL --retry 4 --retry-delay 5 -o "$tarball.part" "$CLIP_FFMPEG_URL" || return 1
+        if [[ "$(shasum -a 256 "$tarball.part" | cut -d' ' -f1)" != "$CLIP_FFMPEG_SHA256" ]]; then
+            rm -f "$tarball.part"
+            echo "error: ffmpeg-$CLIP_FFMPEG_VER.tar.xz doesn't match its SHA-256 ($CLIP_FFMPEG_SHA256)" >&2
+            return 1
+        fi
+        mv "$tarball.part" "$tarball" || return 1
+    fi
+    # (Called where set -e is off, so each step says itself when it fails.)
+    rm -rf "${work:?}" "${CLIP_FFMPEG_DIR:?}"
+    mkdir -p "$work" || return 1
+    tar -xJf "$tarball" -C "$work" --strip-components 1 || return 1
+    jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+    echo "Building FFmpeg $CLIP_FFMPEG_VER for the sample clips (once; 5-20 minutes)..."
+    # Homebrew's ffmpeg formula's options, plus the three encoders. FFmpeg's
+    # own headers and libraries come before Homebrew's (its build puts its
+    # own folders first), so an installed Homebrew FFmpeg doesn't mix in.
+    (cd "$work" && PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" ./configure \
+        --prefix="$CLIP_FFMPEG_DIR" --enable-gpl --enable-version3 \
+        --disable-doc --disable-ffplay --disable-ffprobe --disable-debug \
+        --disable-libxcb --disable-xlib \
+        --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
+        --enable-libx264 --enable-libx265 --enable-libvpx --enable-libsvtav1 \
+        --enable-libopus --enable-libmp3lame \
+        --enable-libvorbis --enable-libtheora --enable-libspeex) || { tail -n 40 "$work/ffbuild/config.log" 2>/dev/null; return 1; }
+    make -C "$work" -j "$jobs" >"$work/make.log" 2>&1 || { tail -n 40 "$work/make.log"; return 1; }
+    make -C "$work" install >/dev/null || return 1
+    rm -rf "${work:?}"
+}
+
+# clip_ffmpeg <generate_clips.py>: prints the path of an FFmpeg that can make
+# every clip (everything else goes to stderr); fails, naming the fix, if
+# there is none and none could be installed or built.
+clip_ffmpeg() {
+    local gen="$1" brew c out=""
+    brew="$(cat "$STATE/brew")"
+    if [[ -n ${VP_FFMPEG:-} ]]; then
+        if out="$(has_clip_encoders "$gen" "$VP_FFMPEG")"; then echo "$VP_FFMPEG"; return 0; fi
+        echo "error: VP_FFMPEG=$VP_FFMPEG can't make every sample clip: $out" >&2
+        return 1
+    fi
+    local cands=()
+    c="$(command -v ffmpeg || true)"
+    [[ -n $c ]] && cands+=("$c")
+    c="$("$brew" --prefix ffmpeg-full 2>/dev/null || true)"
+    [[ -n $c ]] && cands+=("$c/bin/ffmpeg")
+    cands+=("$CLIP_FFMPEG_DIR/bin/ffmpeg")
+    for c in "${cands[@]}"; do
+        [[ -x $c ]] || continue
+        if out="$(has_clip_encoders "$gen" "$c")"; then echo "$c"; return 0; fi
+        echo "Not this FFmpeg for the sample clips: $c ($out)" >&2
+    done
+    if ffmpeg_full_ready_made; then
+        echo "Installing Homebrew's ffmpeg-full (ready-made for this Mac; plain ffmpeg has no Vorbis, Theora or Speex encoder)..." >&2
+        "$brew" install ffmpeg-full >&2 || true   # judged by the check below
+        c="$("$brew" --prefix ffmpeg-full)/bin/ffmpeg"
+    else
+        build_clip_ffmpeg >&2 || true             # judged by the check below
+        c="$CLIP_FFMPEG_DIR/bin/ffmpeg"
+    fi
+    if [[ -x $c ]] && out="$(has_clip_encoders "$gen" "$c")"; then echo "$c"; return 0; fi
+    [[ -x $c ]] || out="$c is not there"
+    {
+        echo "error: no FFmpeg on this Mac can make every sample clip of the format test ($out)."
+        echo "  Homebrew's plain ffmpeg has no Vorbis, Theora or Speex encoder, and the format test needs all three."
+        if ffmpeg_full_ready_made; then
+            echo "  Fix: run  $brew install ffmpeg-full  and look at what it says, then run this script again."
+        else
+            echo "  On this Mac the script builds such an FFmpeg itself, into deps/ffmpeg-clips; the lines above"
+            echo "  show where that stopped. It needs  $brew install ${CLIP_FFMPEG_LIBS[*]}"
+            echo "  and a download from ffmpeg.org. Fix what stopped it, then run this script again."
+            echo "  Or: $brew install ffmpeg-full (on this Mac Homebrew compiles it and ~60-100 packages: hours)."
+        fi
+    } >&2
+    return 1
+}
+
 formats() {
-    need_ffmpeg
-    local clips="$BUILD/format-clips" gen="$SRC/tests/formats/generate_clips.py" hash
-    hash="$(shasum -a 256 "$gen" | cut -d' ' -f1)"
-    if [[ ! -f "$clips/manifest.json" || "$(cat "$clips/.generator" 2>/dev/null)" != "$hash" ]]; then
+    with_brew
+    local clips="$BUILD/format-clips" gen="$SRC/tests/formats/generate_clips.py" check ff stamp
+    # The check needs a generate_clips.py that knows --check-encoders: a
+    # branch from before it is checked with this folder's copy.
+    check="$gen"
+    grep -q -- '--check-encoders' "$check" || check="$ROOT/tests/formats/generate_clips.py"
+    ff="$(clip_ffmpeg "$check")"
+    echo "FFmpeg for the sample clips: $ff"
+    # The clips are made again when the clip maker or the FFmpeg changes, so
+    # a set made by another FFmpeg (or one that stopped half-way) is never kept.
+    stamp="$(shasum -a 256 "$gen" | cut -d' ' -f1) $ff $("$ff" -hide_banner -version 2>&1 | sed -n 1p)"
+    if [[ ! -f "$clips/manifest.json" || "$(cat "$clips/.generator" 2>/dev/null)" != "$stamp" ]]; then
         rm -rf "${clips:?}"
-        "$VENV/bin/python" "$gen" "$clips"
-        echo "$hash" > "$clips/.generator"
+        "$VENV/bin/python" "$gen" "$clips" --ffmpeg "$ff"
+        echo "$stamp" > "$clips/.generator"
     fi
     rm -rf "${DIST:?}/format-results"
     "$VENV/bin/python" "$SRC/tests/formats/play_clips.py" --app "$(app_bin)" \
