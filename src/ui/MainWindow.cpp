@@ -8,6 +8,7 @@
 #include "ui/EmptyState.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/UiTiming.h"
 #include "ui/WindowSizer.h"
 
 #include <QAction>
@@ -21,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsOpacityEffect>
+#include <QIcon>
 #include <QImage>
 #include <QMenu>
 #include <QMenuBar>
@@ -108,6 +110,14 @@ MainWindow::MainWindow(QWidget *parent)
     , m_undoTimer(new QTimer(this))
 {
     setAcceptDrops(true);
+    // The window carries the app's icon itself, so its dialogs show it (the
+    // About box's picture is its window's icon). On Windows and Linux this
+    // is the app-wide icon main.cpp sets anyway; on macOS main.cpp sets none
+    // (it would replace the Dock's icon), and a window's own icon shows
+    // nowhere else there: neither in the title bar, which shows one only
+    // for a document, nor in the Dock, while the bundle has its icon.icns.
+    if (QFile::exists(QStringLiteral(":/icons/app.png")))
+        setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 
     // --- layers: video at the bottom, then the hint, controls, playlist ----
     m_area->setObjectName(QStringLiteral("centralWidget"));
@@ -133,7 +143,6 @@ MainWindow::MainWindow(QWidget *parent)
             m_controls->hide();
     });
     m_hideTimer->setSingleShot(true);
-    m_hideTimer->setInterval(kHideDelayMs);
     connect(m_hideTimer, &QTimer::timeout, this, &MainWindow::hideControlsIfIdle);
 
     m_clickTimer->setSingleShot(true);
@@ -195,7 +204,6 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
     connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
     m_undoTimer->setSingleShot(true);
-    m_undoTimer->setInterval(ControlBar::kUndoMs);
     connect(m_undoTimer, &QTimer::timeout, this, [this] {
         m_cleared = {};
         m_actUndo->setEnabled(false);
@@ -1106,7 +1114,7 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
-    m_undoTimer->start();
+    m_undoTimer->start(uitiming::ms(ControlBar::kUndoMs));
 }
 
 void MainWindow::undoClear()
@@ -1169,9 +1177,11 @@ void MainWindow::undoClear()
     if (!cleared.loaded)
         return;
     m_anyFailed = false;
+    playCurrent();
+    // Set after playCurrent(), which drops any earlier way back: this one is
+    // for the load it has just asked for.
     m_resumeAt = cleared.position;
     m_resumePath = m_playlist->current();
-    playCurrent();
     if (cleared.paused)
         m_player->pause();
 }
@@ -1200,6 +1210,11 @@ void MainWindow::playCurrent()
     if (path.isEmpty())
         return;
     m_waitingForMore = false;
+    // Another file asked for (Next pressed before the file Undo brought back
+    // had loaded): Undo's way back is for that file's own load, so a late
+    // report that it loaded must not seek this one.
+    m_resumeAt = -1;
+    m_resumePath.clear();
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     m_loadPending = true;
@@ -1230,7 +1245,10 @@ void MainWindow::onFileLoaded(const QString &path)
     m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
-    if (m_resumeAt > 0 && path == m_resumePath)
+    // This event can arrive after Next has already asked mpv for the next
+    // file; a seek sent then would land in that file, so only seek while
+    // this file is still the one asked for.
+    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path)
         m_player->seek(m_resumeAt);
     m_resumeAt = -1;
     m_resumePath.clear();
@@ -1401,7 +1419,7 @@ void MainWindow::showControls()
     m_area->unsetCursor();
     if (!m_controlsShown)
         fadeControls(true);
-    m_hideTimer->start();
+    m_hideTimer->start(uitiming::ms(kHideDelayMs));
 }
 
 bool MainWindow::controlsMustStay() const
@@ -1423,7 +1441,7 @@ bool MainWindow::controlsMustStay() const
 void MainWindow::hideControlsIfIdle()
 {
     if (controlsMustStay()) {
-        m_hideTimer->start();
+        m_hideTimer->start(uitiming::ms(kHideDelayMs));
         return;
     }
     fadeControls(false);
@@ -1440,7 +1458,7 @@ void MainWindow::fadeControls(bool show)
         m_controls->show();
     m_fadeAnimation->setStartValue(m_fadeEffect->opacity());
     m_fadeAnimation->setEndValue(show ? 1.0 : 0.0);
-    m_fadeAnimation->setDuration(show ? kFadeInMs : kFadeOutMs);
+    m_fadeAnimation->setDuration(uitiming::ms(show ? kFadeInMs : kFadeOutMs));
     m_fadeAnimation->start();
 }
 
@@ -1508,7 +1526,10 @@ void MainWindow::contextMenuEvent(QContextMenuEvent *event)
 void MainWindow::wheelEvent(QWheelEvent *event)
 {
     // Over the video: volume, 5 % per notch (trackpads add up small steps).
-    m_wheelAccum += event->angleDelta().y();
+    // Moving the wheel or fingers away from you turns it up, as on the volume
+    // slider: with macOS's natural scrolling the delta comes inverted.
+    const int dy = event->angleDelta().y();
+    m_wheelAccum += event->inverted() ? -dy : dy;
     const int notches = m_wheelAccum / 120;
     if (notches != 0) {
         m_wheelAccum -= notches * 120;

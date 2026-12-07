@@ -90,7 +90,10 @@ The app registers for video and audio files in Finder's **Open With** menu
 (`macos/Info.plist.in`: all video and audio types, the extensions of
 `cmake/FileTypes.cmake`, and type declarations for Matroska, WebM, Ogg and
 Opus, which macOS has no name for) without becoming the default app. Files
-opened in Finder or dropped on the Dock icon play in the one window.
+opened in Finder or dropped on the Dock icon play in the one window. It also
+declares folders, at rank `None`, so that a folder dropped on the Dock icon
+opens as a playlist, as Open Folder does, while Finder stays every folder's
+default app.
 
 `tests/packaging/check_file_types.py` (run by `ctest` on any machine) checks
 what both installers register: every format the format test plays, no
