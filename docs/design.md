@@ -87,7 +87,12 @@ always reach the window's shortcuts.
 
 In a narrow window the least needed controls go first: the volume slider,
 then the time, Fit, mute, the playlist button and fullscreen (each has a
-key). **Play, previous and next always stay**; the window is never narrower
+key). The volume slider also goes as soon as it would leave the label by the
+clock too little room to read ("2 of 8", or six letters of a single file's
+name): what plays matters more, and the Up and Down keys and the mute button
+stand in for it. The label shows readable text or nothing: never a lone "…",
+and the place in the list whole or not at all. **Play, previous and next
+always stay**; the window is never narrower
 than they need, and when the playlist panel would leave them too little room
 the bar keeps the full width and the panel stops above it.
 

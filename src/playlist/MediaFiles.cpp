@@ -236,11 +236,47 @@ bool isKnownNonMedia(const QString &fileName)
     return nonMediaExtensions().contains(lowerSuffix(fileName));
 }
 
+namespace {
+
+bool isMark(QChar c)
+{
+    return c.category() == QChar::Mark_NonSpacing;
+}
+
+// The letter that `c` sorts as, the way Explorer and Finder sort names: a
+// letter with accents sorts with its plain letter ("Élan" between "Echo"
+// and "Fall", not after "Zoo"), case aside. Only accents come off: a
+// letter whose decomposition is more than a letter and marks (a Hangul
+// syllable, a ligature) stays as it is.
+QChar sortLetter(QChar c)
+{
+    if (c.unicode() < 0x80)
+        return c.toCaseFolded();
+    if (c.decompositionTag() == QChar::Canonical) {
+        const QString parts = c.decomposition();
+        if (!parts.isEmpty() && std::all_of(parts.cbegin() + 1, parts.cend(), isMark))
+            return sortLetter(parts.front());
+    }
+    return c.toCaseFolded();
+}
+
+} // namespace
+
 int naturalCompare(const QString &a, const QString &b)
 {
     qsizetype i = 0;
     qsizetype j = 0;
     while (i < a.size() && j < b.size()) {
+        // Accents written as marks of their own (as macOS may store "é")
+        // don't decide the order either.
+        if (isMark(a.at(i))) {
+            ++i;
+            continue;
+        }
+        if (isMark(b.at(j))) {
+            ++j;
+            continue;
+        }
         const bool da = a.at(i).isDigit();
         const bool db = b.at(j).isDigit();
         if (da && db) {
@@ -274,13 +310,17 @@ int naturalCompare(const QString &a, const QString &b)
         }
         if (da != db)   // a digit sorts before a letter or punctuation
             return da ? -1 : 1;
-        const QChar ca = a.at(i).toCaseFolded();
-        const QChar cb = b.at(j).toCaseFolded();
+        const QChar ca = sortLetter(a.at(i));
+        const QChar cb = sortLetter(b.at(j));
         if (ca != cb)
             return ca.unicode() < cb.unicode() ? -1 : 1;
         ++i;
         ++j;
     }
+    while (i < a.size() && isMark(a.at(i)))
+        ++i;
+    while (j < b.size() && isMark(b.at(j)))
+        ++j;
     if (i < a.size())
         return 1;
     if (j < b.size())
