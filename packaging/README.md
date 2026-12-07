@@ -46,7 +46,20 @@ What it does:
   files selected in Explorer and opened together play as one playlist in
   one window, any number of them.
 - An uninstaller (Settings > Apps, or the Start menu), which removes the app
-  and those entries. Settings the app saved (window size) stay.
+  and those entries. Settings the app saved (window size and place, volume,
+  in the registry under `HKCU\Software\VideoPlayer`) stay, so a later
+  install remembers them.
+- Upgrades: a newer installer, run over an installed copy, installs into the
+  same folder with the same choices (it keeps the app id). Before copying
+  its files it lets the installed version's own uninstaller remove that
+  version's files, so nothing the new build no longer ships stays behind;
+  the settings stay. Setup closes an open copy of the app first, where
+  Windows lets it; if the app is still open, Setup stops at its first file,
+  the app itself, before any other file changes (Retry once it is closed;
+  a silent install ends with an error), so the installed version stays
+  whole.
+  [`../scripts/wine/check-upgrade.sh`](../scripts/wine/check-upgrade.sh)
+  checks all this under Wine on Linux.
 
 Silent install, for scripts: `VideoPlayer-...-setup.exe /VERYSILENT /CURRENTUSER /TASKS="openwith"`.
 
@@ -122,7 +135,8 @@ PC and a real Mac:
 - Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
   install for the current user, check the "Open with" entries and that no
   default app changed, play sample files with the installed app, uninstall,
-  check that the app and its entries are gone. It also checks that the
+  check that the app and its entries are gone (with `-Upgrade <folder>`:
+  install over the copy installed there and keep it, no uninstall). It also checks that the
   notices file is installed, matches the one in the repository, and is the
   one the app finds.
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy

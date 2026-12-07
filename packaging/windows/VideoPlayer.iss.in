@@ -11,9 +11,13 @@
 #ifndef StageDir
   #error Pass /DStageDir=<folder made by cmake --install>
 #endif
+; The app id: the same in every version, so a new installer upgrades the
+; installed copy (same folder, one entry in Apps) instead of adding another.
+; Never change it.
+#define AppGuid "6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4"
 
 [Setup]
-AppId={{6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4}
+AppId={{{#AppGuid}}
 AppName=Video Player
 AppVersion=@PROJECT_VERSION@
 AppVerName=Video Player @PROJECT_VERSION@
@@ -44,8 +48,21 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "openwith"; Description: "Add Video Player to ""Open with"" for video and audio files (your default apps stay as they are)"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; Upgrade: before it copies its files, Setup lets the installed version's own
+; uninstaller remove that version's files (see RemovePreviousVersion below).
+; This entry deletes nothing itself: it is only the hook, as Inno Setup runs
+; it after closing a running copy of the app and before copying any file.
+; scripts/wine/check-upgrade.sh checks all this under Wine.
+Type: files; Name: "{app}\VideoPlayer.upgrade-hook"; Check: RemovePreviousVersion
+
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The app first: if a copy of it is still open from this folder (Setup closes
+; it first where Windows allows), replacing it fails before any other file is
+; changed, so Setup can stop (Cancel, or a silent install) with the installed
+; version left whole, or retry once it is closed. Never some files of each.
+Source: "{#StageDir}\VideoPlayer.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\*"; Excludes: "\VideoPlayer.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\Video Player"; Filename: "{app}\VideoPlayer.exe"
@@ -79,3 +96,119 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 @VP_ISS_FILE_TYPES@
 [Run]
 Filename: "{app}\VideoPlayer.exe"; Description: "{cm:LaunchProgram,Video Player}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Upgrading over an installed copy (same folder): a file that the old version
+// shipped and the new one doesn't (a DLL or plugin dropped or renamed, as
+// when the build moves to another Qt or compiler) would otherwise stay in the
+// program folder, where the app could still load it. So Setup first runs the
+// installed version's own uninstaller, silently: it removes exactly the files,
+// shortcuts and "Open with" entries that version recorded, and nothing else,
+// and it leaves the person's settings alone (window size and place, volume:
+// HKCU\Software\VideoPlayer, written by the app, not by Setup). Setup then
+// installs as on a clean machine, in the same folder.
+//
+// Only when the uninstall entry points at this same folder, its uninstaller
+// is there, and no program file is in use (a copy of the app still open after
+// Setup tried to close it). Otherwise Setup replaces the files in place, as
+// before, and nothing is uninstalled first; an app still open then stops
+// Setup at its first file (see [Files]).
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+
+function FileInUse(const Path: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  try
+    Stream := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// The first .exe or .dll under Dir (and its subfolders) that is in use, or ''.
+function ProgramFileInUse(const Dir: String): String;
+var
+  Find: TFindRec;
+  Path, Ext: String;
+begin
+  Result := '';
+  if FindFirst(AddBackslash(Dir) + '*', Find) then
+  try
+    repeat
+      if (Find.Name = '.') or (Find.Name = '..') then
+        continue;
+      Path := AddBackslash(Dir) + Find.Name;
+      if Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+        Result := ProgramFileInUse(Path)
+      else begin
+        Ext := Lowercase(ExtractFileExt(Find.Name));
+        if ((Ext = '.exe') or (Ext = '.dll')) and FileInUse(Path) then
+          Result := Path;
+      end;
+    until (Result <> '') or not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+var
+  Installing: Boolean;   // Setup has started installing (and closing the app)
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    Installing := True;
+end;
+
+function RemovePreviousVersion(): Boolean;
+var
+  Location, Uninstaller, AppDir, Busy: String;
+  ResultCode, I: Integer;
+begin
+  Result := False;   // the [InstallDelete] entry never deletes anything itself
+  // Setup also reads this entry earlier, on its "Preparing" step, before it
+  // closes a running copy of the app: do nothing then.
+  if not Installing then
+    exit;
+  if not RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', Location) or
+     not RegQueryStringValue(HKA, UninstallKey, 'UninstallString', Uninstaller) then
+    exit;   // nothing installed in this mode: a clean install
+  AppDir := AddBackslash(ExpandConstant('{app}'));
+  Uninstaller := RemoveQuotes(Uninstaller);
+  if CompareText(AddBackslash(Location), AppDir) <> 0 then begin
+    Log('Upgrade: the installed copy is in ' + Location + ', not here; its files stay');
+    exit;
+  end;
+  if not FileExists(Uninstaller) then begin
+    Log('Upgrade: no uninstaller at ' + Uninstaller + '; replacing files in place');
+    exit;
+  end;
+  // Setup has just closed the app, where it could: give it a moment to end.
+  for I := 1 to 20 do begin
+    Busy := ProgramFileInUse(AppDir);
+    if Busy = '' then
+      break;
+    Sleep(250);
+  end;
+  if Busy <> '' then begin
+    Log('Upgrade: ' + Busy + ' is in use; nothing uninstalled first (replacing the app will stop Setup)');
+    exit;
+  end;
+  Log('Upgrade: removing the installed version''s files with its uninstaller: ' + Uninstaller);
+  if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE,
+              ewWaitUntilTerminated, ResultCode) then
+    Log('Upgrade: could not start the uninstaller: ' + SysErrorMessage(ResultCode))
+  else
+    Log('Upgrade: the uninstaller ended with exit code ' + IntToStr(ResultCode));
+  // It deletes its own .exe just after it ends: wait, so that it can't take
+  // the new version's uninstaller of the same name with it.
+  for I := 1 to 100 do begin
+    if not FileExists(Uninstaller) then
+      break;
+    Sleep(100);
+  end;
+end;

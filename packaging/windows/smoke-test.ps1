@@ -19,20 +19,27 @@
   CI machines have no GPU, so the app is run with Qt's software OpenGL
   (opengl32sw.dll, shipped in the installer for exactly such machines).
 
+  With -Upgrade <folder of the copy installed for this user>, it installs
+  over that copy, in its folder (as a double-click on a newer installer does: the
+  settings and the "Open with" entries stay), checks and plays the same way,
+  and leaves the new build installed: it doesn't uninstall. If it fails
+  after installing, the new build stays installed in place of the old copy.
+
 .EXAMPLE
   pwsh packaging/windows/smoke-test.ps1 -Installer dist/VideoPlayer-0.1.0-windows-x64-setup.exe -Media tests/data/clip_160x90.mp4,tests/data/tone.opus
 #>
 param(
     [Parameter(Mandatory)] [string]$Installer,
     [Parameter(Mandatory)] [string[]]$Media,
-    [int]$TimeoutSeconds = 120
+    [int]$TimeoutSeconds = 120,
+    [string]$Upgrade = ''   # the installed copy's folder: install over it, keep it installed
 )
 
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path $Installer).Path
 $Media = $Media | ForEach-Object { (Resolve-Path $_).Path }
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("vp-smoke-" + [guid]::NewGuid())
-$dir = Join-Path $work 'Video Player'
+$dir = if ($Upgrade) { $Upgrade.TrimEnd('\') } else { Join-Path $work 'Video Player' }
 New-Item -ItemType Directory -Force $work | Out-Null
 # Settings of its own, so this run never changes the window size, place or
 # volume that the person's own copy keeps in the registry.
@@ -47,10 +54,17 @@ function Wait-Exit($proc, $seconds, $what) {
 }
 
 # --- install (current user, silent) -------------------------------------------------
-Write-Host "== installing to $dir"
-$p = Start-Process -FilePath $Installer -PassThru -ArgumentList @(
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
-    "/DIR=`"$dir`"", '/TASKS="openwith"', "/LOG=`"$work\install.log`"")
+if ($Upgrade) {
+    # As a double-click on a newer installer: Setup itself keeps the folder
+    # and the choices (such as "Open with") of the installed copy.
+    Write-Host "== installing over the installed copy in $dir"
+    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=`"$work\install.log`"")
+} else {
+    Write-Host "== installing to $dir"
+    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
+        "/DIR=`"$dir`"", '/TASKS="openwith"', "/LOG=`"$work\install.log`"")
+}
+$p = Start-Process -FilePath $Installer -PassThru -ArgumentList $setupArgs
 $null = $p.Handle   # keeps the exit code readable after the process ends
 $rc = Wait-Exit $p 300 'The installer'
 if ($rc -ne 0) { Get-Content "$work\install.log" -ErrorAction SilentlyContinue; throw "installer exit code $rc" }
@@ -124,6 +138,11 @@ if ($log -notmatch 'AO: \[null\]') { throw 'no sound was decoded' }
 Write-Host "ok: played everything in $secs s"
 
 # --- uninstall ------------------------------------------------------------------------
+if ($Upgrade) {
+    Write-Host "ok: this build is installed in $dir (it replaced the copy there; not uninstalled)"
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+    return
+}
 Write-Host '== uninstalling'
 $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru -ArgumentList @(
     '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')

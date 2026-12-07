@@ -63,9 +63,11 @@ You need about 12 GB of free disk space in all.
    (`-ExecutionPolicy Bypass` lets this one script run; it changes no
    setting.)
    If Video Player is already installed for you, it asks first: the test
-   install has to uninstall your copy, and the new build then takes its
-   place. Type `y` and **Enter** for that; just **Enter** keeps your copy as
-   it is and skips that one test.
+   install puts the new build over your copy, in its folder, as an upgrade
+   (your settings, such as the window size and volume, and the "Open with"
+   entries stay), checks it there and leaves it installed, even if a later
+   check fails. Type `y` and **Enter** for that; just **Enter** keeps your
+   copy as it is and skips that one test.
 2. Leave the computer awake and unlocked. Once the player is built, windows
    open now and then until the end (the tests, then the installer test), play
    short clips and resize themselves: don't touch the mouse or keyboard then.

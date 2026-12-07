@@ -22,6 +22,10 @@
     9. packaging\windows\smoke-test.ps1: installs it for the current user,
        silently, into a temporary folder, checks the notices and the
        "Open with" entries, plays four sample files to the end (one is MIDI music), uninstalls.
+       If Video Player is already installed for you and you let this build
+       replace it, the smoke test instead installs this build over your
+       copy, in its folder (an upgrade: your settings and "Open with"
+       entries stay), runs the same checks and leaves it installed.
    10. The window-size test (when the code has it) in real windows on this
        PC's desktop.
    11. 4K decoding (when the code has it and FFmpeg is installed): makes a
@@ -113,10 +117,12 @@ $Results = [ordered]@{}
 # --- an existing install of the player --------------------------------------------
 # The smoke test installs the new build for this user with the same app id,
 # then uninstalls it; if Video Player is already installed for this user,
-# that takes its Start menu entry and "Open with" entries with it. So ask
-# first, now, before the long build: either the smoke test runs and this
-# build then replaces the installed copy, in its folder, or the smoke test is
-# skipped and the installed copy stays as it is. (-Install means yes.)
+# that would take its Start menu entry and "Open with" entries with it, and
+# leave no player installed if the test then failed. So ask first, now,
+# before the long build: either the smoke test installs this build over the
+# installed copy, in its folder, as an upgrade (the settings and "Open with"
+# entries stay), checks it there and leaves it installed, or the smoke test
+# is skipped and the installed copy stays as it is. (-Install means yes.)
 $UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1"
 $SmokeName = 'Smoke test (install for this user, play 3 files, uninstall)'
 $script:PreviousDir = $null
@@ -128,7 +134,7 @@ if (Test-Path $UninstallKey) {
 if ($script:PreviousDir -and -not $Install) {
     Write-Host ''
     Write-Host "Video Player is already installed for you, in $script:PreviousDir." -ForegroundColor Yellow
-    Write-Host 'The smoke test has to uninstall it; this new build is then installed in its place.' -ForegroundColor Yellow
+    Write-Host 'The smoke test can install this new build over it, in its folder, as an upgrade: your settings and "Open with" entries stay, and this build stays installed (even if a later check fails).' -ForegroundColor Yellow
     $answer = ''
     try { $answer = Read-Host 'Replace your installed Video Player with this build? Type y and Enter for yes; just Enter keeps it and skips the smoke test' } catch { }
     if ($answer -notmatch '^\s*(y|yes)\s*$') {
@@ -390,11 +396,11 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
     } else {
     Step $SmokeName -Check {
         if ($script:PreviousDir) {
-            Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build replaces it afterwards, as you chose." -ForegroundColor Yellow
+            Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build is installed over it there, as you chose." -ForegroundColor Yellow
         }
         try {
             & (Join-Path $Src 'packaging\windows\smoke-test.ps1') -Installer $script:Setup `
-                -Media ($SmokeMedia | ForEach-Object { From-Src $_ })
+                -Media ($SmokeMedia | ForEach-Object { From-Src $_ }) -Upgrade "$script:PreviousDir"
         } finally {
             # The smoke test forces Qt's software OpenGL (CI machines have no
             # GPU). This PC has one: the checks below use it, as people will.
@@ -498,11 +504,29 @@ if ($SkipFormats) {
 }
 
 # --- optional: install for real -------------------------------------------------
-# Only a build whose smoke test passed is installed. An earlier install is
-# put back even if another check failed, as the smoke test's uninstall took
-# away its shortcut and "Open with" entries.
+# With an installed copy that you let this build replace, the smoke test
+# already installed it over that copy (an upgrade, in its folder). Otherwise,
+# with -Install, only a build whose smoke test passed is installed.
 $smokeOk = "$($Results[$SmokeName])" -like 'PASS*'
-if (($Install -or ($script:PreviousDir -and -not $script:KeepInstalled)) -and $script:Setup -and $smokeOk) {
+if ($script:PreviousDir -and -not $script:KeepInstalled) {
+    $name = 'Install this build for you'
+    $exeNow = Join-Path $script:PreviousDir 'VideoPlayer.exe'
+    $stageExe = Join-Path $Stage 'VideoPlayer.exe'
+    $isThisBuild = (Test-Path $exeNow) -and (Test-Path $stageExe) -and
+        ((Get-FileHash $exeNow).Hash -eq (Get-FileHash $stageExe).Hash)
+    $smokeRan = "$($Results[$SmokeName])" -like 'PASS*' -or "$($Results[$SmokeName])" -like 'FAIL*'
+    if ($smokeOk -and $isThisBuild) {
+        $Results[$name] = "PASS (the smoke test installed it over your copy, in $script:PreviousDir)"
+    } elseif ($isThisBuild) {
+        $Results[$name] = "FAIL (this build is installed over your copy, in $script:PreviousDir, but the smoke test then failed; it stays installed)"
+        $Failed = $true
+    } elseif (-not $smokeRan) {
+        $Results[$name] = 'NOT RUN (your installed copy was not touched)'
+    } else {
+        $Results[$name] = "FAIL (the smoke test could not install this build over your copy in $script:PreviousDir; if Video Player is missing from the Start menu, install it again)"
+        $Failed = $true
+    }
+} elseif ($Install -and $script:Setup -and $smokeOk) {
     Step 'Install this build for you' {
         $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="openwith"')
         if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
@@ -510,11 +534,8 @@ if (($Install -or ($script:PreviousDir -and -not $script:KeepInstalled)) -and $s
         if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
         Write-Host 'Installed: Start menu > Video Player'
     }
-} elseif ($Install -or ($script:PreviousDir -and -not $script:KeepInstalled)) {
+} elseif ($Install) {
     Skip 'Install this build for you' 'the smoke test did not pass'
-    if ($script:PreviousDir -and $script:Setup) {
-        Write-Host "Note: your installed copy in $script:PreviousDir was not updated; its Start menu entry and 'Open with' entries may be gone until you install Video Player again." -ForegroundColor Yellow
-    }
 }
 
 # --- summary --------------------------------------------------------------------

@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Checks, under Wine, that a new Windows installer upgrades an installed copy
+of Video Player safely, and that uninstalling is clean.
+
+scripts/wine/check-upgrade.sh runs this inside an X display with a window
+manager (Xvfb + openbox + tint2), after scripts/wine/build-and-test.sh has
+built the app and made the Wine prefix. Each check prints one PASS or FAIL
+line; the exit code is 1 if any check failed.
+
+For each older installer given with --old (the first is usually a made-up
+older build that ships two extra files, an extra DLL in the program folder
+and an extra Qt plugin, which the new build doesn't ship):
+
+  1. clean slate: no copy installed, no settings
+  2. install the older build silently, with "Open with"; run it the way a
+     person would (no test settings folder: it keeps its settings in the
+     registry, HKCU\\Software\\VideoPlayer), give the window a size and place
+     of its own, turn the volume down, quit
+  3. install the new build over it, silently and without /DIR or /TASKS, as
+     a double-click upgrade does: the same folder and the same choices must
+     be kept by Setup itself
+  4. check: Setup copies the app first; the settings are unchanged; the
+     program files are exactly the new build's (no file that only the
+     older build shipped); one uninstaller, one entry in Apps with the new
+     version; "Open with" points at the installed app; the Start menu
+     shortcut starts it, and the app comes back at the size it had
+  5. uninstall silently: the program folder, the shortcut and every "Open
+     with" and Apps entry are gone; the settings stay (reported)
+  6. (first --old only, with --old-stage) install the older build again,
+     and with it open and playing, install the new build over it: Setup
+     must either upgrade completely or stop and leave the older build as it
+     was, never a mix of the two
+
+usage: check-upgrade.py --old NAME=SETUP.exe [--old NAME=SETUP.exe ...]
+                        [--old-stage DIR] --new SETUP.exe --new-stage DIR
+                        [--new-version X.Y.Z] --clip FILE --out DIR
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+APP_ID = "{6E0D2B3A-4F1C-4C8E-9B57-2A7D9C51E0F4}"   # packaging/windows/VideoPlayer.iss.in
+INSTALL_DIR_WIN = r"C:\vp-upgrade\Video Player"
+SETTINGS_KEY = r"HKCU\Software\VideoPlayer"
+UNINSTALL_SUBKEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1"
+
+results = []
+MODE = {"flag": "/CURRENTUSER", "root": "HKCU"}   # all users if Wine can't do per-user
+
+
+def log(ok, what, detail=""):
+    results.append({"ok": bool(ok), "what": what, "detail": detail})
+    print(("PASS " if ok else "FAIL ") + what + ("  -- " + detail if detail else ""), flush=True)
+
+
+def note(text):
+    print("     " + text, flush=True)
+
+
+def winpath(p):
+    return "Z:" + os.path.abspath(p).replace("/", "\\")
+
+
+def prefix_path(win):
+    assert win[1:3] == ":\\"
+    return os.path.join(os.environ["WINEPREFIX"], "drive_" + win[0].lower(), *win[3:].split("\\"))
+
+
+def run(args, timeout=120, env=None, log_to=None):
+    t0 = time.monotonic()
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
+        rc, out = r.returncode, r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        rc = "timeout"
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+    if log_to:
+        with open(log_to, "w") as f:
+            f.write(out)
+    return rc, out, time.monotonic() - t0
+
+
+def sh(*a):
+    return subprocess.run(a, capture_output=True, text=True, errors="replace").stdout.strip()
+
+
+def reg_query(key, value=None, recurse=False):
+    args = ["wine", "reg", "query", key, "/reg:64"]
+    if value == "":
+        args.append("/ve")
+    elif value is not None:
+        args += ["/v", value]
+    if recurse:
+        args.append("/s")
+    rc, out, _ = run(args, timeout=60)
+    return rc == 0, out
+
+
+def reg_delete(key):
+    run(["wine", "reg", "delete", key, "/f", "/reg:64"], timeout=60)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree(root):
+    """{relative path (lower case, '/'): sha256} of every file under root."""
+    out = {}
+    for dp, _, fs in os.walk(root):
+        for f in fs:
+            p = os.path.join(dp, f)
+            out[os.path.relpath(p, root).replace(os.sep, "/").lower()] = sha256(p)
+    return out
+
+
+def inst_dir():
+    return prefix_path(INSTALL_DIR_WIN)
+
+
+def uninstall_key():
+    return MODE["root"] + "\\" + UNINSTALL_SUBKEY
+
+
+def start_menu_lnk():
+    if MODE["root"] == "HKLM":
+        return prefix_path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Video Player.lnk")
+    users = os.path.join(os.environ["WINEPREFIX"], "drive_c", "users")
+    me = os.environ.get("USER") or "root"
+    return os.path.join(users, me, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs",
+                        "Video Player.lnk")
+
+
+def settings_text():
+    ok, out = reg_query(SETTINGS_KEY, recurse=True)
+    return out.strip() if ok else ""
+
+
+def settings_values(text):
+    """name -> value lines of the app's settings, from `reg query /s`."""
+    vals = {}
+    for line in text.splitlines():
+        m = re.match(r"\s+(\S+)\s+(REG_\w+)\s*(.*)$", line)
+        if m:
+            vals[m.group(1)] = m.group(3).strip()
+    return vals
+
+
+# ------------------------------------------------------------- the X side --
+def find_window(timeout=30.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for line in sh("wmctrl", "-lx").splitlines():
+            parts = line.split(None, 4)
+            if len(parts) >= 3 and "videoplayer" in parts[2].lower():
+                return str(int(parts[0], 16))
+        time.sleep(0.2)
+    return None
+
+
+def geom(w):
+    d = {}
+    for line in sh("xwininfo", "-id", w).splitlines():
+        line = line.strip()
+        for k in ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"):
+            if line.startswith(k + ":"):
+                d[k] = int(line.split(":")[1])
+    return (d["Absolute upper-left X"], d["Absolute upper-left Y"], d["Width"], d["Height"])
+
+
+def key(w, k):
+    sh("xdotool", "windowactivate", "--sync", w)
+    time.sleep(0.15)
+    sh("xdotool", "key", k)
+
+
+def app_running():
+    return any("videoplayer" in line.lower() for line in sh("wmctrl", "-lx").splitlines())
+
+
+def start_app(clip, logname, out):
+    """The installed app as a person starts it: no test settings folder, so
+    it reads and writes its settings in the registry."""
+    exe = os.path.join(inst_dir(), "VideoPlayer.exe")
+    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
+    env.pop("VP_SETTINGS_DIR", None)
+    with open(os.path.join(out, logname), "w") as lf:
+        p = subprocess.Popen(["wine", exe, "--mpv-option=ao=null", "--mpv-option=loop-file=inf", winpath(clip)],
+                             stdout=lf, stderr=subprocess.STDOUT, env=env)
+    return p
+
+
+def close_app(w, p):
+    """Closes the window as its close button does; returns the exit code."""
+    sh("wmctrl", "-i", "-c", hex(int(w)))
+    try:
+        return p.wait(20)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return "hung"
+
+
+def wait_gone(path, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and os.path.exists(path):
+        time.sleep(0.5)
+    return not os.path.exists(path)
+
+
+# ---------------------------------------------------------------- setup ---
+def run_setup(setup, out, name, extra=()):
+    logpath = os.path.join(out, f"setup-{name}.log")
+    args = ["wine", winpath(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", MODE["flag"],
+            "/LOG=" + winpath(logpath)] + list(extra)
+    rc, _, secs = run(args, timeout=600, log_to=os.path.join(out, f"setup-{name}-output.log"))
+    text = open(logpath, encoding="utf-8-sig", errors="replace").read() if os.path.exists(logpath) else ""
+    return rc, secs, text
+
+
+def run_uninstaller(out, name):
+    unins = os.path.join(inst_dir(), "unins000.exe")
+    if not os.path.exists(unins):
+        return "missing", 0.0
+    rc, _, secs = run(["wine", unins, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                      timeout=300, log_to=os.path.join(out, f"uninstall-{name}-output.log"))
+    wait_gone(unins, 30)   # it hands over to a copy of itself, which deletes it last
+    return rc, secs
+
+
+def clean_slate(out):
+    if app_running():
+        run(["wine", "taskkill", "/F", "/IM", "VideoPlayer.exe"], timeout=30)
+        time.sleep(1)
+    if os.path.exists(os.path.join(inst_dir(), "unins000.exe")):
+        run_uninstaller(out, "leftover")
+    if os.path.exists(os.path.dirname(inst_dir())):
+        shutil.rmtree(os.path.dirname(inst_dir()))
+    for root in ("HKCU", "HKLM"):
+        for k in (UNINSTALL_SUBKEY, r"Software\Classes\VideoPlayer.media", r"Software\Classes\Applications\VideoPlayer.exe",
+                  r"Software\VideoPlayer.App"):
+            reg_delete(root + "\\" + k)
+        run(["wine", "reg", "delete", root + r"\Software\RegisteredApplications", "/v", "Video Player", "/f", "/reg:64"])
+    reg_delete(SETTINGS_KEY)
+    lnk = start_menu_lnk()
+    if os.path.exists(lnk):
+        os.remove(lnk)
+
+
+def install_old(setup, out, name):
+    """Installs an older build; picks the install mode Wine can do."""
+    rc, secs, text = run_setup(setup, out, f"{name}-install", [f"/DIR={INSTALL_DIR_WIN}", "/TASKS=openwith"])
+    if rc != 0 and MODE["flag"] == "/CURRENTUSER" and 'shell folder constant "autopf"' in text:
+        note("per-user install: Wine has no per-user Programs folder, so Inno Setup stops "
+             "(\"Failed to expand shell folder constant autopf\"); Windows has it. Installing for all users instead.")
+        MODE.update(flag="/ALLUSERS", root="HKLM")
+        rc, secs, text = run_setup(setup, out, f"{name}-install", [f"/DIR={INSTALL_DIR_WIN}", "/TASKS=openwith"])
+    exe = os.path.join(inst_dir(), "VideoPlayer.exe")
+    log(rc == 0 and os.path.isfile(exe), f"{name}: the older build installs",
+        f"exit {rc} in {secs:.1f} s, {MODE['flag'][1:].lower()}")
+    return rc == 0 and os.path.isfile(exe)
+
+
+def open_with_state():
+    root = MODE["root"]
+    ok1, cmd = reg_query(root + r"\Software\Classes\VideoPlayer.media\shell\open\command", "")
+    ok2, _ = reg_query(root + r"\Software\Classes\.mp4\OpenWithProgids", "VideoPlayer.media")
+    ok3, _ = reg_query(root + r"\Software\Classes\.mkv\OpenWithProgids", "VideoPlayer.media")
+    ok4, _ = reg_query(root + r"\Software\RegisteredApplications", "Video Player")
+    ok5, app_cmd = reg_query(root + r"\Software\Classes\Applications\VideoPlayer.exe\shell\open\command", "")
+    m = re.search(r'REG_SZ\s+"([^"]+)"', cmd) if ok1 else None
+    m2 = re.search(r'REG_SZ\s+"([^"]+)"', app_cmd) if ok5 else None
+    return {"command": m.group(1) if m else None, "app_command": m2.group(1) if m2 else None,
+            "mp4": ok2, "mkv": ok3, "registered": ok4}
+
+
+# -------------------------------------------------------------- scenario --
+def scenario(a, name, old_setup):
+    out = os.path.join(a.out, name)
+    os.makedirs(out, exist_ok=True)
+    print(f"== {name}: {os.path.basename(old_setup)} -> {os.path.basename(a.new)}", flush=True)
+    clean_slate(out)
+    if not install_old(old_setup, out, name):
+        return
+    old_files = tree(inst_dir())
+    note(f"older build: {len(old_files)} files")
+    ow = open_with_state()
+    log(ow["command"] and ow["command"].lower() == (INSTALL_DIR_WIN + r"\VideoPlayer.exe").lower() and ow["mp4"],
+        f'{name}: the older build is under "Open with"', str(ow))
+
+    # Run it as a person would: a size and place of their own, quieter.
+    p = start_app(a.clip, "old-app.log", out)
+    w = find_window()
+    if not w:
+        log(False, f"{name}: the older build opens a window")
+        p.kill()
+        return
+    time.sleep(2.0)
+    sh("xdotool", "windowsize", "--sync", w, "701", "433")
+    sh("xdotool", "windowmove", "--sync", w, "143", "121")
+    time.sleep(1.0)
+    for _ in range(3):
+        key(w, "Down")
+        time.sleep(0.3)
+    time.sleep(1.0)
+    size_set = geom(w)
+    rc = close_app(w, p)
+    note(f"older build: window {size_set[2]}x{size_set[3]} at {size_set[0]},{size_set[1]}; closed, exit {rc}")
+    before = settings_text()
+    vals = settings_values(before)
+    vol = vals.get("volume")
+    log(bool(before) and vol is not None and not vol.startswith("100") and any("geometry" in k.lower() or "width" in k.lower() for k in vals),
+        f"{name}: the older build kept its window and volume in the registry",
+        f"{len(vals)} values under {SETTINGS_KEY}, volume {vol}")
+    (open(os.path.join(out, "settings-before.txt"), "w")).write(before)
+
+    # Upgrade, as a double-click does: no /DIR, no /TASKS.
+    rc, secs, text = run_setup(a.new, out, "upgrade")
+    for line in text.splitlines():
+        if "Upgrade:" in line or "RestartManager" in line:
+            note("setup log: " + line.split(" ", 2)[-1])
+    exe = os.path.join(inst_dir(), "VideoPlayer.exe")
+    log(rc == 0 and os.path.isfile(exe), f"{name}: the new build installs over it", f"exit {rc} in {secs:.1f} s")
+    # The order Setup copies in: the app must come first, so that an app
+    # still open stops Setup before any other file is replaced.
+    copied = [m.split("\\")[-1] for m in re.findall(r"Dest filename: (.+)", text)
+              if not m.strip().lower().endswith("unins000.exe")]
+    log(bool(copied) and copied[0].strip().lower() == "videoplayer.exe",
+        f"{name}: Setup replaces the app first (an app still open stops it before any other file changes)",
+        "first: " + (copied[0].strip() if copied else "none"))
+
+    after = settings_text()
+    open(os.path.join(out, "settings-after.txt"), "w").write(after)
+    log(after == before and after != "", f"{name}: settings unchanged by the upgrade (window size and place, volume)",
+        "same" if after == before else "differ: see settings-before.txt and settings-after.txt")
+
+    new_files = tree(inst_dir())
+    stage = {k: v for k, v in tree(a.new_stage).items()}
+    own = {"unins000.exe", "unins000.dat"}
+    extra = sorted(set(new_files) - set(stage) - own)
+    missing = sorted(set(stage) - set(new_files))
+    differ = sorted(k for k in stage if k in new_files and new_files[k] != stage[k])
+    stale = sorted(k for k in extra if k in old_files)
+    log(not extra and not missing and not differ,
+        f"{name}: the program folder holds exactly the new build's files",
+        f"{len(new_files)} files; only from the older build: {', '.join(stale) or 'none'}; "
+        f"other extra: {', '.join(k for k in extra if k not in old_files) or 'none'}; "
+        f"missing: {', '.join(missing) or 'none'}; not the new build's copy: {', '.join(differ[:5]) or 'none'}")
+    unins = sorted(k for k in new_files if k.startswith("unins"))
+    log(unins == ["unins000.dat", "unins000.exe"], f"{name}: one uninstaller", ", ".join(unins))
+    ok, out_ver = reg_query(uninstall_key(), "DisplayVersion")
+    m = re.search(r"REG_SZ\s+(\S+)", out_ver) if ok else None
+    log(m and m.group(1) == a.new_version, f"{name}: Apps lists the new version",
+        f"DisplayVersion {m.group(1) if m else 'missing'}, want {a.new_version}")
+    other = "HKLM" if MODE["root"] == "HKCU" else "HKCU"
+    ok2, _ = reg_query(other + "\\" + UNINSTALL_SUBKEY)
+    log(not ok2, f"{name}: one entry in Apps (none in {other})")
+
+    ow = open_with_state()
+    want = (INSTALL_DIR_WIN + r"\VideoPlayer.exe").lower()
+    log(ow["command"] and ow["command"].lower() == want and ow["app_command"] and ow["app_command"].lower() == want
+        and ow["mp4"] and ow["mkv"] and ow["registered"],
+        f'{name}: "Open with" still offers it, pointing at the new app (choice kept without /TASKS)', str(ow))
+
+    lnk = start_menu_lnk()
+    log(os.path.isfile(lnk), f"{name}: Start menu shortcut there", lnk)
+    if os.path.isfile(lnk):
+        data = open(lnk, "rb").read()
+        target_ok = INSTALL_DIR_WIN.lower().encode() in data.lower() or \
+            INSTALL_DIR_WIN.lower().encode("utf-16-le") in data.lower()
+        log(target_ok, f"{name}: the shortcut points into the program folder")
+        rc, _, _ = run(["wine", "start", "/wait", "/min", "cmd", "/c", "exit"], timeout=30)   # warms up start
+        env = dict(os.environ)
+        env.pop("VP_SETTINGS_DIR", None)
+        sp = subprocess.Popen(["wine", "start", "/unix", lnk], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        w = find_window(40)
+        if w:
+            time.sleep(2.0)
+            g = geom(w)
+            log(abs(g[2] - size_set[2]) <= 2 and abs(g[3] - size_set[3]) <= 2,
+                f"{name}: started from the shortcut, the new app comes back at the size set before the upgrade",
+                f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; set {size_set[2]}x{size_set[3]} at {size_set[0]},{size_set[1]}")
+            sh("wmctrl", "-i", "-c", hex(int(w)))
+            wait_closed = time.monotonic() + 20
+            while app_running() and time.monotonic() < wait_closed:
+                time.sleep(0.5)
+        else:
+            log(False, f"{name}: the Start menu shortcut starts the app", "no window in 40 s")
+        try:
+            sp.wait(20)
+        except subprocess.TimeoutExpired:
+            sp.kill()
+
+    # Uninstall.
+    print(f"== {name}: uninstall", flush=True)
+    settings_pre = settings_text()
+    rc, secs = run_uninstaller(out, "final")
+    left = []
+    for dp, _, fs in os.walk(inst_dir()):
+        left += [os.path.relpath(os.path.join(dp, f), inst_dir()) for f in fs]
+    log(rc == 0 and not os.path.exists(inst_dir()),
+        f"{name}: uninstall removes the program folder",
+        f"exit {rc} in {secs:.1f} s; left: {', '.join(left[:8]) or 'nothing'}")
+    ow = open_with_state()
+    ok_key, _ = reg_query(uninstall_key())
+    ok_app, _ = reg_query(MODE["root"] + r"\Software\VideoPlayer.App")
+    ok_apps, _ = reg_query(MODE["root"] + r"\Software\Classes\Applications\VideoPlayer.exe")
+    gone = not any([ow["command"], ow["app_command"], ow["mp4"], ow["mkv"], ow["registered"], ok_key, ok_app, ok_apps])
+    log(gone, f'{name}: uninstall removes "Open with", Default apps and the Apps entry',
+        str({**ow, "uninstall entry": ok_key, "Capabilities": ok_app, "Applications key": ok_apps}))
+    log(not os.path.exists(start_menu_lnk()), f"{name}: uninstall removes the Start menu shortcut")
+    kept = settings_text()
+    log(kept == settings_pre and kept != "",
+        f"{name}: uninstall keeps the settings (window size and place, volume) under {SETTINGS_KEY}",
+        "kept" if kept else "removed")
+
+
+def scenario_running(a, name, old_setup):
+    """The older build open and playing while the new build is installed over
+    it. Setup must either upgrade completely, or stop and leave the older
+    build exactly as it was: never a mix of the two."""
+    out = os.path.join(a.out, name + "-while-open")
+    os.makedirs(out, exist_ok=True)
+    print(f"== {name}: install the new build while the older one is open", flush=True)
+    clean_slate(out)
+    if not install_old(old_setup, out, name + " (again)"):
+        return
+    old = tree(a.old_stage)
+    new = tree(a.new_stage)
+    p = start_app(a.clip, "older-app.log", out)
+    w = find_window()
+    time.sleep(2.0)
+    log(bool(w), f"{name}: the older build is open and playing")
+    rc, secs, text = run_setup(a.new, out, "while-open")
+    for line in text.splitlines():
+        if "Upgrade:" in line or "RestartManager found" in line or "in use" in line.lower():
+            note("setup log: " + line.split(" ", 2)[-1])
+    still = p.poll() is None
+    note(f"setup exit {rc} in {secs:.1f} s; the older app is {'still open' if still else 'closed'}")
+    if still and w:
+        close_app(w, p)
+    elif still:
+        p.kill()
+    files = tree(inst_dir())
+    files.pop("unins000.exe", None)
+    files.pop("unins000.dat", None)
+    if files == new:
+        state = "the new build, complete"
+    elif files == old:
+        state = "the older build, unchanged"
+    else:
+        n_new = sum(1 for k, v in files.items() if new.get(k) == v and old.get(k) != v)
+        n_old = sum(1 for k, v in files.items() if old.get(k) == v and new.get(k) != v)
+        state = f"a mix: {n_new} file(s) of the new build, {n_old} of the older one, {len(files)} in all"
+    ok_key, _ = reg_query(uninstall_key())
+    unins_ok = os.path.exists(os.path.join(inst_dir(), "unins000.exe"))
+    whole = (rc == 0 and files == new) or (rc != 0 and files == old)
+    log(whole and ok_key and unins_ok,
+        f"{name}: installing over the open app leaves one whole version, still listed in Apps",
+        f"setup exit {rc}; program folder: {state}; Apps entry {'there' if ok_key else 'missing'}; "
+        f"uninstaller {'there' if unins_ok else 'missing'}")
+    p = start_app(a.clip, "after.log", out)
+    w = find_window()
+    log(bool(w), f"{name}: the installed app starts afterwards")
+    if w:
+        close_app(w, p)
+    else:
+        p.kill()
+    run_uninstaller(out, "final")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--old", action="append", required=True, help="NAME=older installer (.exe)")
+    ap.add_argument("--new", required=True, help="the new installer")
+    ap.add_argument("--new-stage", required=True, help="the folder the new installer was made from")
+    ap.add_argument("--new-version", default="0.1.0")
+    ap.add_argument("--old-stage", help="the folder the first --old installer was made from")
+    ap.add_argument("--clip", required=True, help="a short video for the app to play")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    os.environ.pop("VP_SETTINGS_DIR", None)
+    t0 = time.monotonic()
+    for i, spec in enumerate(a.old):
+        name, _, setup = spec.partition("=")
+        scenario(a, name, setup)
+        if i == 0 and a.old_stage:
+            scenario_running(a, name, setup)
+    json.dump({"results": results, "seconds": round(time.monotonic() - t0)},
+              open(os.path.join(a.out, "upgrade-checks.json"), "w"), indent=1)
+    failed = [r for r in results if not r["ok"]]
+    print(f"SUMMARY {len(results) - len(failed)} of {len(results)} checks passed in "
+          f"{time.monotonic() - t0:.0f} s", flush=True)
+    for r in failed:
+        print("  FAIL " + r["what"], flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
