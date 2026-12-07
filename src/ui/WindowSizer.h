@@ -99,6 +99,12 @@ public:
     bool savePending() const { return m_saveTimer.isActive(); }
     /// True while a check after a monitor change waits for kScreenSettleMs.
     bool screenCheckPending() const { return m_screensTimer.isActive(); }
+    /// For tests only: how long a state change the program asked for may
+    /// take, in place of kStateChangeTimeoutMs, for changes asked for from
+    /// now on. On Linux without a window manager the timeout is what
+    /// confirms a change, so a test can make confirmation slower than the
+    /// check after a monitor change, as macOS's animations are.
+    void setStateChangeTimeoutForTests(int ms) { m_stateTimeout.setInterval(ms); }
 
     /// Writes a placement change that is still waiting for kSaveDelayMs.
     /// Call before the window is destroyed.
