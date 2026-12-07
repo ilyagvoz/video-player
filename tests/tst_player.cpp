@@ -4,6 +4,7 @@
 // window-size logic rely on.
 
 #include "HoldMpv.h"
+#include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
 
@@ -15,6 +16,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace {
@@ -349,6 +351,114 @@ private slots:
 
         player.togglePause();
         QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused(), kTimeoutMs);
+    }
+
+    // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
+    // demuxer lands on the keyframe after the target, so the picture would
+    // show up to 10 s too late. The player starts such seeks earlier
+    // (hr-seek-demuxer-offset) until they land.
+    void exactSeekInTransportStreamLands()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(media("seek_gop10s.ts"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 20 && !restarted.isEmpty(), kTimeoutMs);
+        for (double target : {14.0, 6.5, 17.2}) {
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            QVERIFY2(std::abs(at - target) < 0.15,
+                     qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
+        }
+    }
+
+    // While a seek runs, position() is where it goes, never where the
+    // picture was; and a burst of keyframe seeks ends exactly with
+    // finishSeek().
+    void positionIsTheTargetWhileSeeking()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(media("seek_longgop.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 100 && player.isPaused(), kTimeoutMs);
+        QSignalSpy position(&player, &MpvPlayer::positionChanged);
+        player.seek(30);
+        QCOMPARE(player.position(), 30.0);
+        QVERIFY(player.isSeeking());
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        for (const QList<QVariant> &args : position)
+            QVERIFY2(args.first().toDouble() > 29.9, "the bar never goes back to 0 meanwhile");
+        QVERIFY(std::abs(player.position() - 30) < 0.15);
+
+        // Five relative steps of 5 s in a row go 25 s, wherever the
+        // keyframes are (one every 20 s here), and finishSeek() lands there.
+        for (int i = 0; i < 5; ++i)
+            player.seekRelative(5);
+        QVERIFY(std::abs(player.position() - 55) < 0.15);
+        player.finishSeek();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 55) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
+    // A VBR MP3 without a Xing header doesn't say its length; FFmpeg
+    // guesses about 23 s for this 12 s file. The player counts its frames.
+    void vbrMp3WithoutHeaderHasItsTrueLength()
+    {
+        const std::optional<double> scanned = medialength::scanMpegAudio(media("vbr_noxing.mp3"));
+        QVERIFY(scanned);
+        QVERIFY2(std::abs(*scanned - 12.0) < 0.1, qPrintable(QString::number(*scanned)));
+        QVERIFY(!medialength::scanMpegAudio(media("clip_160x90.mp4")));
+        QVERIFY(!medialength::scanMpegAudio(media("not_media.txt")));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(media("vbr_noxing.mp3"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
+    // An AVI written to a pipe never gets its header filled in: it claims
+    // 2^30 frames, and FFmpeg says 76 minutes for this 12 s file. The
+    // player counts its frames.
+    void aviWithoutHeaderHasItsTrueLength()
+    {
+        const std::optional<double> scanned = medialength::scanAvi(media("noindex.avi"));
+        QVERIFY(scanned);
+        QVERIFY2(std::abs(*scanned - 12.0) < 0.15, qPrintable(QString::number(*scanned)));
+        QVERIFY(!medialength::scanAvi(media("clip_160x90.mp4")));
+        QVERIFY(!medialength::scanAvi(media("not_media.txt")));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(media("noindex.avi"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        // A seek near the end lands there.
+        player.seek(10);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 10) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
+    void implausibleLengths()
+    {
+        // An AVI written to a pipe: 2^30 frames at 25 fps, 370 MB.
+        QVERIFY(medialength::implausibleVideoLength(1073741824 / 25.0, 372840020));
+        // A real 30-hour recording, and a tiny test clip.
+        QVERIFY(!medialength::implausibleVideoLength(30 * 3600, 20LL * 1000 * 1000 * 1000));
+        QVERIFY(!medialength::implausibleVideoLength(30, 30000));
     }
 
     void volumeAndMute()

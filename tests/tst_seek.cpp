@@ -1,0 +1,665 @@
+// How quickly the picture follows a seek, in the real window: the arrow keys
+// (one press, Shift for 30 s, a key held down), a click on the seek bar and a
+// drag of its handle. Each time is from the input to the first new picture
+// drawn on screen (mpv's playback-restart, then the next frame Qt shows).
+//
+// Two ways to run it:
+//   * As a test (ctest, CI): on the small clips in tests/data, with limits
+//     loose enough for a slow shared machine but far below what a broken
+//     seek costs (see docs/seeking.md).
+//   * As a measurement: VP_SEEK_FILES=a.mkv,b.ts,... runs every scenario on
+//     those files and prints a table (and, with VP_SEEK_REPORT=out.jsonl,
+//     one JSON line per scenario). Nothing fails then; docs/seeking.md
+//     has the files we measure with and what each number means.
+//
+// Needs a display and OpenGL (-DVP_UI_TESTS=ON; under xvfb-run on Linux).
+// Sound goes nowhere (ao=null).
+
+#include "player/MpvPlayer.h"
+#include "player/MpvVideoWidget.h"
+#include "ui/ControlBar.h"
+#include "ui/MainWindow.h"
+
+#include <QApplication>
+#include <QCursor>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSettings>
+#include <QSlider>
+#include <QStandardPaths>
+#include <QStyle>
+#include <QStyleOptionSlider>
+#include <QSurfaceFormat>
+#include <QTest>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+namespace {
+
+const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+
+/// One picture shown after a seek: when (ms since the clock started) and
+/// the time in the file that mpv says it shows.
+struct Picture {
+    qint64 at;
+    double pos;
+    qint64 restartAt = -1;   ///< when mpv said the seek was done
+    size_t look = 0;         ///< a hash of what was on screen (VP_SEEK_PIXELS)
+};
+
+/// Watches the window for new pictures after seeks.
+class PictureWatch : public QObject
+{
+public:
+    PictureWatch(MainWindow *window)
+        : m_player(window->player())
+    {
+        auto *video = window->findChild<MpvVideoWidget *>();
+        m_video = video;
+        m_pixels = qEnvironmentVariableIsSet("VP_SEEK_PIXELS");
+        connect(m_player, &MpvPlayer::playbackRestarted, this, [this] {
+            m_restartAt = m_clock.elapsed();
+            // Where the seek landed. Not read from mpv at the picture: that
+            // waits for mpv to finish the next seek, which held this thread
+            // (and the input it should be measuring) for 0.2 s at a time.
+            m_restartPos = m_player->shownPosition();
+            m_restarted = true;
+            ++m_restarts;
+        });
+        connect(video, &QOpenGLWidget::frameSwapped, this, [this] {
+            if (!m_restarted)
+                return;
+            m_restarted = false;
+            m_pictures.append({m_clock.elapsed(), m_restartPos, m_restartAt});
+            // VP_SEEK_PIXELS=1: what the picture looks like, small, so
+            // pictures that only repeat the last one can be told apart
+            // from new ones whatever mpv says its time is.
+            if (m_pixels) {
+                const QImage small = m_video->grabFramebuffer().scaled(64, 36).convertToFormat(QImage::Format_RGB32);
+                m_pictures.last().look = qHashBits(small.constBits(), size_t(small.sizeInBytes()));
+            }
+            if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+                qInfo("picture at %lld ms [%lld] (mpv ready at %lld ms), %.3f s", m_pictures.last().at, QDateTime::currentMSecsSinceEpoch() % 100000,
+                      m_restartAt, m_pictures.last().pos);
+        });
+        m_clock.start();
+    }
+
+    qint64 now() const { return m_clock.elapsed(); }
+    double timePos() const { return m_player->getMpvProperty(QStringLiteral("time-pos")).toDouble(); }
+
+    void clear()
+    {
+        m_pictures.clear();
+        m_restarted = false;
+        m_restarts = 0;
+    }
+    const QList<Picture> &pictures() const { return m_pictures; }
+    int restarts() const { return m_restarts; }
+
+    /// Waits for the first picture shown at or after `since`; returns it, or
+    /// at = -1 after `timeoutMs`.
+    Picture waitFirstAfter(qint64 since, int timeoutMs = 20000)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            for (const Picture &p : m_pictures)
+                if (p.at >= since)
+                    return p;
+            QTest::qWait(2);
+        }
+        return {-1, 0.0};
+    }
+
+    /// Waits until no new picture has come for `quietMs`; returns the last one.
+    Picture waitSettled(int quietMs, int timeoutMs = 30000)
+    {
+        QElapsedTimer t;
+        t.start();
+        qint64 lastChange = now();
+        int count = m_pictures.size();
+        while (t.elapsed() < timeoutMs) {
+            QTest::qWait(10);
+            if (m_pictures.size() != count) {
+                count = m_pictures.size();
+                lastChange = now();
+            } else if (now() - lastChange >= quietMs && !m_restarted && count > 0) {
+                break;
+            }
+        }
+        return m_pictures.isEmpty() ? Picture{-1, 0.0} : m_pictures.last();
+    }
+
+private:
+    MpvPlayer *m_player;
+    QElapsedTimer m_clock;
+    QList<Picture> m_pictures;
+    bool m_restarted = false;
+    qint64 m_restartAt = -1;
+    double m_restartPos = 0.0;
+    QOpenGLWidget *m_video = nullptr;
+    bool m_pixels = false;
+    int m_restarts = 0;
+};
+
+double median(QList<double> v)
+{
+    if (v.isEmpty())
+        return -1;
+    std::sort(v.begin(), v.end());
+    const qsizetype n = v.size();
+    return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
+}
+
+QPoint handleCentre(QSlider *slider)
+{
+    QStyleOptionSlider opt;
+    opt.initFrom(slider);
+    opt.orientation = slider->orientation();
+    opt.minimum = slider->minimum();
+    opt.maximum = slider->maximum();
+    opt.sliderPosition = slider->sliderPosition();
+    opt.sliderValue = slider->value();
+    opt.subControls = QStyle::SC_All;
+    return slider->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, slider).center();
+}
+
+/// x in `slider` where the handle's centre sits for `value`.
+int xFor(QSlider *slider, int value)
+{
+    QStyleOptionSlider opt;
+    opt.initFrom(slider);
+    opt.orientation = slider->orientation();
+    opt.minimum = slider->minimum();
+    opt.maximum = slider->maximum();
+    opt.subControls = QStyle::SC_All;
+    const QRect groove = slider->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderGroove, slider);
+    const QRect handle = slider->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, slider);
+    const int span = groove.width() - handle.width();
+    return groove.x() + handle.width() / 2
+           + QStyle::sliderPositionFromValue(slider->minimum(), slider->maximum(), value, span);
+}
+
+/// Results of one scenario on one file.
+struct Result {
+    QString file;
+    QString scenario;
+    double firstMs = -1;    ///< input to first new picture (median over tries)
+    double worstMs = -1;    ///< slowest try
+    double settleMs = -1;   ///< input (or release) to the last picture
+    int pictures = 0;       ///< new pictures shown while a key was held / a drag went on
+    int distinct = 0;       ///< ... of which differ from the one before (by time, or by look with VP_SEEK_PIXELS)
+    double maxGapMs = -1;   ///< longest wait for a new picture during that
+    double landErr = 0;     ///< where it landed minus where it was asked to land (s)
+    int tries = 0;
+    int timeouts = 0;
+};
+
+} // namespace
+
+class TestSeek : public QObject
+{
+    Q_OBJECT
+private:
+    std::unique_ptr<MainWindow> m_window;
+    std::unique_ptr<PictureWatch> m_watch;
+    QSlider *m_bar = nullptr;
+    QList<Result> m_results;
+    bool m_measureOnly = false;
+
+    bool openFile(const QString &path)
+    {
+        m_window = std::make_unique<MainWindow>();
+        m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        for (const QString &kv : qEnvironmentVariable("VP_SEEK_MPV").split(QLatin1Char(' '), Qt::SkipEmptyParts))
+            m_window->player()->setMpvProperty(kv.section(QLatin1Char('='), 0, 0), kv.section(QLatin1Char('='), 1));
+        m_window->resize(960, 600);
+        m_window->show();
+        if (!QTest::qWaitForWindowExposed(m_window.get()))
+            return false;
+        m_window->activateWindow();
+        if (!QTest::qWaitForWindowActive(m_window.get()))
+            return false;
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        if (!QTest::qWaitFor([&] { return video->isReady() || video->hasFailed(); }, 10000) || !video->isReady())
+            return false;
+        m_watch = std::make_unique<PictureWatch>(m_window.get());
+        m_bar = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        m_window->openFiles({path});
+        const bool ok = m_watch->waitFirstAfter(0, 30000).at >= 0
+                        && QTest::qWaitFor([&] { return m_window->player()->duration() > 0 && m_bar->maximum() > 0; }, 10000);
+        QTest::qWait(500);
+        return ok;
+    }
+
+    void closeFile()
+    {
+        m_watch.reset();
+        m_window.reset();
+        m_bar = nullptr;
+    }
+
+    /// Puts playback at `seconds` (exact) and waits until it plays on.
+    void startAt(double seconds)
+    {
+        m_watch->clear();
+        const qint64 t0 = m_watch->now();
+        m_window->player()->seek(seconds);
+        m_watch->waitFirstAfter(t0, 30000);
+        m_watch->waitSettled(400);
+        if (m_window->player()->isPaused())
+            m_window->player()->play();
+        QTest::qWait(300);
+        m_watch->clear();
+    }
+
+    void press(Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier, bool repeat = false)
+    {
+        QTest::simulateEvent(m_window.get(), true, key, mods, QString(), repeat);
+    }
+    void release(Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier)
+    {
+        QTest::simulateEvent(m_window.get(), false, key, mods, QString(), false);
+    }
+
+    static int countDistinct(const QList<Picture> &pictures)
+    {
+        int n = 0;
+        for (qsizetype i = 0; i < pictures.size(); ++i) {
+            const Picture &p = pictures[i];
+            if (i == 0 || (p.look ? p.look != pictures[i - 1].look : std::abs(p.pos - pictures[i - 1].pos) > 0.01))
+                ++n;
+        }
+        return n;
+    }
+
+    void report(const Result &r)
+    {
+        m_results.append(r);
+        qInfo().noquote() << QStringLiteral("%1 | %2 | first %3 ms | worst %4 ms | settle %5 ms | pictures %6 (%11 new) | max gap %7 ms | landed %8 s off | timeouts %9/%10")
+                                 .arg(r.file, -28)
+                                 .arg(r.scenario, -18)
+                                 .arg(r.firstMs, 0, 'f', 0)
+                                 .arg(r.worstMs, 0, 'f', 0)
+                                 .arg(r.settleMs, 0, 'f', 0)
+                                 .arg(r.pictures)
+                                 .arg(r.maxGapMs, 0, 'f', 0)
+                                 .arg(r.landErr, 0, 'f', 2)
+                                 .arg(r.timeouts)
+                                 .arg(r.tries)
+                                 .arg(r.distinct);
+        const QString out = qEnvironmentVariable("VP_SEEK_REPORT");
+        if (!out.isEmpty()) {
+            QFile f(out);
+            if (f.open(QIODevice::Append)) {
+                QJsonObject o{{QStringLiteral("file"), r.file},
+                              {QStringLiteral("scenario"), r.scenario},
+                              {QStringLiteral("first_ms"), r.firstMs},
+                              {QStringLiteral("worst_ms"), r.worstMs},
+                              {QStringLiteral("settle_ms"), r.settleMs},
+                              {QStringLiteral("pictures"), r.pictures},
+                              {QStringLiteral("distinct"), r.distinct},
+                              {QStringLiteral("max_gap_ms"), r.maxGapMs},
+                              {QStringLiteral("land_err_s"), r.landErr},
+                              {QStringLiteral("tries"), r.tries},
+                              {QStringLiteral("timeouts"), r.timeouts}};
+                f.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+            }
+        }
+    }
+
+    // --- scenarios ---------------------------------------------------------
+
+    /// Single presses of `key`; each lands `step` seconds from where it was.
+    Result keyPresses(const QString &name, Qt::Key key, Qt::KeyboardModifiers mods, double step, double from, int tries)
+    {
+        Result r{QFileInfo(m_window->player()->currentFile()).fileName(), name};
+        QList<double> times, errs;
+        startAt(from);
+        for (int i = 0; i < tries; ++i) {
+            const double before = m_watch->timePos();
+            m_watch->clear();
+            const qint64 t0 = m_watch->now();
+            press(key, mods);
+            release(key, mods);
+            if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+                qInfo("key at %lld ms, handled by %lld ms [%lld]", t0, m_watch->now(), QDateTime::currentMSecsSinceEpoch() % 100000);
+            const Picture p = m_watch->waitFirstAfter(t0);
+            ++r.tries;
+            if (p.at < 0) {
+                ++r.timeouts;
+                continue;
+            }
+            const double ms = p.at - t0;
+            times.append(ms);
+            // While playing, the clock moves on during the seek: allow for it.
+            errs.append(p.pos - (before + step));
+            m_watch->waitSettled(400);
+            QTest::qWait(600);
+        }
+        r.firstMs = median(times);
+        r.worstMs = times.isEmpty() ? -1 : *std::max_element(times.begin(), times.end());
+        r.landErr = median(errs);
+        return r;
+    }
+
+    /// Moves the pointer as a hand would: the real one too, which the window
+    /// reads to keep its controls up (QTest's own move is an event only, so
+    /// the controls faded out and one click in five went to the picture).
+    /// Then waits `waitMs`.
+    static void moveMouse(QWindow *win, const QPoint &pos, int waitMs = 300)
+    {
+        QCursor::setPos(win->mapToGlobal(pos));
+        QTest::mouseMove(win, pos);
+        if (waitMs > 0)
+            QTest::qWait(waitMs);
+    }
+
+    /// After a burst (a held key, a drag): waits for the exact seek that
+    /// ends it (the key's comes 250 ms after the last press) to finish, and
+    /// then for the pictures to stop. On a slow file that seek decodes for
+    /// seconds without a new picture, so quiet alone doesn't mean done.
+    Picture settle(int quietMs)
+    {
+        QTest::qWait(300);
+        (void)QTest::qWaitFor([&] { return !m_window->player()->isSeeking(); }, 30000);
+        return m_watch->waitSettled(quietMs);
+    }
+
+    /// The key held down for `holdMs`, repeating every `repeatMs` as a
+    /// keyboard does, then let go.
+    Result keyHeld(const QString &name, Qt::Key key, double step, double from, int holdMs,
+                   bool paused = false, int repeatMs = 33)
+    {
+        Result r{QFileInfo(m_window->player()->currentFile()).fileName(), name};
+        startAt(from);
+        if (paused) {
+            // Paused, every press counts from where the last one went, so
+            // where it ends is exact (playing, a press after the first seek
+            // is done counts from where playback has got to by then).
+            m_window->player()->pause();
+            (void)QTest::qWaitFor([&] { return m_window->player()->isPaused(); }, 5000);
+            QTest::qWait(200);
+            m_watch->clear();
+        }
+        const double before = m_watch->timePos();
+        m_watch->clear();
+        const qint64 t0 = m_watch->now();
+        press(key);
+        int presses = 1;
+        // A keyboard waits ~500 ms, then repeats every `repeatMs` whether or
+        // not the app keeps up: presses it was too busy for arrive late, in
+        // a burst, as they would from the system's queue.
+        while (m_watch->now() - t0 < holdMs) {
+            QTest::qWait(5);
+            const qint64 due = 1 + std::max<qint64>(0, (m_watch->now() - t0 - 500) / repeatMs + 1);
+            while (presses < due && m_watch->now() - t0 >= 500) {
+                press(key, Qt::NoModifier, true);
+                ++presses;
+            }
+        }
+        const qint64 up = m_watch->now();
+        release(key);
+        QList<Picture> during;
+        for (const Picture &p : m_watch->pictures())
+            if (p.at <= up)
+                during.append(p);
+        r.pictures = during.size();
+        r.distinct = countDistinct(during);
+        r.firstMs = during.isEmpty() ? -1 : during.first().at - t0;
+        qint64 prev = t0, gap = 0;
+        for (const Picture &p : during) {
+            gap = std::max(gap, p.at - prev);
+            prev = p.at;
+        }
+        r.maxGapMs = std::max(gap, up - prev);
+        const Picture last = settle(800);
+        r.settleMs = last.at < 0 ? -1 : last.at - up;
+        const double dur = m_window->player()->duration();
+        const double want = std::clamp(before + presses * step, 0.0, dur);
+        // Where the last picture is, against where `presses` steps from the
+        // start lead (the file plays on between pictures, which adds a little).
+        r.landErr = last.pos - want;
+        r.tries = presses;
+        return r;
+    }
+
+    /// Clicks on the bar beside the handle at each fraction of its length.
+    Result barClicks(const QList<double> &fractions)
+    {
+        Result r{QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("click on bar")};
+        QList<double> times, errs;
+        startAt(m_window->player()->duration() * 0.05);
+        QWindow *win = m_window->windowHandle();
+        for (double f : fractions) {
+            const int value = int(m_bar->maximum() * f);
+            const QPoint at(xFor(m_bar, value), m_bar->height() / 2);
+            if (std::abs(at.x() - handleCentre(m_bar).x()) < 20)
+                continue;   // on the handle: that grabs it, it doesn't seek
+            // The pointer goes to the bar first, as a hand would, which also
+            // brings back the controls if they faded.
+            const QPoint inWin = m_bar->mapTo(m_window.get(), at);
+            moveMouse(win, inWin - QPoint(0, 30), 0);
+            moveMouse(win, inWin);
+            m_watch->clear();
+            const qint64 t0 = m_watch->now();
+            QTest::mousePress(win, Qt::LeftButton, {}, inWin);
+            const double asked = m_bar->sliderPosition() / 1000.0;
+            QTest::mouseRelease(win, Qt::LeftButton, {}, inWin);
+            const Picture p = m_watch->waitFirstAfter(t0);
+            if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+                qInfo("click at %.2f of the bar: asked %.1f s, bar down %d, seeking %d, picture %lld",
+                      f, asked, int(m_bar->isSliderDown()), int(m_window->player()->isSeeking()), p.at);
+            ++r.tries;
+            if (p.at < 0) {
+                ++r.timeouts;
+                continue;
+            }
+            times.append(p.at - t0);
+            const Picture last = m_watch->waitSettled(500);
+            errs.append(std::abs(last.pos - asked) - (last.at - p.at) / 1000.0);
+            QTest::qWait(600);
+        }
+        r.firstMs = median(times);
+        r.worstMs = times.isEmpty() ? -1 : *std::max_element(times.begin(), times.end());
+        r.landErr = errs.isEmpty() ? 0 : *std::max_element(errs.begin(), errs.end());
+        return r;
+    }
+
+    /// Grabs the handle and drags it from `fromF` to `toF` of the bar over
+    /// `ms`, with a mouse move every 16 ms, then lets go.
+    Result barDrag(double fromF, double toF, int ms)
+    {
+        Result r{QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("drag bar")};
+        startAt(m_window->player()->duration() * fromF);
+        QWindow *win = m_window->windowHandle();
+        const int y = m_bar->height() / 2;
+        const QPoint grab = m_bar->mapTo(m_window.get(), QPoint(handleCentre(m_bar).x(), y));
+        const int x1 = xFor(m_bar, int(m_bar->maximum() * toF));
+        moveMouse(win, grab - QPoint(0, 30), 0);
+        moveMouse(win, grab);
+        m_watch->clear();
+        const qint64 t0 = m_watch->now();
+        QTest::mousePress(win, Qt::LeftButton, {}, grab);
+        const int steps = ms / 16;
+        for (int i = 1; i <= steps; ++i) {
+            const int x = grab.x() + (m_bar->mapTo(m_window.get(), QPoint(x1, y)).x() - grab.x()) * i / steps;
+            moveMouse(win, QPoint(x, grab.y()), 0);
+            QTest::qWait(16);
+        }
+        const qint64 up = m_watch->now();
+        if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
+            qInfo("drag of %d moves took %lld ms", steps, up - t0);
+        const double asked = m_bar->sliderPosition() / 1000.0;
+        QTest::mouseRelease(win, Qt::LeftButton, {}, QPoint(m_bar->mapTo(m_window.get(), QPoint(x1, y)).x(), grab.y()));
+        QList<Picture> during;
+        for (const Picture &p : m_watch->pictures())
+            if (p.at <= up)
+                during.append(p);
+        r.pictures = during.size();
+        r.distinct = countDistinct(during);
+        r.firstMs = during.isEmpty() ? -1 : during.first().at - t0;
+        qint64 prev = t0, gap = 0;
+        for (const Picture &p : during) {
+            gap = std::max(gap, p.at - prev);
+            prev = p.at;
+        }
+        r.maxGapMs = std::max(gap, up - prev);
+        const Picture last = settle(800);
+        r.settleMs = last.at < 0 ? -1 : last.at - up;
+        // The exact seek on release lands on `asked`.
+        r.landErr = last.pos - asked;
+        r.tries = steps;
+        return r;
+    }
+
+    void runAll(const QString &path)
+    {
+        if (!openFile(path)) {
+            qWarning("could not open %s", qPrintable(path));
+            closeFile();
+            return;
+        }
+        const double dur = m_window->player()->duration();
+        const double mid = dur * 0.3;
+        // VP_SEEK_ONLY=drag (any part of a scenario's name) runs only those.
+        const QString only = qEnvironmentVariable("VP_SEEK_ONLY");
+        auto want = [&](const char *name) { return only.isEmpty() || QString::fromUtf8(name).contains(only, Qt::CaseInsensitive); };
+        if (want("Right (5 s)"))
+            report(keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, mid, 5));
+        if (want("Left (5 s)"))
+            report(keyPresses(QStringLiteral("Left (5 s)"), Qt::Key_Left, {}, -5, mid + 60, 5));
+        if (want("Shift+Right (30 s)"))
+            report(keyPresses(QStringLiteral("Shift+Right (30 s)"), Qt::Key_Right, Qt::ShiftModifier, 30, mid, 5));
+        if (want("Right held 3 s"))
+            report(keyHeld(QStringLiteral("Right held 3 s"), Qt::Key_Right, 5, dur * 0.1, 3000));
+        if (want("click on bar"))
+            report(barClicks({0.25, 0.75, 0.4, 0.9, 0.6}));
+        if (want("drag bar"))
+            report(barDrag(0.1, 0.6, 2000));
+        closeFile();
+    }
+
+private slots:
+    void initTestCase()
+    {
+#ifdef Q_OS_MACOS
+        QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        QSurfaceFormat::setDefaultFormat(format);
+#endif
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
+        QCoreApplication::setApplicationName(QStringLiteral("tst_seek"));
+        QSettings().clear();
+        m_measureOnly = !qEnvironmentVariableIsEmpty("VP_SEEK_FILES");
+    }
+
+    // --- the CI test: a small stand-in for big files ------------------------
+    // seek_longgop.mp4 has a keyframe only every 20 s, like 4K HEVC from a
+    // camera or a streaming service: an exact seek there decodes up to 200
+    // frames, while a keyframe seek decodes one. The limits are far from
+    // what a fast machine does (docs/seeking.md has the numbers) but far
+    // below what a broken seek costs: with each repeat of a held key
+    // cancelling the last exact seek, no picture at all shows until the key
+    // is let go.
+
+    void init()
+    {
+        if (m_measureOnly)
+            return;
+        QVERIFY(openFile(kData + QStringLiteral("/seek_longgop.mp4")));
+    }
+
+    void cleanup() { closeFile(); }
+
+    void heldKeyShowsPicturesThenLandsExactly()
+    {
+        if (m_measureOnly)
+            QSKIP("measuring");
+        const Result r = keyHeld(QStringLiteral("Right held 1 s, paused"), Qt::Key_Right, 5, 5, 1000, true);
+        report(r);
+        QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
+        QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");
+        QVERIFY2(std::abs(r.landErr) < 0.25, "every press counts 5 s, and the last lands exactly");
+        QVERIFY(r.settleMs >= 0 && r.settleMs < 3000);
+    }
+
+    void singlePressIsExact()
+    {
+        if (m_measureOnly)
+            QSKIP("measuring");
+        const Result r = keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, 31, 3);
+        report(r);
+        QCOMPARE(r.timeouts, 0);
+        QVERIFY2(std::abs(r.landErr) < 0.2, "5 s is 5 s");
+        QVERIFY2(r.worstMs < 4000, "an exact seek across a 20 s keyframe gap");
+    }
+
+    void timeShowsTheTargetAtOnce()
+    {
+        if (m_measureOnly)
+            QSKIP("measuring");
+        startAt(31);
+        m_window->player()->pause();
+        QTRY_VERIFY(m_window->player()->isPaused());
+        const double before = m_window->player()->position();
+        press(Qt::Key_Right);
+        release(Qt::Key_Right);
+        // Before the seek is done, the bar is already where it goes, and
+        // stays there: it never jumps back to where the picture was.
+        QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
+        m_watch->clear();
+        QVERIFY(m_watch->waitFirstAfter(0).at >= 0);
+        QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
+    }
+
+    void dragShowsPicturesThenLandsExactly()
+    {
+        if (m_measureOnly)
+            QSKIP("measuring");
+        const Result r = barDrag(0.1, 0.7, 1500);
+        report(r);
+        QVERIFY2(r.distinct >= 3, "the picture must follow the handle");
+        QVERIFY2(std::abs(r.landErr) < 0.25, "letting go lands where the handle is");
+    }
+
+    void clickSeeksOnce()
+    {
+        if (m_measureOnly)
+            QSKIP("measuring");
+        startAt(5);
+        m_watch->clear();
+        QWindow *win = m_window->windowHandle();
+        const QPoint at = m_bar->mapTo(m_window.get(), QPoint(xFor(m_bar, m_bar->maximum() * 6 / 10), m_bar->height() / 2));
+        moveMouse(win, at - QPoint(0, 30), 0);
+        moveMouse(win, at);
+        m_watch->clear();
+        QTest::mousePress(win, Qt::LeftButton, {}, at);
+        const double asked = m_bar->sliderPosition() / 1000.0;
+        QTest::mouseRelease(win, Qt::LeftButton, {}, at);
+        const Picture last = settle(800);
+        QVERIFY(last.at >= 0);
+        QCOMPARE(m_watch->restarts(), 1);   // one exact seek, not one per press and release
+        QVERIFY(std::abs(last.pos - asked) < 0.2);
+    }
+
+    void measure()
+    {
+        if (!m_measureOnly)
+            QSKIP("set VP_SEEK_FILES to measure files");
+        for (const QString &path : qEnvironmentVariable("VP_SEEK_FILES").split(QLatin1Char(','), Qt::SkipEmptyParts))
+            runAll(path);
+    }
+};
+
+QTEST_MAIN(TestSeek)
+#include "tst_seek.moc"
