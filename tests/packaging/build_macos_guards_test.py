@@ -206,9 +206,25 @@ while [[ $# -gt 0 ]]; do
 done
 exit 0
 '''
+# shasum -a 256 [-b|-t|--] FILE...: the SHA-256 lines that shasum prints.
+# Any other call is named on stderr, so a case that it breaks says why.
 SHASUM = r'''
-[[ $1 == -a && $2 == 256 ]] || exit 2
-sha256sum "$3"
+algo="" files=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -a) algo="${2:-}"; shift 2; continue ;;
+        -a256) algo=256 ;;
+        -b|-t|--binary|--text) ;;
+        --) shift; files+=("$@"); break ;;
+        -*) echo "shasum stand-in: unexpected option $1" >&2; exit 2 ;;
+        *) files+=("$1") ;;
+    esac
+    shift
+done
+if [[ $algo != 256 || ${#files[@]} -eq 0 ]]; then
+    echo "shasum stand-in: expected shasum -a 256 FILE" >&2; exit 2
+fi
+sha256sum -- "${files[@]}"
 '''
 TAR = r'''
 echo "tar $*" >> "$GUARD_LOG"; exit 1   # the build itself is not part of the test
