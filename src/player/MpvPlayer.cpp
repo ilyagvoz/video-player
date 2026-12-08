@@ -647,6 +647,11 @@ void MpvPlayer::seekTo(double seconds, bool exact)
 {
     if (!std::isfinite(seconds))
         return;
+    if (!m_seekSupport.canSeek) {
+        // Any seek ends playback in this file (canSeek()): it plays on.
+        qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
+        return;
+    }
     double target = std::max(0.0, seconds);
     if (m_duration > 0 && !m_durationEstimated)
         target = std::min(target, m_duration);
@@ -892,6 +897,7 @@ void MpvPlayer::applyDuration(double seconds)
     if (seconds != m_duration) {
         m_duration = seconds;
         emit durationChanged(seconds);
+        updateSeeking();
     }
 }
 
@@ -901,7 +907,22 @@ void MpvPlayer::setDurationOverride(double seconds)
     if (seconds != m_duration) {
         m_duration = seconds;
         emit durationChanged(seconds);
+        updateSeeking();
     }
+}
+
+void MpvPlayer::updateSeeking()
+{
+    // Until mpv has said the format (a moment after the file loads), and
+    // between files: a seek is allowed, as before the format was asked.
+    const medialength::Seeking now = m_fileFormat.isEmpty() ? medialength::Seeking{}
+                                                            : medialength::seekingFor(m_fileFormat, m_duration);
+    if (now.canSeek == m_seekSupport.canSeek && now.clockRuns == m_seekSupport.clockRuns)
+        return;
+    m_seekSupport = now;
+    if (!now.canSeek)
+        qInfo("mpv: %s files can't be seeked in: the seek bar and keys leave it playing", qPrintable(m_fileFormat));
+    emit seekingChanged();
 }
 
 void MpvPlayer::estimateLengthFromBitrate()
@@ -1026,6 +1047,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             QString format;
             if (event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data)
                 format = QString::fromUtf8(*static_cast<char **>(prop->data));
+            m_fileFormat = format;
+            updateSeeking();
             countFramesIfNeeded(format);
         }
         break;
@@ -1093,6 +1116,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_durationOverride = -1;
         m_durationEstimated = false;
         m_fileBytes = 0;
+        m_fileFormat.clear();
+        updateSeeking();
         if (m_demuxerOffset != 0.0) {
             m_demuxerOffset = 0.0;
             mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
@@ -1139,12 +1164,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             emit idleChanged(false);
         }
         emit fileLoaded(m_currentFile);
-        checkLength();
         // Its length, asked for without waiting (see checkLength()). mpv
         // reports only changes: a file as long as the one before, whose
         // report of no length in between came too late to be seen, would
         // get no report at all and keep the length of none set above.
         mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+        // Asked before the format (checkLength()), so its answer comes first:
+        // a RealMedia file can be seeked in only if it has a length.
+        checkLength();
         break;
 
     case MPV_EVENT_END_FILE: {
@@ -1297,6 +1324,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_idle) {
             m_idle = v;
+            if (v) {
+                m_fileFormat.clear();   // nothing plays: nothing to seek in
+                updateSeeking();
+            }
             emit idleChanged(v);
         }
         break;

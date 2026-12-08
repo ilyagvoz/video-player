@@ -58,8 +58,13 @@ constexpr int kMaxFolderDepth = 64;
 ///    found there anyway). Named together with files it lists (all of an
 ///    album's files selected and dropped), a playlist doesn't play those
 ///    files twice, and its entries for files that have gone are left out
-///    quietly; a CUE sheet named with the file it is for is left out. Named
-///    with other files (a playlist and one unrelated video), each plays.
+///    quietly (those in a folder that is there: one on an unplugged drive
+///    is kept, for mpv to report); a CUE sheet named with the file it is
+///    for is left out, and if it names other files too (one file a track),
+///    those play as a playlist's would. Named with other files (a playlist
+///    and one unrelated video), each plays. A folder named with files or
+///    playlists that give some of its files gives only the rest: each file
+///    plays once.
 ///    A saved HLS stream (an .m3u8 with "#EXT-X-" lines) is one video,
 ///    kept as it is;
 ///  - anything else that is not an existing path (e.g. an http:// URL) is
@@ -92,6 +97,13 @@ void setFolderHookForTests(std::function<void(const QString &folder)> hook);
 /// ".git" folder is not hidden by its name. Empty (the default) turns it
 /// off. Set it while nothing is read.
 void setHiddenCheckForTests(std::function<bool(const QFileInfo &entry)> isHidden);
+
+/// Tests only: called each time a scan looks at the disk to tell whether
+/// a playlist's entry is a picked file reached through a link (once per
+/// entry, and once per folder), with the path looked at. A test counts
+/// the calls: a big list must cost few. Empty (the default) turns it off.
+/// Set it while nothing is read.
+void setDiskLookHookForTests(std::function<void(const QString &path)> hook);
 
 /// The order the items of one drop play in (or of one pick in a file dialog,
 /// or one batch opened from Finder), whatever order the file manager handed

@@ -227,6 +227,14 @@ void ControlBar::setPosition(double seconds)
     updateTime();
 }
 
+void ControlBar::setSeekable(bool seekable, bool clockRuns)
+{
+    m_seekable = seekable;
+    m_clockRuns = clockRuns;
+    m_seek->setSeekable(seekable);
+    updateTime();
+}
+
 void ControlBar::setVolume(double volume)
 {
     m_volumeLevel = volume;
@@ -581,5 +589,10 @@ QString ControlBar::formatTime(double seconds)
 
 void ControlBar::updateTime()
 {
-    m_time->setText(formatTime(m_position) + QStringLiteral(" / ") + formatTime(m_duration));
+    // Unknown, in a file that can't be seeked in: a length of 0 (raw video
+    // streams, RealAudio), and the time played where the clock stands still.
+    const QString unknown = QStringLiteral("\u2013:\u2013\u2013");
+    const QString played = m_clockRuns ? formatTime(m_position) : unknown;
+    const QString length = (!m_seekable && m_duration <= 0) ? unknown : formatTime(m_duration);
+    m_time->setText(played + QStringLiteral(" / ") + length);
 }

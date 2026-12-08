@@ -98,6 +98,25 @@ at once when mpv's log says so, and otherwise a second after mpv took the
 seek, once mpv is no longer seeking (`MpvPlayer::checkSeekIgnored`; a long
 exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 
+## Files no seek works in
+
+Some formats have no index and no timestamps to find a place by, and
+FFmpeg can't seek in them at all, though mpv calls every local file
+seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac and
+MJPEG, Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra, which
+has no length). A seek there, even back to the start, ends playback: the
+picture froze, paused, and Play after the end did nothing. Measured with
+mpv 0.37 and FFmpeg 6.1 on 30-second files; a list, not a test seek, since
+a failed seek can't be undone (`medialength::seekingFor`).
+
+In these files the player makes no seek (`MpvPlayer::canSeek`). The arrow
+keys leave the file playing and say "This file can't be skipped through" in
+the bar; the seek bar shows how far the file has played, in grey and with no
+handle, takes no click or drag, and says the same when hovered; an unknown
+length shows as "–:––", not 0:00; and Play after the end, or Previous,
+opens the file again. RealAudio 1.0's clock stands still while it plays
+(mpv reports about -0.3 s throughout), so its time played is "–:––" too.
+
 ## What stays slow
 
 An exact seek must decode every frame from the keyframe before the target.
