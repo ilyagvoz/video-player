@@ -113,7 +113,8 @@ bool anySuspect(QSettings &settings);
 /// local file is named by its canonical path (symbolic links resolved, "."
 /// and ".." removed), on Windows the path that the system gives for the
 /// open file (long names, not 8.3 short ones, and a network drive's share
-/// path), and on Windows and macOS, whose disks ignore case, case-folded.
+/// path), and case-folded on Windows and on a macOS disk that ignores case
+/// (the usual kind; one formatted case-sensitive keeps case).
 /// A URL (https://..., not file://) is taken as written. A copy of a file
 /// is a different file.
 QString fileId(const QString &path);

@@ -2,6 +2,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSettings>
 #include <QUrl>
@@ -10,6 +11,9 @@
 #include <windows.h>
 
 #include <string>
+#endif
+#ifdef Q_OS_MACOS
+#include <unistd.h>
 #endif
 
 namespace playback {
@@ -230,10 +234,19 @@ QString canonicalLocalPath(const QString &path)
         canonical = info.canonicalFilePath();
     if (canonical.isEmpty())   // gone since it was opened: the cleaned path
         canonical = QDir::cleanPath(info.absoluteFilePath());
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-    // Both systems' usual disks ignore case, and macOS also the Unicode
-    // form of a name (an accented letter as one character or two).
-    canonical = canonical.normalized(QString::NormalizationForm_C).toCaseFolded();
+#if defined(Q_OS_WIN)
+    // Its disks ignore case.
+    canonical = canonical.toCaseFolded();
+#elif defined(Q_OS_MACOS)
+    // Its usual disks ignore case and the Unicode form of a name (an accented
+    // letter as one character or two). A disk formatted case-sensitive keeps
+    // both apart: there "a.mp4" and "A.mp4" can be two files. Unknown (the
+    // file is gone): as the usual disks. (_PC_CASE_SENSITIVE is Darwin's
+    // own name: 1 on a case-sensitive disk, 0 on one that ignores case.)
+#ifdef _PC_CASE_SENSITIVE
+    if (pathconf(QFile::encodeName(canonical).constData(), _PC_CASE_SENSITIVE) != 1)
+#endif
+        canonical = canonical.normalized(QString::NormalizationForm_C).toCaseFolded();
 #endif
     return canonical;
 }

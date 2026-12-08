@@ -318,7 +318,8 @@ private slots:
 #endif
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         // Their usual disks ignore case (a Mac disk formatted case-sensitive
-        // has no such second spelling, so there is nothing to compare).
+        // has no such second spelling, so there is nothing to compare, and
+        // there the app keeps case).
         for (const QString &other : {films + QStringLiteral("/DAMAGED.MP4"),
                                      dir.filePath(QStringLiteral("FILMS/damaged.mp4"))}) {
             if (QFileInfo::exists(other))
