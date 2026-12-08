@@ -103,7 +103,8 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   only once that picture is shown, a moment after the file has loaded (longer
   for large files), and until then the size known is the last file's. A Fit
   pressed then waits for the new size and fits the new picture
-  (`MpvPlayer::isVideoSizeSettled()`).
+  (`MpvPlayer::isVideoSizeSettled()`). If yet another file is opened before
+  that (Next again), the Fit is dropped: a new file never resizes the window.
 
 How close Fit gets, measured on 4,000 random screens at each of eight scaling
 levels (100 % to 300 %):

@@ -103,6 +103,9 @@ public:
     /// comes. Until then videoSize() may still be the last file's: mpv
     /// reports a picture's size only once its video output is set up for it.
     bool isVideoSizeSettled() const { return m_videoSizeSettled; }
+    /// Changes with each load(): tells whether another file was asked for
+    /// since a moment.
+    quint64 loadSerial() const { return m_nextLoadToken; }
     /// Render mode: codecs whose hardware decoder failed on this computer and
     /// that are decoded in software for now (PlaybackPolicy.h). Sorted.
     QStringList hwdecFailedCodecs() const;

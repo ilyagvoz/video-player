@@ -78,6 +78,13 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         if (!m_fitWhenSettled)
             return;
         m_fitWhenSettled = false;
+        // Another file asked for since Fit was pressed (Next again): that
+        // file wasn't the one showing, and a new file never resizes the
+        // window by itself.
+        if (m_player->loadSerial() != m_fitWhenSettledLoad) {
+            qInfo("Fit: dropped, another file was opened before the picture's size was known");
+            return;
+        }
         fit();
     });
 
@@ -344,6 +351,7 @@ void WindowSizer::fit()
         // file's (mpv reports a picture's size once it is shown, which takes
         // a moment, longer for large files): fit the new one once it is known.
         m_fitWhenSettled = true;
+        m_fitWhenSettledLoad = m_player->loadSerial();
         qInfo("Fit: waiting for the new file's picture size (%dx%d is the last file's)", video.width(),
               video.height());
         return;

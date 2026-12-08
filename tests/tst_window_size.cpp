@@ -901,6 +901,29 @@ private slots:
         QCOMPARE(m_window->geometry(), before);
     }
 
+    // Fit pressed while the next file starts, then Next again before that
+    // file's picture size is known: the Fit was for a file no longer
+    // showing, and the file after it never resizes the window by itself.
+    void fitThenNextAgainIsDropped()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect before = m_window->geometry();
+        m_window->openFiles({data("color_1920x804.mp4"), data("color_1280x720_rotated270.mp4"),
+                             data("color_1440x1080_anamorphic.mp4")});
+        STEP(waitForPicture("color_1920x804.mp4", {1920, 804}));
+        m_window->player()->pause();
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->playNext();
+        m_window->fitWindowToVideo();   // waits: the size known is the film's
+        QVERIFY(!m_window->player()->isVideoSizeSettled());
+        m_window->playNext();           // before the phone video's size is known
+        STEP(waitForPicture("color_1440x1080_anamorphic.mp4", {1920, 1080}));
+        QTest::qWait(300);
+        QCOMPARE(fitted.count(), 0);
+        QCOMPARE(m_window->geometry(), before);
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
