@@ -96,7 +96,10 @@ if(Python3_Interpreter_FOUND)
     # with each awk found), the PC script by reading.
     add_test(NAME local_build_failure_causes
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/failure_causes_test.py")
-    set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60)
+    # About 13 s, mostly the guarded script's own waits (a 5 s hold among
+    # them), with little CPU: started among the first, so it doesn't end
+    # after the window tests.
+    set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60 COST 100)
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict
@@ -114,8 +117,8 @@ endif()
 
 # backgroundScanGivesTheSameListInBatches expects the window's thread to take
 # the first files before the background scan ends. Beside the window tests
-# (ctest -j on CI's 2 cores) it once didn't, so it runs alone.
-set_tests_properties(tst_playlist PROPERTIES RUN_SERIAL TRUE)
+# (ctest -j on CI's 2 cores) it once didn't, so it runs without them (see
+# vp_quiet_tests at the end of this file).
 
 # The whole app on a short clip: it must play it, quit on its own and exit 0.
 # A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
@@ -183,7 +186,9 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run.
-        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^tst_window")
+        # tst_seek too (about 19 s alone): its shares run beside each other,
+        # but not beside the busy tests (vp_quiet_tests below).
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
                 add_test(NAME ${test}
@@ -238,6 +243,9 @@ if(VP_UI_TESTS)
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox"
             TIMEOUT 120 COST 50)
     endforeach()
+    # The 150 % one is the longest (about 20 s, mostly waiting): started
+    # among the first, so it doesn't end long after the others.
+    set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
 
     # tst_mixed_folder checks that the window keeps its size through every
     # file, so it runs under openbox, if installed, as a desktop would
@@ -248,8 +256,7 @@ if(VP_UI_TESTS)
     # tst_seek times how fast the picture follows keys and drags, and waits
     # a fixed 300 ms after a key is let go for the app's last exact seek
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
-    # seek came late every time, so it runs alone (about 22 s).
-    set_tests_properties(tst_seek PROPERTIES RUN_SERIAL TRUE)
+    # seek came late every time, so it runs without them (vp_quiet_tests).
 
     # tst_screens plays the window manager's part (maximised, then normal
     # again, as a user's click on the title bar does) by setting the window's
@@ -326,5 +333,31 @@ if(VP_UI_TESTS)
     # CI's 2 cores) a hand-over once came too late for that, so it runs alone.
     set_tests_properties(tst_launch PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
-        TIMEOUT 300 RUN_SERIAL TRUE)
+        TIMEOUT 300)
+endif()
+
+# The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must
+# not run beside the busy window tests, which keep every core of a CI machine
+# at work. With a display of their own each (Linux CI), they run together,
+# after every other test has ended (DEPENDS orders them; it doesn't need the
+# others to pass): they leave most of the machine idle, as they did one after
+# another, but no longer wait for each other. Otherwise (one shared display,
+# or a desktop) each still runs alone.
+set(vp_quiet_tests tst_playlist)
+if(VP_UI_TESTS)
+    if(VP_TEST_SHARDS GREATER 1)
+        foreach(i RANGE 1 ${VP_TEST_SHARDS})
+            list(APPEND vp_quiet_tests "tst_seek_${i}of${VP_TEST_SHARDS}")
+        endforeach()
+    else()
+        list(APPEND vp_quiet_tests tst_seek)
+    endif()
+    list(APPEND vp_quiet_tests tst_launch)
+endif()
+if(VP_TEST_OWN_DISPLAY)
+    get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests})
+    set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
+else()
+    set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
 endif()
