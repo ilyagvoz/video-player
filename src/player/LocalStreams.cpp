@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/Ra144TimeFix.h"
+#include "player/RealMediaIndex.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -31,7 +32,9 @@ namespace {
 constexpr uint64_t kOnLoadHook = 1;
 
 // mpv's read-ahead, in seconds, for a file read to its end ahead of play
-// (Route::readWhole); mpv still keeps at most demuxer-max-bytes (150 MB).
+// (Route::readWhole); mpv still keeps at most demuxer-max-bytes (150 MB)
+// ahead, and demuxer-max-back-bytes (50 MB) of what it has played, among
+// which it then finds a place itself (demuxer-seekable-cache).
 constexpr char kWholeFileReadahead[] = "86400";
 
 // The file names a stream may be for, by name alone: anything else is
@@ -48,16 +51,16 @@ Route routeFor(const QString &path)
     Route route;
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
         route.url = wavfix::streamUrl(path);
-    } else if (ra144fix::isRealMediaFileName(path) && ra144fix::checkFile(path).needed()) {
-        route.url = ra144fix::streamUrl(path);
+    } else if (ra144fix::isRealMediaFileName(path)) {
+        if (ra144fix::checkFile(path).needed())
+            route.url = ra144fix::streamUrl(path);
         // FFmpeg's RealMedia files have no index: FFmpeg finds a place in
         // them by a search through the packets, which can take bytes of a
-        // picture for a packet and fail (a skip from the start to 5 s of an
-        // 8 s film landed near 6.8 s; with AC-3 sound too). From the
-        // packets it has read it seeks right. With the sound stamped 0:00
-        // mpv used to read the whole file ahead (its 1 s ahead was never
-        // reached); with the times put right it does so on purpose.
-        route.readWhole = true;
+        // picture for a packet and land late or run off the end
+        // (RealMediaIndex.h). mpv reads them whole and seeks among the
+        // packets it holds instead. (With the sound stamped 0:00 mpv used
+        // to read the whole file ahead, its 1 s ahead never reached.)
+        route.readWhole = !route.url.isEmpty() || rmindex::lacksIndexFile(path);
     }
     return route;
 }
@@ -185,13 +188,13 @@ void OnLoad::run()
                 mpv_free(name);
                 if (!path.contains(QLatin1String("://")) && mayGoThroughAStream(path)) {
                     const Route route = routeOf(path);
-                    if (!route.url.isEmpty()) {
+                    if (!route.url.isEmpty())
                         mpv_set_property_string(m_client, "stream-open-filename", route.url.toUtf8().constData());
-                        // For this file only: mpv sets it back when the file ends.
-                        if (route.readWhole) {
-                            mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
-                                                    kWholeFileReadahead);
-                        }
+                    // For this file only: mpv sets them back when the file ends.
+                    if (route.readWhole) {
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
+                                                kWholeFileReadahead);
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-seekable-cache", "yes");
                     }
                 }
             }

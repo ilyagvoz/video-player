@@ -11,7 +11,9 @@ struct mpv_handle;
 /// The app's own streams that some local files are read through so that
 /// they play right: ADPCM WAVs whose header misstates their bytes per
 /// second ("vpwav://", WavHeaderFix.h) and RealMedia videos whose RealAudio
-/// 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h).
+/// 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h). And
+/// RealMedia files with no index, those included, are read whole ahead of
+/// play, for skips to land (Route::readWhole, RealMediaIndex.h).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -24,7 +26,7 @@ namespace localstreams {
 /// How mpv is to open a local file.
 struct Route {
     QString url;              ///< the stream to read it through; empty: as it is
-    bool readWhole = false;   ///< read it to its end ahead of play
+    bool readWhole = false;   ///< read it to its end ahead of play, seek among what was read
 };
 
 /// Whether the file at `path` (a local path, as the player hands it to

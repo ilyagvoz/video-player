@@ -129,6 +129,12 @@ ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a r
 ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
        -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
        -c:v rv10 -b:v 20k -g 10 -c:a real_144 -ac 1 -shortest -f rm - > rv10_ra144_piped.rm
+# The same picture with AC-3 sound, 32 kHz: FFmpeg writes it with no index
+# (RealMediaIndex.h), and its own search for a place in it can run off the
+# end (skips to 4.5, 5.5 and 6.5 s, FFmpeg 6.1)
+ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
+       -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
+       -c:v rv10 -b:v 20k -g 10 -c:a ac3 -b:a 32k -ac 1 -shortest -f rm - > rv10_ac3_piped.rm
 ```
 
 | File | Content |
@@ -167,3 +173,4 @@ ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144.ra, tone_ra144_piped.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_piped.ra states a length of an hour |
 | rv10_ra144_piped.rm | RealVideo 160x96 + RealAudio 14.4, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: seeks and keeps its sound through a skip (tst_player, tst_window). About 66 KB |
+| rv10_ac3_piped.rm | RealVideo 160x96 + AC-3, 8 s, header states an hour, no index: skips land among the packets mpv has read, not by FFmpeg's search (tst_player). About 87 KB |
