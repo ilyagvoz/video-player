@@ -680,6 +680,10 @@ def main():
     ap.add_argument("--screen-grab", action="store_true",
                     help="also save a picture of the whole screen per video clip (evidence only)")
     args = ap.parse_args()
+    # On Windows, output to a pipe is in the ANSI code page, and one letter
+    # outside it (of a user name in a path, or a byte mpv logged that isn't
+    # UTF-8) would stop this script after every clip had played.
+    sys.stdout.reconfigure(errors="replace")
     global SCREEN_GRAB
     SCREEN_GRAB = args.screen_grab
 

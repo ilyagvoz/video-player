@@ -36,6 +36,57 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Each environment variable once, whatever the case of its name. A program
+# that starts this script may hand it both Path and PATH (some agent shells
+# and Node-based tools do). Windows PowerShell 5.1's Start-Process then stops
+# with "Item has already been added. Key in dictionary: 'Path'" whenever it
+# redirects a program's output or uses -NoNewWindow, which would fail a good
+# build. Path's entries are merged; for any other name, the value Windows
+# itself gives programs is kept. Nothing changes when every name is single.
+function Merge-DuplicateEnvironmentNames {
+    try {
+        $groups = @{}
+        foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
+            $key = "$name".ToUpperInvariant()
+            if (-not $groups.ContainsKey($key)) { $groups[$key] = @() }
+            $groups[$key] += "$name"
+        }
+        foreach ($key in @($groups.Keys)) {
+            $names = @($groups[$key])
+            if ($names.Count -lt 2) { continue }
+            $all = [Environment]::GetEnvironmentVariables()
+            $orig = [Environment]::GetEnvironmentVariable($names[0])   # what Windows gives programs now
+            $keep = $orig
+            if ($key -eq 'PATH') {
+                $entries = New-Object System.Collections.ArrayList
+                foreach ($n in $names) {
+                    foreach ($e in ("$($all[$n])" -split ';')) {
+                        if ($e -and -not ($entries -contains $e)) { [void]$entries.Add($e) }
+                    }
+                }
+                $merged = $entries -join ';'
+                if ($merged.Length -lt 32767) { $keep = $merged }   # Windows' limit for one value
+            }
+            # Windows matches a name whatever its case, and each call removes one.
+            for ($i = 0; $i -le $names.Count -and $null -ne [Environment]::GetEnvironmentVariable($names[0]); $i++) {
+                [Environment]::SetEnvironmentVariable($names[0], $null)
+            }
+            $final = $(if ($key -eq 'PATH') { 'Path' } else { $names[0] })
+            try { [Environment]::SetEnvironmentVariable($final, $keep) }
+            catch { [Environment]::SetEnvironmentVariable($final, $orig) }
+            $left = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { "$_".ToUpperInvariant() -eq $key }).Count
+            if ($left -eq 1) {
+                Write-Host "Note: the environment held both $($names -join ' and '); kept one $final$(if ($key -eq 'PATH') { ', with the entries of both' })."
+            } else {
+                Write-Host "Note: the environment holds $left variables named $final in different cases; programs this script starts may fail to start." -ForegroundColor Yellow
+            }
+        }
+    } catch {
+        Write-Host "Note: could not tidy the environment's names ($($_.Exception.Message))" -ForegroundColor Yellow
+    }
+}
+Merge-DuplicateEnvironmentNames
 $Installer = (Resolve-Path $Installer).Path
 $Media = $Media | ForEach-Object { (Resolve-Path $_).Path }
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("vp-smoke-" + [guid]::NewGuid())
