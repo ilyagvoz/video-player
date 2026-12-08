@@ -26,13 +26,18 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #ifndef Q_OS_WIN
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
+
+#include <atomic>
 
 namespace {
 QString media(const char *name)
@@ -899,15 +904,21 @@ private slots:
         }
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        // ao=pcm writes as fast as mpv decodes, paused or not, so mpv may
+        // finish this short file before the skip is sent (it did under
+        // Wine): held at its end, it can still be skipped in.
+        player.setHoldAtEnd(true);
         player.pause();
         player.load(wav);
         QVERIFY(loaded.wait(kTimeoutMs));
         QCOMPARE(loaded.first().first().toString(), wav);
-        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 6.0) < 0.05,
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 6.0) < 0.05 && !restarted.isEmpty(),
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
         player.seek(1.0);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.position() - 1.0) < 0.05, qPrintable(QString::number(player.position())));
+        player.setHoldAtEnd(false);
         player.play();
         QVERIFY(ended.wait(kTimeoutMs));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
@@ -1004,6 +1015,162 @@ private slots:
         QVERIFY(wavfix::isWavFileName(QStringLiteral("/a/MEMO0001.WAV")));
         QVERIFY(wavfix::isWavFileName(QStringLiteral("b.wave")));
         QVERIFY(!wavfix::isWavFileName(QStringLiteral("c.mp3")));
+    }
+
+    // Whether a WAV needs its header put right is read off the window's
+    // thread: on a network drive that stalls, opening it can wait, and the
+    // window would wait with it. Here it is a FIFO named .wav, whose opening
+    // waits until a writer comes, 1.5 s on; load() must return at once.
+    // (The writer then lets each reader in and gives it the end, so the
+    // load fails and mpv lets go.)
+    void wavIsNotReadOnTheWindowsThread()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("needs a FIFO, a file whose opening waits");
+#else
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString fifo = dir.filePath(QStringLiteral("stalled.wav"));
+        const QByteArray fifoName = QFile::encodeName(fifo);
+        QVERIFY(mkfifo(fifoName.constData(), 0600) == 0);
+        QElapsedTimer clock;   // read by the writer
+        struct Writer {
+            std::atomic<bool> stop{false};
+            std::thread thread;
+            ~Writer()
+            {
+                stop = true;
+                if (thread.joinable())
+                    thread.join();
+            }
+        } writer;   // goes after the player, which may wait on the FIFO
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        clock.start();
+        writer.thread = std::thread([&] {
+            while (!writer.stop && clock.elapsed() < 1500)
+                QThread::msleep(10);
+            while (!writer.stop) {
+                // Opens only while a reader waits; closing at once gives it the end.
+                const int fd = ::open(fifoName.constData(), O_WRONLY | O_NONBLOCK);
+                if (fd >= 0)
+                    ::close(fd);
+                QThread::msleep(10);
+            }
+        });
+        player.load(fifo);
+        const qint64 took = clock.elapsed();
+        QVERIFY(failed.wait(kTimeoutMs));
+        QVERIFY2(clock.elapsed() >= 1500, "the FIFO let a reader in before its writer came");
+        QVERIFY2(took < 500, qPrintable(QStringLiteral("load() held the window %1 ms").arg(took)));
+#endif
+    }
+
+    // And closing the player while that check still waits (the drive
+    // stalls on) doesn't wait for it: the window would hang on quitting.
+    // The FIFO's writer comes only 2 s on, to let the waiting check finish.
+    // (That mpv, stopped first, drops the held file instead of opening it
+    // can't be seen here: mpv opens a FIFO without waiting.)
+    void closingDoesNotWaitForAStalledWavCheck()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("needs a FIFO, a file whose opening waits");
+#else
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString fifo = dir.filePath(QStringLiteral("stalled.wav"));
+        const QByteArray fifoName = QFile::encodeName(fifo);
+        QVERIFY(mkfifo(fifoName.constData(), 0600) == 0);
+        QElapsedTimer clock;   // read by the writer
+        struct Writer {
+            std::atomic<bool> stop{false};
+            std::thread thread;
+            ~Writer()
+            {
+                stop = true;
+                if (thread.joinable())
+                    thread.join();
+            }
+        } writer;
+        auto player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+        showLog(*player);
+        clock.start();
+        writer.thread = std::thread([&] {
+            while (clock.elapsed() < 2000)
+                QThread::msleep(10);
+            // Lets each waiting reader in (closing at once gives it the end),
+            // until one came and the test is over, or 2 s.
+            bool came = false;
+            while (!(came && writer.stop) && clock.elapsed() < 4000) {
+                const int fd = ::open(fifoName.constData(), O_WRONLY | O_NONBLOCK);
+                if (fd >= 0) {
+                    ::close(fd);
+                    came = true;
+                }
+                QThread::msleep(10);
+            }
+        });
+        player->load(fifo);
+        QTest::qWait(300);   // mpv waits on the check, which waits on the FIFO
+        const qint64 before = clock.elapsed();
+        player.reset();
+        const qint64 took = clock.elapsed() - before;
+        QVERIFY2(took < 1000, qPrintable(QStringLiteral("closing the player took %1 ms").arg(took)));
+#endif
+    }
+
+    // A WAV that plays through the header-fixing stream can still be renamed
+    // and deleted, as File Explorer does, while it plays, and goes on
+    // playing to its end: on Windows the stream opens it with
+    // FILE_SHARE_DELETE, as mpv opens files itself (QFile's own open would
+    // refuse both). In a folder deeper than 260 characters on Windows, so
+    // the long-path name reaches the stream too. A right WAV is opened by
+    // mpv itself, as before.
+    void wavInTheStreamCanBeRenamedAndDeletedWhilePlaying()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString folder = dir.path();
+#ifdef Q_OS_WIN
+        while (folder.size() < 270)
+            folder += QStringLiteral("/a-folder-with-a-long-name");
+        QVERIFY(QDir().mkpath(folder));
+#endif
+        const QString wav = folder + QStringLiteral("/dictaphone.wav");
+        const QString moved = folder + QStringLiteral("/renamed.wav");
+        const QString right = folder + QStringLiteral("/song.wav");
+        QVERIFY(writeImaAdpcmWav(wav, 6, 16000));
+        QVERIFY(writeToneWav(right, 3));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        const auto opened = [&] {
+            return player.getMpvProperty(QStringLiteral("stream-open-filename")).toString();
+        };
+
+        player.pause();
+        player.load(right);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QVERIFY2(!opened().startsWith(QLatin1String("vpwav://")), qPrintable(opened()));
+
+        player.load(wav);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, kTimeoutMs);
+        QCOMPARE(loaded.last().first().toString(), wav);
+        QVERIFY2(opened().startsWith(QLatin1String("vpwav://")), qPrintable(opened()));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 5.9, kTimeoutMs);
+        ended.clear();
+
+        QVERIFY2(QFile::rename(wav, moved), "renaming the playing WAV was refused");
+        QVERIFY2(QFile::remove(moved), "deleting the playing WAV was refused");
+        player.seek(5.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(ended.first().at(1).toString(), wav);
     }
 
     void pausedSongJumpsAddUp_data()
