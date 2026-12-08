@@ -107,8 +107,15 @@ void remember(QSettings &settings, const QString &codec, const QString &appVersi
 /// While none has, a hardware success needs no look at the settings.
 bool anySuspect(QSettings &settings);
 
-/// A short, stable id for one file (its path or URL as the player opened
-/// it), so the settings tell files apart without holding their names.
+/// A short, stable id for one file, so the settings tell files apart
+/// without holding their names. The same file reached by another spelling
+/// of its path gets the same id, so one damaged file can't count twice: a
+/// local file is named by its canonical path (symbolic links resolved, "."
+/// and ".." removed), on Windows the path that the system gives for the
+/// open file (long names, not 8.3 short ones, and a network drive's share
+/// path), and on Windows and macOS, whose disks ignore case, case-folded.
+/// A URL (https://..., not file://) is taken as written. A copy of a file
+/// is a different file.
 QString fileId(const QString &path);
 
 /// What one file's outcome meant for its codec.

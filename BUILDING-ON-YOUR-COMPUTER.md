@@ -191,10 +191,13 @@ installs a test copy in a temporary folder, which it deletes.
   line says which. It doesn't make the run fail.
 - The Mac summary has a line **Decoding** that says whether an ordinary
   H.264 video was decoded by the Mac's hardware (normal on every Mac that runs
-  macOS 13) and gives three times for a 1-second ProRes video: the first
-  play, a second play, and one with hardware decoding turned off. About 1–2
-  seconds each is normal. **SLOW** means the second play still took over 6
-  seconds: please paste the summary.
+  macOS 13) and gives four times for a 1-second ProRes video: the first
+  play, a second play, one with hardware decoding turned off, and a third
+  file. About 1–2 seconds each is normal. After "app said" it gives, for the
+  first, second and third file, the decoder the app used and what the app
+  noted: if the Mac's hardware decoder failed on the first two, the second
+  says "remembered" and the third "hardware not tried". **SLOW** means the
+  second or third play took over 6 seconds: please paste the summary.
 - The line **4K decoding** says, for a 4K HEVC 10-bit video and a 4K AV1
   video, which decoder played it and how hard the processor worked (100% is
   one core busy all the time), first with the app's settings, then with

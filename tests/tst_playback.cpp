@@ -7,13 +7,23 @@
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimeZone>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrl>
 
 #include <mpv/client.h>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+
+#include <string>
+#endif
 
 using namespace playback;
 using Outcome = HwdecFailureDetector::Outcome;
@@ -264,6 +274,72 @@ private slots:
         QVERIFY(a != hwdecmemory::fileId(QStringLiteral("/films/b.mp4")));
         QVERIFY(!a.contains(QLatin1Char(' ')) && !a.isEmpty());
         QVERIFY(!a.contains(QStringLiteral("films")));   // no file names in the settings
+    }
+
+    // One file reached by another spelling of its path is still one file:
+    // a damaged file opened through a link must not count as the second
+    // failure. A copy is a second file (the Mac check relies on that).
+    void fileIdsSameFileByAnyPath()
+    {
+        QTemporaryDir dir;
+        const QString films = dir.filePath(QStringLiteral("films"));
+        QVERIFY(QDir().mkpath(films));
+        const QString a = films + QStringLiteral("/Damaged.mp4");
+        const QString copy = films + QStringLiteral("/Copy.mp4");
+        for (const QString &f : {a, copy}) {
+            QFile file(f);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("not really a film");
+        }
+        const QString id = hwdecmemory::fileId(a);
+        QCOMPARE(hwdecmemory::fileId(films + QStringLiteral("/../films/./Damaged.mp4")), id);
+        QCOMPARE(hwdecmemory::fileId(QUrl::fromLocalFile(a).toString()), id);
+        QVERIFY(hwdecmemory::fileId(copy) != id);
+        // A URL is taken as written.
+        QVERIFY(hwdecmemory::fileId(QStringLiteral("https://example.com/Damaged.mp4"))
+                != hwdecmemory::fileId(QStringLiteral("https://example.com/damaged.mp4")));
+#ifdef Q_OS_UNIX
+        // A symbolic link to the file, and the file through a linked folder.
+        const QString link = dir.filePath(QStringLiteral("link.mp4"));
+        const QString shortcut = dir.filePath(QStringLiteral("shortcut"));
+        QVERIFY(QFile::link(a, link));
+        QVERIFY(QFile::link(films, shortcut));
+        QCOMPARE(hwdecmemory::fileId(link), id);
+        QCOMPARE(hwdecmemory::fileId(shortcut + QStringLiteral("/Damaged.mp4")), id);
+        QCOMPARE(hwdecmemory::fileId(QUrl::fromLocalFile(link).toString()), id);
+
+        // The rule end to end: the file fails, then fails again through the
+        // link (no second file yet), then a different file fails.
+        Plays p;
+        QCOMPARE(p.play(a, Fails, 0), hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.play(link, Fails, 1), hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.remembered(1), QStringList());
+        QCOMPARE(p.play(copy, Fails, 2), hwdecmemory::Result::Remembered);
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        // Their usual disks ignore case (a Mac disk formatted case-sensitive
+        // has no such second spelling, so there is nothing to compare).
+        for (const QString &other : {films + QStringLiteral("/DAMAGED.MP4"),
+                                     dir.filePath(QStringLiteral("FILMS/damaged.mp4"))}) {
+            if (QFileInfo::exists(other))
+                QCOMPARE(hwdecmemory::fileId(other), id);
+            else
+                qInfo("case-sensitive disk: %s is no file", qPrintable(other));
+        }
+#else
+        QVERIFY(hwdecmemory::fileId(films + QStringLiteral("/DAMAGED.MP4")) != id);
+#endif
+#ifdef Q_OS_WIN
+        // Its 8.3 short name, where the disk keeps them.
+        std::wstring shortName(MAX_PATH + 1, L'\0');
+        const DWORD n = GetShortPathNameW(QDir::toNativeSeparators(a).toStdWString().c_str(), shortName.data(),
+                                          DWORD(shortName.size()));
+        if (n > 0 && n < shortName.size()) {
+            const QString shortPath = QString::fromWCharArray(shortName.data(), int(n));
+            qInfo("short name: %s", qPrintable(shortPath));
+            QCOMPARE(hwdecmemory::fileId(shortPath), id);
+        }
+#endif
     }
 
     // The list the app kept before this rule (one failure was enough, maybe
