@@ -1,6 +1,7 @@
 #include "MediaLength.h"
 
 #include <QFile>
+#include <QStringList>
 
 #include <algorithm>
 #include <cstring>
@@ -177,6 +178,26 @@ std::optional<double> scanAvi(const QString &path)
 bool implausibleVideoLength(double seconds, qint64 bytes)
 {
     return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;
+}
+
+Seeking seekingFor(const QString &format, double seconds)
+{
+    // Measured with mpv 0.37 and FFmpeg 6.1 on 30-second files: a seek to
+    // the middle, to 1 s or to the start stops the file at once (raw H.264
+    // and HEVC, Dirac, MJPEG) or jumps to the end of what has been read so
+    // far (.swf, .roq, .ra). A list, not a test seek: a failed seek can't be
+    // undone, the file has to be opened again.
+    static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
+                                        QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
+                                        QStringLiteral("swf"), QStringLiteral("roq")};
+    Seeking s;
+    if (kNoSeek.contains(format)) {
+        s.canSeek = false;
+    } else if (format == QLatin1String("rm") && !(seconds > 0)) {
+        s.canSeek = false;
+        s.clockRuns = false;
+    }
+    return s;
 }
 
 } // namespace medialength

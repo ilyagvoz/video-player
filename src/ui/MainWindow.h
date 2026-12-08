@@ -130,6 +130,10 @@ public slots:
     /// item.
     void playPrevious();
     void playRow(int row);
+    /// The file playing now, from its start, playing (Play after the end,
+    /// Previous): a seek to 0, or in a file that can't be seeked in, the
+    /// file opened again.
+    void playFromStart();
     void seekBy(double seconds);
     /// 0..100; remembered for the next start.
     void setVolumeLevel(double volume);

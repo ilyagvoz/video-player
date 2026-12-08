@@ -3,6 +3,7 @@
 #include "ui/ControlBar.h"
 
 #include <QMouseEvent>
+#include <QStyle>
 #include <QToolTip>
 
 SeekSlider::SeekSlider(QWidget *parent)
@@ -15,10 +16,34 @@ SeekSlider::SeekSlider(QWidget *parent)
     setPageStep(30000);
 }
 
+void SeekSlider::setSeekable(bool seekable)
+{
+    if (seekable == m_seekable)
+        return;
+    m_seekable = seekable;
+    if (!seekable && isSliderDown())
+        setSliderDown(false);
+    setToolTip(seekable ? QString() : tr("This file can't be skipped through"));
+    // The style sheet draws it by this property (SeekSlider[seekable="false"]).
+    setProperty("seekable", seekable);
+    style()->unpolish(this);
+    style()->polish(this);
+    update();
+}
+
+void SeekSlider::mousePressEvent(QMouseEvent *event)
+{
+    if (!m_seekable) {
+        event->accept();   // taken, so it doesn't reach the window (a click there pauses)
+        return;
+    }
+    JumpSlider::mousePressEvent(event);
+}
+
 void SeekSlider::mouseMoveEvent(QMouseEvent *event)
 {
     QSlider::mouseMoveEvent(event);   // first, so a drag's tip shows where the handle is now
-    if (maximum() > minimum()) {
+    if (m_seekable && maximum() > minimum()) {
         const int value = isSliderDown() ? sliderPosition() : valueAt(qRound(event->position().x()));
         QToolTip::showText(event->globalPosition().toPoint(), ControlBar::formatTime(value / 1000.0), this);
     }

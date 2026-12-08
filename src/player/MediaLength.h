@@ -29,4 +29,22 @@ std::optional<double> scanAvi(const QString &path);
 /// 2^30 frames, about 1.4 years at 25 frames a second.
 bool implausibleVideoLength(double seconds, qint64 bytes);
 
+/// What a seek and the clock can do in a file (see docs/seeking.md).
+struct Seeking {
+    /// A seek lands where it was asked to. False: any seek, even back to
+    /// the start, ends playback there and then.
+    bool canSeek = true;
+    /// mpv's time moves as the file plays. False: it stays where it is.
+    bool clockRuns = true;
+};
+
+/// Seeking in a file of FFmpeg's format `format` (mpv's file-format), whose
+/// length is `seconds` (0 if unknown). Raw video streams (H.264, HEVC,
+/// Dirac, MJPEG), Flash .swf and id's .roq game videos have no index and no
+/// timestamps to find a place by: FFmpeg can't seek in them, though mpv
+/// calls every local file seekable. Nor in RealAudio 1.0 (.ra, "rm" without
+/// a length), whose clock doesn't move either. A RealMedia file with a
+/// length (.rm, .rmvb) has an index and seeks.
+Seeking seekingFor(const QString &format, double seconds);
+
 } // namespace medialength

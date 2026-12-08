@@ -110,6 +110,16 @@ ffmpeg -i tone.mp3 -i cover_sq.png -map 0 -map 1 -c copy -id3v2_version 3 \
        -disposition:v attached_pic tone_cover.mp3
 ffmpeg -i tone.m4a -i cover_43.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.m4a
 ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.flac
+
+# Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
+# stream with no length, 10 s; a Flash .swf whose length grows as it plays,
+# 10 s; RealAudio 1.0 (14.4) whose clock stands still, 6 s
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=10" \
+       -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -f h264 raw_160x90.h264
+ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=10" \
+       -f lavfi -i "sine=frequency=440:sample_rate=11025:duration=10" \
+       -c:v flv -q:v 31 -c:a libmp3lame -b:a 8k -ac 1 -f swf -shortest flash_160x96.swf
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a real_144 tone_ra144.ra
 ```
 
 | File | Content |
@@ -146,3 +156,4 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
+| raw_160x90.h264, flash_160x96.swf, tone_ra144.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window) |
