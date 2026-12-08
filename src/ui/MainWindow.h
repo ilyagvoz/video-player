@@ -101,6 +101,12 @@ public:
     /// read; their files join the playlist as they are found.
     bool isReadingFolders() const { return m_scan.has_value() || !m_queue.empty(); }
 
+    /// Files opened from outside (ExternalOpen) are on their way: they wait
+    /// a moment for the rest of their batch. Meanwhile an empty window shows
+    /// black, not its invitation to open files: the person has just opened
+    /// one.
+    void setFilesOnTheWay(bool onTheWay);
+
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
     /// their media files, recursively) and starts playing the first one.
@@ -306,6 +312,7 @@ private:
     QPersistentModelIndex m_heldStart;
 
     QStringList m_pendingPaths;   // opened before the video surface was ready
+    bool m_filesOnTheWay = false; // setFilesOnTheWay()
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
