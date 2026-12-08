@@ -363,8 +363,10 @@ run_app() {
 # clip? Then a 1-second ProRes clip, timed from launch to the app's exit at
 # the end. On GitHub's Mac that took about 30 s with the app's default
 # hardware decoding: Apple's decoder failed twice before mpv fell back to
-# software. Played twice (a fix may remember a format that failed), then
-# once with hardware decoding off, for comparison. Reported, not failed,
+# software. Played twice, as two different files (a copy, then the clip
+# itself): the app remembers a format whose hardware decoder failed only once
+# two different files have failed, so "again" is the worst case a person
+# meets. Then once with hardware decoding off, for comparison. Reported, not failed,
 # unless the app can't play a clip; SLOW when the second play is over 6 s.
 H264_CLIP=tests/data/h264_640x360.mp4
 decoding() {
@@ -381,11 +383,15 @@ decoding() {
     echo "H.264: ${hw:-software} decoding, ${secs} s"
     echo "hw ${hw:-none}" >> "$STATE/decoding"
 
+    local prores_copy="$BUILD/decoding-prores-copy.mov"
+    cp "$(from_src "$PRORES_CLIP")" "$prores_copy"
     for label in first again hwdec-off; do
         log="$DIST/prores-$label.log"
         rc=0
         if [[ $label == hwdec-off ]]; then
             secs="$(run_app 120 "$log" --mpv-option hwdec=no "$(from_src "$PRORES_CLIP")")" || rc=$?
+        elif [[ $label == first ]]; then
+            secs="$(run_app 120 "$log" "$prores_copy")" || rc=$?
         else
             secs="$(run_app 120 "$log" "$(from_src "$PRORES_CLIP")")" || rc=$?
         fi

@@ -272,5 +272,6 @@ private:
     QString m_defaultHwdecCodecs;      // mpv's hwdec-codecs before any change
     QStringList m_hwdecFailedCodecs;   // removed from it
     bool m_hwdecCodecsChanged = false; // apply before the next load()
+    bool m_hwdecSuspects = false;      // a lone failure is on record (hwdecmemory)
     QString m_loggedHwdec;             // this file's decoder, as last logged
 };
