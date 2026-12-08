@@ -180,7 +180,10 @@ def case(name, want_rc, must, breaker, *extra):
     try:
         app = make_app(root)
         breaker(app, root)
-        rc, out = run_check(app, *extra)
+        try:
+            rc, out = run_check(app, *extra)
+        except Exception as e:   # the checker must end in its own verdict, never a traceback
+            rc, out = "exception", "%s: %s" % (type(e).__name__, e)
         expect(name, rc, out, want_rc, *must)
     finally:
         shutil.rmtree(root)
@@ -232,6 +235,9 @@ def main():
     case("absolute Homebrew path fails", 1,
          ["FAIL: Contents/MacOS/VideoPlayer (arm64): loads /opt/homebrew/lib/libmpv.2.dylib"],
          lambda a, r: rewrite(exe(a), deps=swap(mpv, "/opt/homebrew/lib/libmpv.2.dylib")))
+    case("Homebrew path through the data volume fails (not macOS for its /System/ start)", 1,
+         ["loads /System/Volumes/Data/opt/homebrew/lib/libmpv.2.dylib"],
+         lambda a, r: rewrite(exe(a), deps=swap(mpv, "/System/Volumes/Data/opt/homebrew/lib/libmpv.2.dylib")))
 
     case("absolute Homebrew path in one slice only fails, naming that slice", 1,
          ["(x86_64): loads /usr/local/opt/zlib/lib/libz.1.dylib"],
@@ -354,6 +360,28 @@ def main():
             f.write(struct.pack("<IiiIIIII", 0xFEEDFACF, CPU["arm64"], 0, 6, 3, 4096, 0, 0))
     case("an unreadable Mach-O file fails", 1, ["libbroken.dylib: unreadable Mach-O file"], truncated)
 
+    # An Info.plist the checker can't use: it finds the executable by its
+    # type instead, never stopping in a traceback.
+    def info_plist(content):
+        def breaker(a, r):
+            with open(C(a, "Info.plist"), "wb") as f:
+                f.write(content)
+        return breaker
+    for what, content in (
+            ("a list, not a dictionary", plistlib.dumps(["VideoPlayer"])),
+            ("a string, not a dictionary", plistlib.dumps("VideoPlayer")),
+            ("CFBundleExecutable a number", plistlib.dumps({"CFBundleExecutable": 7})),
+            ("CFBundleExecutable a list", plistlib.dumps({"CFBundleExecutable": ["VideoPlayer"]})),
+            ("broken XML", b"<?xml version='1.0'?><plist><dict><key>CFBundleExecutable</key>"),
+            ("not a plist", b"\x00\x01 not a plist")):
+        case("Info.plist %s: the executable is found by its type" % what, 0,
+             ["ok: every library", "Checked 7 Mach-O files"], info_plist(content))
+    def no_exe(a, r):
+        info_plist(plistlib.dumps(["x"]))(a, r)
+        os.remove(exe(a))
+    case("Info.plist a list and no executable: the checker's own failure", 1,
+         ["no main executable"], no_exe)
+
     # --- the run-time half: dyld's own list -------------------------------------------
     root = tempfile.mkdtemp(prefix="cbl-")
     try:
@@ -403,6 +431,9 @@ def main():
             "/Users/me/Library/Components/Old.component/Contents/MacOS/Old",
             "/Library/QuickTime/Codec.component/Contents/MacOS/Codec",
             "/Library/ColorPickers/Picker.colorPicker/Contents/MacOS/Picker",
+            # The same folders seen through the data volume.
+            "/System/Volumes/Data/Library/Input Methods/Kotoeri.app/Contents/MacOS/Kotoeri",
+            "/System/Volumes/Data/Users/me/Library/Audio/Plug-Ins/Components/Delay.component/Contents/MacOS/Delay",
         ]
         for a in addons:
             log("add-on " + a.split("/")[-1] + " is a note, not a failure", clean + [
@@ -439,6 +470,20 @@ def main():
             "/Users/me/Qt/6.10.1/macos/plugins/platforms/libqcocoa.dylib",
             "/Library/Input Methods/../../opt/homebrew/lib/libass.9.dylib",
             "/Library/Developer/CommandLineTools/usr/lib/swift/macosx/libswiftCore.dylib",
+            # A folder whose name only starts like an add-on folder's.
+            "/Library/VideoX/libfoo.dylib",
+            "/Library/Input MethodsX/libfoo.dylib",
+            "/Users/me/Library/ComponentsOld/libfoo.dylib",
+            "/Users/me/Library/QuickTimeX/libfoo.dylib",
+            # A home folder's Library is one only at the start of the path.
+            "/opt/homebrew/Users/me/Library/Input Methods/libfoo.dylib",
+            "/Volumes/Ext/Users/me/Library/Components/libfoo.dylib",
+            # /Users/Shared is not a home: macOS loads no add-ons from it.
+            "/Users/Shared/Library/Input Methods/libfoo.dylib",
+            # Through the data volume: still Homebrew, not macOS.
+            "/System/Volumes/Data/opt/homebrew/lib/libmpv.2.dylib",
+            "/System/Volumes/Data/usr/local/lib/libavcodec.62.dylib",
+            "/System/Volumes/Data/Library/Frameworks/Vendor.framework/Vendor",
         ]
         for o in outside:
             log("outside library fails: " + o, clean + [
