@@ -601,7 +601,8 @@ function Banner($text) { Write-Host ''; Write-Host "=== $text" -ForegroundColor 
 # programs printed (Native keeps them while the step runs), chosen by the
 # rules in failure-causes.txt beside this script. build-macos.sh reads the
 # same file; tests/packaging/failure_causes_test.py checks it on Linux.
-$script:StepOutput = $null
+$script:StepOutput = $null   # a step's first program lines (Add-StepOutput)
+$script:StepTail = $null     # and its last ones
 $script:CauseRules = @()
 $causeFile = Join-Path $PSScriptRoot 'failure-causes.txt'
 if (Test-Path -LiteralPath $causeFile) {
@@ -624,8 +625,8 @@ function Format-CauseLine([string]$s) {
     }
     return $s
 }
-function Limit-CauseLine([string]$s) {
-    if ($s.Length -gt 200) { return $s.Substring(0, 197) + '...' }
+function Limit-CauseLine([string]$s, [int]$limit = 200) {
+    if ($s.Length -gt $limit) { return $s.Substring(0, $limit - 3) + '...' }
     return $s
 }
 
@@ -633,11 +634,15 @@ function Limit-CauseLine([string]$s) {
 # lines of its output that say why it failed (failure-causes.txt: its own
 # reason first, else a crash or a tool's error, else plain words of failure;
 # more than fit: the first ones and the last, with "[+N more ...]"; none: its
-# last lines).
+# last lines). A failed test's Actual and Expected lines, and the line under
+# CMake's "CMake Error at ...:" heading, are joined onto the line they belong
+# to; such a line is cut at 300 characters, any other at 200.
 function Get-StepCause([string]$message, $lines, [int]$max = 2) {
     $cands = New-Object System.Collections.Generic.List[object]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
     $inList = $null
+    $itemOf = $null     # the line that a following Actual/Expected line joins
+    $joinNext = $null   # the heading that the next line joins (kind 2+)
     $prev = ''
     $last = ''
     foreach ($raw in @($lines)) {
@@ -645,18 +650,36 @@ function Get-StepCause([string]$message, $lines, [int]$max = 2) {
         if (-not $s) { continue }
         $prev = $last
         $last = $s
+        if ($joinNext) {
+            $joinNext.Text = $joinNext.Text + ' ' + $s
+            $joinNext.Joined = $true
+            $joinNext = $null
+            continue
+        }
         if ($inList) {
             if ($s -cmatch '^([0-9]+ )?- ') {
                 $sep = if ($inList.Items -gt 0) { '; ' } else { ' ' }
                 $inList.Items = $inList.Items + 1
                 $inList.Text = $inList.Text + $sep + ($s -creplace '^([0-9]+ )?- ', '')
+                $inList.Joined = $true
                 continue
             }
             $inList = $null
         }
+        if ($itemOf) {
+            $isItem = $false
+            foreach ($r in $script:CauseRules) { if ($r.Kind -eq 'item' -and $s -cmatch $r.Re) { $isItem = $true; break } }
+            if ($isItem) {
+                $itemOf.Text = $itemOf.Text + '; ' + $s
+                $itemOf.Joined = $true
+                continue
+            }
+            $itemOf = $null
+        }
         $kind = ''
         $lower = $s.ToLowerInvariant()
         foreach ($r in $script:CauseRules) {
+            if ($r.Kind -eq 'item') { continue }
             if ($r.Kind -eq '3') {
                 if ($lower -cmatch $r.Re) { $kind = '3'; break }
             } elseif ($s -cmatch $r.Re) {
@@ -666,17 +689,18 @@ function Get-StepCause([string]$message, $lines, [int]$max = 2) {
         if (-not $kind -or $kind -eq 'skip') { continue }
         if ($s.Length -gt 15 -and $message -and $message.Contains($s)) { continue }   # the message says it already
         if (-not $seen.Add($s)) { continue }
-        $tier = if ($kind -eq 'list') { 1 } else { [int]$kind }
-        $c = [pscustomobject]@{ Index = $cands.Count; Text = $s; Tier = $tier; Items = 0 }
+        $tier = if ($kind -eq 'list') { 1 } else { [int]($kind.TrimEnd('+')) }
+        $c = [pscustomobject]@{ Index = $cands.Count; Text = $s; Tier = $tier; Items = 0; Joined = $false }
         $cands.Add($c)
-        if ($kind -eq 'list') { $inList = $c }
+        if ($kind -eq 'list') { $inList = $c } else { $itemOf = $c }
+        if ($kind.EndsWith('+')) { $joinNext = $c }
     }
     $t1 = @($cands | Where-Object { $_.Tier -eq 1 })
     $t2 = @($cands | Where-Object { $_.Tier -eq 2 })
     $t3 = @($cands | Where-Object { $_.Tier -eq 3 })
     $pick = New-Object 'System.Collections.Generic.HashSet[int]'
     $more = 0
-    $from = if (($t1.Count + $t2.Count) -gt 0) { $t1 } else { $t3 }
+    $from = if ($t1.Count -gt 0) { $t1 } elseif ($t2.Count -gt 0) { $t2 } else { $t3 }
     if ($from.Count -le $max) {
         foreach ($c in $from) { [void]$pick.Add($c.Index) }
     } else {
@@ -684,14 +708,14 @@ function Get-StepCause([string]$message, $lines, [int]$max = 2) {
         [void]$pick.Add($from[$from.Count - 1].Index)
         $more = $from.Count - $max
     }
-    if (($t1.Count + $t2.Count) -gt 0) {
+    if ($t1.Count -gt 0) {
         foreach ($c in $t2) { if ($pick.Count -ge $max) { break }; [void]$pick.Add($c.Index) }
     }
     $out = @()
     if ($message) { $out += Limit-CauseLine (Format-CauseLine $message) }
     $shown = @($cands | Where-Object { $pick.Contains($_.Index) })
     for ($i = 0; $i -lt $shown.Count; $i++) {
-        $line = Limit-CauseLine $shown[$i].Text
+        $line = Limit-CauseLine $shown[$i].Text $(if ($shown[$i].Joined) { 300 } else { 200 })
         if ($i -eq ($shown.Count - 1) -and $more -gt 0) { $line += " [+$more more like these in the log]" }
         $out += $line
     }
@@ -709,6 +733,7 @@ function Step($name, [scriptblock]$body, [switch]$Check) {
     Banner $name
     $t = Get-Date
     $script:StepOutput = New-Object System.Collections.Generic.List[string]
+    $script:StepTail = New-Object 'System.Collections.Generic.Queue[string]'
     try {
         & $body
         $script:Results[$name] = 'PASS ({0:N0} s)' -f ((Get-Date) - $t).TotalSeconds
@@ -716,11 +741,12 @@ function Step($name, [scriptblock]$body, [switch]$Check) {
         $msg = $_.Exception.Message
         Write-Host "FAILED: $msg" -ForegroundColor Red
         $script:Results[$name] = 'FAIL'
-        try { $script:Causes[$name] = Get-StepCause $msg $script:StepOutput } catch { $script:Causes[$name] = @($msg) }
+        try { $script:Causes[$name] = Get-StepCause $msg (@($script:StepOutput) + @($script:StepTail)) } catch { $script:Causes[$name] = @($msg) }
         $script:Failed = $true
         if (-not $Check) { $script:Blocked = $true }
     } finally {
         $script:StepOutput = $null
+        $script:StepTail = $null
     }
 }
 function Skip($name, $why) {
@@ -729,6 +755,17 @@ function Skip($name, $why) {
 
 function Exec($what) {   # throw if the last native command failed
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" }
+}
+
+# A step's program lines, kept for its why: lines: its first 5000 and its
+# last 15000, so the end of a long step, where it failed, is always there.
+$script:StepHeadMax = 5000
+$script:StepTailMax = 15000
+function Add-StepOutput([string]$line) {
+    if ($null -eq $script:StepOutput) { return }
+    if ($script:StepOutput.Count -lt $script:StepHeadMax) { $script:StepOutput.Add($line); return }
+    $script:StepTail.Enqueue($line)
+    if ($script:StepTail.Count -gt $script:StepTailMax) { [void]$script:StepTail.Dequeue() }
 }
 
 # Runs a program with its output also in the log (Windows PowerShell's
@@ -753,7 +790,7 @@ function Native($what, [scriptblock]$cmd) {
             $line = "$_"
             if ($line -match 'RemoteException$') { $line = '' }
         }
-        if ($null -ne $script:StepOutput -and $script:StepOutput.Count -lt 20000) { $script:StepOutput.Add([string]$line) }
+        Add-StepOutput ([string]$line)
         $line
     } | Out-Host
     if ($null -ne $other) { throw $other }

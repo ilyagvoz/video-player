@@ -213,7 +213,8 @@ step() {
 # step_cause <output file> <exit code> <result>: the one to three lines of a
 # failed step's output that say why it failed, chosen by the rules in
 # scripts/local/failure-causes.txt (the PC's build script reads the same
-# file), tidied and cut to 200 characters. The summary prints them as "why:"
+# file), tidied and cut to 200 characters (300 with joined lines, as a
+# failed test's values). The summary prints them as "why:"
 # lines under the step's FAIL line, so the summary alone says what went
 # wrong. A line that the result itself already shows (the 4K step's) is left
 # out. Plain POSIX awk: macOS's awk is not GNU awk.
@@ -232,7 +233,7 @@ function tidy(s,   i, h) {
     if (h != "" && h != "/") { while ((i = index(s, h "/")) > 0) s = substr(s, 1, i - 1) "~/" substr(s, i + length(h) + 1) }
     return s
 }
-function cut(s) { return length(s) > 200 ? substr(s, 1, 197) "..." : s }
+function cut(s, lim) { return length(s) > lim ? substr(s, 1, lim - 3) "..." : s }
 function take(a, c,   j) {
     if (c <= max) { for (j = 1; j <= c; j++) { pick[a[j]] = 1; shown++ } return }
     for (j = 1; j < max; j++) { pick[a[j]] = 1; shown++ }
@@ -252,16 +253,24 @@ BEGIN {
     s = tidy($0)
     if (s == "") next
     prev = last; last = s
+    if (joinnext) { txt[joinnext] = txt[joinnext] " " s; joined[joinnext] = 1; joinnext = 0; next }
     if (inlist) {
         if (s ~ /^([0-9]+ )?- /) {
             item = s; sub(/^([0-9]+ )?- /, "", item)
             txt[listat] = txt[listat] (listn++ ? "; " : " ") item
+            joined[listat] = 1
             next
         }
         inlist = 0
     }
+    if (itemat) {
+        for (r = 1; r <= nr; r++) if (kind[r] == "item" && s ~ rx[r]) break
+        if (r <= nr) { txt[itemat] = txt[itemat] "; " s; joined[itemat] = 1; next }
+        itemat = 0
+    }
     t = ""; lo = tolower(s)
     for (r = 1; r <= nr; r++) {
+        if (kind[r] == "item") continue
         if (kind[r] == "3") { if (lo ~ rx[r]) { t = "3"; break } }
         else if (s ~ rx[r]) { t = kind[r]; break }
     }
@@ -269,26 +278,29 @@ BEGIN {
     if (length(s) > 15 && index(result, s) > 0) next
     if (s in seen) next
     seen[s] = 1
+    if (t ~ /[+]$/) { joinnext = n + 1; sub(/[+]$/, "", t) }
     n++; txt[n] = s; tier[n] = (t == "list") ? 1 : t + 0
     if (t == "list") { inlist = 1; listat = n; listn = 0 }
+    else itemat = n
 }
 END {
     for (i = 1; i <= n; i++) {
         if (tier[i] == 1) a1[++c1] = i; else if (tier[i] == 2) a2[++c2] = i; else a3[++c3] = i
     }
-    if (c1 + c2 > 0) {
+    if (c1 > 0) {
         take(a1, c1)
         for (j = 1; j <= c2 && shown < max; j++) { pick[a2[j]] = 1; shown++ }
-    } else if (c3 > 0) take(a3, c3)
+    } else if (c2 > 0) take(a2, c2)
+    else if (c3 > 0) take(a3, c3)
     if (shown == 0) {
         if (last == "") { print "the step printed nothing (exit code " rc ")"; exit }
-        if (prev != "") print cut(prev)
-        print cut(last) " [exit code " rc "]"
+        if (prev != "") print cut(prev, 200)
+        print cut(last, 200) " [exit code " rc "]"
         exit
     }
     for (i = 1; i <= n; i++) {
         if (!(i in pick)) continue
-        line = cut(txt[i])
+        line = cut(txt[i], (i in joined) ? 300 : 200)
         if (--shown == 0 && more > 0) line = line " [+" more " more like these in the log]"
         print line
     }
