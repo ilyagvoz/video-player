@@ -1015,35 +1015,6 @@ private slots:
     // demuxer lands on the keyframe after the target, so the picture would
     // show up to 10 s too late. The player starts such seeks earlier
     // (hr-seek-demuxer-offset) until they land.
-    // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
-    // demuxer lands on the keyframe after the target, so the picture would
-    // show up to 10 s too late. The player starts such seeks earlier
-    // (hr-seek-demuxer-offset) until they land.
-    void probeRm()
-    {
-        const QString film = qEnvironmentVariable("VP_PROBE_FILE");
-        if (film.isEmpty()) VP_SKIP("no probe");
-        const QStringList targets = qEnvironmentVariable("VP_PROBE_T", "6").split(',');
-        const int waitMs = qEnvironmentVariableIntValue("VP_PROBE_W");
-        for (const QString &t : targets) {
-            MpvPlayer player(MpvPlayer::Mode::Headless);
-            showLog(player);
-            if (qEnvironmentVariableIsSet("VP_PROBE_RA"))
-                mpv_set_option_string(player.handle(), "demuxer-readahead-secs", "86400");
-            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
-            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
-            player.pause();
-            player.load(film);
-            QVERIFY(loaded.wait(kTimeoutMs));
-            QTRY_VERIFY_WITH_TIMEOUT(!restarted.isEmpty(), kTimeoutMs);
-            QTest::qWait(waitMs);
-            player.seek(t.toDouble());
-            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
-            qInfo("PROBE target %s position %.3f time-pos %.3f", qPrintable(t), player.position(),
-                  player.getMpvProperty(QStringLiteral("time-pos")).toDouble());
-        }
-    }
-
     void exactSeekInTransportStreamLands()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
