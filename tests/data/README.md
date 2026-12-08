@@ -167,3 +167,7 @@ ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144.ra, tone_ra144_piped.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_piped.ra states a length of an hour |
 | rv10_ra144_piped.rm | RealVideo 160x96 + RealAudio 14.4, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: seeks and keeps its sound through a skip (tst_player, tst_window). About 66 KB |
+| hdr_sdr_control.mp4 | H.264 320x180, 1 s: a 5x3 grid of flat patches (black, greys, white, colours, skin) with known colours (tst_hdr_colour). Written by `python3 -I make_hdr_clips.py .` |
+| hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
+| hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
+| hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |
