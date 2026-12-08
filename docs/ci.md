@@ -45,7 +45,9 @@ How the time is kept down, all inside the one job:
 
 - **CI tests run side by side** (`ctest -j 12`). Every test that opens a
   window gets a virtual display of its own (`tests/tools/with-xvfb.sh`,
-  `-DVP_TEST_OWN_DISPLAY=ON`). `tst_window` and `tst_window_size`, mostly
+  `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
+  error output and starts it once more before the test fails (at most about
+  20 s lost). `tst_window` and `tst_window_size`, mostly
   real-time waits, run as two processes each that share out their test
   functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=2`), each with
   its own home folder so saved settings stay apart; together they run every

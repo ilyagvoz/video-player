@@ -24,6 +24,12 @@
 # neither, the display stays one monitor and a warning says why; a test that
 # needs two then skips, or fails where it is told to (VP_REQUIRE_SCREENS).
 #
+# Start: Xvfb's own error output is kept, and printed if it doesn't start
+# (exits, or isn't ready within VP_XVFB_START_WAIT seconds, 10 by default);
+# then it is started once more, on a display number it picks afresh, before
+# the script gives up. So a start that fails says why, and a one-off hiccup
+# costs about 10 s, not a red test. Worst case about twice the wait.
+#
 # No window manager, unless VP_XVFB_WM=openbox: then openbox runs on the
 # display first (frames, and the resize steps X11 window managers apply), if
 # it is installed; without it the command runs on the bare display and says
@@ -36,10 +42,29 @@ if [ "$#" -eq 0 ]; then
 fi
 
 screen="${VP_XVFB_SCREEN:-1600x1000x24}"
+start_wait="${VP_XVFB_START_WAIT:-10}"
+case "$start_wait" in
+    ''|*[!0-9]*|0) echo "with-xvfb: VP_XVFB_START_WAIT must be a whole number of seconds, not '$start_wait'" >&2; exit 2 ;;
+esac
 numfile="$(mktemp)"
+errfile="$(mktemp)"
 xvfb_pid=""
 wm_pid=""
 cmd_pid=""
+start_why=""
+
+# Stops Xvfb, also one that hangs and ignores the polite signal (1 s grace).
+stop_xvfb() {
+    if [ -z "$xvfb_pid" ]; then return 0; fi
+    kill "$xvfb_pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        if ! kill -0 "$xvfb_pid" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    kill -9 "$xvfb_pid" 2>/dev/null || true
+    wait "$xvfb_pid" 2>/dev/null || true
+    xvfb_pid=""
+}
 
 cleanup() {
     if [ -n "$cmd_pid" ]; then
@@ -48,11 +73,8 @@ cleanup() {
     if [ -n "$wm_pid" ]; then
         kill "$wm_pid" 2>/dev/null || true
     fi
-    if [ -n "$xvfb_pid" ]; then
-        kill "$xvfb_pid" 2>/dev/null || true
-        wait "$xvfb_pid" 2>/dev/null || true
-    fi
-    rm -f "$numfile"
+    stop_xvfb
+    rm -f "$numfile" "$errfile"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -64,21 +86,52 @@ if [ -n "$monitors" ]; then
     extra=(-noreset)
 fi
 
-# Xvfb writes the display number to fd 3 once it accepts connections.
-Xvfb -displayfd 3 -screen 0 "$screen" -nolisten tcp "${extra[@]}" 3>"$numfile" 2>/dev/null &
-xvfb_pid=$!
+# Starts Xvfb and waits until it is ready; 0 then. Else Xvfb is stopped,
+# start_why says what went wrong, and errfile holds what Xvfb printed.
+# Xvfb writes the display number to fd 3 once it accepts connections; with
+# -displayfd it takes the first free number, so a second start doesn't reuse
+# one that a failed first start may still hold.
+start_xvfb() {
+    : > "$numfile"
+    : > "$errfile"
+    Xvfb -displayfd 3 -screen 0 "$screen" -nolisten tcp "${extra[@]}" 3>"$numfile" 2>"$errfile" &
+    xvfb_pid=$!
+    local code
+    for _ in $(seq 1 $((start_wait * 20))); do
+        if [ -s "$numfile" ]; then return 0; fi
+        if ! kill -0 "$xvfb_pid" 2>/dev/null; then
+            code=0
+            wait "$xvfb_pid" 2>/dev/null || code=$?
+            xvfb_pid=""
+            start_why="Xvfb exited (code $code) before it was ready"
+            return 1
+        fi
+        sleep 0.05
+    done
+    if [ -s "$numfile" ]; then return 0; fi
+    stop_xvfb
+    start_why="Xvfb did not start within $start_wait s"
+    return 1
+}
 
-for _ in $(seq 1 200); do              # up to 10 s
-    if [ -s "$numfile" ]; then break; fi
-    if ! kill -0 "$xvfb_pid" 2>/dev/null; then
-        echo "with-xvfb: Xvfb exited before it was ready" >&2
+# Says why a start failed, with the last lines Xvfb printed.
+tell_why() {
+    echo "with-xvfb: $start_why ($1); Xvfb's own output:" >&2
+    if [ -s "$errfile" ]; then
+        tail -n 20 "$errfile" | sed 's/^/with-xvfb: | /' >&2
+    else
+        echo "with-xvfb: | (nothing)" >&2
+    fi
+}
+
+if ! start_xvfb; then
+    tell_why "try 1 of 2"
+    echo "with-xvfb: starting Xvfb once more" >&2
+    if ! start_xvfb; then
+        tell_why "try 2 of 2"
         exit 1
     fi
-    sleep 0.05
-done
-if [ ! -s "$numfile" ]; then
-    echo "with-xvfb: Xvfb did not start within 10 s" >&2
-    exit 1
+    echo "with-xvfb: Xvfb started on the second try" >&2
 fi
 
 export DISPLAY=":$(tr -d '[:space:]' < "$numfile")"

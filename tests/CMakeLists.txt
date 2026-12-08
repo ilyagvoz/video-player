@@ -88,6 +88,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_decoding_verdict
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
     set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # The display launcher (tests/tools/with-xvfb.sh), with a stand-in Xvfb
+    # that fails: it prints Xvfb's own error output, tries the start once
+    # more, and stops a hung Xvfb. About 5 s, mostly waiting.
+    if(VP_TEST_OWN_DISPLAY)
+        add_test(NAME display_launcher_start
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/with_xvfb_start_test.py")
+        set_tests_properties(display_launcher_start PROPERTIES TIMEOUT 120)
+    endif()
 endif()
 
 # backgroundScanGivesTheSameListInBatches expects the window's thread to take
