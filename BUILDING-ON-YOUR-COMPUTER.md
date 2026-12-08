@@ -53,7 +53,16 @@ and current Windows 10).
    others. Inno Setup must be version 6 (Inno Setup 7 is a separate
    program; 6 installs beside it). FFmpeg is only for the format test
    (about 100 kinds of video and audio file) and the 4K decoding check;
-   without it, those two are skipped and everything else still runs.
+   without it, those two are skipped and everything else still runs. The
+   format test needs an FFmpeg with every encoder its clips ask for (among
+   them Vorbis, Theora and Speex), which winget's Gyan.FFmpeg has. The
+   script uses the first FFmpeg that has them all (the one in the
+   `VP_FFMPEG` environment variable if you set one, else each `ffmpeg` on
+   the PATH, then winget's), so an older or smaller FFmpeg earlier on the
+   PATH doesn't get in the way. If none has them all, the tool check's
+   FFmpeg line says which encoders are missing and what fixes it (when
+   winget can, the line says MISSING, with the winget command), and the
+   format test fails with the same words before it makes any clip.
 3. Close the PowerShell window and open a new one, so it finds the new tools.
 4. Get the project (about 30 MB):
 

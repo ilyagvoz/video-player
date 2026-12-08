@@ -35,7 +35,12 @@
        (tests\formats\measure_decoding.py).
    12. The format test (when the code has it and FFmpeg is installed): makes
        ~100 short clips in many video and audio formats and plays each one
-       in the app.
+       in the app. The clips need an FFmpeg with every encoder they ask for
+       (among them libvorbis, libtheora and libspeex): the script uses the
+       first such FFmpeg of $env:VP_FFMPEG (if set, only that one), each
+       ffmpeg on the PATH, and winget's Gyan.FFmpeg, and fails this step
+       with the command that fixes it when none has them all, before any
+       clip is made. -CheckTools says the same on its FFmpeg line.
 
   Steps 9 to 12 are checks: one failing doesn't stop the others. Steps 3 to
   5 are skipped on later runs when nothing they depend on has changed, so a
@@ -68,9 +73,11 @@
 
 .PARAMETER CheckTools
   Only check this PC and the tools, change nothing, and print one line for
-  each: OK, MISSING with the exact winget command that installs it, OPTIONAL
-  (FFmpeg), YOU (a step for you, said in words) or STOP (this PC can't run
-  the build: an ARM or 32-bit Windows, too little disk space). Also says
+  each: OK, MISSING with the exact winget command that installs it (for
+  FFmpeg: also when the one here lacks an encoder the format test needs
+  and winget can fix that), OPTIONAL (FFmpeg not installed, or lacking
+  with no winget fix), YOU (a step for you, said in words) or STOP (this
+  PC can't run the build: an ARM or 32-bit Windows, too little disk space). Also says
   whether Video Player is already installed for you. The last line is
   "Result: READY", "Result: INSTALL" or "Result: STOP"; the exit code is 0,
   1 or 2 to match.
@@ -161,6 +168,107 @@ function Get-InstalledPlayer {
 $WingetFlags = '--exact --source winget --disable-interactivity'
 $VsInstall = "winget install --id Microsoft.VisualStudio.2022.BuildTools $WingetFlags " +
              '--override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
+
+# --- FFmpeg for the sample clips --------------------------------------------------
+# The format test's clips ask for about 47 encoders by name, among them
+# libvorbis, libtheora and libspeex, which some FFmpeg builds leave out. With
+# such an FFmpeg several clips can't be made and the format test fails. So the
+# format test and the 4K check use the first FFmpeg that has every encoder
+# (tests\formats\generate_clips.py --check-encoders says which are missing:
+# the same check, and the same one list, as the Mac script's), of:
+#   1. $env:VP_FFMPEG, when it is set (then that one only);
+#   2. each ffmpeg on the PATH, in PATH order;
+#   3. winget's FFmpeg (Gyan.FFmpeg): its link, then its package folder, for
+#      you or for all users, so it is found even when an older or smaller
+#      FFmpeg comes earlier on the PATH.
+function Get-FfmpegCandidates {
+    if ($env:VP_FFMPEG) { return @($env:VP_FFMPEG) }
+    $list = New-Object System.Collections.ArrayList
+    foreach ($c in @(Get-Command ffmpeg -All -CommandType Application -ErrorAction SilentlyContinue)) { [void]$list.Add($c.Source) }
+    $pf64 = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+    foreach ($base in @((Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet'), (Join-Path $pf64 'WinGet'))) {
+        [void]$list.Add((Join-Path $base 'Links\ffmpeg.exe'))
+        foreach ($pkg in @(Get-ChildItem -Path (Join-Path $base 'Packages') -Directory -Filter 'Gyan.FFmpeg*' -ErrorAction SilentlyContinue)) {
+            # e.g. ...\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin\ffmpeg.exe; newest first
+            foreach ($d in @(Get-ChildItem -Path $pkg.FullName -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+                [void]$list.Add((Join-Path $d.FullName 'bin\ffmpeg.exe'))
+            }
+        }
+    }
+    $seen = @()
+    $out = @()
+    foreach ($p in $list) {
+        if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $k = $p.ToLowerInvariant()
+        if ($seen -contains $k) { continue }
+        $seen += $k
+        $out += $p
+    }
+    return $out
+}
+
+# '' when this FFmpeg has every encoder the clips need, else why not (one line).
+function Test-ClipEncoders([string[]]$py, [string]$check, [string]$ffmpeg) {
+    # In this function only: a program's error output is text, not an
+    # exception (Windows PowerShell 5.1 turns it into one under 'Stop').
+    $ErrorActionPreference = 'Continue'
+    $pyArgs = @($py | Select-Object -Skip 1) + @($check, '--check-encoders', '--ffmpeg', $ffmpeg)
+    $out = @()
+    try { $out = @(& $py[0] @pyArgs 2>&1 | ForEach-Object { "$_" }) }
+    catch { return "the check could not run: $($_.Exception.Message)" }
+    if ($LASTEXITCODE -eq 0) { return '' }
+    # (5.1 shows an empty error line as the text System.Management.Automation.RemoteException)
+    $why = @($out | Where-Object { "$_".Trim() -and "$_" -notmatch 'RemoteException$' } | Select-Object -Last 1)
+    if (-not $why) { return "the check failed (exit code $LASTEXITCODE)" }
+    return "$($why[0])".Trim()
+}
+
+# Path: the FFmpeg to use, or $null. Tried: each one turned down, with why.
+function Find-ClipFfmpeg([string[]]$py, [string]$check) {
+    $tried = @()
+    foreach ($c in @(Get-FfmpegCandidates)) {
+        $why = Test-ClipEncoders $py $check $c
+        if (-not $why) { return [pscustomobject]@{ Path = $c; Tried = $tried } }
+        $tried += "$c ($why)"
+    }
+    return [pscustomobject]@{ Path = $null; Tried = $tried }
+}
+
+# The winget command that fixes it when no FFmpeg has every encoder, or $null
+# when winget can't: with $env:VP_FFMPEG (only that one is tried), or when the
+# check itself failed rather than finding encoders missing.
+function Get-ClipFfmpegFix($found) {
+    if ($env:VP_FFMPEG) { return $null }
+    if (@($found.Tried | Where-Object { $_ -match '\(missing encoders: ' }).Count -eq 0) { return $null }
+    # winget's full build is installed but turned down (an old version): upgrade it.
+    if (@($found.Tried | Where-Object { $_ -match '\\Packages\\Gyan\.FFmpeg_' }).Count -gt 0) {
+        return "winget upgrade --id Gyan.FFmpeg $WingetFlags"
+    }
+    return "winget install --id Gyan.FFmpeg $WingetFlags"
+}
+
+# One line on what to do, for the tool check and the format test.
+function Get-ClipFfmpegAdvice($found) {
+    $fix = Get-ClipFfmpegFix $found
+    if ($fix) { return "run  $fix  then run this again (winget's full FFmpeg is used even if another FFmpeg comes first on the PATH)" }
+    if ($env:VP_FFMPEG) { return 'VP_FFMPEG is set, so only that FFmpeg is tried: point it at a full FFmpeg (such as winget''s Gyan.FFmpeg), or remove it' }
+    return 'the encoder check could not run on any FFmpeg here (the reasons are above); fix that, or run with -SkipFormats'
+}
+
+# Does this Python script take this option? (A branch from before it doesn't.)
+function Test-ScriptOption([string]$file, [string]$option) {
+    return [bool]((Test-Path $file) -and (Select-String -Path $file -Pattern $option -SimpleMatch -Quiet))
+}
+
+# The clip maker that the check runs: the built code's, if it has the check,
+# else this checkout's (a branch from before the check).
+function Get-ClipChecker([string]$genDir) {
+    foreach ($dir in $genDir, $Root) {
+        $gen = Join-Path $dir 'tests\formats\generate_clips.py'
+        if (Test-ScriptOption $gen '--check-encoders') { return $gen }
+    }
+    return $null
+}
 
 function Get-ToolReport {
     Update-PathFromRegistry
@@ -275,15 +383,38 @@ function Get-ToolReport {
         & $row 'MISSING' 'tool' 'Inno Setup 6' $t $innoLine
     }
 
-    # FFmpeg: only the format test and the 4K check need it.
-    $f = Get-Command ffmpeg -ErrorAction SilentlyContinue
-    if ($f) { & $row 'OK' 'tool' 'FFmpeg' $f.Source }
-    else { & $row 'OPTIONAL' 'tool' 'FFmpeg' 'not installed: without it the format test and the 4K check are skipped' "winget install --id Gyan.FFmpeg $WingetFlags" }
+    # FFmpeg: only the format test and the 4K check need it, and the format
+    # test needs one with every encoder its clips ask for (see Find-ClipFfmpeg).
+    $ffInstall = "winget install --id Gyan.FFmpeg $WingetFlags"
+    $checker = Get-ClipChecker $Root
+    if ($script:Python -and $checker) {
+        $found = Find-ClipFfmpeg $script:Python $checker
+        if ($found.Path) {
+            $t = "$($found.Path), with every encoder the format test needs"
+            if ($found.Tried) { $t += " (not used: $($found.Tried -join '; '))" }
+            & $row 'OK' 'tool' 'FFmpeg' $t
+        } elseif ($found.Tried) {
+            # FFmpeg is here but would make the format test fail. When winget
+            # can fix that, it is MISSING, so it is fixed before the long build
+            # (the build itself still runs without it: see 'Check the tools').
+            $fix = Get-ClipFfmpegFix $found
+            $t = "no FFmpeg here can make every sample clip, so the format test would fail: $($found.Tried -join '; ')"
+            if ($fix) { & $row 'MISSING' 'tool' 'FFmpeg' $t $fix }
+            else { & $row 'OPTIONAL' 'tool' 'FFmpeg' "$t. Fix: $(Get-ClipFfmpegAdvice $found)" }
+        } else {
+            & $row 'OPTIONAL' 'tool' 'FFmpeg' 'not installed: without it the format test and the 4K check are skipped' $ffInstall
+        }
+    } else {
+        # No Python yet to run the check: the build checks the encoders itself.
+        $f = @(Get-FfmpegCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) | Select-Object -First 1
+        if ($f) { & $row 'OK' 'tool' 'FFmpeg' "$f (its encoders are checked when the build runs)" }
+        else { & $row 'OPTIONAL' 'tool' 'FFmpeg' 'not installed: without it the format test and the 4K check are skipped' $ffInstall }
+    }
 
     # winget, which installs whatever is missing
     $missing = @($rows | Where-Object { $_.State -in 'MISSING', 'OPTIONAL' })
     if ($missing -and -not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        $state = if (@($missing | Where-Object { $_.State -eq 'MISSING' })) { 'STOP' } else { 'INFO' }
+        $state = if (@($missing | Where-Object { $_.State -eq 'MISSING' -and $_.Tool -ne 'FFmpeg' })) { 'STOP' } else { 'INFO' }
         & $row $state 'pc' 'winget' ("winget, Windows' own installer, isn't on this PC (for example Windows 10 LTSC, or an older Windows 10 " +
             'without "App Installer" from the Microsoft Store), so the tools above can''t be installed with these commands')
     }
@@ -472,8 +603,9 @@ Step 'Check the tools' {
     Write-ToolReport $rows
     # Tools only: a build by hand also runs with another Python 3.10+, and
     # this PC's own lines (processor, disk) are warnings here.
+    # FFmpeg only matters to the format test, which says what is wrong itself.
     $bad = @($rows | Where-Object { $_.Kind -eq 'tool' -and $_.State -in 'MISSING', 'YOU' -and
-                                    -not ($_.Tool -eq 'Python' -and $script:Python) })
+                                    -not ($_.Tool -eq 'Python' -and $script:Python) -and $_.Tool -ne 'FFmpeg' })
     if ($bad) {
         Write-Host ''
         Write-Host 'Install these first (each command in a PowerShell window), then run this again (no new window needed):' -ForegroundColor Yellow
@@ -656,6 +788,26 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
     Skip 'Window-size test on the desktop' 'not in this code yet: the window-size pull request'
 }
 
+# The FFmpeg that makes the clips of steps 11 and 12: looked for once, when
+# first needed (see Find-ClipFfmpeg). Path is $null when none has every
+# encoder; Tried says why each was turned down.
+$script:ClipFfmpeg = $null
+function Get-ClipFfmpeg {
+    if (-not $script:ClipFfmpeg) {
+        $py = if (Test-Path $VenvPy) { @($VenvPy) } else { $script:Python }
+        $checker = Get-ClipChecker $Src
+        if ($py -and $checker) {
+            $script:ClipFfmpeg = Find-ClipFfmpeg $py $checker
+        } else {
+            $script:ClipFfmpeg = [pscustomobject]@{ Path = $null; Tried = @('the encoder check could not run: no Python or no tests\formats\generate_clips.py') }
+        }
+        foreach ($t in $script:ClipFfmpeg.Tried) { Write-Host "Not this FFmpeg for the sample clips: $t" -ForegroundColor Yellow }
+        if ($script:ClipFfmpeg.Path) { Write-Host "FFmpeg for the sample clips: $($script:ClipFfmpeg.Path)" }
+    }
+    return $script:ClipFfmpeg
+}
+$HaveFfmpeg = @(Get-FfmpegCandidates).Count -gt 0
+
 # --- 11. 4K decoding: which decoder, how much processor --------------------------
 # Big 4K films must play smoothly without the processor running flat out: the
 # graphics chip's decoder should take them (mpv's d3d11va-copy, or nvdec on an
@@ -669,14 +821,19 @@ $decOut = Join-Path $Dist 'decoding-4k'
 if (Test-Path $decOut) { Remove-Item -Recurse -Force $decOut }
 if (-not (Test-Path $decTool)) {
     Skip $decName 'not in this code yet: the hardware decoding pull request'
-} elseif (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+} elseif (-not $HaveFfmpeg) {
     Skip $decName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
     Step $decName -Check {
+        # Its two clips need libx265 and libsvtav1 (or libaom-av1), which an
+        # FFmpeg with every clip encoder has; else the first one found.
+        $ff = (Get-ClipFfmpeg).Path
+        if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
         Write-Host 'Video windows open and play 4K clips for about three minutes.' -ForegroundColor Yellow
+        $ffArg = if (Test-ScriptOption $decTool '--ffmpeg') { @('--ffmpeg', $ff) } else { @() }
         Native 'measure_decoding.py' {
             & $VenvPy $decTool --app $AppExe --work (Join-Path $Build 'decoding-clips') `
-                --out $decOut --seconds 20 --label 'Windows (this PC)'
+                --out $decOut --seconds 20 --label 'Windows (this PC)' @ffArg
         }
     }
     $decSummary = Join-Path $decOut 'summary.txt'
@@ -692,19 +849,39 @@ if ($SkipFormats) {
     Skip $fmtName '-SkipFormats'
 } elseif (-not (Test-Path (Join-Path $formatsDir 'play_clips.py'))) {
     Skip $fmtName 'not in this code yet: the format test pull request'
-} elseif (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+} elseif (-not $HaveFfmpeg) {
     Skip $fmtName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
+    $script:FfmpegFix = $null
     Step $fmtName -Check {
+        $found = Get-ClipFfmpeg
+        if (-not $found.Path) {
+            # Stop before making any clip: an FFmpeg without one of the
+            # encoders would make only some of them, and the test would fail.
+            $advice = Get-ClipFfmpegAdvice $found
+            $script:FfmpegFix = "no FFmpeg here has every encoder the clips need; fix: $advice"
+            Write-Host 'No FFmpeg on this PC can make every sample clip of the format test:' -ForegroundColor Red
+            foreach ($t in $found.Tried) { Write-Host "  $t" -ForegroundColor Red }
+            Write-Host '  The format test needs an FFmpeg with every encoder its clips ask for (among them libvorbis, libtheora and libspeex).' -ForegroundColor Red
+            Write-Host "  Fix: $advice" -ForegroundColor Red
+            throw 'no FFmpeg with every encoder the sample clips need'
+        }
+        $ff = $found.Path
         $clips = Join-Path $Build 'format-clips'
         $gen = Join-Path $formatsDir 'generate_clips.py'
-        $genHash = (Get-FileHash $gen -Algorithm SHA256).Hash
+        # The clips are made again when the clip maker or the FFmpeg changes,
+        # so a set made by another FFmpeg (or one that stopped half-way) is never kept.
+        $ffVersion = ''
+        try { $ffVersion = "$(& $ff -hide_banner -version 2>$null | Select-Object -First 1)" } catch { }
+        $want = "$((Get-FileHash $gen -Algorithm SHA256).Hash) $ff $ffVersion"
         $stamp = Join-Path $clips '.generator'
         if (-not ((Test-Path (Join-Path $clips 'manifest.json')) -and (Test-Path $stamp) -and
-                  ((Get-Content -Raw $stamp).Trim() -eq $genHash))) {
+                  ((Get-Content -Raw -Encoding UTF8 $stamp).Trim() -eq $want.Trim()))) {
             if (Test-Path $clips) { Remove-Item -Recurse -Force $clips }
-            Native 'generate_clips.py' { & $VenvPy $gen $clips }
-            Set-Content -Path $stamp -Value $genHash
+            # (A clip maker from before --ffmpeg uses the ffmpeg on the PATH.)
+            $ffArg = if (Test-ScriptOption $gen '--ffmpeg') { @('--ffmpeg', $ff) } else { @() }
+            Native 'generate_clips.py' { & $VenvPy $gen $clips @ffArg }
+            Set-Content -Path $stamp -Value $want -Encoding UTF8
         }
         $out = Join-Path $Dist 'format-results'
         if (Test-Path $out) { Remove-Item -Recurse -Force $out }
@@ -715,7 +892,9 @@ if ($SkipFormats) {
         Write-Host "Results: $out"
     }
     $md = Join-Path $Dist 'format-results\results.md'
-    if ((Test-Path $md) -and ((Get-Content -Raw $md) -match '(\d+ of \d+ formats passed)')) {
+    if ($script:FfmpegFix) {
+        $Results[$fmtName] += " ($script:FfmpegFix)"
+    } elseif ((Test-Path $md) -and ((Get-Content -Raw $md) -match '(\d+ of \d+ formats passed)')) {
         $Results[$fmtName] += ": $($Matches[1]) (details: dist\format-results\results.md)"
     }
 }
