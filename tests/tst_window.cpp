@@ -1331,8 +1331,8 @@ private slots:
 
     void clockThatStandsStillShowsUnknown()
     {
-        // RealAudio 1.0: mpv's time stays at about -0.3 s while the sound
-        // plays, and it has no length. Not a frozen "0:00 / 0:00".
+        // RealAudio 1.0 (14.4): mpv's time stays at about -0.3 s while the
+        // sound plays, and it has no length. Not a frozen "0:00 / 0:00".
         MpvPlayer *player = m_window->player();
         auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
         m_window->openFiles({data("tone_ra144.ra")});   // 6 s
@@ -1341,6 +1341,17 @@ private slots:
         QTest::qWait(1000);
         QCOMPARE(time->text(), QStringLiteral("–:–– / –:––"));
         QVERIFY(!player->isPaused() && !player->isAtEnd());
+        // The same sound written to a pipe, as a stream recorder writes it:
+        // its header states an hour, but it can't seek either. It showed
+        // "0:00 / 1:00:00", and one arrow key stopped it dead.
+        m_window->openFiles({data("tone_ra144_piped.ra")});   // 6 s, "1:00:00"
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isStarting(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(time->text(), QStringLiteral("–:–– / –:––"), 3000);
+        QVERIFY(!player->canSeek());
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QTest::qWait(600);
+        QVERIFY(!player->isPaused() && !player->isAtEnd());
+        QCOMPARE(time->text(), QStringLiteral("–:–– / –:––"));
         // A file that can seek, next: its times again.
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("0:30"), 10000);

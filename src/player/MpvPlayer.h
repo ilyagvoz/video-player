@@ -239,6 +239,9 @@ private:
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);
+    /// FFmpeg's codec of the sound playing, in mpv's `track-list`, if no
+    /// track is a moving picture (a cover is none); else empty.
+    static QString audioOnlyCodec(const QVariantList &tracks);
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
     /// Works out canSeek() and clockRuns() for this file again.
@@ -317,6 +320,7 @@ private:
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
+    QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;
