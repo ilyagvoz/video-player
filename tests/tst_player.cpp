@@ -8,9 +8,11 @@
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
+#include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
 
+#include <QBuffer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -23,7 +25,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -125,6 +130,100 @@ bool pictureOff(MpvPlayer &player)
 {
     const QString vid = player.getMpvProperty(QStringLiteral("vid")).toString();
     return vid == QLatin1String("no") || vid == QLatin1String("false");
+}
+
+// The frequency of the tone in second `k` of writeImaAdpcmWav()'s file.
+double stepTone(int k)
+{
+    return 400.0 + 200.0 * k;
+}
+
+// Writes an IMA ADPCM WAV (mono, 8 kHz, 256-byte blocks of 505 samples, as
+// voice recorders make them) of `seconds`, a different tone each second
+// (stepTone()), whose header says `statedBytesPerSecond`. The blocks make
+// 4055 bytes a second; FFmpeg's encoder (up to 8.1 at least) writes 16000.
+bool writeImaAdpcmWav(const QString &path, int seconds, quint32 statedBytesPerSecond)
+{
+    static const int steps[89] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+        73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
+        449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630,
+        9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+        32767};
+    static const int indexChange[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+    constexpr quint32 rate = 8000;
+    constexpr int blockAlign = 256;
+    constexpr int perBlock = (blockAlign - 4) * 2 + 1;   // 505
+    constexpr double pi = 3.14159265358979323846;
+    const int samples = int(rate) * seconds;
+    std::vector<qint16> pcm(static_cast<size_t>(samples));
+    double phase = 0;
+    for (int i = 0; i < samples; ++i) {
+        phase += 2 * pi * stepTone(i / int(rate)) / rate;
+        pcm[size_t(i)] = qint16(12000 * std::sin(phase));
+    }
+    QByteArray sound;
+    int index = 0;
+    for (int first = 0; first < samples; first += perBlock) {
+        int predicted = pcm[size_t(first)];
+        const auto at = [&](int i) { return first + i < samples ? int(pcm[size_t(first + i)]) : 0; };
+        sound.append(char(predicted & 0xff)).append(char((predicted >> 8) & 0xff));
+        sound.append(char(index)).append(char(0));
+        quint8 pair = 0;
+        for (int i = 1; i < perBlock; ++i) {
+            const int step = steps[index];
+            int diff = at(i) - predicted;
+            int code = 0;
+            if (diff < 0) { code = 8; diff = -diff; }
+            int delta = step >> 3;
+            if (diff >= step) { code |= 4; diff -= step; delta += step; }
+            if (diff >= step >> 1) { code |= 2; diff -= step >> 1; delta += step >> 1; }
+            if (diff >= step >> 2) { code |= 1; delta += step >> 2; }
+            predicted = std::clamp(code & 8 ? predicted - delta : predicted + delta, -32768, 32767);
+            index = std::clamp(index + indexChange[code & 7], 0, 88);
+            if (i % 2 == 1) {
+                pair = quint8(code);
+            } else {
+                sound.append(char(pair | code << 4));
+            }
+        }
+    }
+    QByteArray data;
+    auto u32 = [&](quint32 v) { for (int i = 0; i < 4; ++i) data.append(char((v >> (8 * i)) & 0xff)); };
+    auto u16 = [&](quint16 v) { data.append(char(v & 0xff)); data.append(char(v >> 8)); };
+    data.append("RIFF");
+    u32(quint32(4 + 28 + 12 + 8 + sound.size()));
+    data.append("WAVEfmt ");
+    u32(20);
+    u16(0x11);                 // IMA ADPCM
+    u16(1);                    // mono
+    u32(rate);
+    u32(statedBytesPerSecond);
+    u16(blockAlign);
+    u16(4);                    // bits per sample
+    u16(2);                    // extension: samples per block
+    u16(perBlock);
+    data.append("fact");
+    u32(4);
+    u32(quint32(samples));
+    data.append("data");
+    u32(quint32(sound.size()));
+    data.append(sound);
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+// The tone of `pcm` (16-bit mono at 8 kHz) from `from` for `length`
+// seconds, in Hz, by counting rises through zero.
+double toneAt(const std::vector<qint16> &pcm, double from, double length)
+{
+    const auto begin = size_t(from * 8000);
+    const auto end = std::min(pcm.size(), size_t((from + length) * 8000));
+    int rises = 0;
+    for (size_t i = begin + 1; i < end; ++i)
+        rises += pcm[i - 1] < 0 && pcm[i] >= 0;
+    return end > begin ? rises / (double(end - begin) / 8000) : 0.0;
 }
 } // namespace
 
@@ -771,6 +870,140 @@ private slots:
             QVERIFY2(std::abs(at - target) < 0.15,
                      qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
         }
+    }
+
+    // An IMA ADPCM WAV (dictaphones) whose header says 16000 bytes a second
+    // where its blocks make 4055, as FFmpeg writes them: FFmpeg's reader
+    // seeks by that figure, so a skip to 1 s of 6 read from 3.9 s while the
+    // clock showed 1 s, and the file ended 2 s later. (A skip whose byte
+    // lands past the end is no test: mpv then starts from the beginning and
+    // gets there.) The app reads it through a stream that puts the figure
+    // right (WavHeaderFix.h). The sound goes to a file (mpv's ao=pcm), as
+    // fast as mpv decodes: after the skip it must be the last 5 s, each
+    // second's tone in place.
+    void imaAdpcmSkipLandsWhereTheClockSays()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString wav = dir.filePath(QStringLiteral("dictaphone.wav"));
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        QVERIFY(writeImaAdpcmWav(wav, 6, 16000));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                          {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+        }
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(wav);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), wav);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 6.0) < 0.05,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        player.seek(1.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 1.0) < 0.05, qPrintable(QString::number(player.position())));
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(ended.first().at(1).toString(), wav);
+
+        // From 1 s to the end: 5 s of sound (a 505-sample block is 0.06 s).
+        // mpv's sound output may still be writing the last of it when the
+        // file has ended.
+        std::vector<qint16> heard;
+        const auto seconds = [&] {
+            QFile file(out);
+            if (!file.open(QIODevice::ReadOnly))
+                return 0.0;
+            const QByteArray bytes = file.readAll();
+            heard.resize(size_t(bytes.size() / 2));
+            std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+            return heard.size() / 8000.0;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - 5.0) < 0.1,
+                                  qPrintable(QStringLiteral("heard %1 s").arg(heard.size() / 8000.0)), 3000);
+        // Second 1's tone, then each next one's, changing a whole second in.
+        for (const auto &[from, second] : {std::pair{0.05, 1}, {0.75, 1}, {1.05, 2}, {2.05, 3}, {3.75, 4},
+                                           {4.75, 5}}) {
+            const double tone = toneAt(heard, from, 0.2);
+            QVERIFY2(std::abs(tone - stepTone(second)) < 30,
+                     qPrintable(QStringLiteral("%1 s after the skip: %2 Hz, second %3 has %4 Hz")
+                                    .arg(from).arg(tone).arg(second).arg(stepTone(second))));
+        }
+    }
+
+    // Which WAV headers are put right: only IMA and Microsoft ADPCM whose
+    // bytes-per-second figure is more than 2% off what their blocks make.
+    void wavHeaderFixOnlyForWrongAdpcmHeaders()
+    {
+        // fmt chunk: tag, channels, rate, stated bytes/s, block, bits,
+        // extension (samples per block); a LIST chunk before it.
+        const auto wav = [](quint16 tag, quint16 channels, quint32 rate, quint32 stated, quint16 block,
+                            quint16 bits, int perBlock) {
+            QByteArray d;
+            auto u32 = [&](quint32 v) { for (int i = 0; i < 4; ++i) d.append(char((v >> (8 * i)) & 0xff)); };
+            auto u16 = [&](quint16 v) { d.append(char(v & 0xff)); d.append(char(v >> 8)); };
+            d.append("RIFF");
+            u32(0);
+            d.append("WAVELIST");
+            u32(5);
+            d.append("INFOx");
+            d.append('\0');   // pad to even
+            d.append("fmt ");
+            u32(perBlock >= 0 ? 20 : 16);
+            u16(tag); u16(channels); u32(rate); u32(stated); u16(block); u16(bits);
+            if (perBlock >= 0) { u16(2); u16(quint16(perBlock)); }
+            d.append("data");
+            u32(4);
+            d.append("\0\0\0\0", 4);
+            return d;
+        };
+        const auto fixOf = [](QByteArray bytes) {
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::ReadOnly);
+            const qint64 at = std::min<qint64>(7, bytes.size());
+            buffer.seek(at);
+            const wavfix::Fix fix = wavfix::check(buffer);
+            [&] { QCOMPARE(buffer.pos(), at); }();   // left where it was
+            return fix;
+        };
+        constexpr qint64 field = 12 + 8 + 6 + 8 + 8;   // RIFF+WAVE, LIST, fmt header, 8 bytes in
+        // FFmpeg's IMA ADPCM, 22.05 kHz mono, 1024-byte blocks: 11063.
+        wavfix::Fix fix = fixOf(wav(0x11, 1, 22050, 16000, 1024, 4, 2041));
+        QCOMPARE(fix.offset, field);
+        QCOMPARE(fix.stated, 16000u);
+        QCOMPARE(fix.right, 11063u);
+        // The same without the extension: worked out from the block size.
+        QCOMPARE(fixOf(wav(0x11, 1, 22050, 16000, 1024, 4, -1)).right, 11063u);
+        // FFmpeg's Microsoft ADPCM, 8 kHz mono, 1024-byte blocks of 2036.
+        QCOMPARE(fixOf(wav(0x02, 1, 8000, 16000, 1024, 4, 2036)).right, 4024u);
+        // Stereo IMA ADPCM (512-byte blocks of 505 samples): 44.1 kHz.
+        QCOMPARE(fixOf(wav(0x11, 2, 44100, 16000, 512, 4, 505)).right, 44711u);
+        // Right already (sox writes 11178), or within 2%: left alone.
+        QVERIFY(!fixOf(wav(0x11, 1, 22050, 11178, 256, 4, 505)).needed());
+        QVERIFY(!fixOf(wav(0x11, 1, 22050, 11300, 256, 4, 505)).needed());
+        // Other codecs (PCM, MP3), a layout the extension contradicts, a
+        // bit depth not 4, nonsense: left alone.
+        QVERIFY(!fixOf(wav(0x01, 1, 8000, 1000, 2, 16, -1)).needed());
+        QVERIFY(!fixOf(wav(0x55, 1, 8000, 16000, 1, 0, -1)).needed());
+        QVERIFY(!fixOf(wav(0x11, 1, 22050, 16000, 1024, 4, 2000)).needed());
+        QVERIFY(!fixOf(wav(0x11, 1, 22050, 16000, 1024, 3, 2041)).needed());
+        QVERIFY(!fixOf(wav(0x11, 0, 22050, 16000, 1024, 4, 2041)).needed());
+        QVERIFY(!fixOf(wav(0x11, 1, 22050, 16000, 4, 4, -1)).needed());
+        QVERIFY(!fixOf(QByteArray("RIFF\0\0\0\0WAVE", 12)).needed());
+        QVERIFY(!fixOf(QByteArray("not a wav file at all")).needed());
+        QVERIFY(!fixOf(QByteArray()).needed());
+        // A WAV cut short inside its format chunk.
+        QVERIFY(!fixOf(wav(0x11, 1, 22050, 16000, 1024, 4, 2041).left(40)).needed());
+        QVERIFY(wavfix::isWavFileName(QStringLiteral("/a/MEMO0001.WAV")));
+        QVERIFY(wavfix::isWavFileName(QStringLiteral("b.wave")));
+        QVERIFY(!wavfix::isWavFileName(QStringLiteral("c.mp3")));
     }
 
     void pausedSongJumpsAddUp_data()
