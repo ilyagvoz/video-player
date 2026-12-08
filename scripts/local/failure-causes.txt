@@ -1,0 +1,59 @@
+# Which lines of a failed step's output say why it failed: the "why:" lines
+# that build-macos.sh and build-windows.ps1 print under each FAIL line of
+# their summary, so the summary alone says what went wrong.
+#
+# Read by scripts/local/build-macos.sh (with awk) and
+# scripts/local/build-windows.ps1 (with .NET's Regex), and checked on Linux
+# by tests/packaging/failure_causes_test.py. Keep every pattern to what
+# POSIX awk (ERE) and .NET read alike: no \d \s \w, no {n}, no lookaround,
+# no lazy quantifier, no backreference; [0-9] and [ ] instead. Plain ASCII, and no
+# pattern ends in a space.
+#
+# Each line: <kind> <pattern>. A line of output is first tidied (colour codes
+# dropped, runs of spaces made one, ctest -V's "<n>: " in front dropped, the
+# home folder written as ~), then the
+# first rule, in this order, that matches it decides:
+#   skip  never a cause (noise a failure prints anyway)
+#   list  the head of a list: the "- " or "<n> - " lines right after it are
+#         joined onto it, separated by "; "
+#   1     the step's own reason (its error: line, a check's FAIL line)
+#   2     a crash, or a tool's error line
+#   3     matched against the line in lower case: plain words of failure
+# The summary shows up to three lines (the PC: two, under the step's own
+# message): the 1s, else the 1s topped up with 2s, else the 3s; when there
+# are more than fit, the first ones and the last one, with "[+N more ...]".
+# A step whose output matches nothing shows its last two lines.
+
+skip ^ninja: build stopped
+skip ^Errors while running CTest
+skip ^Output from these tests are in
+skip ^Use "--rerun-failed
+skip ^-- Configuring incomplete
+skip ^Total Test time
+skip ^[0-9]+% tests passed
+skip ^mode is off on this Mac
+
+list ^The following tests FAILED:?$
+list ^Install these first
+
+1 ^(error|Error|ERROR)[: ]
+1 ^FAIL[:!]
+1 [ ]FAIL:
+1 CONTROL DID NOT FAIL
+1 ^Totals: .* [1-9][0-9]* failed
+1 clips passed; failed:
+1 ^NOT MEASURED:
+1 ^FAILED:
+1 ^fatal:
+
+2 (Segmentation fault|Abort trap|Bus error|Illegal instruction|Killed: 9|Received signal [0-9])
+2 QFATAL
+2 CMake Error
+2 : (fatal )?error[: ]
+2 ^[A-Za-z_.]*(Error|Exception):
+2 (Exception Type:|"exception" ?:|stop reason =)
+2 ^curl: \([0-9]+\)
+2 ^hdiutil:
+2 \*\*\*(Failed|Exception|Timeout|Not Run)
+
+3 (fail|couldn't|can't|cannot|could not|not found|no such file|denied|timed out|did not finish|busy|missing|refused|not allowed|unable to|exited with code|not self-contained)
