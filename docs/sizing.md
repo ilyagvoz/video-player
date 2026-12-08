@@ -96,6 +96,15 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   when the video is turned 90 or 270 degrees), the height before any crop.
   It differs from the shown height for DVD video with tall pixels (480 lines
   shown as 540) and for cropped video (a crop in the file, or `--video-crop`).
+- **Turned and non-square-pixel video:** Fit goes by the picture as shown,
+  as rule 1 does: a phone video stored 1280 x 720 and turned upright gets a
+  portrait window, an HDV video stored 1440 x 1080 a 16:9 one.
+- **Pressed while the next file starts:** mpv tells the new picture's size
+  only once that picture is shown, a moment after the file has loaded (longer
+  for large files), and until then the size known is the last file's. A Fit
+  pressed then waits for the new size and fits the new picture
+  (`MpvPlayer::isVideoSizeSettled()`). If yet another file is opened before
+  that (Next again), the Fit is dropped: a new file never resizes the window.
 
 How close Fit gets, measured on 4,000 random screens at each of eight scaling
 levels (100 % to 300 %):

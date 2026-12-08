@@ -192,7 +192,10 @@ if(VP_UI_TESTS)
 
     # The window-size rules at display scaling: 125 % and 150 % (common on
     # Windows laptops), 175 %, and 200 % (a Retina Mac). A few cases each:
-    # Fit leaves no bar, checked on the screen's own pixels; the fitted size
+    # Fit leaves no bar, checked on the screen's own pixels (also for phone
+    # video turned by its metadata, and at 150 %, where the window manager
+    # sizes windows in 2 px steps, for a list of turned, plain and
+    # non-square-pixel video: about 11 s more); the fitted size
     # comes back after a restart; and a restart at another scaling keeps the
     # physical size. Under openbox, if installed, so a window manager's
     # resize steps apply as on a Linux desktop (VP_XVFB_WM).
@@ -207,10 +210,15 @@ if(VP_UI_TESTS)
     endif()
     foreach(scale 1.25 1.5 1.75 2)
         set(test "tst_window_size_at_${scale}x")
+        set(extra "")
+        if(scale STREQUAL "1.5")
+            set(extra playlistOfTurnedAndPlainVideo)
+        endif()
         add_test(NAME ${test}
                  COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
                          $<TARGET_FILE:tst_window_size>
                          "fitGivesABarFreeWindow:2.39:1 film" "fitGivesABarFreeWindow:portrait phone video"
+                         "fitGivesABarFreeWindow:phone video, turned 270 degrees" ${extra}
                          fitIsRememberedAcrossRestarts restoreAtAnotherScalingKeepsPhysicalSize)
         set_tests_properties(${test} PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox"

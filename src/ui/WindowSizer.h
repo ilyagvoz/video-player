@@ -87,7 +87,10 @@ public:
     /// without a picture. From maximised or full screen the window goes back
     /// to normal first, and is fitted once the system has got there. If the
     /// video changes meanwhile, the Fit is dropped (a new file never resizes
-    /// the window).
+    /// the window). Pressed while the next file is starting, before mpv has
+    /// said how large its picture is, it waits for that and fits the new
+    /// file's picture, not the last one's (MpvPlayer::isVideoSizeSettled()),
+    /// unless yet another file is opened first.
     void fit();
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
@@ -178,6 +181,8 @@ private:
     QRect m_restoredGeometry;
     bool m_maximizedBeforeFullScreen = false;
     bool m_fitPending = false;
+    bool m_fitWhenSettled = false;   // Fit pressed while the next file starts
+    quint64 m_fitWhenSettledLoad = 0;   // ... for the file of this MpvPlayer::loadSerial()
     bool m_fitRetried = false;
     bool m_checkFramebuffer = false;
     QSize m_fitVideo;           // the video Fit was pressed for

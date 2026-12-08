@@ -213,6 +213,8 @@ private slots:
             {"color_720x480_widepixels.mp4", {853, 480}},   // 16:9 DVD: 720 columns shown as 853
             {"color_720x576_widepixels.mp4", {1024, 576}},  // 16:9 PAL DVD
             {"color_720x480_widepixels_rotated90.mp4", {480, 853}},   // both at once
+            {"color_720x576_43pixels.mp4", {768, 576}},     // 4:3 PAL DVD: 720 columns shown as 768
+            {"color_1440x1080_anamorphic.mp4", {1920, 1080}},   // HDV camcorder: 1440 shown as 1920
             // Audio with cover art: the cover is the picture.
             {"tone_cover.mp3", {300, 300}},
             {"tone_cover.m4a", {320, 240}},
@@ -261,6 +263,8 @@ private slots:
         QTest::newRow("16:9 DVD with wide pixels") << "color_720x480_widepixels.mp4" << QSize(853, 480);
         QTest::newRow("16:9 PAL DVD with wide pixels") << "color_720x576_widepixels.mp4" << QSize(1024, 576);
         QTest::newRow("wide pixels and turned") << "color_720x480_widepixels_rotated90.mp4" << QSize(480, 853);
+        QTest::newRow("4:3 PAL DVD with wide pixels") << "color_720x576_43pixels.mp4" << QSize(768, 576);
+        QTest::newRow("HDV 1440x1080 shown 16:9") << "color_1440x1080_anamorphic.mp4" << QSize(1920, 1080);
         QTest::newRow("mp3 with square cover art") << "tone_cover.mp3" << QSize(300, 300);
         QTest::newRow("m4a with 4:3 cover art") << "tone_cover.m4a" << QSize(320, 240);
         QTest::newRow("flac with cover art") << "tone_cover.flac" << QSize(500, 500);
@@ -279,6 +283,10 @@ private slots:
             QCOMPARE(m_window->player()->videoSourceHeight(), 1280);   // stored 1280 wide, turned upright
         if (video == QSize(480, 853))
             QCOMPARE(m_window->player()->videoSourceHeight(), 720);
+        if (video == QSize(768, 576))
+            QCOMPARE(m_window->player()->videoSourceHeight(), 576);
+        if (video == QSize(1920, 1080))
+            QCOMPARE(m_window->player()->videoSourceHeight(), 1080);
 
         // Before: the user's size doesn't match the video, so there are bars
         // around a picture.
@@ -729,6 +737,193 @@ private slots:
         }
     }
 
+    // A playlist that mixes phone video (stored landscape, turned upright by
+    // its metadata) with plain and non-square-pixel video. Each next file
+    // keeps the window as it is, also right after a Fit (rule 1), and draws
+    // its own shape in it; Fit then fits the shape that file is shown in, not
+    // its stored size (rule 2): a portrait window for the phone video, a
+    // landscape one for the next, and each time no bar.
+    void playlistOfTurnedAndPlainVideo()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        struct Clip { const char *file; QSize video; bool portrait; };
+        const Clip clips[] = {
+            {"color_1280x720_rotated270.mp4", {720, 1280}, true},     // stored 1280x720
+            {"color_1440x1080_anamorphic.mp4", {1920, 1080}, false},  // stored 1440x1080
+            {"color_160x90_rotated90.mp4", {90, 160}, true},          // stored 160x90
+            {"color_720x576_43pixels.mp4", {768, 576}, false},        // stored 720x576
+        };
+        QStringList files;
+        for (const Clip &clip : clips)
+            files << data(QLatin1String(clip.file));
+        m_window->openFiles(files);
+        // Slowed down, so the list doesn't move on by itself while the test
+        // looks (the clips last 2 s); still playing, so the controls fade
+        // for the scaled runs' look at the screen.
+        m_window->player()->setMpvProperty(QStringLiteral("speed"), 0.05);
+        QRect kept = m_window->geometry();
+        bool first = true;
+        for (const Clip &clip : clips) {
+            if (!first)
+                m_window->playNext();
+            first = false;
+            STEP(waitForPicture(QLatin1String(clip.file), clip.video));
+            QTest::qWait(150);   // anything that would resize has had its chance
+            QVERIFY2(m_window->geometry() == kept,
+                     qPrintable(QStringLiteral("%1 changed the window from %2 to %3")
+                                    .arg(QLatin1String(clip.file), describe(kept), describe(m_window->geometry()))));
+            const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+            if (m_rendering)
+                STEP(checkPictureDrawnAt(
+                    sizing::mpvPictureRect(clip.video, fb, m_window->player()->videoSourceHeight()), fb));
+
+            STEP(fitAndCheckNoBars(clip.video));
+            QVERIFY2((m_window->height() > m_window->width()) == clip.portrait,
+                     qPrintable(QStringLiteral("%1: Fit made a %2x%3 window for a %4x%5 picture")
+                                    .arg(QLatin1String(clip.file)).arg(m_window->width()).arg(m_window->height())
+                                    .arg(clip.video.width()).arg(clip.video.height())));
+            kept = m_window->geometry();
+            // Rule 4: the fitted window is the remembered one.
+            QCOMPARE(sizing::loadPlacement(QSettings()).geometry, kept);
+        }
+    }
+
+    // Fit pressed while the next file of the list is starting, before mpv
+    // has said how large its picture is: until then the size known is the
+    // last file's (and turned or non-square video has another shape than the
+    // one before). The Fit must be for the new picture, with no bar, not for
+    // the last one. Pressed with Next itself, and as the file has loaded.
+    void fitAsTheNextFileStarts_data()
+    {
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QSize>("firstVideo");
+        QTest::addColumn<QString>("next");
+        QTest::addColumn<QSize>("nextVideo");
+        QTest::addColumn<bool>("atLoad");
+        QTest::newRow("phone video, then film; Fit with Next")
+            << "color_1280x720_rotated270.mp4" << QSize(720, 1280) << "color_1920x804.mp4" << QSize(1920, 804) << false;
+        QTest::newRow("phone video, then film; Fit as it loads")
+            << "color_1280x720_rotated270.mp4" << QSize(720, 1280) << "color_1920x804.mp4" << QSize(1920, 804) << true;
+        // The same picture size and format twice: mpv reports no change at
+        // all, and Fit must still come.
+        QTest::newRow("two videos of the same size; Fit as it loads")
+            << "clip_160x90.mp4" << QSize(160, 90) << "color_160x90.mp4" << QSize(160, 90) << true;
+        QTest::newRow("HDV, then phone video; Fit as it loads")
+            << "color_1440x1080_anamorphic.mp4" << QSize(1920, 1080) << "color_1280x720_rotated270.mp4"
+            << QSize(720, 1280) << true;
+    }
+
+    void fitAsTheNextFileStarts()
+    {
+        QFETCH(QString, first);
+        QFETCH(QSize, firstVideo);
+        QFETCH(QString, next);
+        QFETCH(QSize, nextVideo);
+        QFETCH(bool, atLoad);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->openFiles({data(first), data(next)});
+        STEP(waitForPicture(first, firstVideo));
+        m_window->player()->pause();
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        QObject context;
+        QSize sizeWhenPressed;
+        const auto pressFit = [&] {
+            sizeWhenPressed = m_window->player()->videoSize();
+            m_window->fitWindowToVideo();
+        };
+        if (atLoad) {
+            connect(m_window->player(), &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+                if (QFileInfo(path).fileName() == next && !sizeWhenPressed.isValid())
+                    pressFit();
+            });
+            m_window->playNext();
+        } else {
+            m_window->playNext();
+            pressFit();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(sizeWhenPressed.isValid(), 10000);
+        qInfo("Fit pressed while the size known was %dx%d", sizeWhenPressed.width(), sizeWhenPressed.height());
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 10000);
+        QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), next);
+        QCOMPARE(m_window->player()->videoSize(), nextVideo);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QVERIFY2(sizing::mpvFillsFramebuffer(nextVideo, fit.framebuffer, m_window->player()->videoSourceHeight()),
+                 qPrintable(QStringLiteral("fitted %1x%2, which a %3x%4 picture doesn't fill")
+                                .arg(fit.framebuffer.width()).arg(fit.framebuffer.height())
+                                .arg(nextVideo.width()).arg(nextVideo.height())));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        if (!m_rendering)
+            return;
+        QImage img;
+        EdgeBars bars;
+        const bool clean = QTest::qWaitFor([&] {
+            img = grabPicture();
+            bars = blackEdges(img);
+            return img.size() == fb && bars.total() == 0;
+        }, 3000);
+        QVERIFY2(clean, qPrintable(describe(bars)));
+        QTest::qWait(300);   // one Fit only: nothing resizes afterwards
+        QCOMPARE(fitted.count(), 1);
+        QCOMPARE(m_window->geometry(), fit.geometry);
+    }
+
+    // The same, when the next file is audio: the size known when Fit is
+    // pressed is the last video's, but the new file has no picture, so Fit
+    // does nothing and the window keeps its size.
+    void fitAsAnAudioFileStartsDoesNothing()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect before = m_window->geometry();
+        m_window->openFiles({data("color_1280x720_rotated270.mp4"), data("tone.opus")});
+        STEP(waitForPicture("color_1280x720_rotated270.mp4", {720, 1280}));
+        m_window->player()->pause();
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        QObject context;
+        bool pressed = false;
+        connect(m_window->player(), &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+            if (QFileInfo(path).fileName() == QLatin1String("tone.opus") && !pressed) {
+                pressed = true;
+                QVERIFY(m_window->player()->videoSize().isValid());   // still the last video's
+                m_window->fitWindowToVideo();
+            }
+        });
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(pressed, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
+        QVERIFY(!m_window->player()->videoSize().isValid());
+        QTest::qWait(300);
+        QCOMPARE(fitted.count(), 0);
+        QCOMPARE(m_window->geometry(), before);
+    }
+
+    // Fit pressed while the next file starts, then Next again before that
+    // file's picture size is known: the Fit was for a file no longer
+    // showing, and the file after it never resizes the window by itself.
+    void fitThenNextAgainIsDropped()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect before = m_window->geometry();
+        m_window->openFiles({data("color_1920x804.mp4"), data("color_1280x720_rotated270.mp4"),
+                             data("color_1440x1080_anamorphic.mp4")});
+        STEP(waitForPicture("color_1920x804.mp4", {1920, 804}));
+        m_window->player()->pause();
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->playNext();
+        m_window->fitWindowToVideo();   // waits: the size known is the film's
+        QVERIFY(!m_window->player()->isVideoSizeSettled());
+        m_window->playNext();           // before the phone video's size is known
+        STEP(waitForPicture("color_1440x1080_anamorphic.mp4", {1920, 1080}));
+        QTest::qWait(300);
+        QCOMPARE(fitted.count(), 0);
+        QCOMPARE(m_window->geometry(), before);
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
@@ -939,6 +1134,35 @@ private:
         QTest::qWait(100);   // a window manager may still move it a little
     }
 
+    /// Presses Fit for the picture showing now, of display size `video`, and
+    /// checks the result: the window made, and no bar in mpv's arithmetic or
+    /// in the pixels it drew (and on the screen itself in the scaled runs).
+    void fitAndCheckNoBars(const QSize &video)
+    {
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 1);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        QCOMPARE(fb, fit.framebuffer);
+        if (!m_rendering)
+            return;
+        QImage img;
+        EdgeBars bars;
+        const bool clean = QTest::qWaitFor([&] {
+            img = grabPicture();
+            bars = blackEdges(img);
+            return img.size() == fb && bars.total() == 0;
+        }, 3000);
+        QVERIFY2(clean, qPrintable(QStringLiteral("after Fit for %1x%2: ").arg(video.width()).arg(video.height())
+                                   + describe(bars)));
+        if (qEnvironmentVariableIntValue("VP_SCREEN_PIXELS"))
+            checkScreenHasNoBars(fb);
+    }
+
     /// Opens `file` and waits until its picture shows.
     void play(const QString &file, QSize video)
     {
@@ -951,6 +1175,8 @@ private:
     {
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), file, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->videoSize(), video, 10000);
+        // ... and the player knows it is this file's, so Fit acts at once.
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
         QVERIFY(button);
         QTRY_VERIFY(button->isEnabled());

@@ -14,6 +14,7 @@ class QTimer;
 
 struct mpv_handle;
 struct mpv_event;
+struct mpv_node;
 
 /// Thin Qt wrapper around one libmpv core.
 ///
@@ -97,6 +98,15 @@ public:
     /// tall-pixel and cropped video, and the Fit button needs it to predict
     /// mpv's picture to the pixel (sizing::mpvPictureRect()).
     int videoSourceHeight() const { return m_videoSourceHeight; }
+    /// videoSize() is the size of the file playing now. False from load(),
+    /// and from the start of each next file, until that file's first picture
+    /// is shown (or it turns out to have none), when videoSizeSettled()
+    /// comes. Until then videoSize() may still be the last file's: mpv
+    /// reports a picture's size only once its video output is set up for it.
+    bool isVideoSizeSettled() const { return m_videoSizeSettled; }
+    /// Changes with each load(): tells whether another file was asked for
+    /// since a moment.
+    quint64 loadSerial() const { return m_nextLoadToken; }
     /// Render mode: codecs whose hardware decoder failed on this computer and
     /// that are decoded in software for now (PlaybackPolicy.h). Sorted.
     QStringList hwdecFailedCodecs() const;
@@ -172,6 +182,8 @@ signals:
     /// short (an unfinished download or copy). What was there played.
     void fileIncomplete(const QString &path);
     void videoSizeChanged(const QSize &size);
+    /// isVideoSizeSettled() has become true: videoSize() is the new file's.
+    void videoSizeSettled();
     void durationChanged(double seconds);
     void positionChanged(double seconds);
     void pausedChanged(bool paused);
@@ -196,6 +208,8 @@ private:
     void handleEvent(const mpv_event &event);
     void handlePropertyChange(const mpv_event &event);
     void updateVideoSize(const QSize &size);
+    void applyVideoParams(const mpv_node *params);
+    void readVideoParams();
     void failLoad(const QString &path, int error);
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
@@ -277,6 +291,9 @@ private:
     bool m_muted = false;
     QSize m_videoSize;
     int m_videoSourceHeight = 0;
+    bool m_videoSizeSettled = false;   // isVideoSizeSettled()
+    bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
+    int m_videoParamsReads = 0;        // reads of the size since this file's first picture
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;

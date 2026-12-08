@@ -86,6 +86,10 @@ ffmpeg -display_rotation 180 -i color_160x90.mp4 -c copy color_160x90_rotated180
 ffmpeg -f lavfi -i "$C:size=720x480:rate=5:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
 ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
 ffmpeg -display_rotation 90 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated90.mp4
+# 4:3 PAL DVD (16:15 pixels, shown 768x576) and HDV camcorder video (1440x1080
+# with 4:3 pixels, shown 1920x1080)
+ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
+ffmpeg -f lavfi -i "$C:size=1440x1080:rate=5:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
 
 # The picture changes size part-way: one H.264 stream in MPEG-TS, 2 s at
 # 640x360, then 20 s at 480x360 (long, so a test sees the second size).
@@ -133,6 +137,8 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 | color_720x480_widepixels.mp4 | 16:9 DVD: 720x480 with 32:27 pixels, shown 853x480 |
 | color_720x576_widepixels.mp4 | 16:9 PAL DVD: 720x576 with 64:45 pixels, shown 1024x576 |
 | color_720x480_widepixels_rotated90.mp4 | wide pixels and turned 90°, shown 480x853 |
+| color_720x576_43pixels.mp4 | 4:3 PAL DVD: 720x576 with 16:15 pixels, shown 768x576 |
+| color_1440x1080_anamorphic.mp4 | HDV camcorder: 1440x1080 with 4:3 pixels, shown 1920x1080 |
 | color_640x360_then_480x360.ts | MPEG-TS whose picture changes from 640x360 to 480x360 after 2 s |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
