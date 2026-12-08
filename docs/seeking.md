@@ -32,6 +32,15 @@ Two things make bursts (a held key, a drag) show pictures as they go:
 - While a seek runs, the bar and the time show **where it goes**
   (`MpvPlayer::position()`), and never jump back to where the picture was
   before the seek finished. Once it is done they show where the picture is.
+- **Paused on a song** (no picture, or a still one like a cover), mpv's
+  time after an exact seek reads short of where the seek went by the sound
+  output's buffer (0.2 s with `ao=null`; not measured on real Windows or
+  Mac sound devices), though playback resumes at the target. Counting each
+  press from that reading lost the buffer every time: five presses of Right
+  went 24.0 s, not 25. So, paused on sound alone after an exact seek that
+  landed, the bar, the time and the next press go by the target, until
+  playback or the next seek (`MpvPlayer::m_seekHeld`). Video goes by its
+  picture's time, as before.
 - **MPEG-TS and MPEG-PS** files have no index; FFmpeg finds the keyframe
   after the target, not before it, so an exact seek showed a picture up to
   a keyframe gap too late (9 s in a TS with 10 s between keyframes). When an
@@ -171,7 +180,10 @@ picture (made sure with `tests/HoldMpv.h`, not left to timing); that exact
 seeks a few milliseconds apart aren't taken for late ones; and that a seek
 in a stream that can't be seeked there ends, with mpv's log on and off (not
 sooner than a second without it), after which relative seeks count from the
-picture again. In about 2 s more it checks that a slow exact seek isn't cut
+picture again. In about 4 s it checks that five 5 s presses paused on a song
+(a 40 s WAV it writes) go 25 s and five back return, also on a 2 s FLAC
+with a cover, with the bar on the target, and that after playing a press
+counts from where playback is. In about 2 s more it checks that a slow exact seek isn't cut
 short: a filter (`vf=lavfi=[realtime=speed=10]`, with
 `hr-seek-framedrop=no`) lets mpv decode at most ten times as fast as the file
 plays, so a seek 195 frames past its keyframe takes about 2 s on any machine,
