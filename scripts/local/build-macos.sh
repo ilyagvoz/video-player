@@ -22,10 +22,14 @@
 #      until a version in that script changes.
 #   5. Configure (with the window tests), build, run the tests (ctest).
 #   6. cmake --install into stage/, then packaging/macos/make-dmg.sh:
-#      dist/VideoPlayer-<version>-macos.dmg (bundle checked for macOS 13).
+#      dist/VideoPlayer-<version>-macos.dmg (bundle checked for macOS 13, and
+#      that every library it loads is inside it or part of macOS: nothing
+#      from Homebrew or this folder).
 #   7. packaging/macos/smoke-test.sh: mounts the .dmg, copies the app out,
-#      checks its signature and notices, plays four sample files (one MIDI) to the end
-#      (and again as Intel code under Rosetta, if Rosetta is installed).
+#      checks its signature, libraries and notices, plays four sample files
+#      (one MIDI) to the end, failing if it loaded any library from outside
+#      the app and macOS (and again as Intel code under Rosetta, if Rosetta
+#      is installed).
 #   8. Checks that an ordinary H.264 clip uses Apple's hardware decoder, and
 #      times a 1-second ProRes clip in the app, twice, once more with
 #      hardware decoding off (GitHub's Mac took ~30 s to start one), and as
@@ -309,7 +313,8 @@ make_dmg() {
     rm -rf "${STAGE:?}"
     rm -f "$DIST"/VideoPlayer-*-macos.dmg
     "$VENV/bin/cmake" --install "$BUILD" --prefix "$STAGE"
-    "$SRC/packaging/macos/make-dmg.sh" "$STAGE" "$DIST/VideoPlayer-$version-macos.dmg" \
+    VP_PYTHON="$(cat "$STATE/python")" \
+        "$SRC/packaging/macos/make-dmg.sh" "$STAGE" "$DIST/VideoPlayer-$version-macos.dmg" \
         --min-macos "$MIN_MACOS" 2>&1 | tee "$DIST/macos-bundle-report.txt"
     return "${PIPESTATUS[0]}"
 }
@@ -318,7 +323,7 @@ make_dmg() {
 smoke() {
     local dmgs=("$DIST"/VideoPlayer-*-macos.dmg) media=() m
     for m in "${SMOKE_MEDIA[@]}"; do media+=("$(from_src "$m")"); done
-    "$SRC/packaging/macos/smoke-test.sh" "${dmgs[0]}" "${media[@]}"
+    VP_PYTHON="$(cat "$STATE/python")" "$SRC/packaging/macos/smoke-test.sh" "${dmgs[0]}" "${media[@]}"
 }
 
 # The app the checks below run: the one from the .dmg's bundle when this

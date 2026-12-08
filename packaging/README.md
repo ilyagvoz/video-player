@@ -101,13 +101,32 @@ packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg --min-macos 1
 ```
 
 `make-dmg.sh` names the app "Video Player.app", runs
+[`macos/check-bundle-libs.py`](macos/check-bundle-libs.py) and
 [`macos/macho-report.sh`](macos/macho-report.sh) over the bundle, signs it ad
 hoc (Apple Silicon runs only signed code; an ad-hoc signature is not a
 Developer ID signature) and writes the .dmg with a link to Applications.
-The report fails the build if any file in the bundle links to something
-outside the bundle and macOS itself (such as `/opt/homebrew`), or needs a
-newer macOS than `--min-macos`. It reads the minimum version straight from
-each binary (`LC_BUILD_VERSION` / `minos`).
+
+`check-bundle-libs.py` proves the app needs nothing from the Mac it was built
+on. It reads every Mach-O file in the bundle (each architecture of a
+universal file) and resolves each library it loads the way dyld does,
+`@executable_path`, `@loader_path` and `@rpath` included. The build fails,
+naming each file, if a library resolves outside the bundle and macOS
+(`/usr/lib`, `/System`), such as `/opt/homebrew`, `/usr/local` or the build
+folder, also through a symlink or an `LC_RPATH` entry; if a library named by
+`@rpath`, `@loader_path` or `@executable_path` is missing from the bundle; or
+if the same library is in it twice. Before checking, it deletes `LC_RPATH`
+entries that point outside the bundle (that can only turn a hidden
+dependence into a "missing" failure, never hide one); the app is signed
+after that. The smoke test runs the same check on the app installed from the
+.dmg, and runs the app with `DYLD_PRINT_LIBRARIES=1`, failing on any image
+dyld really loaded from outside the app and macOS: on a Mac with Homebrew, an
+app that still pointed at it would otherwise start and play. The check's own
+test, `tests/packaging/check_bundle_libs_test.py`, runs in `ctest` on any
+machine.
+
+`macho-report.sh` fails the build if any file in the bundle needs a newer
+macOS than `--min-macos`. It reads the minimum version straight from each
+binary (`LC_BUILD_VERSION` / `minos`).
 
 The app registers for video and audio files in Finder's **Open With** menu
 (`macos/Info.plist.in`: all video and audio types, the extensions of
@@ -150,8 +169,10 @@ PC and a real Mac:
   notices file is installed, matches the one in the repository, and is the
   one the app finds.
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
-  the app out, check its signature and its notices file (as on Windows),
-  play sample files with it, natively and (its Intel half) under Rosetta.
+  the app out, check its signature, its libraries (all inside the app or
+  macOS) and its notices file (as on Windows), play sample files with it,
+  natively (listing every library dyld loads, all of which must be inside
+  the app or macOS) and (its Intel half) under Rosetta.
 
 ## Which macOS versions it runs on
 

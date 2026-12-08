@@ -57,6 +57,12 @@ if(Python3_Interpreter_FOUND)
              COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_file_types.py"
                      --cmake "${CMAKE_COMMAND}" --work "${CMAKE_CURRENT_BINARY_DIR}/file-types")
     set_tests_properties(installer_file_types PROPERTIES TIMEOUT 60)
+    # The Mac app's self-containment check (packaging/macos/check-bundle-libs.py)
+    # on Mach-O files written by the test: fails on a library outside the
+    # app, a missing one, an rpath outside, a library copied twice.
+    add_test(NAME mac_bundle_libs
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
+    set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
 endif()
 
 # backgroundScanGivesTheSameListInBatches expects the window's thread to take
