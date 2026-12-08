@@ -361,29 +361,39 @@ struct Scan
     // doesn't play them again.
     QSet<QString> picked;
     QSet<QString> pickedStems;   // the same without extensions (CUE sheets)
-    // Every file given so far (fileKey()), so that each plays once in
-    // whatever order a pick comes (a folder picked with its own playlist
-    // and songs, a command line that names the folder first): a folder
-    // doesn't give one again, nor does a file picked by name. Playlists
-    // play as written, so a list's entry is left out only if a folder or a
-    // pick gave it (`givenNotByList`), not another list.
-    QSet<QString> given;
-    QSet<QString> givenNotByList;
+    // Every file given so far (fileKey()), and what gave it, so that each
+    // plays once in whatever order a pick comes (a folder picked with its
+    // own playlist and songs, a command line that names the folder first):
+    // a folder gives none that anything gave before; a file picked by name
+    // isn't given if a folder or a list gave it; a list's entry isn't if a
+    // folder or a pick gave it. Lists still play as written against each
+    // other, and a file picked twice plays twice.
+    enum Source { ByFolder = 1, ByList = 2, ByPick = 4 };
+    QHash<QString, int> given;
     QSet<QString> givenFolders;   // fileKey() of the folders of `given`'s files
     // True while the last thing picked is read: what a folder gives then
     // needn't be kept, as nothing comes after it (a big folder costs no keys).
     bool readingLastPick = false;
 
-    void keep(QString key, bool byList)
+    void keep(const QString &key, Source source)
     {
         const qsizetype slash = key.lastIndexOf(QLatin1Char('/'));
         // "/a" and "C:/a" are in "/" and "C:/", as fileKey() writes those
         const bool top = slash == 0 || (slash == 2 && key.at(1) == QLatin1Char(':'));
         if (slash >= 0)
             givenFolders.insert(key.left(top ? slash + 1 : slash));
-        if (!byList)
-            givenNotByList.insert(key);
-        given.insert(std::move(key));
+        given[key] |= source;
+    }
+
+    /// True if `key` was given by something that keeps `source` from
+    /// giving it again (see `given`).
+    bool givenBefore(const QString &key, Source source) const
+    {
+        const auto it = given.constFind(key);
+        if (it == given.constEnd())
+            return false;
+        const int others = source == ByList ? (ByFolder | ByPick) : source == ByPick ? (ByFolder | ByList) : ~0;
+        return (*it & others) != 0;
     }
     // The real paths of folders (canonical, "" if gone), each looked up
     // once: whether a playlist's entry is a picked file through a link
@@ -462,24 +472,26 @@ struct Scan
         return std::any_of(files.cbegin(), files.cend(), [this](const QString &f) { return isPickedStem(f); });
     }
 
-    /// True if one of a playlist's entries, of those that could still
-    /// play, names a picked file. First by the paths as written, which
-    /// costs no look at the disk (an album's list and its songs), then
-    /// through links (realPath()). Stops when the scan is stopped.
+    /// True if one of a playlist's entries names a picked file. First by
+    /// the paths as written, all of them, which costs no look at the disk
+    /// (an album's list and its songs; a stale list's gone entries don't
+    /// count towards the limit, so the picked song may come late), then
+    /// through links (realPath()), only as far as files can still play.
+    /// Stops when the scan is stopped.
     ///
     /// The entries looked at through links go in `looked`, in order, so
     /// the scan reads none of them twice: all but the last are known not
     /// to be picked, and the last is too unless this returns true.
     bool namesPicked(const QStringList &entries, std::vector<QFileInfo> *looked)
     {
-        const qsizetype n = std::min<qsizetype>(entries.size(), std::max(left, 0));
-        for (qsizetype i = 0; i < n; ++i) {
+        for (qsizetype i = 0; i < entries.size(); ++i) {
             if (i % 256 == 0 && !keepGoing())
                 return false;
             const QString &entry = entries.at(i);
             if (QDir::isAbsolutePath(entry) && picked.contains(fileKey(entry)))
                 return true;
         }
+        const qsizetype n = std::min<qsizetype>(entries.size(), std::max(left, 0));
         for (qsizetype i = 0; i < n; ++i) {
             if (!keepGoing())
                 return false;
@@ -506,16 +518,31 @@ struct Scan
             deliver(std::move(files));
     }
 
-    /// Gives a file that was picked (`byList` false) or that a playlist or
-    /// CUE sheet named, unless it was given before (see `given`).
-    void giveNamed(const QString &absolutePath, bool byList)
+    /// Gives a file that was picked (ByPick) or that a playlist or CUE
+    /// sheet named (ByList), unless it was given before (see `given`). A
+    /// file picked together with a playlist or CUE sheet counts by its real
+    /// path too (`info`: picked through a link, it is the file the list
+    /// names).
+    void giveNamed(const QString &absolutePath, Source source, const QFileInfo *info = nullptr)
     {
         if (full())
             return;
         const QString key = fileKey(absolutePath);
-        if (byList ? givenNotByList.contains(key) : given.contains(key))
+        if (givenBefore(key, source))
             return;
-        keep(key, byList);
+        QString realKey;
+        if (source == ByPick && info && !picked.isEmpty()) {
+            const QString real = realPath(*info);
+            if (!real.isEmpty())
+                realKey = fileKey(real);
+            if (realKey == key)
+                realKey.clear();
+            else if (!realKey.isEmpty() && givenBefore(realKey, source))
+                return;
+        }
+        keep(key, source);
+        if (!realKey.isEmpty())
+            keep(realKey, source);
         give({absolutePath});
     }
 
@@ -553,7 +580,7 @@ struct Scan
             else if (isKnownNonMedia(info.fileName()) || (playlistDepth > 0 && !notPicked && isPicked(info)))
                 return;
             else
-                giveNamed(info.absoluteFilePath(), playlistDepth > 0);
+                giveNamed(info.absoluteFilePath(), playlistDepth > 0 ? ByList : ByPick, &info);
         } else if (!(quiet && isGoneFromItsFolder(url.isLocalFile() || !raw.contains(QLatin1String("://")), path))) {
             give({raw});
         }
@@ -608,7 +635,7 @@ struct Scan
     {
         const QStringList files = cueSheetFiles(info.absoluteFilePath());
         if (!cueIsForPicked(info, files)) {
-            giveNamed(info.absoluteFilePath(), playlistDepth > 0);
+            giveNamed(info.absoluteFilePath(), playlistDepth > 0 ? ByList : ByPick);
             return;
         }
         if (files.size() < 2)
@@ -621,7 +648,7 @@ struct Scan
             const QFileInfo track(file);
             if (track.isFile()) {
                 if (!isKnownNonMedia(track.fileName()))
-                    giveNamed(track.absoluteFilePath(), true);
+                    giveNamed(track.absoluteFilePath(), ByList);
                 continue;
             }
             // Written for "02.wav", ripped to "02.flac": the media file of
@@ -642,7 +669,7 @@ struct Scan
             }
             const auto found = byStem.constFind(stemKey(track.absoluteFilePath()));
             if (found != byStem.constEnd())
-                giveNamed(*found, true);
+                giveNamed(*found, ByList);
         }
     }
 
@@ -664,9 +691,9 @@ struct Scan
     }
 
     /// Hands over the media files of one folder and returns its subfolders,
-    /// both in natural order of their names. Files given before (by a pick
-    /// or a list, `given`), and files picked by name, which play where they
-    /// were picked, are left out.
+    /// both in natural order of their names. Files given before (by a
+    /// pick, a list or a folder, `given`), and files picked by name, which
+    /// play where they were picked, are left out.
     std::vector<Folder> read(const Folder &folder, bool keepKeys)
     {
         const QString canonical = QFileInfo(folder.path).canonicalFilePath();
@@ -718,7 +745,7 @@ struct Scan
                 break;   // the rest wouldn't play: no keys for them
             if (keyed) {
                 QString key = fileKey(f.second);
-                if (given.contains(key))
+                if (given.contains(key))   // by anything
                     continue;
                 if (keepKeys)
                     keys.push_back(std::move(key));
@@ -729,7 +756,7 @@ struct Scan
         // differ only in case (a drive of a Mac formatted to tell case
         // apart): its keys count only for what comes after it.
         for (QString &key : keys)
-            keep(std::move(key), false);
+            keep(key, ByFolder);
         give(std::move(out));
 
         std::vector<Folder> subfolders;
@@ -884,7 +911,7 @@ bool naturalLess(const QString &a, const QString &b)
 void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
                const std::function<bool()> &keepGoing, int limit, int maxFolders)
 {
-    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}, {}, {}, {}, false, {}};
+    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}, {}, {}, false, {}};
     // The files picked by name (all of an album's files selected and
     // dropped, say): a playlist or CUE sheet picked with them doesn't play
     // them twice (Scan::playlist(), Scan::cueIsForPicked()). Only those
