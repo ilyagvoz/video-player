@@ -19,7 +19,9 @@ read. This test fails if a FAIL line loses them.
    failed test's Actual and Expected values; a CMake error whose message is
    under its heading; five failed compiles, two on one shared header; a step
    that prints nothing; colour codes and the home folder; a very long line; a
-   line the result already shows; a program left running). The summary file
+   line the result already shows; a program left running; the PC's marker
+   where it left out the middle of a long step, right after a CMake heading
+   and a list, and between more errors than fit). The summary file
    must have "why:" lines under every FAIL line, none elsewhere, and the
    lines that say why. Run again with BASH_COMPAT=3.2 (bash's own 3.2 rules,
    the Mac's bash), with mkfifo failing (the plain-pipe way), and with each
@@ -28,8 +30,9 @@ read. This test fails if a FAIL line loses them.
 
 3. The PC script, by reading (no PowerShell here): a failed Step keeps its
    message and its programs' lines as the step's cause (a long step's first
-   5000 and last 15000 lines); Get-StepCause has the awk program's joins
-   and order; every FAIL that the script sets outside Step sets a cause
+   5000 and last 15000 lines, with a marker between them when it left lines
+   out, the very line the Mac runs above read); Get-StepCause has the awk
+   program's joins and order, and its handling of that marker; every FAIL that the script sets outside Step sets a cause
    beside it; both summaries (screen and file) print the why: lines under
    each line; it reads the same rules file. Whether Get-StepCause chooses as
    the awk program does is not run.
@@ -52,6 +55,11 @@ MAC = os.path.join(REPO, "scripts", "local", "build-macos.sh")
 PC = os.path.join(REPO, "scripts", "local", "build-windows.ps1")
 RULES = os.path.join(REPO, "scripts", "local", "failure-causes.txt")
 BASH = shutil.which("bash") or "/bin/bash"
+# The line that build-windows.ps1's Step puts where it left out the middle of
+# a long step's output (here for 25002 lines left out). No join or list may
+# reach across it: else a CMake heading or a list whose first line falls just
+# before the cut takes an unrelated line from the end of the output.
+CUT_MARKER = "[... 25002 lines left out here: the log has them ...]"
 
 FAILURES = []
 
@@ -249,6 +257,31 @@ compile_fn() {
 }
 block_fn() { echo 'error: the build broke'; return 2; }
 '''
+# Steps whose output has the PC's cut marker in it (the Mac never cuts, but
+# reads the marker as the PC does).
+CUTS = r'''
+cut_heading_fn() {
+    echo '-- Detecting CXX compile features'
+    echo 'CMake Error at CMakeLists.txt:24 (find_package):'
+    echo '%(cut)s'
+    echo '  [12/80] Building CXX object src/CMakeFiles/vp.dir/main.cpp.obj'
+    echo 'ninja: build stopped: subcommand failed.'
+    return 1
+}
+cut_list_fn() {
+    echo 'The following tests FAILED:'
+    echo '%(cut)s'
+    printf '\t  9 - copied from a test log (Passed)\n'
+    echo 'error: tests failed'
+    return 8
+}
+cut_count_fn() {
+    echo 'error: first'; echo 'error: second'
+    echo '%(cut)s'
+    echo 'error: third'; echo 'error: fourth'
+    return 1
+}
+'''.replace("%(cut)s", CUT_MARKER)
 RUN = r'''
 step "Good step" ok_fn
 step "Smoke test (add-ons)" addons_fn check
@@ -272,6 +305,9 @@ if [[ -z ${SKIP_LINGER:-} ]]; then
 fi
 step "Configure (CMake)" cmake_fn check
 step "Compile" compile_fn check
+step "Cut after a CMake heading" cut_heading_fn check
+step "Cut after a list's head" cut_list_fn check
+step "Cut between errors" cut_count_fn check
 step "Build" block_fn
 step "After the build" ok_fn
 '''
@@ -314,7 +350,7 @@ def run_mac(tmp, label, parts, summary, env_extra=None, awk=None, no_fifo=False,
     ]) + "\n"
     script = os.path.join(work, "harness.sh")
     with open(script, "w") as f:
-        f.write(head + parts + ADDONS + OTHERS + RUN + summary)
+        f.write(head + parts + ADDONS + OTHERS + CUTS + RUN + summary)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VP_", "BASH_COMPAT", "SKIP_LINGER"))}
     env.update(PATH=bin_dir + os.pathsep + env.get("PATH", "/usr/bin:/bin"), HOME=home, LC_ALL="C")
     if not linger:
@@ -363,7 +399,7 @@ def check_mac(label, r, text, detail, linger_txt=None):
     expect("%s: every FAIL line has why: lines" % label, not lost, "no why: under " + ", ".join(lost) + "\n" + detail)
     expect("%s: no why: lines under other lines" % label, not stray, ", ".join(stray) + "\n" + detail)
     expect("%s: at most three why: lines each, each at most 300 characters plus its note" % label,
-           all(len(w) <= 3 and all(len(x) <= 300 + len(" [+99 more like these in the log]") for x in w)
+           all(len(w) <= 3 and all(len(x) <= 300 + len(" [+99 more like these, and 99999 lines unread, in the log]") for x in w)
                for _, _, w in blocks), detail)
 
     def why(name):
@@ -427,6 +463,16 @@ def check_mac(label, r, text, detail, linger_txt=None):
                  "~/video-player/src/ui/c.cpp:40:9: error: use of undeclared identifier 'm_c'",
                  "~/video-player/src/ui/e.cpp:40:9: error: use of undeclared identifier 'm_e'"
                  " [+1 more like these in the log]"], "\n".join(w) + "\n" + detail)
+    w = why("Cut after a CMake heading")
+    expect("%s: the PC's cut marker: the line after it is not joined onto a CMake heading just before it" % label,
+           w == ["CMake Error at CMakeLists.txt:24 (find_package):"], "\n".join(w) + "\n" + detail)
+    w = why("Cut after a list's head")
+    expect("%s: the PC's cut marker: a list's head just before it takes no item after it" % label,
+           w == ["The following tests FAILED:", "error: tests failed"], "\n".join(w) + "\n" + detail)
+    w = why("Cut between errors")
+    expect("%s: the PC's cut marker is no cause, and the count says how many lines were not read" % label,
+           w == ["error: first", "error: second",
+                 "error: fourth [+1 more like these, and 25002 lines unread, in the log]"], "\n".join(w) + "\n" + detail)
     w = why("Build")
     st_after = by.get("After the build", ("missing", []))[0]
     expect("%s: a failed build step: its why:, and the next step NOT RUN without one" % label,
@@ -486,11 +532,14 @@ def test_pc():
     expect("PC: build-windows.ps1 is plain ASCII (Windows PowerShell 5.1 reads it in the PC's code page)", ascii_ok)
     m = re.search(r"^function Step\(.*?^\}$", text, re.M | re.S)
     step = m.group(0) if m else ""
-    expect("PC: a failed Step keeps its message and its programs' lines as its cause",
+    expect("PC: a failed Step keeps its message and its programs' lines as its cause, a marker where it left lines out",
            bool(re.search(r"catch \{.*\$script:Causes\[\$name\] = Get-StepCause \$msg "
-                          r"\(@\(\$script:StepOutput\) \+ @\(\$script:StepTail\)\)", step, re.S))
+                          r"\(@\(\$script:StepOutput\) \+ \$cut \+ @\(\$script:StepTail\)\)", step, re.S))
+           and "$cut = @(if ($script:StepDropped -gt 0) { \"%s\" })"
+               % CUT_MARKER.replace("25002", "$($script:StepDropped)") in step
            and "$script:StepOutput = New-Object System.Collections.Generic.List[string]" in step
-           and "$script:StepTail = New-Object 'System.Collections.Generic.Queue[string]'" in step, step)
+           and "$script:StepTail = New-Object 'System.Collections.Generic.Queue[string]'" in step
+           and "$script:StepDropped = 0" in step, step)
     m = re.search(r"^function Native\(.*?^\}$", text, re.M | re.S)
     native = m.group(0) if m else ""
     expect("PC: Native keeps each line its program prints while a step runs, its error output too",
@@ -505,7 +554,7 @@ def test_pc():
            and "$script:StepOutput.Count -lt $script:StepHeadMax" in add
            and "$script:StepTail.Enqueue($line)" in add
            and re.search(r"if \(\$script:StepTail\.Count -gt \$script:StepTailMax\) "
-                         r"\{ \[void\]\$script:StepTail\.Dequeue\(\) \}", add) is not None, add)
+                         r"\{ \[void\]\$script:StepTail\.Dequeue\(\); \$script:StepDropped\+\+ \}", add) is not None, add)
     m = re.search(r"^function Get-StepCause\(.*?^\}$", text, re.M | re.S)
     gsc = m.group(0) if m else ""
     expect("PC: Get-StepCause joins Actual/Expected lines (item) and the line under a 2+ heading, as the Mac's awk does",
@@ -514,6 +563,13 @@ def test_pc():
            and "$joinNext.Text = $joinNext.Text + ' ' + $s" in gsc
            and "if ($kind.EndsWith('+')) { $joinNext = $c }" in gsc
            and "[int]($kind.TrimEnd('+'))" in gsc, gsc)
+    marker = gsc.find("if ($s -cmatch '^\\[\\.\\.\\. ([0-9]+) lines left out here') {")
+    expect("PC: Get-StepCause reads Step's cut marker as the Mac's awk does: no cause, it ends every join, "
+           "and the count says how many lines were not read",
+           re.match(r"^\[\.\.\. ([0-9]+) lines left out here", CUT_MARKER) is not None
+           and 0 <= marker < gsc.find("$prev = $last") < gsc.find("if ($joinNext) {")
+           and "$joinNext = $null; $inList = $null; $itemOf = $null\n            continue" in gsc[marker:marker + 300]
+           and '" [+$more more like these, and $unread lines unread, in the log]"' in gsc, gsc)
     expect("PC: Get-StepCause takes the 2s alone when there is no 1, and cuts a joined line at 300",
            "$from = if ($t1.Count -gt 0) { $t1 } elseif ($t2.Count -gt 0) { $t2 } else { $t3 }" in gsc
            and "if ($t1.Count -gt 0) {\n        foreach ($c in $t2)" in gsc

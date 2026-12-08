@@ -636,7 +636,10 @@ function Limit-CauseLine([string]$s, [int]$limit = 200) {
 # more than fit: the first ones and the last, with "[+N more ...]"; none: its
 # last lines). A failed test's Actual and Expected lines, and the line under
 # CMake's "CMake Error at ...:" heading, are joined onto the line they belong
-# to; such a line is cut at 300 characters, any other at 200.
+# to; such a line is cut at 300 characters, any other at 200. Step's marker
+# where it left out the middle of a long step ("[... <n> lines left out
+# here: ...]") is no cause and ends any join or list, so nothing joins across
+# the cut; "[+N more ...]" then also says how many lines were not read.
 function Get-StepCause([string]$message, $lines, [int]$max = 2) {
     $cands = New-Object System.Collections.Generic.List[object]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -645,9 +648,15 @@ function Get-StepCause([string]$message, $lines, [int]$max = 2) {
     $joinNext = $null   # the heading that the next line joins (kind 2+)
     $prev = ''
     $last = ''
+    $unread = 0         # lines left out at Step's cut marker
     foreach ($raw in @($lines)) {
         $s = Format-CauseLine ([string]$raw)
         if (-not $s) { continue }
+        if ($s -cmatch '^\[\.\.\. ([0-9]+) lines left out here') {
+            $unread += [long]$Matches[1]
+            $joinNext = $null; $inList = $null; $itemOf = $null
+            continue
+        }
         $prev = $last
         $last = $s
         if ($joinNext) {
@@ -716,7 +725,10 @@ function Get-StepCause([string]$message, $lines, [int]$max = 2) {
     $shown = @($cands | Where-Object { $pick.Contains($_.Index) })
     for ($i = 0; $i -lt $shown.Count; $i++) {
         $line = Limit-CauseLine $shown[$i].Text $(if ($shown[$i].Joined) { 300 } else { 200 })
-        if ($i -eq ($shown.Count - 1) -and $more -gt 0) { $line += " [+$more more like these in the log]" }
+        if ($i -eq ($shown.Count - 1) -and $more -gt 0) {
+            $note = if ($unread -gt 0) { " [+$more more like these, and $unread lines unread, in the log]" } else { " [+$more more like these in the log]" }
+            $line += $note
+        }
         $out += $line
     }
     if ($shown.Count -eq 0) {
@@ -734,6 +746,7 @@ function Step($name, [scriptblock]$body, [switch]$Check) {
     $t = Get-Date
     $script:StepOutput = New-Object System.Collections.Generic.List[string]
     $script:StepTail = New-Object 'System.Collections.Generic.Queue[string]'
+    $script:StepDropped = 0
     try {
         & $body
         $script:Results[$name] = 'PASS ({0:N0} s)' -f ((Get-Date) - $t).TotalSeconds
@@ -741,7 +754,12 @@ function Step($name, [scriptblock]$body, [switch]$Check) {
         $msg = $_.Exception.Message
         Write-Host "FAILED: $msg" -ForegroundColor Red
         $script:Results[$name] = 'FAIL'
-        try { $script:Causes[$name] = Get-StepCause $msg (@($script:StepOutput) + @($script:StepTail)) } catch { $script:Causes[$name] = @($msg) }
+        try {
+            # A marker where Add-StepOutput left lines out, so that no join
+            # or list in Get-StepCause reaches across the cut.
+            $cut = @(if ($script:StepDropped -gt 0) { "[... $($script:StepDropped) lines left out here: the log has them ...]" })
+            $script:Causes[$name] = Get-StepCause $msg (@($script:StepOutput) + $cut + @($script:StepTail))
+        } catch { $script:Causes[$name] = @($msg) }
         $script:Failed = $true
         if (-not $Check) { $script:Blocked = $true }
     } finally {
@@ -758,14 +776,16 @@ function Exec($what) {   # throw if the last native command failed
 }
 
 # A step's program lines, kept for its why: lines: its first 5000 and its
-# last 15000, so the end of a long step, where it failed, is always there.
+# last 15000, so the end of a long step, where it failed, is always there;
+# StepDropped counts the lines left out between them.
 $script:StepHeadMax = 5000
 $script:StepTailMax = 15000
+$script:StepDropped = 0
 function Add-StepOutput([string]$line) {
     if ($null -eq $script:StepOutput) { return }
     if ($script:StepOutput.Count -lt $script:StepHeadMax) { $script:StepOutput.Add($line); return }
     $script:StepTail.Enqueue($line)
-    if ($script:StepTail.Count -gt $script:StepTailMax) { [void]$script:StepTail.Dequeue() }
+    if ($script:StepTail.Count -gt $script:StepTailMax) { [void]$script:StepTail.Dequeue(); $script:StepDropped++ }
 }
 
 # Runs a program with its output also in the log (Windows PowerShell's
