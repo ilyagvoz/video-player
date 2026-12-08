@@ -104,6 +104,22 @@ bool setUserSize(MpvPlayer &player, const char *name, QSize size)
     return mpv_set_property(player.handle(), name, MPV_FORMAT_NODE, &node) >= 0;
 }
 
+// mpv's user-data property, which the size tests use to stand in for mpv's
+// reports and replies, came with mpv 0.36; BUILDING.md allows 0.33. Asked
+// once: on an older mpv those tests skip, and say why, rather than fail.
+// Any other error setting it fails the test that uses it, as before.
+bool hasUserData(MpvPlayer &player)
+{
+    static const bool has = mpv_set_property_string(player.handle(), "user-data/vp-test/probe", "1")
+                            != MPV_ERROR_PROPERTY_NOT_FOUND;
+    return has;
+}
+#define VP_NEEDS_USER_DATA(player)                                                                     \
+    do {                                                                                               \
+        if (!hasUserData(player))                                                                      \
+            VP_SKIP("this mpv has no user-data property (it came with mpv 0.36)");                     \
+    } while (false)
+
 // mpv shows no picture track (vid=no): mpv gives "no" back as false.
 bool pictureOff(MpvPlayer &player)
 {
@@ -553,7 +569,8 @@ private slots:
         // Only reads settle the size here, so the stand-in comes first:
         // mpv's own report of the new size could otherwise come before it.
         QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
-        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(1000, 500)), "this mpv has no user-data");
+        VP_NEEDS_USER_DATA(player);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(1000, 500)), "setting mpv's user-data failed");
         QList<QSize> settledAt;
         connect(&player, &MpvPlayer::videoSizeSettled, this, [&] { settledAt.append(player.videoSize()); });
         const QString next = media("clip_160x90.mp4");
@@ -581,7 +598,8 @@ private slots:
         player.load(media("color_720x1280.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
         QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
-        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(720, 1280)), "this mpv has no user-data");
+        VP_NEEDS_USER_DATA(player);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(720, 1280)), "setting mpv's user-data failed");
         QVERIFY(mpv_observe_property(player.handle(), MpvPlayer::kVideoSizeReportId, "user-data/vp-test/size",
                                      MPV_FORMAT_NODE) >= 0);
         QTest::qWait(100);
@@ -614,7 +632,8 @@ private slots:
         player.load(media("color_720x1280.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
         QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
-        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(720, 1280)), "this mpv has no user-data");
+        VP_NEEDS_USER_DATA(player);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(720, 1280)), "setting mpv's user-data failed");
         QVERIFY(mpv_observe_property(player.handle(), MpvPlayer::kVideoSizeReportId, "user-data/vp-test/size",
                                      MPV_FORMAT_NODE) >= 0);
         QTest::qWait(100);
@@ -635,6 +654,45 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
         QCOMPARE(settledAt, QList<QSize>{QSize(160, 90)});
+    }
+
+    // A reply to a read of the picture's size that comes after Next was
+    // pressed, before the next file has started, is not the next file's
+    // size, though it still carries the file generation of now: the player
+    // reads the size at each playback-restart (a seek's too), and Next can
+    // come between that read and its reply. The test holds mpv before it
+    // starts the next file, and makes such a reply: a read of a size
+    // neither file has (mpv's user-data) under the generation of now.
+    void sizeReplyAfterNextIsNotTheNextFilesSize()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("color_720x1280.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        // Only the read stands in here: mpv's own reports of the size are off.
+        QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        VP_NEEDS_USER_DATA(player);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(1000, 500)), "setting mpv's user-data failed");
+        QList<QSize> settledAt;
+        connect(&player, &MpvPlayer::videoSizeSettled, this, [&] { settledAt.append(player.videoSize()); });
+        {
+            holdmpv::BeforeNextFile hold(player);
+            player.load(media("clip_160x90.mp4"));
+            QVERIFY(hold.reached());
+            QVERIFY(player.isStarting());
+            const quint64 now = player.fileGeneration();
+            QVERIFY(mpv_get_property_async(player.handle(), MpvPlayer::kVideoSizeReadTag | now,
+                                           "user-data/vp-test/size", MPV_FORMAT_NODE) >= 0);
+            QTest::qWait(200);   // the reply comes and is read
+            QCOMPARE(player.fileGeneration(), now);   // the next file still waits
+            QVERIFY2(!player.isVideoSizeSettled() && settledAt.isEmpty(),
+                     "a size read before the next file started was taken for its own");
+            QCOMPARE(player.videoSize(), QSize(720, 1280));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QCOMPARE(settledAt, QList<QSize>{QSize(160, 90)});
+        QCOMPARE(player.videoSize(), QSize(160, 90));
     }
 
     void audioOnlyHasNoVideoSize()
@@ -1097,6 +1155,53 @@ private slots:
         QSignalSpy bar(&player, &MpvPlayer::positionChanged);
         QTRY_VERIFY2_WITH_TIMEOUT(!bar.isEmpty() && bar.last().first().toDouble() > player.position() - 0.01
                                       && player.position() > 5.5, qPrintable(QString::number(player.position())), 2000);
+    }
+
+    // Paused on a song after a held jump, a keyframe seek that isn't made
+    // (a drag back by less than mpv's short reading: the "picture" is
+    // already past it) ends the hold, like any seek: the time is mpv's
+    // reading, as after every keyframe seek paused on a song, not the
+    // place asked for, which nothing has moved to. finishSeek() then lands
+    // exactly there and holds it again.
+    void keyframeSeekNotMadeEndsTheHold()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.6, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        player.seekRelative(20, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(150);
+        const double held = player.position();
+        const double reads = player.shownPosition();
+        QVERIFY2(held - reads > 0.05, "not held: nothing to check");
+
+        const double between = (held + reads) / 2;
+        QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+        player.seekTo(between, /*exact=*/false);   // back, but not past mpv's reading
+        QVERIFY2(!player.isSeeking(), "the keyframe seek was made: nothing to check");
+        QVERIFY(player.isKeyframeSeek());
+        QVERIFY2(std::abs(player.position() - reads) < 0.001,
+                 qPrintable(QStringLiteral("held at %1, mpv reads %2, a seek to %3 not made: the time shows %4")
+                                .arg(held).arg(reads).arg(between).arg(player.position())));
+        QVERIFY(!bar.isEmpty());
+        QVERIFY2(std::abs(bar.last().first().toDouble() - reads) < 0.001,
+                 qPrintable(QStringLiteral("the bar shows %1, mpv reads %2").arg(bar.last().first().toDouble()).arg(reads)));
+
+        player.finishSeek();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(150);
+        QVERIFY2(std::abs(player.position() - between) < 0.001,
+                 qPrintable(QStringLiteral("finished at %1, not %2").arg(player.position()).arg(between)));
     }
 
     // While a seek runs, position() is where it goes, never where the

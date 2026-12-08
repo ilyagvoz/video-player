@@ -111,10 +111,12 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   off for its first read, then on), and those reads stop after about a
   second (picture left off, mpv's own size reports turned off); a reply to
   a read made for the last file that comes once the next has started is
-  dropped, and so is a size report that comes before the next file starts,
-  or while an older file starts after a newer one was asked for (the test
-  stands in for both with mpv's `user-data`, and holds mpv with
-  `tests/HoldMpv.h`).
+  dropped, and so is a reply that comes after the next file was asked for
+  and before it starts (Next pressed between a read and its reply), and a
+  size report that comes before the next file starts, or while an older
+  file starts after a newer one was asked for (the test stands in for these
+  with mpv's `user-data`, and holds mpv with `tests/HoldMpv.h`). mpv got
+  `user-data` in 0.36: on an older mpv those four tests skip and say so.
 
 How close Fit gets, measured on 4,000 random screens at each of eight scaling
 levels (100 % to 300 %):

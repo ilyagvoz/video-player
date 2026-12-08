@@ -651,6 +651,10 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     if (m_duration > 0 && !m_durationEstimated)
         target = std::min(target, m_duration);
     const double from = seekBase();
+    // Any seek ends the hold, also a keyframe seek that startSeek() doesn't
+    // make: the time is then mpv's reading, as after every keyframe seek
+    // paused on sound, and finishSeek() lands exactly and holds again
+    // (tst_player keyframeSeekNotMadeEndsTheHold).
     m_seekHeld = false;
     m_resumeHeld = false;
     qCDebug(lcSeek, "[%05lld] asked: %.3f s %s, from %.3f s (picture at %.3f s)%s", seekLogClock(), target,
@@ -991,7 +995,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                 applyDuration(*static_cast<double *>(prop->data));
         } else if ((event.reply_userdata & kVideoParamsReplyTag)
                    && (event.reply_userdata & ~kVideoParamsReplyTag) == m_fileGeneration) {
-            // A reply for this file, unless a newer one was asked for since.
+            // A reply for this file, unless a newer one was asked for since:
+            // a read made at a seek's playback-restart can be answered after
+            // load(), with this generation still (tst_player
+            // sizeReplyAfterNextIsNotTheNextFilesSize).
             if (m_videoSizeSettled || m_starting)
                 break;
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
