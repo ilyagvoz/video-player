@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/Ra144TimeFix.h"
+#include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
 #include "player/WavHeaderFix.h"
 
@@ -52,6 +53,12 @@ Route routeFor(const QString &path)
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
         route.url = wavfix::streamUrl(path);
     } else if (ra144fix::isRealMediaFileName(path)) {
+        // RealAudio's old format (".ra" 0xfd) can't be seeked in, and a
+        // newer mpv's first seek in it lost its sound (RealAudio1.h).
+        if (realaudio1::isOldFormatFile(path)) {
+            route.url = realaudio1::streamUrl(path);
+            return route;
+        }
         if (ra144fix::checkFile(path).needed())
             route.url = ra144fix::streamUrl(path);
         // FFmpeg's RealMedia files have no index: FFmpeg finds a place in

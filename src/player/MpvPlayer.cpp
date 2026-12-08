@@ -4,6 +4,7 @@
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
+#include "player/RealAudio1.h"
 #include "player/WavHeaderFix.h"
 #include "player/PlaybackPolicy.h"
 
@@ -392,16 +393,19 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     // RealAudio 14.4 sound FFmpeg stamped 0:00, so the sound survives a skip
     // (Ra144TimeFix.h): read through streams of the app's own, chosen as
     // mpv opens a file (LocalStreams.h).
+    // And RealAudio's old format (".ra" 0xfd) through one that can't seek,
+    // so that mpv's first seek doesn't lose its sound (RealAudio1.h).
     const bool wav = wavfix::registerProtocol(m_mpv);
     const bool rm = ra144fix::registerProtocol(m_mpv);
-    if (wav && rm) {
+    const bool ra1 = realaudio1::registerProtocol(m_mpv);
+    if (wav && rm && ra1) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
     }
     if (!m_localStreams)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
-                 "and some RealVideo files lose their sound on a skip");
+                 "some RealVideo files lose their sound on a skip, and old RealAudio files may play nothing");
 
     if (mode == Mode::Render) {
         // Codecs whose hardware decoder already failed on this computer go

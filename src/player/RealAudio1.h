@@ -1,0 +1,44 @@
+#pragma once
+
+#include <QString>
+
+class QIODevice;
+struct mpv_handle;
+
+/// RealAudio files in the old format, with no packets: ".ra" 0xfd at the
+/// start, then RealAudio's own header (version 3 is RealAudio 1.0, 14.4
+/// sound; versions 4 and 5 came with RealAudio 2 to 5), then the sound's
+/// bytes. FFmpeg reads them all one way (its rm demuxer, "old format"): the
+/// sound has no times, and FFmpeg can't seek in them at all.
+///
+/// mpv newer than 0.37 (the Windows and Mac builds' libmpv) seeks to the
+/// start when it turns on a file's sound track, as it does for a sound
+/// track switched on later (mpv's "demux: allow refresh seek for non-video
+/// streams"). In such a file that seek fails, and FFmpeg has then dropped
+/// the sound it read while it looked at the file (its first 32 KB, or all
+/// of a short file): a short file ended at once with nothing heard, and a
+/// longer one lost its first seconds (8 s of 14.4 sound; seen under Wine
+/// with the Windows build's libmpv; Ubuntu's mpv 0.37 plays them whole).
+///
+/// So the app hands mpv such a file through a stream of its own ("vpra1://",
+/// mpv's stream_cb API) that reads the file as it is, from its start to its
+/// end, and can't seek: mpv then calls the file not seekable and seeks in
+/// it no more (medialength::seekingFor() already keeps the app from seeking
+/// in it: its clock stands still). The file on disk is never changed.
+namespace realaudio1 {
+
+/// True if `file` (open, any position) starts with ".ra" 0xfd: RealAudio's
+/// old format. Leaves the position where it was.
+bool isOldFormat(QIODevice &file);
+
+/// isOldFormat() on the file at `path`; false if it can't be read.
+bool isOldFormatFile(const QString &path);
+
+/// Registers the "vpra1" protocol on this mpv core (call once). False if
+/// libmpv refused.
+bool registerProtocol(mpv_handle *mpv);
+
+/// The URL to hand mpv's loadfile for the file at `path`.
+QString streamUrl(const QString &path);
+
+} // namespace realaudio1
