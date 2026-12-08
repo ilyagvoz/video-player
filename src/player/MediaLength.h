@@ -39,12 +39,16 @@ struct Seeking {
 };
 
 /// Seeking in a file of FFmpeg's format `format` (mpv's file-format), whose
-/// length is `seconds` (0 if unknown). Raw video streams (H.264, HEVC,
-/// Dirac, MJPEG), Flash .swf and id's .roq game videos have no index and no
+/// length is `seconds` (0 if unknown), and whose only sound, in a file
+/// without video, is in FFmpeg's codec `audioOnlyCodec` (empty for a file
+/// with video, or while unknown). Raw video streams (H.264, HEVC, Dirac,
+/// MJPEG), Flash .swf and id's .roq game videos have no index and no
 /// timestamps to find a place by: FFmpeg can't seek in them, though mpv
-/// calls every local file seekable. Nor in RealAudio 1.0 (.ra, "rm" without
-/// a length), whose clock doesn't move either. A RealMedia file with a
-/// length (.rm, .rmvb) has an index and seeks.
-Seeking seekingFor(const QString &format, double seconds);
+/// calls every local file seekable. Nor in RealAudio 1.0 (.ra: "rm" without
+/// a length, or RealAudio 14.4 sound alone), whose clock doesn't move
+/// either: a .ra written to a pipe, as a stream recorder writes it, states
+/// an hour in its header. A RealMedia file with a length and other sound or
+/// a picture (.rm, .rmvb) has an index and seeks.
+Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec = {});
 
 } // namespace medialength

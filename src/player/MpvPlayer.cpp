@@ -67,6 +67,8 @@ constexpr quint64 kSeekReplyTag = quint64(1) << 61;
 constexpr quint64 kFormatReplyTag = quint64(1) << 60;
 // The same for the read of a new file's length when it has loaded.
 constexpr quint64 kLengthReplyTag = quint64(1) << 59;
+// The same for the read of its tracks that checkLength() sends.
+constexpr quint64 kTracksReplyTag = quint64(1) << 57;
 // The same for the read of a new file's picture size once its first picture
 // is shown (isVideoSizeSettled()).
 constexpr quint64 kVideoParamsReplyTag = MpvPlayer::kVideoSizeReadTag;
@@ -856,7 +858,27 @@ void MpvPlayer::checkLength()
     // plain read waits for it, freezing the window for 0.2-0.5 s at the
     // start of every file on a slow computer. The answer comes as an event
     // (countFramesIfNeeded()).
+    //
+    // Its tracks first, the same way: a RealMedia file with RealAudio 14.4
+    // sound alone can't be seeked in, whatever length it states
+    // (medialength::seekingFor()).
+    mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+}
+
+QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
+{
+    QString codec;
+    for (const QVariant &t : tracks) {
+        const QVariantMap track = t.toMap();
+        const QString type = track.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("video") && !track.value(QStringLiteral("albumart")).toBool()
+            && !track.value(QStringLiteral("image")).toBool())
+            return {};   // a picture that moves: not sound alone
+        if (type == QLatin1String("audio") && track.value(QStringLiteral("selected")).toBool())
+            codec = track.value(QStringLiteral("codec")).toString();
+    }
+    return codec;
 }
 
 void MpvPlayer::countFramesIfNeeded(const QString &format)
@@ -929,8 +951,18 @@ void MpvPlayer::updateSeeking()
 {
     // Until mpv has said the format (a moment after the file loads), and
     // between files: a seek is allowed, as before the format was asked.
-    const medialength::Seeking now = m_fileFormat.isEmpty() ? medialength::Seeking{}
-                                                            : medialength::seekingFor(m_fileFormat, m_duration);
+    const medialength::Seeking now
+        = m_fileFormat.isEmpty() ? medialength::Seeking{}
+                                 : medialength::seekingFor(m_fileFormat, m_duration, m_audioOnlyCodec);
+    if (!now.clockRuns && m_duration > 0) {
+        // Where the clock stands still, a length stated in the header (an
+        // hour, in a RealAudio file written to a pipe) is no place on it
+        // either: the length is unknown, as in the same file written to a
+        // file. setDurationOverride() comes back here with it.
+        qInfo("mpv: the file says it lasts %.0f s, but its clock doesn't run: its length is unknown", m_duration);
+        setDurationOverride(0);
+        return;
+    }
     if (now.canSeek == m_seekSupport.canSeek && now.clockRuns == m_seekSupport.clockRuns)
         return;
     m_seekSupport = now;
@@ -1055,6 +1087,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
             m_videoSizeSettled = true;
             emit videoSizeSettled();
+        } else if ((event.reply_userdata & kTracksReplyTag)
+                   && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data)
+                m_audioOnlyCodec = audioOnlyCodec(nodeToVariant(static_cast<mpv_node *>(prop->data)).toList());
+            updateSeeking();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -1131,6 +1169,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_durationEstimated = false;
         m_fileBytes = 0;
         m_fileFormat.clear();
+        m_audioOnlyCodec.clear();
         updateSeeking();
         if (m_demuxerOffset != 0.0) {
             m_demuxerOffset = 0.0;
@@ -1340,6 +1379,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             m_idle = v;
             if (v) {
                 m_fileFormat.clear();   // nothing plays: nothing to seek in
+                m_audioOnlyCodec.clear();
                 updateSeeking();
             }
             emit idleChanged(v);

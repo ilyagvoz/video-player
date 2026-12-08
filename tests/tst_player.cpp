@@ -1864,6 +1864,14 @@ private slots:
         QVERIFY(!seekingFor(QStringLiteral("rm"), 0).clockRuns);
         QVERIFY(seekingFor(QStringLiteral("rm"), 30).canSeek);
         QVERIFY(seekingFor(QStringLiteral("rm"), 30).clockRuns);
+        // RealAudio 14.4 alone doesn't seek even with a length: written to
+        // a pipe, its header states an hour. With RealVideo, or AC-3 sound
+        // alone, a file with that hour seeks.
+        QVERIFY(!seekingFor(QStringLiteral("rm"), 3600, QStringLiteral("ra_144")).canSeek);
+        QVERIFY(!seekingFor(QStringLiteral("rm"), 3600, QStringLiteral("ra_144")).clockRuns);
+        QVERIFY(seekingFor(QStringLiteral("rm"), 3600, {}).canSeek);
+        QVERIFY(seekingFor(QStringLiteral("rm"), 3600, QStringLiteral("ac3")).canSeek);
+        QVERIFY(seekingFor(QStringLiteral("mov,mp4,m4a,3gp,3g2,mj2"), 30, QStringLiteral("ra_144")).canSeek);
         // Raw streams FFmpeg does seek in, also without a length.
         for (const char *format : {"mpegvideo", "h263", "h261", "obu", "mlp", "truehd", "mov,mp4,m4a,3gp,3g2,mj2", ""})
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).canSeek, format);

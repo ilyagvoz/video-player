@@ -120,6 +120,9 @@ ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=10" \
        -f lavfi -i "sine=frequency=440:sample_rate=11025:duration=10" \
        -c:v flv -q:v 31 -c:a libmp3lame -b:a 8k -ac 1 -f swf -shortest flash_160x96.swf
 ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a real_144 tone_ra144.ra
+# The same written to a pipe, as a stream recorder writes it: its header
+# states an hour
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a real_144 -f rm - > tone_ra144_piped.ra
 ```
 
 | File | Content |
@@ -156,4 +159,4 @@ ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a r
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
-| raw_160x90.h264, flash_160x96.swf, tone_ra144.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window) |
+| raw_160x90.h264, flash_160x96.swf, tone_ra144.ra, tone_ra144_piped.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_piped.ra states a length of an hour |

@@ -115,8 +115,9 @@ exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 Some formats have no index and no timestamps to find a place by, and
 FFmpeg can't seek in them at all, though mpv calls every local file
 seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac and
-MJPEG, Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra, which
-has no length). A seek there, even back to the start, ends playback: the
+MJPEG, Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra:
+RealMedia with RealAudio 14.4 sound alone, which states no length, or,
+written to a pipe as a stream recorder writes it, an hour). A seek there, even back to the start, ends playback: the
 picture froze, paused, and Play after the end did nothing. Measured with
 mpv 0.37 and FFmpeg 6.1 on 30-second files; a list, not a test seek, since
 a failed seek can't be undone (`medialength::seekingFor`).
@@ -127,7 +128,9 @@ the bar; the seek bar shows how far the file has played, in grey and with no
 handle, takes no click or drag, and says the same when hovered; an unknown
 length shows as "–:––", not 0:00; and Play after the end, or Previous,
 opens the file again. RealAudio 1.0's clock stands still while it plays
-(mpv reports about -0.3 s throughout), so its time played is "–:––" too.
+(mpv reports about -0.3 s throughout), so its time played is "–:––" too,
+and so is a length its header states. RealMedia with RealVideo, or with
+AC-3 sound alone, seeks, also with that hour.
 
 ## What stays slow
 
