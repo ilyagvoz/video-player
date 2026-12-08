@@ -63,6 +63,18 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   earlier (mpv's `hr-seek-demuxer-offset`: the lateness plus 1 s, doubling,
   at most 60 s, for that file only). From then on that file's seeks land on
   the first try.
+- **ADPCM WAVs whose header misstates their bytes per second** (IMA and
+  Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
+  that figure alone, and FFmpeg's own encoder (every release up to 8.1)
+  writes 16000 there whatever the codec makes. In a 30 s IMA ADPCM WAV it
+  made, a skip to 20 s read from 29 s while the clock showed 20 s, and the
+  file ended 0.7 s later; in an 8 kHz Microsoft ADPCM WAV the same skip
+  went past the end and playback stood still. For these two codecs the true
+  figure follows from the header (block size, samples per block, rate), so
+  the player hands such a file to mpv through a read-only stream of its own
+  (`vpwav://`, `src/player/WavHeaderFix.h`) that reads it as it is, with
+  only those four header bytes put right; files whose figure is within 2 %
+  open as before, and the file on disk is never changed.
 - **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
   FFmpeg guesses from its first frames' bitrate: an hour-long file that is
   quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
@@ -185,7 +197,12 @@ lands on the handle; and, with loose limits, that a single exact press takes
 less than 4 s; and that a held key's repeats ask for keyframe seeks, not
 exact ones. `tst_player` checks that exact seeks land in an MPEG-TS
 (`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
-target-while-seeking position, and the AVI frame count (`noindex.avi`). It
+target-while-seeking position, and the AVI frame count (`noindex.avi`).
+In a few milliseconds it checks that a skip to 1 s in a 6 s IMA ADPCM WAV
+with FFmpeg's header (written by the test, a different tone each second)
+plays the last 5 s with each second's tone in place (the sound goes to a
+file, mpv's `ao=pcm`; before the fix 2.1 s were heard), and which WAV
+headers get put right. It
 also checks, in about 6 s, what holds on any machine and fails if its part
 of the player is taken out: pacing (three keyframe seeks at once show the
 first one's picture, then the last one's) and the skipped backward keyframe
