@@ -80,6 +80,33 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   (`vpwav://`, `src/player/WavHeaderFix.h`) that reads it as it is, with
   only those four header bytes put right; files whose figure is within 2 %
   open as before, and the file on disk is never changed.
+- **RealMedia videos with RealAudio 14.4 sound, as FFmpeg writes them**:
+  FFmpeg's RealMedia writer stamps every 14.4 sound packet 0:00 (it gets
+  the codec's frame length as 0; FFmpeg 6.1, and its code as of December
+  2026). mpv then hears the sound stand still at the start: the picture
+  fell about half a second behind the sound in the first seconds, and after
+  any skip mpv threw away every sound packet as "before the place skipped
+  to", so the rest of the film, and every later skip, played silent. Each
+  14.4 frame is 20 bytes and 20 ms of sound, so the player hands such a
+  file to mpv through a read-only stream of its own (`vpra144://`,
+  `src/player/Ra144TimeFix.h`) that reads it as it is, with only those
+  packets' times put right: 20 ms for each frame before them. It finds the
+  packets as mpv reads, so a file opens as fast as before. Only files with
+  a picture whose first 14.4 packets all say 0:00 go this way; sound
+  whose packets carry their times, as the format means them to, other
+  sound, and 14.4 sound alone (RealAudio, below) open as before, and the
+  file on disk is never changed. Such a file has no index, and FFmpeg
+  finds a place in it by guessing from the packets it lands on; a guess
+  that lands inside a picture can make the skip fail and land late (a
+  skip to 5 s in an 8 s film landed near 6.8 s), unless FFmpeg has
+  already seen every packet. Before the fix mpv read the whole file ahead
+  (the sound at 0:00 never reached its 1 s ahead); now the player asks
+  for that, for these files only (mpv still keeps at most 150 MB ahead).
+  Other RealMedia written by FFmpeg, with AC-3 sound for one, has the
+  same weakness and is read ahead as any other file. Which files go
+  through either stream is decided as mpv opens them, on a thread of
+  their own (`src/player/LocalStreams.h`), so a file on a stalled drive
+  doesn't hold the window.
 - **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
   FFmpeg guesses from its first frames' bitrate: an hour-long file that is
   quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
@@ -130,7 +157,8 @@ length shows as "–:––", not 0:00; and Play after the end, or Previous,
 opens the file again. RealAudio 1.0's clock stands still while it plays
 (mpv reports about -0.3 s throughout), so its time played is "–:––" too,
 and so is a length its header states. RealMedia with RealVideo, or with
-AC-3 sound alone, seeks, also with that hour.
+AC-3 sound alone, seeks, also with that hour, and RealVideo keeps its 14.4
+sound through a skip (above).
 
 ## What stays slow
 
@@ -229,7 +257,14 @@ In a few milliseconds it checks that a skip to 1 s in a 6 s IMA ADPCM WAV
 with FFmpeg's header (written by the test, a different tone each second)
 plays the last 5 s with each second's tone in place (the sound goes to a
 file, mpv's `ao=pcm`; before the fix 2.1 s were heard), and which WAV
-headers get put right. It
+headers get put right; the same for a skip to 5 s in an 8 s RealVideo
+file with 14.4 sound written by FFmpeg (`rv10_ra144_piped.rm`: the last
+3 s, each second's tone in place; before the fix none was heard; it also
+checks that such a file is read to its end ahead, and the next file
+isn't), and which RealMedia files get their sound's times put right;
+and that neither check holds the window (a FIFO named `.wav` or `.rm`).
+`tst_window` checks that the arrow key skips 5 s in that file, landing
+there, and its sound plays on from there. It
 also checks, in about 6 s, what holds on any machine and fails if its part
 of the player is taken out: pacing (three keyframe seeks at once show the
 first one's picture, then the last one's) and the skipped backward keyframe

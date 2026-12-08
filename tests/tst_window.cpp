@@ -1358,6 +1358,51 @@ private slots:
         QVERIFY(!time->text().contains(QStringLiteral("–")));
     }
 
+    void realVideoWith144SoundSkipsWithItsSound()
+    {
+        // RealVideo with RealAudio 14.4 sound, written to a pipe: its header
+        // states an hour, like the RealAudio above, but it has a picture,
+        // so it seeks and shows its times (a stated length, wrong as it is,
+        // is the file's own). FFmpeg stamped all its sound 0:00, so after
+        // an arrow key the sound was gone for good; the app now reads it
+        // with the sound stamped right (Ra144TimeFix.h).
+        MpvPlayer *player = m_window->player();
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        m_window->openFiles({data("rv10_ra144_piped.rm")});   // 8 s, "1:00:00"
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isStarting(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("1:00:00"), 3000);
+        QTest::qWait(300);   // its format and tracks known by now
+        QVERIFY(player->canSeek() && player->clockRuns());
+        QCOMPARE(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("1:00:00"));
+        // From the start, paused, so the 3 s of sound after the skip can't
+        // run out before they are looked at on a busy machine.
+        // Read whole ahead of play: FFmpeg wrote it with no index
+        // (LocalStreams.h).
+        QTRY_VERIFY_WITH_TIMEOUT(
+            player->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool(),
+            3000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.2, 3000);   // started, so it stays paused
+        player->pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 3000);
+        player->seek(0.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() < 0.2, 3000);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 5.0) < 0.2,
+                                  qPrintable(QStringLiteral("at %1 s").arg(player->position())), 3000);
+        QVERIFY(player->isPaused() && !player->isAtEnd());
+        // Its sound goes on from there, in step with the picture.
+        player->play();
+        QVariant sound;
+        QTRY_VERIFY2_WITH_TIMEOUT((sound = player->getMpvProperty(QStringLiteral("audio-pts"))).isValid()
+                                      && sound.toDouble() > 4.9,
+                                  qPrintable(QStringLiteral("sound at %1, picture at %2")
+                                                 .arg(sound.toString(), QString::number(player->position()))),
+                                  3000);
+        QVERIFY2(std::abs(sound.toDouble() - player->position()) < 0.5,
+                 qPrintable(QStringLiteral("sound at %1, picture at %2")
+                                .arg(sound.toString(), QString::number(player->position()))));
+    }
+
     void volumeBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});

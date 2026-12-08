@@ -3,9 +3,6 @@
 #include <QString>
 #include <QtGlobal>
 
-#include <memory>
-#include <thread>
-
 class QIODevice;
 struct mpv_handle;
 
@@ -27,10 +24,11 @@ struct mpv_handle;
 /// header put right. Files whose header is right, and all other WAVs, are
 /// opened as before. The file on disk is never changed.
 ///
-/// Which WAVs need it is decided on a thread of its own (OnLoad), never on
-/// the window's: reading a header can wait, as on a stalled network drive.
-/// And on Windows the stream opens the file the way mpv opens files, so
-/// that it can still be renamed, moved or deleted while it plays.
+/// Which WAVs need it is decided as mpv opens them, on a thread of its own,
+/// never on the window's (LocalStreams.h): reading a header can wait, as on
+/// a stalled network drive. And on Windows the stream opens the file the
+/// way mpv opens files, so that it can still be renamed, moved or deleted
+/// while it plays.
 namespace wavfix {
 
 /// Where the header's bytes-per-second figure is and what it should say.
@@ -60,36 +58,5 @@ bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv for the WAV at `path`.
 QString streamUrl(const QString &path);
-
-/// Decides, for each file mpv is about to open, whether it goes through the
-/// stream, on a thread of this object's own: mpv's "on_load" hook, on a
-/// client of its own, with checkFile() there. The player hands mpv a WAV
-/// by its path; mpv waits for this before it opens the file, while the
-/// window goes on. Delete it before the mpv core (mpv_terminate_destroy),
-/// after stopping playback: a check that still waits (a stalled drive) is
-/// then left behind, not waited for, and mpv, stopped, doesn't open the file.
-class OnLoad
-{
-public:
-    explicit OnLoad(mpv_handle *mpv);
-    ~OnLoad();
-    OnLoad(const OnLoad &) = delete;
-    OnLoad &operator=(const OnLoad &) = delete;
-
-    /// False if libmpv refused the client or the hook.
-    bool ok() const { return m_ok; }
-
-private:
-    struct Shared;
-    void run();
-    // checkFile(path).needed() on a thread of its own; false if OnLoad
-    // closes first.
-    bool needsFix(const QString &path);
-
-    mpv_handle *m_client = nullptr;
-    std::shared_ptr<Shared> m_shared;
-    bool m_ok = false;
-    std::thread m_thread;
-};
 
 } // namespace wavfix
