@@ -155,8 +155,12 @@ private slots:
         qint64 pictureAt = -1;
         QElapsedTimer clock;
         // The first frame the widget draws for mpv once the new video's size
-        // is known: that file's picture (nothing played before it).
-        QMetaObject::Connection swapped = connect(video, &QOpenGLWidget::frameSwapped, this, [&] {
+        // is known: that file's picture (nothing played before it). The
+        // connection lives as long as `watch`, a local: a check that fails
+        // and returns early leaves no slot behind that reads this frame's
+        // variables.
+        QObject watch;
+        connect(video, &QOpenGLWidget::frameSwapped, &watch, [&] {
             if (pictureAt < 0 && video->framesAnswered() > answeredBefore
                 && m_window->player()->videoSize().isValid())
                 pictureAt = clock.elapsed();
@@ -165,8 +169,7 @@ private slots:
         m_external->add({path});
         QVERIFY2(!empty->isVisible(), "the invitation to open files stays while the opened file waits");
         QTRY_VERIFY_WITH_TIMEOUT(pictureAt >= 0, 15000);
-        disconnect(swapped);
-        empty->removeEventFilter(&counter);
+        empty->removeEventFilter(&counter);   // (also undone if `counter` goes first)
         qInfo("first picture %lld ms after the file was handed over", pictureAt);
         QCOMPARE(m_window->player()->currentFile(), path);
         QCOMPARE(shown, 0);
