@@ -125,7 +125,10 @@ macOS itself may load into any app from the Mac's own add-on folders (input
 methods, audio, camera and professional video plug-ins and the like, in
 `/Library` or `~/Library`) belong to other programs on that Mac, so they are
 listed as notes, not failures; a library from Homebrew, MacPorts, a build
-folder or anywhere else still fails, naming the file. The check's own
+folder or anywhere else still fails, naming the file (also `/Users/Shared`,
+which is no one's home, and a path through the data volume,
+`/System/Volumes/Data/...`, which is judged as the same path without that
+prefix, never as part of macOS). The check's own
 test, `tests/packaging/check_bundle_libs_test.py`, runs in `ctest` on any
 machine.
 

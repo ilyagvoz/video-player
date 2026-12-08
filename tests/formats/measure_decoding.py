@@ -13,8 +13,11 @@ On a computer whose graphics chip decodes the format, the first run should
 name a hardware decoder and use far less processor time than the second.
 A clip that the app can't play to the end, or that is still playing at its
 limit (3 x its length + 60 s; the app is then stopped), fails the run (exit
-code 1). The numbers themselves are reported, not judged, and a clip that
-FFmpeg can't make is reported as not measured.
+code 1). The numbers themselves are reported, not judged. A clip that
+FFmpeg can't make is reported as not measured; when no clip at all could be
+made, nothing was measured, and that fails the run too (exit code 1, and a
+summary line that starts with "NOT MEASURED"), so a check that measured
+nothing never reads as passed.
 
 The owner's local checks run it (scripts/local/build-macos.sh,
 scripts/local/build-windows.ps1). By hand:
@@ -85,6 +88,8 @@ def make_clip(ffmpeg, clip, work, seconds):
             if os.path.exists(tmp):
                 os.remove(tmp)
             continue
+        except OSError as e:   # no FFmpeg there at all
+            return None, f"could not run {ffmpeg}: {e.strerror or e}"
         if p.returncode == 0:
             os.replace(tmp, path)
             print(f"  made {os.path.basename(path)} in {time.monotonic() - t0:.0f} s")
@@ -316,12 +321,23 @@ def main():
             parts.append(f"{clip['label']}: {describe(mine[0]['decoder'])} {mine[0]['cpu_percent']:.0f}% CPU, "
                          f"{mine[0]['dropped']} dropped (software {mine[1]['cpu_percent']:.0f}%, "
                          f"{mine[1]['dropped']} dropped)")
-    summary = "; ".join(parts) or ("nothing measured: " + "; ".join(skipped) if skipped else "nothing measured")
+    if rows:
+        # A clip FFmpeg couldn't make (the AV1 one, without an AV1 encoder)
+        # is named beside the ones measured.
+        parts += [f"{s.split(': ', 1)[0]}: not measured" for s in skipped]
+        summary = "; ".join(parts)
+    else:
+        # Nothing was played, so nothing was checked: never a pass.
+        failed = True
+        why = "; ".join(skipped) or "no clip was chosen"
+        summary = (f"NOT MEASURED: no 4K clip could be made, so the app played nothing ({why}). "
+                   "Needs an FFmpeg with libx265 (and libsvtav1 or libaom-av1 for AV1)")
     with open(os.path.join(args.out, "summary.txt"), "w", encoding="utf-8") as f:
         f.write(summary + "\n")
     print(summary)
-    # Reported, not judged: only a clip the app couldn't play fails the run.
-    # A clip FFmpeg couldn't make is reported as not measured.
+    # Reported, not judged: only a clip the app couldn't play, or nothing
+    # measured at all, fails the run. A clip FFmpeg couldn't make, beside
+    # one that was measured, is reported as not measured.
     return 1 if failed else 0
 
 

@@ -153,7 +153,12 @@ an Intel Mac, or macOS 13 or 14, Homebrew would compile `ffmpeg-full` and
 most of what it needs from source, which takes hours, so the script instead
 installs `libvorbis theora speex` and builds a small FFmpeg itself, once,
 into `deps/ffmpeg-clips` (5–20 minutes, from the same source as Homebrew's
-FFmpeg).
+FFmpeg, checked by its SHA-256 before anything is installed or built).
+
+On an Apple Silicon Mac, run it from Terminal as it is, not under Rosetta.
+If the Terminal it runs in does use Rosetta ("Open using Rosetta" in
+Terminal's Get Info), the script notices and starts itself again as Apple
+Silicon code; if it can't, it stops at once and says how to run it.
 
 ### Each run
 
@@ -208,7 +213,11 @@ installs a test copy in a temporary folder, which it deletes.
   Apple M3 or newer, an NVIDIA RTX 30, AMD RX 6000 or Intel 11th-generation
   or newer; on older ones "software" for AV1 is normal.) The full table is in
   `dist/decoding-4k/decoding.md`. The first run makes the two clips, which
-  takes a minute or two; the check then takes about two minutes.
+  takes a minute or two; the check then takes about two minutes. If FFmpeg
+  can make only the HEVC clip, the line says "4K AV1: not measured" and the
+  check still passes. **FAIL: NOT MEASURED** means FFmpeg could make neither
+  clip, so nothing was checked; the line gives FFmpeg's reason: please paste
+  the summary.
 - If the window-size test crashes on the Mac, the script saves the crash
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger

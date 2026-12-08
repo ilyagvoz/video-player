@@ -77,6 +77,26 @@ BREW_TOOLS=(meson ninja pkgconf nasm)
 SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4 tests/data/tune.mid)
 PRORES_CLIP=tests/data/prores_1s.mov
 
+# A shell that Rosetta translates runs as Intel code on an Apple Silicon Mac
+# (Terminal or Claude Code set to "Open using Rosetta", or started from an
+# Intel program): uname -m says x86_64, so this script would take the Intel
+# Mac's way (build its own FFmpeg for the format test), and Homebrew in
+# /opt/homebrew refuses to run as Intel code. So the script starts itself
+# again as Apple Silicon code; if that can't be done, it stops and says how.
+# (sysctl.proc_translated is 1 only under Rosetta; Intel Macs don't have it.)
+if [[ $(sysctl -n sysctl.proc_translated 2>/dev/null) == 1 ]]; then
+    if [[ -z ${VP_ROSETTA_RESTARTED:-} ]] && arch -arm64 /usr/bin/true 2>/dev/null; then
+        echo "This shell runs under Rosetta (as Intel code) on an Apple Silicon Mac: starting again as Apple Silicon code."
+        VP_ROSETTA_RESTARTED=1 exec arch -arm64 /bin/bash "$0" ${1+"$@"}
+    fi
+    echo "error: this shell runs under Rosetta (as Intel code) on an Apple Silicon Mac, and" >&2
+    echo "  couldn't start this script again as Apple Silicon code. Homebrew and the build need that." >&2
+    echo "  Fix: run it as  arch -arm64 /bin/bash scripts/local/build-macos.sh  (with the same options)," >&2
+    echo "  or open Terminal without Rosetta (Finder > Applications > Utilities > Terminal > Get Info:" >&2
+    echo "  untick \"Open using Rosetta\") and run it from there." >&2
+    exit 2
+fi
+
 CLEAN=0
 FORMATS=1
 BRANCH=""
@@ -190,7 +210,10 @@ check_tools() {
         xcrun --find swiftc >/dev/null 2>&1 || missing+=("Swift compiler (part of the Xcode command line tools):  xcode-select --install")
     fi
     local brew=""
-    if command -v brew >/dev/null 2>&1; then brew="$(command -v brew)"
+    # On Apple Silicon, Homebrew's own place first: an Intel Homebrew in
+    # /usr/local, earlier on the PATH, can't install Apple Silicon packages.
+    if [[ $(uname -m) == arm64 && -x /opt/homebrew/bin/brew ]]; then brew=/opt/homebrew/bin/brew
+    elif command -v brew >/dev/null 2>&1; then brew="$(command -v brew)"
     elif [[ -x /opt/homebrew/bin/brew ]]; then brew=/opt/homebrew/bin/brew
     elif [[ -x /usr/local/bin/brew ]]; then brew=/usr/local/bin/brew
     fi
@@ -546,27 +569,38 @@ ffmpeg_full_ready_made() {
 }
 
 build_clip_ffmpeg() {
-    local brew prefix f need=() tarball src="$DEPS/ffmpeg-clips-src" work="$DEPS/ffmpeg-clips-build" jobs
+    local brew prefix f need=() tarball src="$DEPS/ffmpeg-clips-src" work="$DEPS/ffmpeg-clips-build" jobs got
     brew="$(cat "$STATE/brew")"
     prefix="$("$brew" --prefix)"
+    # The source first, checked by its SHA-256 before anything is installed
+    # or built: a wrong download, or a wrong pin, stops here at once.
+    mkdir -p "$src" || return 1
+    tarball="$src/ffmpeg-$CLIP_FFMPEG_VER.tar.xz"
+    if [[ ! -f $tarball || "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$CLIP_FFMPEG_SHA256" ]]; then
+        echo "Downloading $CLIP_FFMPEG_URL"
+        if ! curl -fL --retry 4 --retry-delay 5 -o "$tarball.part" "$CLIP_FFMPEG_URL"; then
+            rm -f "$tarball.part"
+            echo "error: could not download $CLIP_FFMPEG_URL (see curl's message above); nothing was built" >&2
+            return 1
+        fi
+        got="$(shasum -a 256 "$tarball.part" | cut -d' ' -f1)"
+        if [[ $got != "$CLIP_FFMPEG_SHA256" ]]; then
+            rm -f "$tarball.part"
+            echo "error: the downloaded ffmpeg-$CLIP_FFMPEG_VER.tar.xz is not the file this script expects, so nothing was built." >&2
+            echo "  Its SHA-256 is $got;" >&2
+            echo "  the pin (CLIP_FFMPEG_SHA256 in scripts/local/build-macos.sh, the same as Homebrew's ffmpeg $CLIP_FFMPEG_VER) is $CLIP_FFMPEG_SHA256." >&2
+            echo "  The download was cut or changed on the way, or the pin is wrong. Run this script again once;" >&2
+            echo "  if it says this again, don't change the pin yourself: show this message to whoever maintains the project." >&2
+            return 1
+        fi
+        mv "$tarball.part" "$tarball" || return 1
+    fi
     for f in "${CLIP_FFMPEG_LIBS[@]}"; do
         "$brew" list --formula "$f" >/dev/null 2>&1 || need+=("$f")
     done
     if [[ ${#need[@]} -gt 0 ]]; then
         echo "Installing with Homebrew (codec libraries for FFmpeg): ${need[*]}"
         "$brew" install "${need[@]}" || return 1
-    fi
-    mkdir -p "$src" || return 1
-    tarball="$src/ffmpeg-$CLIP_FFMPEG_VER.tar.xz"
-    if [[ ! -f $tarball || "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$CLIP_FFMPEG_SHA256" ]]; then
-        echo "Downloading $CLIP_FFMPEG_URL"
-        curl -fL --retry 4 --retry-delay 5 -o "$tarball.part" "$CLIP_FFMPEG_URL" || return 1
-        if [[ "$(shasum -a 256 "$tarball.part" | cut -d' ' -f1)" != "$CLIP_FFMPEG_SHA256" ]]; then
-            rm -f "$tarball.part"
-            echo "error: ffmpeg-$CLIP_FFMPEG_VER.tar.xz doesn't match its SHA-256 ($CLIP_FFMPEG_SHA256)" >&2
-            return 1
-        fi
-        mv "$tarball.part" "$tarball" || return 1
     fi
     # (Called where set -e is off, so each step says itself when it fails.)
     rm -rf "${work:?}" "${CLIP_FFMPEG_DIR:?}"

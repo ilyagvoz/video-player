@@ -63,6 +63,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mac_bundle_libs
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
     set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+    # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
+    # could make no clip measured nothing and must not pass.
+    add_test(NAME measure_decoding_verdict
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
+    set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
 endif()
 
 # backgroundScanGivesTheSameListInBatches expects the window's thread to take
