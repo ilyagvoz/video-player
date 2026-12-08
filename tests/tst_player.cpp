@@ -4,6 +4,7 @@
 // window-size logic rely on.
 
 #include "HoldMpv.h"
+#include "Skip.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
@@ -709,7 +710,7 @@ private slots:
     void seekThatCantBeMadeEnds()
     {
 #ifdef Q_OS_WIN
-        QSKIP("reads the file through a POSIX pipe (fd://)");
+        VP_SKIP("reads the file through a POSIX pipe (fd://)");
 #else
         for (const char *log : {"", "no"}) {
             qputenv("VP_MPV_LOG", log);

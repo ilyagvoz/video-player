@@ -20,6 +20,7 @@
 // without two screens, it skips, unless VP_REQUIRE_SCREENS=1 (as on CI).
 
 #include "OwnSettings.h"
+#include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "sizing/WindowMemory.h"
@@ -143,7 +144,7 @@ private slots:
         if (!why.isEmpty()) {
             if (qEnvironmentVariableIntValue("VP_REQUIRE_SCREENS"))
                 QFAIL(qPrintable(why));
-            QSKIP(qPrintable(why));
+            VP_SKIP(qPrintable(why));
         }
     }
 
