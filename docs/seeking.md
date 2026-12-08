@@ -95,18 +95,25 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   a picture whose first 14.4 packets all say 0:00 go this way; sound
   whose packets carry their times, as the format means them to, other
   sound, and 14.4 sound alone (RealAudio, below) open as before, and the
-  file on disk is never changed. Such a file has no index, and FFmpeg
-  finds a place in it by guessing from the packets it lands on; a guess
-  that lands inside a picture can make the skip fail and land late (a
-  skip to 5 s in an 8 s film landed near 6.8 s), unless FFmpeg has
-  already seen every packet. Before the fix mpv read the whole file ahead
-  (the sound at 0:00 never reached its 1 s ahead); now the player asks
-  for that, for these files only (mpv still keeps at most 150 MB ahead).
-  Other RealMedia written by FFmpeg, with AC-3 sound for one, has the
-  same weakness and is read ahead as any other file. Which files go
-  through either stream is decided as mpv opens them, on a thread of
-  their own (`src/player/LocalStreams.h`), so a file on a stalled drive
-  doesn't hold the window.
+  file on disk is never changed. Which files go through either stream is
+  decided as mpv opens them, on a thread of their own
+  (`src/player/LocalStreams.h`), so a file on a stalled drive doesn't
+  hold the window.
+- **RealMedia written by FFmpeg** (any sound: 14.4, AC-3, ...) has no
+  index: the header's index offset is 0. FFmpeg then finds a place by a
+  search that reads from the middle of a packet, and it can take bytes of
+  a picture or of the sound for a packet header: the skip lands late, or
+  runs off the end and ends the file (in an 8 s film with AC-3 sound,
+  paused skips to 4.5, 5.5 and 6.5 s did). Reading the whole file ahead
+  is not enough (5.5 s still failed: FFmpeg searches between the
+  keyframes it knows). So for a RealMedia file whose header names no
+  index the player has mpv read it whole ahead of play and find the place
+  among the packets it holds (`demuxer-readahead-secs` and
+  `demuxer-seekable-cache`, for that file only;
+  `src/player/RealMediaIndex.h`). mpv holds at most 150 MB ahead of the
+  place played and 50 MB behind it; a skip further away than that goes
+  to FFmpeg's search, as before. A file whose header names an index
+  (RealProducer's) is opened as any other.
 - **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
   FFmpeg guesses from its first frames' bitrate: an hour-long file that is
   quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
