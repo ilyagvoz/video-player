@@ -9,11 +9,13 @@
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
+#include "ui/EmptyState.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileOpenEvent>
 #include <QSettings>
@@ -117,6 +119,78 @@ private slots:
         waitPlaying(file("a-first.mp4"));
         QCOMPARE(m_window->playlist()->files(),
                  (QStringList{file("a-first.mp4"), file("b-second.mp4"), file("c-third.mp4")}));
+    }
+
+    // A double-click on a file, with the window empty: the file waits a
+    // moment for the rest of its batch (other selected files), then plays.
+    // Meanwhile the window shows black, never its "Drop videos here"
+    // invitation (it did for that whole moment), and the file's first
+    // picture is on screen soon after. The time allowed is far above what
+    // it takes (about 0.45 s on Linux CI, under 1 s on a loaded computer),
+    // so a busy test machine never trips it; a new wait of a second or
+    // more on this path does.
+    void launchFileShowsBlackThenPictureSoon()
+    {
+        constexpr qint64 kFirstPictureMs = 2000;
+        auto *empty = m_window->findChild<EmptyState *>();
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(empty && video);
+        QTRY_VERIFY(empty->isVisible());   // the invitation, before any open
+        // Every time it shows again, however briefly.
+        int shown = 0;
+        struct ShowCounter : QObject {
+            int *count;
+            explicit ShowCounter(int *c) : count(c) {}
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Show)
+                    ++*count;
+                return false;
+            }
+        } counter(&shown);
+        empty->installEventFilter(&counter);
+
+        const QString path = file("b-second.mp4");
+        const quint64 answeredBefore = video->framesAnswered();
+        qint64 pictureAt = -1;
+        QElapsedTimer clock;
+        // The first frame the widget draws for mpv once the new video's size
+        // is known: that file's picture (nothing played before it).
+        QMetaObject::Connection swapped = connect(video, &QOpenGLWidget::frameSwapped, this, [&] {
+            if (pictureAt < 0 && video->framesAnswered() > answeredBefore
+                && m_window->player()->videoSize().isValid())
+                pictureAt = clock.elapsed();
+        });
+        clock.start();
+        m_external->add({path});
+        QVERIFY2(!empty->isVisible(), "the invitation to open files stays while the opened file waits");
+        QTRY_VERIFY_WITH_TIMEOUT(pictureAt >= 0, 15000);
+        disconnect(swapped);
+        empty->removeEventFilter(&counter);
+        qInfo("first picture %lld ms after the file was handed over", pictureAt);
+        QCOMPARE(m_window->player()->currentFile(), path);
+        QCOMPARE(shown, 0);
+        QVERIFY(!empty->isVisible());
+        QVERIFY2(pictureAt <= kFirstPictureMs,
+                 qPrintable(QStringLiteral("first picture after %1 ms (allowed: %2)").arg(pictureAt).arg(kFirstPictureMs)));
+    }
+
+    // A file that can't be played, opened the same way: once its batch is
+    // in, the invitation to open files comes back (nothing plays).
+    void launchOfNothingPlayableShowsInvitationAgain()
+    {
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        const QString text = m_dir.filePath(QStringLiteral("notes.txt"));
+        QFile f(text);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("not a video");
+        f.close();
+        m_external->add({text});
+        QVERIFY(!empty->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_external->hasPending(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible(), 5000);
+        QVERIFY(m_window->player()->isIdle());
     }
 
     // macOS: files opened in Finder (or dropped on the Dock icon) while the

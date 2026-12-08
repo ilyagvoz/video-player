@@ -529,6 +529,14 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
         addPaths(paths, false, -1, true, order);
 }
 
+void MainWindow::setFilesOnTheWay(bool onTheWay)
+{
+    if (m_filesOnTheWay == onTheWay)
+        return;
+    m_filesOnTheWay = onTheWay;
+    updatePictureState();
+}
+
 void MainWindow::bringToFront()
 {
     if (!isVisible())
@@ -1404,7 +1412,12 @@ void MainWindow::updatePictureState()
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
-    if (nothingLoaded()) {
+    if (nothingLoaded() && m_filesOnTheWay) {
+        // Files opened from outside wait a moment for the rest of their
+        // batch (ExternalOpen): black, as while a file starts, rather than
+        // a moment of "Drop videos here" right after a double-click.
+        m_empty->hide();
+    } else if (nothingLoaded()) {
         m_empty->showWelcome();
         m_empty->show();
     } else if (m_player->isIdle()) {

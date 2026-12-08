@@ -21,6 +21,7 @@ void ExternalOpen::add(const QStringList &files)
         return;
     m_messages.append(files);
     m_timer.start();   // restarts: the batch ends a moment after its last file
+    m_window->setFilesOnTheWay(true);
 }
 
 void ExternalOpen::addFromOtherStart(const QStringList &files)
@@ -49,10 +50,13 @@ void ExternalOpen::flush()
         return;
     if (messages.size() == 1) {
         m_window->openFromOutside(messages.first(), FolderScan::Order::AsGiven);
-        return;
+    } else {
+        QStringList files;
+        for (const QStringList &message : messages)
+            files += message;
+        m_window->openFromOutside(files, FolderScan::Order::AsDrop);
     }
-    QStringList files;
-    for (const QStringList &message : messages)
-        files += message;
-    m_window->openFromOutside(files, FolderScan::Order::AsDrop);
+    // After: by now the first file is asked for (or the window says why
+    // nothing plays), so the invitation to open files doesn't flash back.
+    m_window->setFilesOnTheWay(false);
 }
