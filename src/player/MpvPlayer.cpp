@@ -2,6 +2,7 @@
 
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
+#include "player/WavHeaderFix.h"
 #include "player/PlaybackPolicy.h"
 
 #include <mpv/client.h>
@@ -370,6 +371,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     // MIDI files play through the app's own synthesizer (MidiStream.h).
     if (!midi::registerProtocol(m_mpv))
         qWarning("mpv: could not register the MIDI stream; MIDI files won't play");
+    // ADPCM WAVs whose header misstates their bytes per second, so seeks
+    // land where the clock says (WavHeaderFix.h).
+    if (!wavfix::registerProtocol(m_mpv))
+        qWarning("mpv: could not register the WAV stream; skips in some ADPCM WAVs land late");
 
     if (mode == Mode::Render) {
         // Codecs whose hardware decoder already failed on this computer go
@@ -510,8 +515,17 @@ void MpvPlayer::load(const QString &path)
 #else
     constexpr bool kWindows = false;
 #endif
-    const QString target = !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)
-        ? midi::streamUrl(path) : pathForMpv(path, kWindows);
+    // An ADPCM WAV whose header misstates its bytes per second goes through
+    // a stream that puts that figure right, or its seeks land late
+    // (WavHeaderFix.h). The same: everything reported names `path`.
+    const bool local = !path.contains(QLatin1String("://"));
+    QString target;
+    if (local && midi::isMidiFileName(path))
+        target = midi::streamUrl(path);
+    else if (local && wavfix::isWavFileName(path) && wavfix::checkFile(path).needed())
+        target = wavfix::streamUrl(path);
+    else
+        target = pathForMpv(path, kWindows);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
