@@ -20,8 +20,9 @@ read. This test fails if a FAIL line loses them.
    under its heading; five failed compiles, two on one shared header; a step
    that prints nothing; colour codes and the home folder; a very long line; a
    line the result already shows; a program left running; the PC's marker
-   where it left out the middle of a long step, right after a CMake heading
-   and a list, and between more errors than fit). The summary file
+   where it left out the middle of a long step, right after a CMake heading,
+   a list and a FAIL! line whose Actual/Expected lines it cut off, and
+   between more errors than fit). The summary file
    must have "why:" lines under every FAIL line, none elsewhere, and the
    lines that say why. Run again with BASH_COMPAT=3.2 (bash's own 3.2 rules,
    the Mac's bash), with mkfifo failing (the plain-pipe way), and with each
@@ -275,6 +276,13 @@ cut_list_fn() {
     echo 'error: tests failed'
     return 8
 }
+cut_item_fn() {
+    echo 'FAIL!  : TestSeek::seekNearTheEnd() Compared values are not the same'
+    echo '%(cut)s'
+    echo '   Actual   (copied.position()): 99'
+    echo '   Expected (7)                : 7'
+    return 8
+}
 cut_count_fn() {
     echo 'error: first'; echo 'error: second'
     echo '%(cut)s'
@@ -307,6 +315,7 @@ step "Configure (CMake)" cmake_fn check
 step "Compile" compile_fn check
 step "Cut after a CMake heading" cut_heading_fn check
 step "Cut after a list's head" cut_list_fn check
+step "Cut after a FAIL! line" cut_item_fn check
 step "Cut between errors" cut_count_fn check
 step "Build" block_fn
 step "After the build" ok_fn
@@ -469,6 +478,10 @@ def check_mac(label, r, text, detail, linger_txt=None):
     w = why("Cut after a list's head")
     expect("%s: the PC's cut marker: a list's head just before it takes no item after it" % label,
            w == ["The following tests FAILED:", "error: tests failed"], "\n".join(w) + "\n" + detail)
+    w = why("Cut after a FAIL! line")
+    expect("%s: the PC's cut marker: Actual/Expected lines after it are not joined onto a FAIL! line just before it"
+           % label,
+           w == ["FAIL! : TestSeek::seekNearTheEnd() Compared values are not the same"], "\n".join(w) + "\n" + detail)
     w = why("Cut between errors")
     expect("%s: the PC's cut marker is no cause, and the count says how many lines were not read" % label,
            w == ["error: first", "error: second",
