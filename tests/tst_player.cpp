@@ -1480,6 +1480,11 @@ private slots:
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
         QVERIFY(player.canSeek());
         QVERIFY(player.clockRuns());
+        // Read to its end ahead of play, and kept (no index). With sound
+        // written to a file mpv reads ahead that far anyway, so the setting
+        // itself is checked too.
+        const double readahead = player.getMpvProperty(QStringLiteral("demuxer-readahead-secs")).toDouble();
+        QVERIFY2(readahead >= 3600, qPrintable(QString::number(readahead)));
         QTRY_VERIFY_WITH_TIMEOUT(
             player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool(),
             kTimeoutMs);
