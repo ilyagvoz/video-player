@@ -15,9 +15,15 @@ namespace media {
 /// plays. Case-insensitive; the path need not exist.
 bool hasMediaExtension(const QString &fileName);
 
-/// The extensions hasMediaExtension() accepts, as name patterns ("*.mp4"),
-/// sorted: the "Video and audio files" filter of the Open dialogs.
+/// The extensions hasMediaExtension() accepts, and those of playlists
+/// (M3U, M3U8, PLS) and CUE sheets, as name patterns ("*.mp4"), sorted: the
+/// "Video and audio files" filter of the Open dialogs.
 QStringList mediaNamePatterns();
+
+/// True if any of `paths` is a folder or a playlist (.m3u, .m3u8, .pls):
+/// something that may name any number of files, on any drive, so it is read
+/// in the background (FolderScan), never on the window's thread.
+bool needsReading(const QStringList &paths);
 
 /// True for files that are certainly not something to play: pictures,
 /// subtitles, text, documents, archives, programs, and dot files (such as
@@ -44,6 +50,15 @@ constexpr int kMaxFolderDepth = 64;
 ///    link, or a link that loops back) is read once;
 ///  - a file named directly is kept unless it is known not to be media (an
 ///    unusual extension may still be a format mpv can play);
+///  - a playlist named directly (.m3u, .m3u8, .pls) becomes what it names,
+///    in its order, each entry taken as if named here (a relative path is
+///    relative to the playlist's folder; either kind of slash); a playlist
+///    it names is followed too, a few levels deep, each read once. A folder
+///    scan doesn't read playlists or CUE sheets (the files they name are
+///    found there anyway), and one named together with other files of its
+///    own folder that play is left out, so the files it lists don't play
+///    twice. A saved HLS stream (an .m3u8 with "#EXT-X-" lines) is one
+///    video, kept as it is;
 ///  - anything else that is not an existing path (e.g. an http:// URL) is
 ///    kept as it is;
 ///  - `paths` keeps its own order; files come back as absolute paths.
