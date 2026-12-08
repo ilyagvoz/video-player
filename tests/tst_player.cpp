@@ -904,15 +904,21 @@ private slots:
         }
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        // ao=pcm writes as fast as mpv decodes, paused or not, so mpv may
+        // finish this short file before the skip is sent (it did under
+        // Wine): held at its end, it can still be skipped in.
+        player.setHoldAtEnd(true);
         player.pause();
         player.load(wav);
         QVERIFY(loaded.wait(kTimeoutMs));
         QCOMPARE(loaded.first().first().toString(), wav);
-        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 6.0) < 0.05,
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 6.0) < 0.05 && !restarted.isEmpty(),
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
         player.seek(1.0);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.position() - 1.0) < 0.05, qPrintable(QString::number(player.position())));
+        player.setHoldAtEnd(false);
         player.play();
         QVERIFY(ended.wait(kTimeoutMs));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
