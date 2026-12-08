@@ -627,7 +627,8 @@ private slots:
 
     void init()
     {
-        if (m_measureOnly)
+        // measure() skips unless measuring: it needs no window first.
+        if (m_measureOnly || qstrcmp(QTest::currentTestFunction(), "measure") == 0)
             return;
         QVERIFY(openFile(kData + QStringLiteral("/seek_longgop.mp4")));
     }

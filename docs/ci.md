@@ -52,8 +52,12 @@ How the time is kept down, all inside the one job:
   (about 37 s alone, headless), mostly real-time waits, run as two
   processes each that share out their test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=2`), each with
   its own home folder so saved settings stay apart; together they run every
-  function. `tst_playlist` runs alone (its background-scan test expects the
-  window's thread to keep up). One after another the tests take ~130 s.
+  function. `tst_seek` is split the same way. The timing-sensitive tests
+  (`tst_playlist`, whose background-scan test expects the window's thread to
+  keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
+  tests: they run together once every other test has ended (`DEPENDS` in
+  `tests/CMakeLists.txt`). The longest mostly-waiting tests are started first
+  (`COST`). One after another the tests take ~130 s; side by side about 46 s.
 - **The clips play in four lanes** (`tests/formats/play_lanes.py`), each on
   its own display; the step fails unless every clip has exactly one result.
   One after another they take ~200 s; six lanes on two cores slowed each clip
