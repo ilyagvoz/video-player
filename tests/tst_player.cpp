@@ -2828,7 +2828,7 @@ private slots:
     void fileThatCantSeekPlaysOnThroughASeek()
     {
         using medialength::seekingFor;
-        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq"}) {
+        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "mjpeg", "swf", "roq"}) {
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 0).canSeek, format);
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 12.5).canSeek, format);   // an estimate
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).clockRuns, format);
@@ -2931,11 +2931,16 @@ private slots:
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         double furthest = -1;
         connect(&player, &MpvPlayer::positionChanged, this, [&](double s) { furthest = std::max(furthest, s); });
+        player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
         QCOMPARE(loaded.first().first().toString(), path);   // by its own name
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
                                   QStringLiteral("mjpeg"), kTimeoutMs);
+        // FFmpeg can't seek in raw MJPEG under either name: the seek bar
+        // leaves it playing (medialength::seekingFor()).
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        player.play();
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         // The last picture shows at 0.96 s.

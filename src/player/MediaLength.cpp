@@ -194,9 +194,12 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
     // where it was asked to (a skip to 1, 2, 3 and 5.5 s in an 8 s file,
     // written to a pipe and to a file). RealAudio 1.0 (".ra" 0xfd) has no
     // packets to put right, and still fails.
+    // Raw MJPEG is "jpeg_pipe" as FFmpeg guesses it, and "mjpeg" as the app
+    // opens a .mjpeg/.mjpg file (LocalStreams.h, isRawMotionJpeg()).
     static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
                                         QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
-                                        QStringLiteral("swf"), QStringLiteral("roq")};
+                                        QStringLiteral("mjpeg"), QStringLiteral("swf"),
+                                        QStringLiteral("roq")};
     Seeking s;
     if (kNoSeek.contains(format)) {
         s.canSeek = false;
