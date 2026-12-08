@@ -248,6 +248,57 @@ struct Folder
 /// How deep playlists that name other playlists are followed.
 constexpr int kMaxPlaylistDepth = 8;
 
+/// A key for "the same file" between a path that was picked and one that
+/// a playlist or CUE sheet names: cleaned, in one Unicode form (macOS may
+/// store "é" as "e" and a mark, a playlist as one letter), and on Windows
+/// and macOS, whose drives ignore case, without case.
+QString fileKey(const QString &absolutePath)
+{
+    QString key = QDir::cleanPath(absolutePath).normalized(QString::NormalizationForm_C);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    key = key.toCaseFolded();
+#endif
+    return key;
+}
+
+/// `path` without its extension, as a key (fileKey()).
+QString stemKey(const QString &absolutePath)
+{
+    const QString key = fileKey(absolutePath);
+    const QString suffix = lowerSuffix(key);
+    return suffix.isEmpty() ? key : key.left(key.size() - suffix.size() - 1);
+}
+
+/// The files a CUE sheet names (its FILE lines), resolved like a
+/// playlist's entries.
+QStringList cueSheetFiles(const QString &path)
+{
+    QFile file(path);
+    constexpr qint64 kMaxBytes = 1024 * 1024;   // a CD's sheet is a few KB
+    if (file.size() > kMaxBytes || !file.open(QIODevice::ReadOnly))
+        return {};
+    const QString text = playlistText(file.readAll(), false);
+    const QString folder = QFileInfo(path).absolutePath();
+    QStringList files;
+    for (const QString &raw : text.split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (!line.startsWith(QLatin1String("FILE "), Qt::CaseInsensitive))
+            continue;
+        QString name = line.mid(5).trimmed();
+        if (name.startsWith(QLatin1Char('"'))) {
+            const qsizetype end = name.indexOf(QLatin1Char('"'), 1);
+            name = end > 0 ? name.mid(1, end - 1) : name.mid(1);
+        } else {
+            const qsizetype space = name.lastIndexOf(QLatin1Char(' '));   // FILE name.wav WAVE
+            if (space > 0)
+                name = name.left(space);
+        }
+        if (!name.isEmpty())
+            files.append(resolveEntry(folder, name));
+    }
+    return files;
+}
+
 struct Scan
 {
     const std::function<void(QStringList)> &deliver;
@@ -256,6 +307,53 @@ struct Scan
     QSet<QString> seenPlaylists;   // canonical paths: a list that names itself is read once
     int left = 0;             // files still wanted
     int foldersLeft = 0;      // also bounds a huge tree with few media files
+    // Files picked by name, together with what is read (fileKey(), of the
+    // path as given and of the real one): a playlist picked with them
+    // doesn't play them again.
+    QSet<QString> picked;
+    QSet<QString> pickedStems;   // the same without extensions (CUE sheets)
+
+    void pick(const QFileInfo &info)
+    {
+        picked.insert(fileKey(info.absoluteFilePath()));
+        pickedStems.insert(stemKey(info.absoluteFilePath()));
+        const QString real = info.canonicalFilePath();
+        if (!real.isEmpty()) {
+            picked.insert(fileKey(real));
+            pickedStems.insert(stemKey(real));
+        }
+    }
+
+    bool isPicked(const QFileInfo &info) const
+    {
+        if (picked.isEmpty())
+            return false;
+        if (picked.contains(fileKey(info.absoluteFilePath())))
+            return true;
+        const QString real = info.canonicalFilePath();
+        return !real.isEmpty() && picked.contains(fileKey(real));
+    }
+
+    /// True if the CUE sheet is for a file that was picked: the file it
+    /// names, or one of the same name with another extension (a sheet
+    /// written for "album.wav" beside "album.flac", or with no FILE line
+    /// mpv can find, named like the sheet). mpv plays a sheet whole, so it
+    /// is left out, and the file plays once.
+    bool cueIsForPicked(const QFileInfo &cue) const
+    {
+        if (pickedStems.isEmpty())
+            return false;
+        if (pickedStems.contains(stemKey(cue.absoluteFilePath())))
+            return true;
+        const QStringList files = cueSheetFiles(cue.absoluteFilePath());
+        return std::any_of(files.cbegin(), files.cend(),
+                           [this](const QString &f) {
+                               if (pickedStems.contains(stemKey(f)))
+                                   return true;
+                               const QString real = QFileInfo(f).canonicalFilePath();   // through a link
+                               return !real.isEmpty() && pickedStems.contains(stemKey(real));
+                           });
+    }
 
     bool full() const { return left <= 0; }
 
@@ -273,7 +371,12 @@ struct Scan
     /// is kept unless it is known not to be media, and anything else (a
     /// URL, a path that has gone) is kept as it is, for mpv to open or
     /// report.
-    void named(const QString &raw, int playlistDepth)
+    ///
+    /// `playlistDepth` is 0 for what was picked, and how many playlists deep
+    /// an entry is otherwise. A file that was picked is not given again by
+    /// a playlist. With `quiet`, an entry that names a local file that has
+    /// gone is left out without a word (see playlist()).
+    void named(const QString &raw, int playlistDepth, bool quiet = false)
     {
         if (raw.isEmpty())
             return;
@@ -283,18 +386,29 @@ struct Scan
             path = url.toLocalFile();
         const QFileInfo info(path);
         if (info.isDir()) {
-            tree(info.absoluteFilePath());
+            tree(info.absoluteFilePath(), playlistDepth > 0);
         } else if (info.isFile()) {
             if (isPlaylistFile(info.fileName()))
-                playlist(info, playlistDepth);
-            else if (!isKnownNonMedia(info.fileName()))
+                playlist(info, playlistDepth, quiet);
+            else if (isCueSheet(info.fileName()) && cueIsForPicked(info))
+                return;
+            else if (isKnownNonMedia(info.fileName()) || (playlistDepth > 0 && isPicked(info)))
+                return;
+            else
                 give({info.absoluteFilePath()});
-        } else {
+        } else if (!(quiet && (url.isLocalFile() || !raw.contains(QLatin1String("://"))))) {
             give({raw});
         }
     }
 
-    void playlist(const QFileInfo &info, int depth)
+    /// A playlist picked together with files that it names is the "select
+    /// all" of an album (its songs and its .m3u): what it names beyond
+    /// them (files in other folders, say) still plays, but those files
+    /// don't play twice, and its entries for files that have gone (a list
+    /// that is out of date) are left out quietly, since what was picked
+    /// plays. A playlist that names none of the picked files plays as if
+    /// opened by itself.
+    void playlist(const QFileInfo &info, int depth, bool quiet = false)
     {
         const QString canonical = info.canonicalFilePath();
         if (depth >= kMaxPlaylistDepth || canonical.isEmpty() || seenPlaylists.contains(canonical))
@@ -306,24 +420,31 @@ struct Scan
             give({info.absoluteFilePath()});   // mpv plays it as one video
             return;
         }
+        if (depth == 0 && !picked.isEmpty())
+            quiet = std::any_of(entries.cbegin(), entries.cend(), [this](const QString &entry) {
+                const QUrl url(entry);
+                const QFileInfo named(url.isLocalFile() ? url.toLocalFile() : entry);
+                return named.isFile() && isPicked(named);
+            });
         for (const QString &entry : entries) {
             if (full() || !keepGoing())
                 return;
-            named(entry, depth + 1);
+            named(entry, depth + 1, quiet);
         }
     }
 
     /// Reads `top` and everything below it, depth first: a folder's own
     /// files (by name), then each subfolder (by name) in the same way. A
     /// stack, not recursion, so a very deep tree can't overflow a thread's
-    /// stack (512 KB on macOS).
-    void tree(const QString &top)
+    /// stack (512 KB on macOS). With `skipPicked` (a folder a playlist
+    /// names), files that were picked by name are not given again.
+    void tree(const QString &top, bool skipPicked = false)
     {
         std::vector<Folder> stack{{top, 0}};
         while (!stack.empty() && !full() && foldersLeft > 0 && keepGoing()) {
             const Folder folder = std::move(stack.back());
             stack.pop_back();
-            std::vector<Folder> subfolders = read(folder);
+            std::vector<Folder> subfolders = read(folder, skipPicked);
             // Pushed last first, so the first by name is read next.
             for (auto it = subfolders.rbegin(); it != subfolders.rend(); ++it)
                 stack.push_back(std::move(*it));
@@ -332,7 +453,7 @@ struct Scan
 
     /// Hands over the media files of one folder and returns its subfolders,
     /// both in natural order of their names.
-    std::vector<Folder> read(const Folder &folder)
+    std::vector<Folder> read(const Folder &folder, bool skipPicked)
     {
         const QString canonical = QFileInfo(folder.path).canonicalFilePath();
         if (canonical.isEmpty() || seenDirs.contains(canonical))
@@ -361,7 +482,7 @@ struct Scan
             if (name.startsWith(QLatin1Char('.')))
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
             if (hasMediaExtension(name) && entry.isFile()) {
-                if (!isHidden(entry))
+                if (!isHidden(entry) && !(skipPicked && isPicked(entry)))
                     files.emplace_back(name, entry.absoluteFilePath());
             } else if (entry.isDir() && !isHidden(entry)
                        // An iMovie or Final Cut library is a folder full of
@@ -532,26 +653,30 @@ bool naturalLess(const QString &a, const QString &b)
 void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
                const std::function<bool()> &keepGoing, int limit, int maxFolders)
 {
-    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders};
-    // A playlist or CUE sheet picked together with other files of its own
-    // folder (all of an album's files selected and dropped) lists those
-    // files: it is left out, so they don't play twice.
-    QSet<QString> songFolders;
-    for (const QString &raw : paths) {
+    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}};
+    // The files picked by name (all of an album's files selected and
+    // dropped, say): a playlist or CUE sheet picked with them doesn't play
+    // them twice (Scan::playlist(), Scan::cueIsForPicked()). Only those
+    // that play: a cover picture or subtitle beside them plays nothing.
+    // Looked up only when a playlist or CUE sheet was picked too.
+    const auto localInfo = [](const QString &raw) {
         const QUrl url(raw);
-        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
-        if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName())
-            && !isKnownNonMedia(info.fileName()))   // a cover picture or subtitle beside it plays nothing
-            songFolders.insert(info.absolutePath());
+        return QFileInfo(url.isLocalFile() ? url.toLocalFile() : raw);
+    };
+    const bool listPicked = std::any_of(paths.cbegin(), paths.cend(), [](const QString &raw) {
+        return isPlaylistFile(raw) || isCueSheet(raw);
+    });
+    if (listPicked) {
+        for (const QString &raw : paths) {
+            const QFileInfo info = localInfo(raw);
+            if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName())
+                && !isKnownNonMedia(info.fileName()))
+                scan.pick(info);
+        }
     }
     for (const QString &raw : paths) {
         if (scan.full() || !keepGoing())
             break;
-        const QUrl url(raw);
-        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
-        if (info.isFile() && (isPlaylistFile(info.fileName()) || isCueSheet(info.fileName()))
-            && songFolders.contains(info.absolutePath()))
-            continue;
         scan.named(raw, 0);
     }
 }

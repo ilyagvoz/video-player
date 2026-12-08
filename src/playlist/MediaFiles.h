@@ -55,10 +55,13 @@ constexpr int kMaxFolderDepth = 64;
 ///    relative to the playlist's folder; either kind of slash); a playlist
 ///    it names is followed too, a few levels deep, each read once. A folder
 ///    scan doesn't read playlists or CUE sheets (the files they name are
-///    found there anyway), and one named together with other files of its
-///    own folder that play is left out, so the files it lists don't play
-///    twice. A saved HLS stream (an .m3u8 with "#EXT-X-" lines) is one
-///    video, kept as it is;
+///    found there anyway). Named together with files it lists (all of an
+///    album's files selected and dropped), a playlist doesn't play those
+///    files twice, and its entries for files that have gone are left out
+///    quietly; a CUE sheet named with the file it is for is left out. Named
+///    with other files (a playlist and one unrelated video), each plays.
+///    A saved HLS stream (an .m3u8 with "#EXT-X-" lines) is one video,
+///    kept as it is;
 ///  - anything else that is not an existing path (e.g. an http:// URL) is
 ///    kept as it is;
 ///  - `paths` keeps its own order; files come back as absolute paths.
