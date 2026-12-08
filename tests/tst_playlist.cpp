@@ -914,7 +914,12 @@ private slots:
         touch(root, "Music/Vault/album.flac");
         write("Music/album.cue", "FILE \".archive/album.flac\" WAVE\n  TRACK 01 AUDIO\n");
         write("Music/vault.cue", "FILE \"Vault/album.flac\" WAVE\n  TRACK 01 AUDIO\n");
-        for (QStringList got : both("Music", "album.cue")) {
+        // As on Windows, where a dot folder has no hidden mark: the scan
+        // still leaves it out by its name.
+        media::setHiddenCheckForTests([](const QFileInfo &) { return false; });
+        const QList<QStringList> dotFolder = both("Music", "album.cue");
+        media::setHiddenCheckForTests({});
+        for (QStringList got : dotFolder) {
             got.sort();   // the sheet where it was picked, before or after the folder's files
             QCOMPARE(got, QStringList({"Music/Vault/album.flac", "Music/album.cue"}));
         }
