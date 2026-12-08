@@ -73,6 +73,43 @@ bool writeToneWav(const QString &path, int seconds)
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
+
+// Writes a still picture (a 64x48 grey PPM) to `path`: mpv shows it as an
+// image (current-tracks/video "image"), with no sound and no length.
+bool writeStillPicture(const QString &path)
+{
+    QByteArray data("P6\n64 48\n255\n");
+    data.append(QByteArray(64 * 48 * 3, char(0x80)));
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+// Sets mpv's user-data property `name` to a picture size shaped like mpv's
+// video-out-params (w, h, dw, dh), so a test can stand in for mpv's report
+// or reply about the picture's size.
+bool setUserSize(MpvPlayer &player, const char *name, QSize size)
+{
+    mpv_node values[4];
+    char *keys[4] = {const_cast<char *>("w"), const_cast<char *>("h"), const_cast<char *>("dw"),
+                     const_cast<char *>("dh")};
+    const int numbers[4] = {size.width(), size.height(), size.width(), size.height()};
+    for (int i = 0; i < 4; ++i) {
+        values[i].format = MPV_FORMAT_INT64;
+        values[i].u.int64 = numbers[i];
+    }
+    mpv_node_list list{4, values, keys};
+    mpv_node node;
+    node.format = MPV_FORMAT_NODE_MAP;
+    node.u.list = &list;
+    return mpv_set_property(player.handle(), name, MPV_FORMAT_NODE, &node) >= 0;
+}
+
+// mpv shows no picture track (vid=no): mpv gives "no" back as false.
+bool pictureOff(MpvPlayer &player)
+{
+    const QString vid = player.getMpvProperty(QStringLiteral("vid")).toString();
+    return vid == QLatin1String("no") || vid == QLatin1String("false");
+}
 } // namespace
 
 class TestPlayer : public QObject
@@ -450,6 +487,156 @@ private slots:
         }
     }
 
+    // A read of the picture's size that finds none, where the last file had
+    // one, is read again (mpv's video output can be between two setups),
+    // so the new file's size is the one it settles on: here mpv shows no
+    // picture at the new file's first read, then shows it. mpv's own
+    // reports of the size are turned off, so only the reads count.
+    void emptySizeReadIsReadAgain()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("color_720x1280.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QCOMPARE(player.videoSize(), QSize(720, 1280));
+        QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        player.setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+        QTRY_VERIFY_WITH_TIMEOUT(pictureOff(player), kTimeoutMs);
+        QList<QSize> settledAt;
+        connect(&player, &MpvPlayer::videoSizeSettled, this, [&] { settledAt.append(player.videoSize()); });
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.load(media("clip_160x90.mp4"));   // its picture off: the first read finds none
+        QTRY_VERIFY_WITH_TIMEOUT(!restarted.isEmpty() && player.currentFile() == media("clip_160x90.mp4"), kTimeoutMs);
+        player.setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QCOMPARE(settledAt, QList<QSize>{QSize(160, 90)});
+        QCOMPARE(player.videoSize(), QSize(160, 90));
+    }
+
+    // Those reads stop: a file that shows no picture (its picture off, and
+    // mpv's own reports turned off) settles with no size after about a
+    // second, and doesn't wait for one forever.
+    void emptySizeReadsEnd()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("color_720x1280.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        player.setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+        QTRY_VERIFY_WITH_TIMEOUT(pictureOff(player), kTimeoutMs);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.load(media("clip_160x90.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(!restarted.isEmpty() && player.currentFile() == media("clip_160x90.mp4"), kTimeoutMs);
+        QElapsedTimer clock;
+        clock.start();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), 5000);
+        qInfo("settled with no picture after %lld ms", clock.elapsed());
+        QVERIFY(!player.videoSize().isValid());
+    }
+
+    // A reply to a read of the picture's size made for the last file, that
+    // comes once the next file has started, is not the new file's size.
+    // The test makes such a reply: it reads, as the player would for the
+    // last file, a size neither file has (from mpv's user-data), once mpv
+    // has started the next file and before the player has read that.
+    void lateSizeReplyForTheLastFileIsDropped()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("color_720x1280.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        const quint64 lastFile = player.fileGeneration();
+        // Only reads settle the size here, so the stand-in comes first:
+        // mpv's own report of the new size could otherwise come before it.
+        QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(1000, 500)), "this mpv has no user-data");
+        QList<QSize> settledAt;
+        connect(&player, &MpvPlayer::videoSizeSettled, this, [&] { settledAt.append(player.videoSize()); });
+        const QString next = media("clip_160x90.mp4");
+        player.load(next);
+        QVERIFY(holdmpv::untilPlaying(player, next));   // its start waits unread
+        QVERIFY(mpv_get_property_async(player.handle(), MpvPlayer::kVideoSizeReadTag | lastFile,
+                                       "user-data/vp-test/size", MPV_FORMAT_NODE) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QVERIFY(player.fileGeneration() != lastFile);
+        QCOMPARE(settledAt, QList<QSize>{QSize(160, 90)});
+        QTest::qWait(100);
+        QCOMPARE(player.videoSize(), QSize(160, 90));
+    }
+
+    // A report of the picture's size that comes while the next file asked
+    // for hasn't started (the last file's, late) doesn't settle the size:
+    // only the new file's does. The test holds mpv before it starts the
+    // next file, and stands in for mpv's report with its own (mpv's
+    // user-data, observed under the id of the player's size reports).
+    void lateSizeReportBeforeTheNextFileIsNotSettled()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("color_720x1280.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(720, 1280)), "this mpv has no user-data");
+        QVERIFY(mpv_observe_property(player.handle(), MpvPlayer::kVideoSizeReportId, "user-data/vp-test/size",
+                                     MPV_FORMAT_NODE) >= 0);
+        QTest::qWait(100);
+        QCOMPARE(player.videoSize(), QSize(720, 1280));
+        QList<QSize> settledAt;
+        connect(&player, &MpvPlayer::videoSizeSettled, this, [&] { settledAt.append(player.videoSize()); });
+        {
+            holdmpv::BeforeNextFile hold(player);
+            player.load(media("clip_160x90.mp4"));
+            QVERIFY(hold.reached());
+            QVERIFY(setUserSize(player, "user-data/vp-test/size", QSize(1000, 500)));   // the late report
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1000, 500), kTimeoutMs);
+            QTest::qWait(100);
+            QVERIFY2(!player.isVideoSizeSettled(), "a size reported before the next file started was taken for its own");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QCOMPARE(settledAt, QList<QSize>{QSize(160, 90)});
+    }
+
+    // The same while a file has started that isn't the newest asked for:
+    // Next pressed twice, the first of the two files starts after the
+    // second was asked for. Its size, reported then, is not the newest
+    // file's. The test holds mpv once it has reported that the older file
+    // starts, and asks for the newer one before the player reads that.
+    void sizeReportForAnOlderFileIsNotSettled()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media("color_720x1280.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QVERIFY(mpv_unobserve_property(player.handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        QVERIFY2(setUserSize(player, "user-data/vp-test/size", QSize(720, 1280)), "this mpv has no user-data");
+        QVERIFY(mpv_observe_property(player.handle(), MpvPlayer::kVideoSizeReportId, "user-data/vp-test/size",
+                                     MPV_FORMAT_NODE) >= 0);
+        QTest::qWait(100);
+        QList<QSize> settledAt;
+        connect(&player, &MpvPlayer::videoSizeSettled, this, [&] { settledAt.append(player.videoSize()); });
+        {
+            holdmpv::BeforeNextFile hold(player, "on_load");
+            const quint64 before = player.fileGeneration();
+            player.load(media("color_1440x1080_anamorphic.mp4"));
+            QVERIFY(hold.reached());   // mpv said it starts; the player hasn't read that
+            player.load(media("clip_160x90.mp4"));
+            QTRY_VERIFY_WITH_TIMEOUT(player.fileGeneration() > before, kTimeoutMs);
+            QVERIFY(player.isStarting());
+            QVERIFY(setUserSize(player, "user-data/vp-test/size", QSize(1000, 500)));   // the older file's size
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1000, 500), kTimeoutMs);
+            QTest::qWait(100);
+            QVERIFY2(!player.isVideoSizeSettled(), "a size reported for an older file was taken for the newest one's");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QCOMPARE(settledAt, QList<QSize>{QSize(160, 90)});
+    }
+
     void audioOnlyHasNoVideoSize()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -611,6 +798,305 @@ private slots:
         QVERIFY2(sent >= 0, "the seek never ended");
         QVERIFY2(std::abs(sent - (here + step)) < 0.05,
                  qPrintable(QStringLiteral("after playing went to %1, not %2").arg(sent).arg(here + step)));
+    }
+
+    // Paused on a still picture with no sound and no length (an image
+    // behind a media file's name), Right and Left have nowhere to go: the
+    // time stays at the start, like Right at a song's end, and doesn't
+    // count up 5 s a press. mpv's time stays 0 there, which the hold for
+    // songs (m_seekHeld) would take for a short reading and replace with
+    // the target.
+    void stillPictureJumpsGoNowhere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("still.mkv"));
+        QVERIFY(writeStillPicture(file));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(!restarted.isEmpty(), kTimeoutMs);
+        const QVariantMap video = player.getMpvProperty(QStringLiteral("current-tracks/video")).toMap();
+        QVERIFY2(video.value(QStringLiteral("image")).toBool(), "mpv doesn't show the file as a picture");
+        QCOMPARE(player.duration(), 0.0);
+        QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+        for (double step : {5.0, 5.0, 5.0, 5.0, 5.0, -5.0, 30.0}) {
+            player.seekRelative(step, /*exact=*/true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QTest::qWait(50);
+            QVERIFY2(player.position() < 0.5,
+                     qPrintable(QStringLiteral("after a jump of %1 s the time is %2").arg(step).arg(player.position())));
+            QVERIFY(!bar.isEmpty());
+            QVERIFY2(bar.last().first().toDouble() < 0.5,
+                     qPrintable(QStringLiteral("after a jump of %1 s the bar shows %2").arg(step).arg(bar.last().first().toDouble())));
+        }
+    }
+
+    // Played again after jumps paused on a song, the bar and the time go on
+    // from where the last jump went and never back: mpv's first time after
+    // Play is still the short reading (0.15-0.2 s short with ao=null), the
+    // next is the target. The bar flicked back once, by that much.
+    void playAfterPausedJumpsNeverGoesBack()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        for (int round = 0; round < 3; ++round) {
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused() && player.shownPosition() > 0.6 + 10 * round, kTimeoutMs);
+            player.pause();
+            QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+            QTest::qWait(100);
+            for (int i = 0; i < 2; ++i) {
+                player.seekRelative(5, /*exact=*/true);
+                QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+                QTest::qWait(150);
+            }
+            const double target = player.position();
+            const double reads = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            qInfo("round %d: held at %.3f s, mpv reads %.3f s", round, target, reads);
+            QVERIFY2(target - reads > 0.05, "mpv's time doesn't read short here: nothing to check");
+            QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+            QList<double> polled;   // position(), as the window reads it
+            QElapsedTimer clock;
+            player.play();
+            clock.start();
+            while (clock.elapsed() < 700) {
+                polled.append(player.position());
+                QTest::qWait(5);
+            }
+            QVERIFY(!bar.isEmpty());
+            double last = target;
+            for (const QList<QVariant> &args : std::as_const(bar)) {
+                const double v = args.first().toDouble();
+                QVERIFY2(v >= last - 0.001, qPrintable(QStringLiteral("round %1, held at %2: the bar went from %3 back to %4")
+                                                       .arg(round).arg(target).arg(last).arg(v)));
+                last = v;
+            }
+            for (double v : std::as_const(polled))
+                QVERIFY2(v >= target - 0.001, qPrintable(QStringLiteral("round %1: position() went from %2 back to %3")
+                                                         .arg(round).arg(target).arg(v)));
+            QVERIFY2(last > target + 0.3, qPrintable(QStringLiteral("round %1: the bar stopped at %2 (held at %3)")
+                                                     .arg(round).arg(last).arg(target)));
+        }
+    }
+
+    void playFromHeldJumpFollowsMpv_data()
+    {
+        QTest::addColumn<double>("behind");
+        QTest::newRow("a little behind the target") << 0.5;
+        QTest::newRow("far behind the target") << 18.0;
+    }
+
+    // Played on from a held jump, mpv's time may come in below the target
+    // (here mpv is moved there behind the player's back, as a sound device
+    // that starts late might show). A little below (up to 1 s), the bar
+    // keeps the target until mpv's time gets there, and never goes back;
+    // far below, mpv was moved, and the bar goes by mpv's time at once.
+    void playFromHeldJumpFollowsMpv()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.6, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        player.seekRelative(20, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(150);
+        const double target = player.position();
+        QVERIFY2(target - player.shownPosition() > 0.05, "not held: nothing to check");
+        QFETCH(double, behind);
+        // mpv goes back on its own (not through the player), then plays.
+        const double moved = target - behind;
+        player.mpvCommand({QStringLiteral("seek"), QString::number(moved, 'f', 3), QStringLiteral("absolute+exact")});
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() < moved + 0.01, kTimeoutMs);
+        QTest::qWait(100);
+        QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+        player.play();
+        if (behind > 1.0) {
+            QTRY_VERIFY2_WITH_TIMEOUT(player.position() < moved + 2,
+                                      qPrintable(QStringLiteral("the time stays at %1, mpv plays at %2")
+                                                     .arg(player.position()).arg(player.shownPosition())), 1500);
+            return;
+        }
+        QTRY_VERIFY2_WITH_TIMEOUT(player.position() > target + 0.3,
+                                  qPrintable(QStringLiteral("the time stays at %1, mpv plays at %2")
+                                                 .arg(player.position()).arg(player.shownPosition())), 3000);
+        QVERIFY(!bar.isEmpty());
+        for (const QList<QVariant> &args : std::as_const(bar))
+            QVERIFY2(args.first().toDouble() >= target - 0.001,
+                     qPrintable(QStringLiteral("held at %1, the bar went back to %2").arg(target).arg(args.first().toDouble())));
+    }
+
+    // The moment playback starts again after paused jumps on a song, the
+    // time is where the last jump went, and a jump pressed then counts from
+    // there, not from mpv's short reading (mpv's time hasn't moved on yet). The test jumps as the
+    // player learns that playback goes on, before mpv's next time.
+    void jumpAsPlayStartsCountsFromTheTarget()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.6, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        player.seekRelative(5, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(150);
+        const double target = player.position();
+        QVERIFY2(target - player.shownPosition() > 0.05, "not held: nothing to check");
+        double sent = -1, atPlay = -1;
+        connect(&player, &MpvPlayer::pausedChanged, this, [&](bool paused) {
+            if (!paused && sent < 0) {
+                atPlay = player.position();
+                player.seekRelative(5, /*exact=*/true);
+                sent = player.position();
+            }
+        });
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(sent >= 0, kTimeoutMs);
+        QVERIFY2(std::abs(atPlay - target) < 0.001,
+                 qPrintable(QStringLiteral("as playback starts the time is %1, not %2").arg(atPlay).arg(target)));
+        QVERIFY2(std::abs(sent - (target + 5)) < 0.01,
+                 qPrintable(QStringLiteral("went to %1, not %2").arg(sent).arg(target + 5)));
+    }
+
+    // Played on from a held jump, a new file the moment playback starts
+    // goes by its own time at once, not by the last file's target until
+    // its time gets there.
+    void newFileAsPlayStartsHasItsOwnTime()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath(QStringLiteral("first.wav"));
+        const QString second = dir.filePath(QStringLiteral("second.wav"));
+        QVERIFY(writeToneWav(first, 40));
+        QVERIFY(writeToneWav(second, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(first);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.3, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        player.seek(0.9);   // a target the next file's time passes only after 0.9 s
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(150);
+        QVERIFY2(0.9 - player.shownPosition() > 0.05, "not held: nothing to check");
+        // So that the first file's time doesn't reach the target before the
+        // next file starts, mpv is moved 0.5 s behind it (behind the
+        // player's back: played on, the target holds until mpv gets there).
+        player.mpvCommand({QStringLiteral("seek"), QStringLiteral("0.4"), QStringLiteral("absolute+exact")});
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() < 0.45, kTimeoutMs);
+        QTest::qWait(100);
+        bool switched = false;
+        connect(&player, &MpvPlayer::pausedChanged, this, [&](bool paused) {
+            if (!paused && !switched) {
+                switched = true;
+                player.load(second);
+            }
+        });
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == second && !player.isStarting(), kTimeoutMs);
+        QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+        QTest::qWait(300);
+        QVERIFY2(player.position() < 0.6 && player.position() == player.shownPosition(),
+                 qPrintable(QStringLiteral("the new file plays at %1, its time shows %2")
+                                .arg(player.shownPosition()).arg(player.position())));
+        for (const QList<QVariant> &args : std::as_const(bar))
+            QVERIFY2(args.first().toDouble() < 0.6, qPrintable(QStringLiteral("the bar showed %1").arg(args.first().toDouble())));
+    }
+
+    // A jump on a playing song isn't held at its target: mpv's time is
+    // where playback is, and the bar moves on from there.
+    void playingSongJumpIsNotHeld()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.6, kTimeoutMs);
+        for (int i = 0; i < 2; ++i) {
+            player.seekRelative(5, /*exact=*/true);
+            const double target = player.position();
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+            QTRY_VERIFY2_WITH_TIMEOUT(!bar.isEmpty() && bar.last().first().toDouble() > target + 0.3
+                                          && player.position() > target + 0.3,
+                                      qPrintable(QStringLiteral("jump %1 to %2: the time stays at %3")
+                                                     .arg(i + 1).arg(target).arg(player.position())), 2000);
+        }
+    }
+
+    // A held jump ends with the file: the next file's time is its own, and
+    // its first jump counts from there, not from the last file's target.
+    void heldJumpEndsWithTheFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath(QStringLiteral("first.wav"));
+        const QString second = dir.filePath(QStringLiteral("second.wav"));
+        QVERIFY(writeToneWav(first, 40));
+        QVERIFY(writeToneWav(second, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(first);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.6, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        player.seekRelative(20, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(150);
+        const double held = player.position();
+        QVERIFY2(held - player.shownPosition() > 0.05, "not held: nothing to check");
+
+        player.load(second);   // still paused
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == second && !player.isStarting(), kTimeoutMs);
+        QTest::qWait(300);
+        QVERIFY2(player.position() < 1, qPrintable(QStringLiteral("the new file's time is %1 (the last one was held at %2)")
+                                                      .arg(player.position()).arg(held)));
+        player.seekRelative(5, /*exact=*/true);
+        QVERIFY2(player.position() < 6, qPrintable(QStringLiteral("the new file's first jump went to %1 (the last one was held at %2)")
+                                                     .arg(player.position()).arg(held)));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QSignalSpy bar(&player, &MpvPlayer::positionChanged);
+        QTRY_VERIFY2_WITH_TIMEOUT(!bar.isEmpty() && bar.last().first().toDouble() > player.position() - 0.01
+                                      && player.position() > 5.5, qPrintable(QString::number(player.position())), 2000);
     }
 
     // While a seek runs, position() is where it goes, never where the
