@@ -354,6 +354,72 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(90, 160), kTimeoutMs);
     }
 
+    // The size the window rules and Fit work from is the shape the picture
+    // is shown in, for every way that differs from the size stored in the
+    // file: turned by the file's display matrix (phone video), pixels that
+    // aren't square (DVD, HDV camcorders), and both at once. The height of
+    // the stored frames, turned like the picture, comes with it (Fit needs
+    // it for tall pixels, sizing::mpvPictureRect()). Headless, mpv turns the
+    // picture with a filter (vo=null can't turn it); the real window's
+    // renderer turns it itself, which tst_window_size checks. Not here: wide
+    // pixels that are also turned. mpv's filter keeps the pixels' shape
+    // unturned (shown 568x720), the renderer turns it too (480x853), and the
+    // app only ever plays through the renderer.
+    void displaySizeOfTurnedAndNonSquareVideo_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("shown");
+        QTest::addColumn<int>("sourceHeight");
+        QTest::newRow("turned 90") << "color_160x90_rotated90.mp4" << QSize(90, 160) << 160;
+        QTest::newRow("turned 180") << "color_160x90_rotated180.mp4" << QSize(160, 90) << 90;
+        QTest::newRow("phone, turned 270") << "color_1280x720_rotated270.mp4" << QSize(720, 1280) << 1280;
+        QTest::newRow("4:3 DVD, 8:9 pixels") << "color_720x480_tallpixels.mp4" << QSize(720, 540) << 480;
+        QTest::newRow("16:9 DVD, 32:27 pixels") << "color_720x480_widepixels.mp4" << QSize(853, 480) << 480;
+        QTest::newRow("16:9 PAL DVD, 64:45 pixels") << "color_720x576_widepixels.mp4" << QSize(1024, 576) << 576;
+        QTest::newRow("4:3 PAL DVD, 16:15 pixels") << "color_720x576_43pixels.mp4" << QSize(768, 576) << 576;
+        QTest::newRow("HDV 1440x1080, 4:3 pixels") << "color_1440x1080_anamorphic.mp4" << QSize(1920, 1080) << 1080;
+    }
+
+    void displaySizeOfTurnedAndNonSquareVideo()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, shown);
+        QFETCH(int, sourceHeight);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media(qPrintable(file)));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), shown, kTimeoutMs);
+        QCOMPARE(player.videoSourceHeight(), sourceHeight);
+    }
+
+    // From load() until the new file's first picture shows, videoSize() is
+    // still the last file's; isVideoSizeSettled() says when it is the new
+    // one's (Fit waits for that). Also for a file of the same size, for
+    // which mpv reports no change, and for an audio file, which has none.
+    void videoSizeSettlesForEachFile()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy settled(&player, &MpvPlayer::videoSizeSettled);
+        player.pause();
+        const struct { const char *file; QSize size; } files[] = {
+            {"color_1280x720_rotated270.mp4", {720, 1280}},
+            {"color_720x1280.mp4", {720, 1280}},   // the same shape, not turned
+            {"color_1440x1080_anamorphic.mp4", {1920, 1080}},
+            {"tone.opus", {}},
+        };
+        for (const auto &f : files) {
+            const int before = settled.count();
+            player.load(media(f.file));
+            QVERIFY(!player.isVideoSizeSettled());
+            QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+            QCOMPARE(settled.count(), before + 1);
+            QCOMPARE(player.currentFile(), media(f.file));
+            QCOMPARE(player.videoSize(), f.size);
+        }
+    }
+
     void audioOnlyHasNoVideoSize()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);

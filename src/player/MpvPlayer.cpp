@@ -65,6 +65,14 @@ constexpr quint64 kSeekReplyTag = quint64(1) << 61;
 constexpr quint64 kFormatReplyTag = quint64(1) << 60;
 // The same for the read of a new file's length when it has loaded.
 constexpr quint64 kLengthReplyTag = quint64(1) << 59;
+// The same for the read of a new file's picture size once its first picture
+// is shown (isVideoSizeSettled()).
+constexpr quint64 kVideoParamsReplyTag = quint64(1) << 58;
+// A read that finds no picture size, where the last file had one, is made
+// again this often, this many times in all, before the file counts as one
+// without video.
+constexpr int kVideoParamsRetryMs = 50;
+constexpr int kVideoParamsReads = 20;
 
 // A keyframe seek that hasn't shown its picture after this long no longer
 // holds back the seeks that wait for it (a picture that never comes).
@@ -482,6 +490,8 @@ void MpvPlayer::load(const QString &path)
     m_lastLoadToken = token;
     m_lastLoadEntry = -1;
     m_starting = true;
+    m_videoSizeSettled = false;   // the size known is the last file's
+    m_startedSinceLoad = false;
     // A MIDI file is notes, not sound: mpv gets the sound of those notes from
     // the app's synthesizer (MidiStream.h). Everything reported about it
     // still names `path`.
@@ -945,6 +955,30 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
             if (event.error >= 0 && prop->format == MPV_FORMAT_DOUBLE && prop->data)
                 applyDuration(*static_cast<double *>(prop->data));
+        } else if ((event.reply_userdata & kVideoParamsReplyTag)
+                   && (event.reply_userdata & ~kVideoParamsReplyTag) == m_fileGeneration) {
+            // A reply for this file, unless a newer one was asked for since.
+            if (m_videoSizeSettled || m_starting)
+                break;
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            const bool has = event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data;
+            if (!has && m_videoSize.isValid() && ++m_videoParamsReads < kVideoParamsReads) {
+                // No picture size although the last file had one: a file
+                // without video, or mpv's video output between two setups.
+                // Never wipe the size on one read: mpv reports a real loss
+                // of the picture itself (the observer above), and the size
+                // it then reports again would look unchanged to it. Ask
+                // again shortly; after that, it is a file without video.
+                const quint64 generation = m_fileGeneration;
+                QTimer::singleShot(kVideoParamsRetryMs, this, [this, generation] {
+                    if (generation == m_fileGeneration && !m_videoSizeSettled && !m_starting)
+                        readVideoParams();
+                });
+                break;
+            }
+            applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
+            m_videoSizeSettled = true;
+            emit videoSizeSettled();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -1024,6 +1058,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         }
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        // The picture's size stays the last file's until mpv has set up
+        // its video output for this one (isVideoSizeSettled()).
+        m_videoSizeSettled = false;
+        m_startedSinceLoad = true;
         // The new file's length and place are not known yet. mpv reports
         // them as gone and then as the new file's, but on a busy computer
         // only once all its other events are read, well after "file
@@ -1103,6 +1141,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_PLAYBACK_RESTART:
+        // The new file's first picture is shown, so mpv's video output is
+        // set up for it: read its size now, without waiting for mpv's
+        // report of a change, which comes late (after all its other
+        // events), or never when the file has the last one's size.
+        if (!m_videoSizeSettled && !m_starting) {
+            m_videoParamsReads = 0;
+            readVideoParams();
+        }
         onSeekDone();
         emit playbackRestarted();
         break;
@@ -1200,29 +1246,18 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         }
         break;
     }
-    case PropVideoParams: {
-        QSize size;
-        int sourceHeight = 0;
-        if (has) {
-            const QVariantMap p = nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap();
-            int w = p.value(QStringLiteral("dw")).toInt();
-            int h = p.value(QStringLiteral("dh")).toInt();
-            int storedW = p.value(QStringLiteral("w")).toInt();
-            int storedH = p.value(QStringLiteral("h")).toInt();
-            const int rotate = p.value(QStringLiteral("rotate")).toInt();
-            if (((rotate % 180) + 180) % 180 == 90) {
-                std::swap(w, h);
-                std::swap(storedW, storedH);
-            }
-            if (w > 0 && h > 0) {
-                size = QSize(w, h);
-                sourceHeight = std::max(storedH, 0);
-            }
+    case PropVideoParams:
+        applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
+        // A picture size reported after the file started, with no newer
+        // file asked for, is this file's: the last file's never comes back
+        // once mpv has started the next. (A file of the same size, or one
+        // without video, gets no such report; the read after its first
+        // picture settles it.)
+        if (!m_videoSizeSettled && !m_starting && m_videoSize.isValid() && m_startedSinceLoad) {
+            m_videoSizeSettled = true;
+            emit videoSizeSettled();
         }
-        m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
-        updateVideoSize(size);
         break;
-    }
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_atEnd) {
@@ -1239,6 +1274,37 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     default:
         break;
     }
+}
+
+void MpvPlayer::readVideoParams()
+{
+    // Without blocking, like the length: the reply settles the size.
+    mpv_get_property_async(m_mpv, kVideoParamsReplyTag | m_fileGeneration, "video-out-params", MPV_FORMAT_NODE);
+}
+
+void MpvPlayer::applyVideoParams(const mpv_node *params)
+{
+    // mpv's video-out-params: the picture as the video output shows it.
+    QSize size;
+    int sourceHeight = 0;
+    if (params) {
+        const QVariantMap p = nodeToVariant(params).toMap();
+        int w = p.value(QStringLiteral("dw")).toInt();
+        int h = p.value(QStringLiteral("dh")).toInt();
+        int storedW = p.value(QStringLiteral("w")).toInt();
+        int storedH = p.value(QStringLiteral("h")).toInt();
+        const int rotate = p.value(QStringLiteral("rotate")).toInt();
+        if (((rotate % 180) + 180) % 180 == 90) {
+            std::swap(w, h);
+            std::swap(storedW, storedH);
+        }
+        if (w > 0 && h > 0) {
+            size = QSize(w, h);
+            sourceHeight = std::max(storedH, 0);
+        }
+    }
+    m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
+    updateVideoSize(size);
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)
