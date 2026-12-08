@@ -15,6 +15,7 @@ import importlib.util
 import io
 import os
 import plistlib
+import shlex
 import shutil
 import struct
 import subprocess
@@ -216,8 +217,8 @@ def main():
     tool_dir = tempfile.mkdtemp(prefix="cbl-tool-")
     tool = os.path.join(tool_dir, "install_name_tool")
     with open(tool, "w") as f:
-        f.write("#!/bin/sh\nexec '%s' -I '%s' --fake-install-name-tool \"$@\"\n"
-                % (sys.executable, os.path.abspath(__file__)))
+        f.write("#!/bin/sh\nexec %s -I %s --fake-install-name-tool \"$@\"\n"
+                % (shlex.quote(sys.executable), shlex.quote(os.path.abspath(__file__))))
     os.chmod(tool, 0o755)
     os.environ["INSTALL_NAME_TOOL"] = tool
 
