@@ -49,6 +49,12 @@ public:
     /// The id mpv's reports of the length carry (mpv_observe_property), so
     /// a test can stop them, as when mpv reports no change.
     static constexpr quint64 kLengthReportId = 2;
+    /// The same for mpv's reports of the picture's size (video-out-params),
+    /// and the bit that marks the player's own reads of it, whose other
+    /// bits are the fileGeneration() the read was made for: so a test can
+    /// stand in for a report, or for a reply that comes late.
+    static constexpr quint64 kVideoSizeReportId = 7;
+    static constexpr quint64 kVideoSizeReadTag = quint64(1) << 58;
     Mode mode() const { return m_mode; }
 
     // --- state (last values reported by mpv) --------------------------------
@@ -75,8 +81,9 @@ public:
     /// Seconds. While a seek runs, the place it goes to (so the seek bar and
     /// the time don't jump back to where the picture was before it); after,
     /// where the picture is. Paused on sound alone, after an exact seek: the
-    /// place it went to (see m_seekHeld).
-    double position() const { return (m_seeking || m_seekHeld) ? m_seekTarget : m_position; }
+    /// place it went to (see m_seekHeld), and, played from there, that place
+    /// until mpv's time reaches it (m_resumeHeld).
+    double position() const { return (m_seeking || m_seekHeld || m_resumeHeld) ? m_seekTarget : m_position; }
     /// Where the picture is, even while a seek runs (then: where it was
     /// before). Read once a seek is done, it is where the seek landed.
     double shownPosition() const { return m_position; }
@@ -107,6 +114,8 @@ public:
     /// Changes with each load(): tells whether another file was asked for
     /// since a moment.
     quint64 loadSerial() const { return m_nextLoadToken; }
+    /// Changes with each file mpv starts (its START_FILE).
+    quint64 fileGeneration() const { return m_fileGeneration; }
     /// Render mode: codecs whose hardware decoder failed on this computer and
     /// that are decoded in software for now (PlaybackPolicy.h). Sorted.
     QStringList hwdecFailedCodecs() const;
@@ -142,8 +151,10 @@ public slots:
     /// seek asked to go if one is still running or was a keyframe seek (so
     /// five presses of +5 s go 25 s, however fast they come), or if it was
     /// an exact seek on sound alone with nothing played since (mpv's time
-    /// reads short there, see m_seekHeld); else from the picture shown. By default it lands on a keyframe near it (fast);
-    /// `exact` lands on the precise time.
+    /// reads short there, see m_seekHeld; or played since, but mpv's time
+    /// hasn't reached that place yet, m_resumeHeld); else from the picture
+    /// shown. By default it lands on a keyframe near it (fast); `exact`
+    /// lands on the precise time.
     void seekRelative(double seconds, bool exact = false);
     /// If the last seek was a keyframe seek, lands exactly where it was
     /// asked to go (the end of a burst of keyframe seeks).
@@ -270,8 +281,17 @@ private:
     // there reads short of where the seek went by the sound output's buffer
     // (0.2 s with ao=null; its size on a real device is unknown), while
     // playback resumes at the target: so position() and relative seeks go
-    // by the target until playback or the next seek.
+    // by the target until playback or the next seek. Only where mpv reads
+    // a little short (kHeldShortfall): a seek that didn't move the sound,
+    // like one on a still picture with no sound and no length, is where mpv
+    // says.
     bool m_seekHeld = false;
+    // Played again from m_seekHeld: mpv's first time is still the short
+    // one, and the next is the target, so the bar would flick back once.
+    // The place stays the target until mpv's time reaches it (or turns out
+    // to be elsewhere, kHeldShortfall short of it or more), or the next
+    // seek or file.
+    bool m_resumeHeld = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek

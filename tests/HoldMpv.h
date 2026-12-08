@@ -103,14 +103,17 @@ inline bool untilSeeking(MpvPlayer &player, bool seeking, int ms = 10000)
 /// computer can: the file waits, not started, until release() or the end
 /// of this object. Meanwhile the window reads what mpv reported before
 /// (a file stopped, mpv idle), as it would on a busy computer.
+///
+/// With `hook` "on_load", mpv holds a moment later: it has reported that
+/// the file starts, and waits before it opens it.
 class BeforeNextFile
 {
 public:
-    explicit BeforeNextFile(MpvPlayer &player)
+    explicit BeforeNextFile(MpvPlayer &player, const char *hook = "on_before_start_file")
         : m_client(mpv_create_client(player.handle(), "test-hold"))
     {
         if (m_client)
-            mpv_hook_add(m_client, 0, "on_before_start_file", 0);
+            mpv_hook_add(m_client, 0, hook, 0);
     }
     ~BeforeNextFile() { release(); }
     BeforeNextFile(const BeforeNextFile &) = delete;
