@@ -934,8 +934,10 @@ private slots:
         const QStringList hiddenFile = relative(root, pick({root + "/Music/secret.cue", root + "/Music"}));
         media::setHiddenCheckForTests({});
         QCOMPARE(hiddenFile, QStringList({"Music/secret.cue", "Music/Vault/album.flac"}));
+        // The sheet's file plays where the sheet was picked (dropped files
+        // before folders), then the folder's other files.
         QCOMPARE(relative(root, pick({root + "/Music/vault.cue", root + "/Music"})),
-                 QStringList({"Music/secret.flac", "Music/Vault/album.flac"}));
+                 QStringList({"Music/Vault/album.flac", "Music/secret.flac"}));
 
         // A sheet picked with a folder that isn't its own plays, as before.
         QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/Other"})),
@@ -953,9 +955,90 @@ private slots:
         QVERIFY(QFile::link(root + "/Rip", root + "/rip-link"));
         QCOMPARE(relative(root, media::expandPaths({root + "/rip-link", root + "/Rip/album.cue"})),
                  QStringList({"rip-link/album.flac"}));
-        // And the sheet picked through it, with the folder by its own path.
+        // And the sheet picked through it, with the folder by its own path:
+        // the sheet, first, gives the album by its path.
         QCOMPARE(relative(root, media::expandPaths({root + "/rip-link/album.cue", root + "/Rip"})),
+                 QStringList({"rip-link/album.flac"}));
+#endif
+    }
+
+    void oneFileRipPlaysWhereItsSheetWasPicked()
+    {
+        // A big folder dropped with the CUE sheet of a one-file rip inside
+        // it (album.flac and album.cue): the album plays once, where the
+        // sheet comes, as a sheet with a file for each track does, and
+        // isn't lost when the folder fills the list.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (int i = 0; i < 5; ++i)
+            touch(root, QStringLiteral("A/%1.flac").arg(i));
+        for (const char *f : {"Rip/album.flac", "Cue/01.flac", "Cue/02.flac", "Gone/other.flac"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        write("Rip/album.cue", "FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                               "  TRACK 02 AUDIO\n    INDEX 01 03:00:00\n");
+        write("Cue/disc.cue", "FILE \"01.flac\" WAVE\n  TRACK 01 AUDIO\nFILE \"02.flac\" WAVE\n  TRACK 02 AUDIO\n");
+        write("Gone/gone.cue", "FILE \"gone.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        const QString sheet = root + "/Rip/album.cue";
+        const QStringList folder = {"A/0.flac", "A/1.flac", "A/2.flac", "A/3.flac", "A/4.flac",
+                                    "Cue/01.flac", "Cue/02.flac", "Gone/other.flac"};
+
+        // Dropped, in either order: the sheet (a file) comes first.
+        for (const QStringList &drop : {QStringList{root, sheet}, QStringList{sheet, root}}) {
+            QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(drop))),
+                     QStringList{"Rip/album.flac"} + folder);
+            // The folder alone would fill the list: the album still plays.
+            QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(drop), 3)),
+                     QStringList({"Rip/album.flac", "A/0.flac", "A/1.flac"}));
+            QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(drop), 1)),
+                     QStringList({"Rip/album.flac"}));
+        }
+        // On the command line, in the order given: once either way.
+        QCOMPARE(relative(root, media::expandPaths({sheet, root})), QStringList{"Rip/album.flac"} + folder);
+        QCOMPARE(relative(root, media::expandPaths({root, sheet})), folder + QStringList{"Rip/album.flac"});
+        QCOMPARE(relative(root, media::expandPaths({root, sheet}, 3)),
+                 QStringList({"A/0.flac", "A/1.flac", "A/2.flac"}));
+        // The same for a sheet with a file for each track, as before.
+        QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems({root, root + "/Cue/disc.cue"}), 3)),
+                 QStringList({"Cue/01.flac", "Cue/02.flac", "A/0.flac"}));
+
+        // What the sheet did before stays: alone it plays as the sheet; with
+        // its own file picked, that file plays once, where it was picked; a
+        // sheet whose file is gone plays as the sheet, beside its folder.
+        QCOMPARE(relative(root, media::expandPaths({sheet})), QStringList({"Rip/album.cue"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip/album.flac", sheet})),
                  QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({sheet, root + "/Rip/album.flac"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip/album.flac", sheet, root + "/Rip"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Gone/gone.cue", root + "/Gone"})),
+                 QStringList({"Gone/gone.cue", "Gone/other.flac"}));
+
+#ifdef Q_OS_UNIX
+        // The folder or the sheet picked through a link, the other by its
+        // own path: still once, for both kinds of sheet.
+        QVERIFY(QFile::link(root + "/Rip", root + "/rip-link"));
+        QVERIFY(QFile::link(root + "/Cue", root + "/cue-link"));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip/album.cue", root + "/rip-link"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/rip-link", root + "/Rip/album.cue"})),
+                 QStringList({"rip-link/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip", root + "/rip-link/album.cue"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/cue-link"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/cue-link/disc.cue", root + "/Cue"})),
+                 QStringList({"cue-link/01.flac", "cue-link/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/cue-link", root + "/Cue/disc.cue"})),
+                 QStringList({"cue-link/01.flac", "cue-link/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue", root + "/cue-link/disc.cue"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac"}));
 #endif
     }
 

@@ -626,8 +626,12 @@ struct Scan
     /// sheet named (ByList), unless it was given before (see `given`). A
     /// file picked together with a playlist or CUE sheet counts by its real
     /// path too (`info`: picked through a link, it is the file the list
-    /// names).
-    void giveNamed(const QString &absolutePath, Source source, const QFileInfo *info = nullptr)
+    /// names), and so does a CUE sheet's track (`byRealPath`: the sheet or
+    /// the folder of its files picked through a link, the folder gives the
+    /// same file by another path; a sheet names few files, so the look at
+    /// the disk is cheap, unlike for each entry of a big playlist).
+    void giveNamed(const QString &absolutePath, Source source, const QFileInfo *info = nullptr,
+                   bool byRealPath = false)
     {
         if (full())
             return;
@@ -635,8 +639,8 @@ struct Scan
         if (givenBefore(key, source))
             return;
         QString realKey;
-        if (source == ByPick && info && !picked.isEmpty()) {
-            const QString real = realPath(*info);
+        if ((source == ByPick && info && !picked.isEmpty()) || byRealPath) {
+            const QString real = realPath(info ? *info : QFileInfo(absolutePath));
             if (!real.isEmpty())
                 realKey = fileKey(real);
             if (realKey == key)
@@ -733,10 +737,14 @@ struct Scan
     /// as chapters. One for a picked file, or for files of a folder picked
     /// with it (the album's folder and its own sheet), is left out, so each
     /// track plays once, in any order of picking: those files play as
-    /// files, as they would without the sheet. If it names several files (a
-    /// sheet with a file for each track), they play as a playlist's would,
+    /// files, as they would without the sheet. A sheet for files of a
+    /// picked folder gives them where the sheet is, as a playlist would,
     /// each once (giveNamed(): a track plays where it comes first, from the
-    /// sheet, the folder or a pick).
+    /// sheet, the folder or a pick), both a sheet with a file for each
+    /// track and a one-file rip (album.flac and album.cue): dropped with a
+    /// big folder, the album plays first, as the sheet did, and isn't lost
+    /// past the limit. A one-file sheet for a picked file gives nothing:
+    /// that file plays where it was picked.
     void cue(const QFileInfo &info, int playlistDepth)
     {
         const Source source = playlistDepth > 0 ? ByList : ByPick;
@@ -755,12 +763,10 @@ struct Scan
             giveNamed(info.absoluteFilePath(), source);
             return;
         }
-        if (files.size() < 2)
-            return;   // a one-file rip: the folder gives that file
         for (const QString &track : tracks) {
             if (full() || !keepGoing())
                 return;
-            giveNamed(track, ByList);
+            giveNamed(track, ByList, nullptr, true);
         }
     }
 
@@ -829,7 +835,13 @@ struct Scan
 
         QStringList out;
         out.reserve(qsizetype(std::min<size_t>(files.size(), size_t(std::max(left, 0)))));
-        const bool keyed = keepKeys || givenFolders.contains(fileKey(folder.path));
+        // Read through a link (the folder, or one above it), its files are
+        // known by their real paths too: a CUE sheet picked by the other
+        // path gives the same files (giveNamed()'s `byRealPath`).
+        const QString realDir = canonical.endsWith(QLatin1Char('/')) ? canonical : canonical + QLatin1Char('/');
+        const bool linked = fileKey(canonical) != fileKey(QFileInfo(folder.path).absoluteFilePath());
+        const bool keyed = keepKeys || givenFolders.contains(fileKey(folder.path))
+                           || (linked && givenFolders.contains(fileKey(canonical)));
         std::vector<QString> keys;   // kept once the folder is read (below)
         for (Named &f : files) {
             if (out.size() >= left)
@@ -838,8 +850,17 @@ struct Scan
                 QString key = fileKey(f.second);
                 if (given.contains(key))   // by anything
                     continue;
-                if (keepKeys)
+                QString realKey;
+                if (linked) {
+                    realKey = fileKey(realDir + f.first);
+                    if (given.contains(realKey))
+                        continue;
+                }
+                if (keepKeys) {
                     keys.push_back(std::move(key));
+                    if (!realKey.isEmpty())
+                        keys.push_back(std::move(realKey));
+                }
             }
             out.append(std::move(f.second));
         }
