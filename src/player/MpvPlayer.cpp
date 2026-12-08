@@ -398,6 +398,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     const bool wav = wavfix::registerProtocol(m_mpv);
     const bool rm = ra144fix::registerProtocol(m_mpv);
     const bool ra1 = realaudio1::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the three, and a file
+    // sent to one that isn't there wouldn't open at all. libmpv refuses a
+    // protocol only for a name that it or another stream already has
+    // (mpv_stream_cb_add_ro() in its client.c), which these three don't.
     if (wav && rm && ra1) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
