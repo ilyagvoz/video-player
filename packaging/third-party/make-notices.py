@@ -42,6 +42,7 @@ MAC_VERSION_VARS = {
     "mpv": ["MPV_VER"], "ffmpeg": ["FFMPEG_VER"], "dav1d": ["DAV1D_VER"],
     "libplacebo": ["LIBPLACEBO_VER", "LIBPLACEBO_COMMIT"], "libass": ["LIBASS_VER"],
     "harfbuzz": ["HARFBUZZ_VER"], "freetype": ["FREETYPE_VER"], "fribidi": ["FRIBIDI_VER"],
+    "libopenmpt": ["LIBOPENMPT_VER"],
 }
 
 COMMON = {

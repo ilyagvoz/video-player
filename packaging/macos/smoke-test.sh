@@ -13,7 +13,8 @@
 # packaging/third-party/THIRD-PARTY-NOTICES-macos.txt, where its Help menu
 # looks for them, and the MIDI instrument sounds (TimGM6mb.sf2). A .mid among
 # the media files proves MIDI plays: without the sounds it fails to load and
-# the app exits 1.
+# the app exits 1. A .mod (tracker music) does the same for libopenmpt in
+# libmpv (build-libmpv.sh): FFmpeg can't read one without it.
 #
 # It also proves the installed app is self-contained, twice: check-bundle-libs.py
 # resolves every library path in the copied app (no fixing here), and the
@@ -70,7 +71,7 @@ NOTICES="$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 cmp "$NOTICES" "$EXPECTED_NOTICES" || { echo "error: the app's notices differ from $EXPECTED_NOTICES" >&2; exit 1; }
 for want in "GNU General Public License, version 2" "GNU Lesser General Public License, version 2.1" \
             "GNU Lesser General Public License, version 3" "GNU General Public License, version 3" \
-            "FFmpeg" "libplacebo" "Qt Core" "TinySoundFont" "TimGM6mb"; do
+            "FFmpeg" "libplacebo" "libopenmpt" "Qt Core" "TinySoundFont" "TimGM6mb"; do
     grep -qF "$want" "$NOTICES" || { echo "error: the notices do not mention \"$want\"" >&2; exit 1; }
 done
 found="$("$BIN" --notices-path)" || { echo "error: the app did not find its notices (got: $found)" >&2; exit 1; }
