@@ -9,6 +9,7 @@
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
 #include "player/Ra144TimeFix.h"
+#include "player/RealMediaIndex.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -18,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -27,6 +29,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -231,6 +234,54 @@ double toneAt(const std::vector<qint16> &pcm, double from, double length)
         rises += pcm[i - 1] < 0 && pcm[i] >= 0;
     return end > begin ? rises / (double(end - begin) / 8000) : 0.0;
 }
+// `rm`, a RealMedia file as FFmpeg writes it, with an index added as
+// RealProducer writes one: an INDX chunk per track, each entry a keyframe's
+// time, place and packet number, and PROP's index offset pointing at the
+// first.
+QByteArray withIndex(QByteArray rm)
+{
+    const auto be16 = [&](qint64 at) { return quint16(quint8(rm[at]) << 8 | quint8(rm[at + 1])); };
+    const auto be32 = [&](qint64 at) { return quint32(be16(at)) << 16 | be16(at + 2); };
+    const auto put16 = [](QByteArray &d, quint16 v) { d.append(char(v >> 8)).append(char(v)); };
+    const auto put32 = [&](QByteArray &d, quint32 v) { put16(d, quint16(v >> 16)); put16(d, quint16(v)); };
+    qint64 at = be32(4), prop = -1;
+    while (at + 10 <= rm.size() && rm.mid(at, 4) != "DATA") {
+        if (rm.mid(at, 4) == "PROP")
+            prop = at;
+        at += be32(at + 4);
+    }
+    QMap<quint16, QList<std::pair<quint32, quint32>>> keyframes;   // per track: time, place
+    quint32 packet = 0;
+    for (qint64 p = at + 18; p + 12 <= rm.size() && be16(p) == 0 && be16(p + 2) > 12; p += be16(p + 2), ++packet) {
+        if (quint8(rm[p + 11]) & 2)
+            keyframes[be16(p + 4)].append({be32(p + 6), quint32(p)});
+    }
+    if (prop < 0 || keyframes.isEmpty())
+        return {};
+    QByteArray index;
+    for (auto it = keyframes.cbegin(); it != keyframes.cend(); ++it) {
+        const quint32 size = 20 + 14 * quint32(it->size());
+        const bool last = std::next(it) == keyframes.cend();
+        index.append("INDX");
+        put32(index, size);
+        put16(index, 0);
+        put32(index, quint32(it->size()));
+        put16(index, it.key());
+        put32(index, last ? 0 : quint32(rm.size() + index.size() - 16 + size));
+        quint32 n = 0;
+        for (const auto &[time, place] : *it) {
+            put16(index, 0);
+            put32(index, time);
+            put32(index, place);
+            put32(index, n++);
+        }
+    }
+    QByteArray offset;
+    put32(offset, quint32(rm.size()));
+    rm.replace(prop + 38, 4, offset);
+    return rm + index;
+}
+
 } // namespace
 
 class TestPlayer : public QObject
@@ -853,6 +904,111 @@ private slots:
 
         player.togglePause();
         QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused(), kTimeoutMs);
+    }
+
+    // RealMedia that FFmpeg writes has no index, and FFmpeg finds a place
+    // in it by a search that reads from the middle of a packet: a skip to
+    // 4.5, 5.5 or 6.5 s of this 8 s film (AC-3 sound) took bytes of a
+    // packet for a header and ran off the end, which ended the file. The
+    // player has mpv read such a file whole and find the place among the
+    // packets it holds (RealMediaIndex.h). Paused, exact: the picture must
+    // show the place asked for.
+    void realMediaWithNoIndexSkipsLand()
+    {
+        const QString film = media("rv10_ac3_piped.rm");
+        QVERIFY(rmindex::lacksIndexFile(film));
+        QVERIFY(!ra144fix::checkFile(film).needed());   // read as it is
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(film);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && !restarted.isEmpty(), kTimeoutMs);
+        const auto readahead = [&] {
+            return player.getMpvProperty(QStringLiteral("demuxer-readahead-secs")).toDouble();
+        };
+        // "yes" comes as true, "auto" (mpv's default) as it is.
+        const auto seeksInCache = [&] { return player.getMpvProperty(QStringLiteral("demuxer-seekable-cache")); };
+        QVERIFY2(readahead() >= 3600, qPrintable(QString::number(readahead())));
+        QCOMPARE(seeksInCache(), QVariant(true));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool(),
+            kTimeoutMs);
+        for (double target : {5.5, 4.5, 6.5, 2.5, 7.5}) {
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            const QVariant at = player.getMpvProperty(QStringLiteral("time-pos"));
+            QVERIFY2(at.isValid() && std::abs(at.toDouble() - target) < 0.2,
+                     qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at.toString())));
+        }
+
+        // The same film with an index is opened as it is: mpv's 1 s ahead,
+        // and FFmpeg finds the place.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString indexed = dir.filePath(QStringLiteral("indexed.rm"));
+        {
+            QFile in(film);
+            QFile out(indexed);
+            QVERIFY(in.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly));
+            const QByteArray bytes = withIndex(in.readAll());
+            QVERIFY(!bytes.isEmpty());
+            QCOMPARE(out.write(bytes), qint64(bytes.size()));
+        }
+        QVERIFY(!rmindex::lacksIndexFile(indexed));
+        loaded.clear();
+        player.load(indexed);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), indexed);
+        QCOMPARE(readahead(), 1.0);
+        QCOMPARE(seeksInCache(), QVariant(QStringLiteral("auto")));
+    }
+
+    // Which files count as RealMedia with no index: an index offset of 0,
+    // or one that doesn't point at an INDX chunk, as FFmpeg reads it.
+    void realMediaIndexIsLookedFor()
+    {
+        bool positionKept = true;
+        const auto lacks = [&](const QByteArray &bytes) {
+            QBuffer buffer;
+            buffer.setData(bytes);
+            buffer.open(QIODevice::ReadOnly);
+            const qint64 at = std::min<qint64>(5, bytes.size());
+            buffer.seek(at);
+            const bool result = rmindex::lacksIndex(buffer);
+            positionKept = positionKept && buffer.pos() == at;
+            return result;
+        };
+        QFile file(media("rv10_ac3_piped.rm"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray ffmpeg = file.readAll();
+        const QByteArray indexed = withIndex(ffmpeg);
+        QVERIFY(lacks(ffmpeg));
+        QVERIFY(!lacks(indexed));
+        // The offset at an INDX elsewhere, past the end, or 0.
+        const auto pointedAt = [&](quint32 at) {
+            QByteArray d = indexed;
+            const char be[4] = {char(at >> 24), char(at >> 16), char(at >> 8), char(at)};
+            d.replace(18 + 38, 4, QByteArray(be, 4));
+            return d;
+        };
+        QVERIFY(lacks(pointedAt(quint32(ffmpeg.size() - 100))));
+        QVERIFY(lacks(pointedAt(quint32(indexed.size()))));
+        QVERIFY(lacks(pointedAt(0)));
+        QVERIFY(!lacks(pointedAt(quint32(ffmpeg.size()))));
+        // A file cut off before the index: as FFmpeg finds it, none.
+        QVERIFY(lacks(indexed.left(ffmpeg.size() + 2)));
+        // No PROP before the packets.
+        QVERIFY(lacks(ffmpeg.left(18) + ffmpeg.mid(ffmpeg.indexOf("CONT"))));
+        // Not RealMedia at all, or nothing.
+        QVERIFY(!lacks(QByteArray("not a RealMedia file at all")));
+        QVERIFY(!lacks(QByteArray()));
+        QVERIFY(positionKept);
+        QVERIFY(!rmindex::lacksIndexFile(media("clip_160x90.mp4")));
+        QVERIFY(!rmindex::lacksIndexFile(media("no such file.rm")));
     }
 
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the

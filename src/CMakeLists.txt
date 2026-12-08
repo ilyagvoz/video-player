@@ -23,6 +23,8 @@ add_library(vp_core STATIC
     player/PlaybackPolicy.h
     player/Ra144TimeFix.cpp
     player/Ra144TimeFix.h
+    player/RealMediaIndex.cpp
+    player/RealMediaIndex.h
     player/WavHeaderFix.cpp
     player/WavHeaderFix.h
     sizing/WindowSizing.cpp
