@@ -73,8 +73,9 @@ public:
     double duration() const { return m_duration; }
     /// Seconds. While a seek runs, the place it goes to (so the seek bar and
     /// the time don't jump back to where the picture was before it); after,
-    /// where the picture is.
-    double position() const { return m_seeking ? m_seekTarget : m_position; }
+    /// where the picture is. Paused on sound alone, after an exact seek: the
+    /// place it went to (see m_seekHeld).
+    double position() const { return (m_seeking || m_seekHeld) ? m_seekTarget : m_position; }
     /// Where the picture is, even while a seek runs (then: where it was
     /// before). Read once a seek is done, it is where the seek landed.
     double shownPosition() const { return m_position; }
@@ -129,8 +130,9 @@ public slots:
     void seekTo(double seconds, bool exact);
     /// Relative seek, in seconds (negative goes back), from where the last
     /// seek asked to go if one is still running or was a keyframe seek (so
-    /// five presses of +5 s go 25 s, however fast they come), else from the
-    /// picture shown. By default it lands on a keyframe near it (fast);
+    /// five presses of +5 s go 25 s, however fast they come), or if it was
+    /// an exact seek on sound alone with nothing played since (mpv's time
+    /// reads short there, see m_seekHeld); else from the picture shown. By default it lands on a keyframe near it (fast);
     /// `exact` lands on the precise time.
     void seekRelative(double seconds, bool exact = false);
     /// If the last seek was a keyframe seek, lands exactly where it was
@@ -207,6 +209,8 @@ private:
     void sendSeek(double target, bool exact);
     void onSeekDone();
     void endSeek(bool landed);
+    double seekBase() const;    // where a relative seek counts from
+    bool showsMovingPicture() const;
     void checkSeekIgnored();
     void resetSeeking();
     void applyHwdecCodecs();
@@ -247,6 +251,13 @@ private:
     bool m_seekTaken = true;         // mpv has replied to the newest one
     bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
     bool m_seekForward = true;       // the way the newest seek moves
+    // An exact seek landed while paused on sound alone (no picture, or a
+    // still one like a cover), and nothing has played since. mpv's time-pos
+    // there reads short of where the seek went by the sound output's buffer
+    // (0.2 s with ao=null; its size on a real device is unknown), while
+    // playback resumes at the target: so position() and relative seeks go
+    // by the target until playback or the next seek.
+    bool m_seekHeld = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek

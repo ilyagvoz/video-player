@@ -43,6 +43,36 @@ void showLog(MpvPlayer &player)
         qInfo("mpv %s: %s", qPrintable(level), qPrintable(text));
     });
 }
+
+// Writes a song (a quiet 440 Hz tone, mono 16-bit PCM WAV at
+// 8 kHz) of `seconds` to `path`: long enough for 5-second jumps, with no
+// file in tests/data.
+bool writeToneWav(const QString &path, int seconds)
+{
+    constexpr quint32 rate = 8000;
+    constexpr double pi = 3.14159265358979323846;
+    const quint32 samples = rate * quint32(seconds);
+    QByteArray data;
+    data.reserve(int(44 + samples * 2));
+    auto u32 = [&](quint32 v) { for (int i = 0; i < 4; ++i) data.append(char((v >> (8 * i)) & 0xff)); };
+    auto u16 = [&](quint16 v) { data.append(char(v & 0xff)); data.append(char(v >> 8)); };
+    data.append("RIFF");
+    u32(36 + samples * 2);
+    data.append("WAVEfmt ");
+    u32(16);
+    u16(1);            // PCM
+    u16(1);            // mono
+    u32(rate);
+    u32(rate * 2);     // bytes per second
+    u16(2);            // bytes per frame
+    u16(16);           // bits per sample
+    data.append("data");
+    u32(samples * 2);
+    for (quint32 i = 0; i < samples; ++i)
+        u16(quint16(qint16(2000 * std::sin(2 * pi * 440 * double(i) / rate))));
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
 } // namespace
 
 class TestPlayer : public QObject
@@ -430,6 +460,91 @@ private slots:
             QVERIFY2(std::abs(at - target) < 0.15,
                      qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
         }
+    }
+
+    void pausedSongJumpsAddUp_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<double>("step");
+        QTest::addColumn<double>("playTo");
+        QTest::newRow("song, 5 s jumps") << QString() << 5.0 << 0.6;
+        QTest::newRow("song with a cover") << media("tone_cover.flac") << 0.25 << 0.2;
+    }
+
+    // Paused on a song (no moving picture), five presses of Right go 5 x 5 s
+    // and five of Left come back, wherever the sound device is. Once sound
+    // has played, mpv's time-pos after an exact seek reads short of where
+    // the seek went by the sound output's buffer (0.2 s with ao=null, times
+    // the speed; unknown on real devices), while playback resumes at the
+    // target: counting each jump from that reading lost the buffer each
+    // time (five 5 s jumps went 24.0 s). The seek bar shows the target too.
+    // Played again, jumps count from where playback is.
+    void pausedSongJumpsAddUp()
+    {
+        QFETCH(QString, file);
+        QFETCH(double, step);
+        QFETCH(double, playTo);
+        QTemporaryDir dir;
+        if (file.isEmpty()) {
+            QVERIFY(dir.isValid());
+            file = dir.filePath(QStringLiteral("song.wav"));
+            QVERIFY(writeToneWav(file, 40));
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > playTo, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        const double start = player.position();
+        qInfo("paused at %.3f s", start);
+        QSignalSpy bar(&player, &MpvPlayer::positionChanged);   // what the seek bar and the time show
+
+        auto press = [&](double seconds) {
+            player.seekRelative(seconds, /*exact=*/true);
+            const double sent = player.position();
+            if (!QTest::qWaitFor([&] { return !player.isSeeking(); }, kTimeoutMs))
+                return -1.0;
+            QTest::qWait(200);   // a hand's pace: mpv's later reports come in
+            qInfo("sent to %.3f s, bar at %.3f s, time-pos %.3f s", sent, player.position(),
+                  player.getMpvProperty(QStringLiteral("time-pos")).toDouble());
+            return sent;
+        };
+        double sent = 0;
+        for (int i = 1; i <= 5; ++i) {
+            sent = press(step);
+            QVERIFY2(sent >= 0, "the seek never ended");
+            QVERIFY2(std::abs(sent - (start + i * step)) < 0.05,
+                     qPrintable(QStringLiteral("jump %1 went to %2, not %3").arg(i).arg(sent).arg(start + i * step)));
+        }
+        QVERIFY2(std::abs(player.position() - sent) < 0.05,
+                 qPrintable(QStringLiteral("the time is %1, the seek went to %2").arg(player.position()).arg(sent)));
+        QVERIFY(!bar.isEmpty());
+        QVERIFY2(std::abs(bar.last().first().toDouble() - sent) < 0.05,
+                 qPrintable(QStringLiteral("the bar shows %1, the seek went to %2").arg(bar.last().first().toDouble()).arg(sent)));
+        for (int i = 4; i >= 0; --i) {
+            sent = press(-step);
+            QVERIFY2(sent >= 0, "the seek never ended");
+            QVERIFY2(std::abs(sent - (start + i * step)) < 0.05,
+                     qPrintable(QStringLiteral("back %1 went to %2, not %3").arg(5 - i).arg(sent).arg(start + i * step)));
+        }
+
+        // Playing: playback goes on from the target, and once it has, a
+        // jump counts from where it is, not from the old target.
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > start + 0.3, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        const double here = player.position();
+        QVERIFY2(here > start + 0.1 && here < start + 1.5, qPrintable(QString::number(here)));
+        sent = press(step);
+        QVERIFY2(sent >= 0, "the seek never ended");
+        QVERIFY2(std::abs(sent - (here + step)) < 0.05,
+                 qPrintable(QStringLiteral("after playing went to %1, not %2").arg(sent).arg(here + step)));
     }
 
     // While a seek runs, position() is where it goes, never where the
