@@ -595,6 +595,11 @@ private slots:
         // The folder with its songs and playlist: each song once, as before.
         QCOMPARE(relative(album, media::expandPaths({album})),
                  QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "disc.flac", "rip.flac", "stray.mkv"}));
+        // A playlist that names that folder, picked with a song of it: the
+        // folder's other files, the song once.
+        write("Album/here.m3u", ".\n");
+        QCOMPARE(relative(album, pick({album + "/here.m3u", album + "/02 Two.flac"})),
+                 QStringList({"02 Two.flac", "01 One.flac", "03 Three.flac", "disc.flac", "rip.flac", "stray.mkv"}));
 
         // CUE sheets: one for a picked file is left out (mpv plays a sheet
         // whole), by the file it names, by that name with another extension
@@ -616,6 +621,10 @@ private slots:
         write("Album/linked.m3u", "../one-link.flac\n02 Two.flac\n");
         QCOMPARE(relative(album, pick({album + "/01 One.flac", album + "/linked.m3u"})),
                  QStringList({"01 One.flac", "02 Two.flac"}));
+        // A CUE sheet for a link to the picked file is for that file.
+        QVERIFY(QFile::link(album + "/disc.flac", root + "/disc-link.flac"));
+        write("Album/linked.cue", "FILE \"../disc-link.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        QCOMPARE(relative(album, pick({album + "/linked.cue", album + "/disc.flac"})), QStringList({"disc.flac"}));
 #endif
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         // Drives that ignore case: a list that writes a name in other case

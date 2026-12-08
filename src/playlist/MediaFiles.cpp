@@ -347,7 +347,12 @@ struct Scan
             return true;
         const QStringList files = cueSheetFiles(cue.absoluteFilePath());
         return std::any_of(files.cbegin(), files.cend(),
-                           [this](const QString &f) { return pickedStems.contains(stemKey(f)); });
+                           [this](const QString &f) {
+                               if (pickedStems.contains(stemKey(f)))
+                                   return true;
+                               const QString real = QFileInfo(f).canonicalFilePath();   // through a link
+                               return !real.isEmpty() && pickedStems.contains(stemKey(real));
+                           });
     }
 
     bool full() const { return left <= 0; }
@@ -381,7 +386,7 @@ struct Scan
             path = url.toLocalFile();
         const QFileInfo info(path);
         if (info.isDir()) {
-            tree(info.absoluteFilePath());
+            tree(info.absoluteFilePath(), playlistDepth > 0);
         } else if (info.isFile()) {
             if (isPlaylistFile(info.fileName()))
                 playlist(info, playlistDepth, quiet);
@@ -431,14 +436,15 @@ struct Scan
     /// Reads `top` and everything below it, depth first: a folder's own
     /// files (by name), then each subfolder (by name) in the same way. A
     /// stack, not recursion, so a very deep tree can't overflow a thread's
-    /// stack (512 KB on macOS).
-    void tree(const QString &top)
+    /// stack (512 KB on macOS). With `skipPicked` (a folder a playlist
+    /// names), files that were picked by name are not given again.
+    void tree(const QString &top, bool skipPicked = false)
     {
         std::vector<Folder> stack{{top, 0}};
         while (!stack.empty() && !full() && foldersLeft > 0 && keepGoing()) {
             const Folder folder = std::move(stack.back());
             stack.pop_back();
-            std::vector<Folder> subfolders = read(folder);
+            std::vector<Folder> subfolders = read(folder, skipPicked);
             // Pushed last first, so the first by name is read next.
             for (auto it = subfolders.rbegin(); it != subfolders.rend(); ++it)
                 stack.push_back(std::move(*it));
@@ -447,7 +453,7 @@ struct Scan
 
     /// Hands over the media files of one folder and returns its subfolders,
     /// both in natural order of their names.
-    std::vector<Folder> read(const Folder &folder)
+    std::vector<Folder> read(const Folder &folder, bool skipPicked)
     {
         const QString canonical = QFileInfo(folder.path).canonicalFilePath();
         if (canonical.isEmpty() || seenDirs.contains(canonical))
@@ -476,7 +482,7 @@ struct Scan
             if (name.startsWith(QLatin1Char('.')))
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
             if (hasMediaExtension(name) && entry.isFile()) {
-                if (!isHidden(entry))
+                if (!isHidden(entry) && !(skipPicked && isPicked(entry)))
                     files.emplace_back(name, entry.absoluteFilePath());
             } else if (entry.isDir() && !isHidden(entry)
                        // An iMovie or Final Cut library is a folder full of
