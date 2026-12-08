@@ -279,7 +279,9 @@ isn't), and which RealMedia files get their sound's times put right;
 for 14.4 sound alone (`tone_steps_ra144_piped.rm`), that skips paused
 (one, back, and three in a row) end where asked, each second's tone in
 place after them, that its length is its frames' and not the stated hour,
-and that RealAudio 1.0 (`tone_ra144_v1.ra`) still can't seek;
+and that RealAudio 1.0 (`tone_ra144_v1.ra`) still can't seek (Windows'
+newer libmpv plays no RealAudio 1.0 at all: its first seek, to the start,
+fails and the file ends with nothing played; that part is skipped there);
 and that neither check holds the window (a FIFO named `.wav` or `.rm`).
 `tst_window` checks that the arrow key skips 5 s in that file, landing
 there, and its sound plays on from there, and that the arrow keys skip 5 s
