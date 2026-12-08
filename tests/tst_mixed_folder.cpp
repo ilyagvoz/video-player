@@ -143,11 +143,11 @@ private:
 
 } // namespace
 
-// Runs a helper, and ends the test function too if it failed or skipped.
+// Runs a helper, and ends the test function too if it failed.
 #define STEP(...)                                                                                  \
     do {                                                                                           \
         __VA_ARGS__;                                                                               \
-        if (QTest::currentTestFailed() || m_stopped)                                               \
+        if (QTest::currentTestFailed())                                                            \
             return;                                                                                \
     } while (false)
 
@@ -208,12 +208,20 @@ private slots:
         player->setMpvProperty(QStringLiteral("speed"), 4.0);
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        // Each file that mpv played to its own end (a file the list moved on
+        // from early would end otherwise, or not be here). Ended in this
+        // function's scope, so a late report can't reach a list that's gone.
+        QObject scope;
+        QStringList ranToEnd;
+        connect(player, &MpvPlayer::endOfFile, &scope, [&](MpvPlayer::EndReason reason, const QString &path) {
+            if (reason == MpvPlayer::EndReason::Eof)
+                ranToEnd.append(QFileInfo(path).fileName());
+        });
 
         // The song without a picture stops when it starts, for the seek and
         // volume checks below; the one with a cover too. (Paused from the
         // signal itself: at four times the speed a song lasts half a second.)
         QString pausedAt;
-        QObject scope;
         connect(player, &MpvPlayer::fileLoaded, &scope, [&](const QString &path) {
             const QString name = QFileInfo(path).fileName();
             if (name.startsWith(QLatin1String("02")) || name.startsWith(QLatin1String("03"))) {
@@ -243,12 +251,18 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && QFileInfo(loaded.last().first().toString()).fileName()
                                      == QStringLiteral("08 video.mp4"), 20000);
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
-        QTest::qWait(300);   // a late second load or a late failure would show by now
+        // A late second load, a late failure, or the window changed once the
+        // list has ended would show by now.
+        QTest::qWait(800);
         watch.look();
 
         // Every file that can play played once, in order, and no other.
         QCOMPARE(names(loaded), QStringList({"01 video.mp4", "02 song.flac", "03 song with cover.mp3",
                                              "05 cut short.mp4", "08 video.mp4"}));
+        // ...and each but the last ran to its own end: none was cut off.
+        // (The last stays on its last frame; 05 ends at its cut, as it
+        // should, with its "ended early" note below.)
+        QCOMPARE(ranToEnd, QStringList({"01 video.mp4", "02 song.flac", "03 song with cover.mp3", "05 cut short.mp4"}));
         // Every file that can't failed once, and was told.
         QCOMPARE(names(failed), QStringList({"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv"}));
         for (const char *name : {"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv"}) {
@@ -289,7 +303,7 @@ private slots:
 
         QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 3, 15000);
         // Stopped: nothing is tried again, and the window says what happened.
-        QTest::qWait(1500);
+        QTest::qWait(3000);
         watch.look();
         QCOMPARE(names(failed), QStringList({"a empty.mp4", "b notes.mkv", "c cut in its header.mp4"}));
         QCOMPARE(loaded.count(), 0);
@@ -307,15 +321,10 @@ private slots:
     }
 
 private:
-    /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
-    /// test function too.
-    void stop() { m_stopped = true; }
-
     /// A new window at a size of the user's, which the window system has
     /// made.
     void openWindow()
     {
-        m_stopped = false;
         m_window = std::make_unique<MainWindow>();
         MpvPlayer *player = m_window->player();
         player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
@@ -373,7 +382,6 @@ private:
 
     QTemporaryDir m_dir;
     std::unique_ptr<MainWindow> m_window;
-    bool m_stopped = false;
 };
 
 QTEST_MAIN(TestMixedFolder)
