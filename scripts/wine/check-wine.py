@@ -19,7 +19,11 @@ Phases (in this order; --phases picks some):
              folders named with accents, Asian scripts, emoji, # % & ' ;
              [ ], and a path over 260 characters, open, play and list in
              order from the Open dialog, a drop, the command line and a
-             second start) as Windows programs, from the build folder
+             second start) and the HDR colour test (phone HDR clips, HLG,
+             HDR10 and Dolby Vision 8.4, show natural colour: measured from
+             the window's pixels, as Windows' libmpv draws them with its
+             gpu-next renderer, which Linux's checks can't see) as Windows
+             programs, from the build folder
   open       one window for all opens: with the installed app open, a second
              start with more files hands them over and ends at once, and the
              open window plays them; the registry's open command, run as
@@ -205,9 +209,15 @@ def phase_install(a):
 # files with non-ASCII names, which Wine passes to Linux in the locale's
 # encoding (Windows itself keeps every name in Unicode). tst_odd_names also
 # starts the app from the build folder, as Explorer would, with odd names on
-# its command line.
+# its command line. tst_hdr_colour measures the picture that the pinned
+# Windows libmpv draws (gpu-next renderer; Linux's mpv draws with gpu and
+# doesn't show the fault it guards against), so VP_REQUIRE_PIXELS=1 makes a
+# window with no picture a failure, as in CI, and a skipped row fails too:
+# all its rows run with this libmpv, and one that skips proves nothing.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
-              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"), ("tst_odd_names", "windows"))
+              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"), ("tst_odd_names", "windows"),
+              ("tst_hdr_colour", "windows"))
+NO_SKIPS = {"tst_hdr_colour"}
 
 
 def phase_tests(a):
@@ -220,7 +230,8 @@ def phase_tests(a):
         else:
             # as tests/CMakeLists.txt gives the window tests (Qt 6.4's
             # watchdog caps the whole run, not each function)
-            env.update(QTEST_FUNCTION_TIMEOUT="240000", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+            env.update(QTEST_FUNCTION_TIMEOUT="240000", LANG="C.UTF-8", LC_ALL="C.UTF-8",
+                       VP_REQUIRE_PIXELS="1")
         exe = os.path.join(bindir, name + ".exe")
         if not os.path.isfile(exe):
             log(False, f"unit test {name}", "not built")
@@ -232,7 +243,8 @@ def phase_tests(a):
                           log_to=os.path.join(a.out, f"{name}-wine.log"))
         out = open(logf, errors="replace").read() if os.path.exists(logf) else ""
         m = re.search(r"Totals: (\d+) passed, (\d+) failed, (\d+) skipped", out)
-        log(rc == 0, f"unit test {name}", (m.group(0) if m else "no totals") + f", exit {rc}, {secs:.1f} s")
+        ok = rc == 0 and not (name in NO_SKIPS and (not m or int(m.group(3)) > 0))
+        log(ok, f"unit test {name}", (m.group(0) if m else "no totals") + f", exit {rc}, {secs:.1f} s")
 
 
 # ------------------------------------------------------------------- play --
