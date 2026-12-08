@@ -513,6 +513,112 @@ private slots:
         QCOMPARE(relative(root, media::expandPaths({root + "/album.cue"})), QStringList({"album.cue"}));
     }
 
+    void playlistPickedWithOtherFilesStillPlays()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        const QString album = root + "/Album";
+        for (const char *f : {"Album/01 One.flac", "Album/02 Two.flac", "Album/03 Three.flac",
+                              "Album/stray.mkv", "Album/disc.flac", "Album/rip.flac", "Other/x.mkv"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        write("Album/album.m3u", "01 One.flac\n02 Two.flac\n03 Three.flac\n");
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+
+        // A playlist and one unrelated video from its folder: both play.
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/stray.mkv"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "stray.mkv"}));
+        // Picked by URL, as a drop hands them over: the same.
+        QCOMPARE(relative(album, pick({QUrl::fromLocalFile(album + "/album.m3u").toString(),
+                                       QUrl::fromLocalFile(album + "/stray.mkv").toString()})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "stray.mkv"}));
+        // And the whole album picked by URL: each song once.
+        QCOMPARE(relative(album, pick({QUrl::fromLocalFile(album + "/album.m3u").toString(),
+                                       QUrl::fromLocalFile(album + "/01 One.flac").toString(),
+                                       QUrl::fromLocalFile(album + "/02 Two.flac").toString(),
+                                       QUrl::fromLocalFile(album + "/03 Three.flac").toString()})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        // A video from another folder with it: both play.
+        QCOMPARE(relative(root, pick({album + "/album.m3u", root + "/Other/x.mkv"})),
+                 QStringList({"Album/01 One.flac", "Album/02 Two.flac", "Album/03 Three.flac", "Other/x.mkv"}));
+
+        // All of the album selected, playlist too: each song once.
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/01 One.flac", album + "/02 Two.flac",
+                                       album + "/03 Three.flac"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        // Some of its songs and the playlist: the songs picked once, and the
+        // one that wasn't picked still plays, where the playlist stands.
+        QCOMPARE(relative(album, pick({album + "/01 One.flac", album + "/02 Two.flac", album + "/album.m3u"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+
+        // A playlist that names a picked song in any way it may be written
+        // (absolute, "./", backslashes, file: URL, through another folder),
+        // a file in another folder, and a file that has gone (an out of
+        // date list): the song once, the other folder's file, nothing for
+        // the file that has gone.
+        write("Album/mixed.m3u", "./02 Two.flac\n" + album.toUtf8() + "/02 Two.flac\n"
+                                 "..\\Album\\02 Two.flac\n"
+                                 + QUrl::fromLocalFile(album + "/02 Two.flac").toEncoded() + "\n"
+                                 "../Other/x.mkv\ngone.mp3\n");
+        QCOMPARE(relative(root, pick({album + "/02 Two.flac", album + "/mixed.m3u"})),
+                 QStringList({"Album/02 Two.flac", "Other/x.mkv"}));
+        // Picked with nothing it names, the same list plays as written, the
+        // file that has gone too (reported when it comes up).
+        QCOMPARE(relative(root, pick({album + "/mixed.m3u", album + "/stray.mkv"})),
+                 QStringList({"Album/02 Two.flac", "Album/02 Two.flac", "Album/02 Two.flac", "Album/02 Two.flac",
+                              "Other/x.mkv", "Album/gone.mp3", "Album/stray.mkv"}));
+
+        // Two playlists with all the songs: each song once. Two playlists
+        // alone: each as written.
+        write("Album/best.m3u", "03 Three.flac\n01 One.flac\n");
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/best.m3u", album + "/01 One.flac",
+                                       album + "/02 Two.flac", album + "/03 Three.flac"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/best.m3u"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "03 Three.flac", "01 One.flac"}));
+        // A list of lists picked with a song: that song isn't played again.
+        write("Album/outer.m3u", "best.m3u\n");
+        QCOMPARE(relative(album, pick({album + "/outer.m3u", album + "/01 One.flac"})),
+                 QStringList({"01 One.flac", "03 Three.flac"}));
+
+        // The folder with its songs and playlist: each song once, as before.
+        QCOMPARE(relative(album, media::expandPaths({album})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "disc.flac", "rip.flac", "stray.mkv"}));
+
+        // CUE sheets: one for a picked file is left out (mpv plays a sheet
+        // whole), by the file it names, by that name with another extension
+        // (written for a .wav, ripped to .flac), or by its own name; one
+        // picked with an unrelated file plays.
+        write("Album/disc.cue", "REM GENRE Rock\nFILE \"disc.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+        write("Album/sheet.cue", "FILE rip.wav WAVE\n  TRACK 01 AUDIO\n");
+        QCOMPARE(relative(album, pick({album + "/disc.cue", album + "/disc.flac"})), QStringList({"disc.flac"}));
+        QCOMPARE(relative(album, pick({album + "/sheet.cue", album + "/rip.flac"})), QStringList({"rip.flac"}));
+        QCOMPARE(relative(album, pick({album + "/disc.cue", album + "/stray.mkv"})),
+                 QStringList({"disc.cue", "stray.mkv"}));
+
+#ifdef Q_OS_UNIX
+        // A song picked through a link to it is the same song.
+        QVERIFY(QFile::link(album + "/01 One.flac", root + "/one-link.flac"));
+        QCOMPARE(relative(album, pick({album + "/album.m3u", root + "/one-link.flac"})),
+                 QStringList({"02 Two.flac", "03 Three.flac", "../one-link.flac"}));
+        // And a list that names the song through the link, picked with the song.
+        write("Album/linked.m3u", "../one-link.flac\n02 Two.flac\n");
+        QCOMPARE(relative(album, pick({album + "/01 One.flac", album + "/linked.m3u"})),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        // Drives that ignore case: a list that writes a name in other case
+        // names the same song.
+        write("Album/upper.m3u", "01 ONE.FLAC\n02 Two.flac\n");
+        QCOMPARE(relative(album, pick({album + "/upper.m3u", album + "/01 One.flac"})).size(), 2);
+#endif
+    }
+
     // --- opening folders ----------------------------------------------------
 
     void folderScanOrderAndFilter()
