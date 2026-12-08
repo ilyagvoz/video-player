@@ -1468,22 +1468,18 @@ private slots:
 
     void clockThatStandsStillShowsUnknown()
     {
-        // RealAudio 1.0 (14.4): mpv's time stays at about -0.3 s while the
-        // sound plays, and it has no length. Not a frozen "0:00 / 0:00".
+        // RealAudio 1.0 (".ra" 0xfd, 14.4 sound with no packets): mpv's time
+        // stays at about -0.2 s while the sound plays, and its length is no
+        // place on that clock. Not a frozen "0:00 / 0:06", and one arrow key
+        // stopped it dead.
         MpvPlayer *player = m_window->player();
         auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
-        m_window->openFiles({data("tone_ra144.ra")});   // 6 s
+        m_window->openFiles({data("tone_ra144_v1.ra")});   // 6 s
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isStarting(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(time->text(), QStringLiteral("–:–– / –:––"), 3000);
         QTest::qWait(1000);
         QCOMPARE(time->text(), QStringLiteral("–:–– / –:––"));
         QVERIFY(!player->isPaused() && !player->isAtEnd());
-        // The same sound written to a pipe, as a stream recorder writes it:
-        // its header states an hour, but it can't seek either. It showed
-        // "0:00 / 1:00:00", and one arrow key stopped it dead.
-        m_window->openFiles({data("tone_ra144_piped.ra")});   // 6 s, "1:00:00"
-        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isStarting(), 10000);
-        QTRY_COMPARE_WITH_TIMEOUT(time->text(), QStringLiteral("–:–– / –:––"), 3000);
         QVERIFY(!player->canSeek());
         QTest::keyClick(m_window.get(), Qt::Key_Right);
         QTest::qWait(600);
@@ -1493,6 +1489,52 @@ private slots:
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("0:30"), 10000);
         QVERIFY(!time->text().contains(QStringLiteral("–")));
+    }
+
+    void soundAloneIn144SkipsWithTheArrowKeys()
+    {
+        // RealMedia with RealAudio 14.4 sound alone, as FFmpeg writes it (8 s,
+        // a tone a second), written to a pipe: its header states an hour.
+        // FFmpeg stamped all its sound 0:00, so mpv's clock stood still and
+        // any skip ended it: it showed "–:–– / –:––" and the arrow keys did
+        // nothing. Read with its sound's times put right (Ra144TimeFix.h),
+        // it shows its own length and its time, and the arrow keys skip 5 s
+        // there and back, its sound going on from where each lands.
+        MpvPlayer *player = m_window->player();
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        m_window->openFiles({data("tone_steps_ra144_piped.rm")});   // 8 s, "1:00:00"
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isStarting(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("0:08"), 3000);
+        QVERIFY(player->canSeek() && player->clockRuns());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            player->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool(),
+            3000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.2, 3000);   // started, so it stays paused
+        player->pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 3000);
+        player->seek(0.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() < 0.2, 3000);
+        // Right: to 5 s, then Left: back to 0 s, then Right again, paused.
+        // (Paused, mpv's time in a file of sound alone stands up to 0.16 s
+        // short of the place skipped to while its sound output holds what
+        // comes next: with an MP3 too.)
+        for (const auto &[key, to] : {std::pair{Qt::Key_Right, 5.0}, {Qt::Key_Left, 0.0}, {Qt::Key_Right, 5.0}}) {
+            QTest::keyClick(m_window.get(), key);
+            QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - to) < 0.2,
+                                      qPrintable(QStringLiteral("at %1 s, not %2 s").arg(player->position()).arg(to)),
+                                      3000);
+            QVERIFY(player->isPaused() && !player->isAtEnd());
+            QVERIFY(player->canSeek() && player->clockRuns());
+            QCOMPARE(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("0:08"));
+        }
+        // Its sound goes on from there, its time with it.
+        player->play();
+        QVariant sound;
+        QTRY_VERIFY2_WITH_TIMEOUT((sound = player->getMpvProperty(QStringLiteral("audio-pts"))).isValid()
+                                      && sound.toDouble() > 5.3,
+                                  qPrintable(QStringLiteral("sound at %1").arg(sound.toString())), 3000);
+        QVERIFY2(sound.toDouble() < 6.5, qPrintable(QStringLiteral("sound at %1").arg(sound.toString())));
+        QVERIFY(!player->isAtEnd());
     }
 
     void realVideoWith144SoundSkipsWithItsSound()

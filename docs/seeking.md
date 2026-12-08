@@ -80,7 +80,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   (`vpwav://`, `src/player/WavHeaderFix.h`) that reads it as it is, with
   only those four header bytes put right; files whose figure is within 2 %
   open as before, and the file on disk is never changed.
-- **RealMedia videos with RealAudio 14.4 sound, as FFmpeg writes them**:
+- **RealMedia with RealAudio 14.4 sound, as FFmpeg writes it** (videos,
+  and sound alone, .rm or .ra by FFmpeg's name):
   FFmpeg's RealMedia writer stamps every 14.4 sound packet 0:00 (it gets
   the codec's frame length as 0; FFmpeg 6.1, and its code as of December
   2026). mpv then hears the sound stand still at the start: the picture
@@ -91,11 +92,16 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   file to mpv through a read-only stream of its own (`vpra144://`,
   `src/player/Ra144TimeFix.h`) that reads it as it is, with only those
   packets' times put right: 20 ms for each frame before them. It finds the
-  packets as mpv reads, so a file opens as fast as before. Only files with
-  a picture whose first 14.4 packets all say 0:00 go this way; sound
-  whose packets carry their times, as the format means them to, other
-  sound, and 14.4 sound alone (RealAudio, below) open as before, and the
-  file on disk is never changed. Which files go through either stream is
+  packets as mpv reads, so a file opens as fast as before. With sound
+  alone the clock stood still and any skip ended the file, so it couldn't
+  be skipped through at all (below); read this way its clock runs, a skip
+  lands where it was asked to (to 1, 2.5, 3.5, 5 and 7 s in an 8 s
+  file, paused, each second's tone in place after it), and its length is
+  counted from its frames (`ra144fix::soundSeconds`): its header states
+  an hour (written to a pipe) or none (written to a file). Only files whose
+  first 14.4 packets all say 0:00 go this way; sound whose packets carry
+  their times, as the format means them to, other sound, and RealAudio 1.0
+  (below) open as before, and the file on disk is never changed. Which files go through either stream is
   decided as mpv opens them, on a thread of their own
   (`src/player/LocalStreams.h`), so a file on a stalled drive doesn't
   hold the window.
@@ -149,9 +155,10 @@ exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 Some formats have no index and no timestamps to find a place by, and
 FFmpeg can't seek in them at all, though mpv calls every local file
 seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac and
-MJPEG, Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra:
-RealMedia with RealAudio 14.4 sound alone, which states no length, or,
-written to a pipe as a stream recorder writes it, an hour). A seek there, even back to the start, ends playback: the
+MJPEG, Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
+files that start ".ra" 0xfd: 14.4 sound with no packets, an older format
+than the RealMedia FFmpeg writes, with nothing to put right; and RealMedia
+with 14.4 sound alone that isn't read through the stream above). A seek there, even back to the start, ends playback: the
 picture froze, paused, and Play after the end did nothing. Measured with
 mpv 0.37 and FFmpeg 6.1 on 30-second files; a list, not a test seek, since
 a failed seek can't be undone (`medialength::seekingFor`).
@@ -164,8 +171,8 @@ length shows as "–:––", not 0:00; and Play after the end, or Previous,
 opens the file again. RealAudio 1.0's clock stands still while it plays
 (mpv reports about -0.3 s throughout), so its time played is "–:––" too,
 and so is a length its header states. RealMedia with RealVideo, or with
-AC-3 sound alone, seeks, also with that hour, and RealVideo keeps its 14.4
-sound through a skip (above).
+AC-3 sound alone, seeks, also with a stated hour, and FFmpeg's RealMedia with
+14.4 sound, alone too, is read with its times put right and seeks (above).
 
 ## What stays slow
 
@@ -269,9 +276,16 @@ file with 14.4 sound written by FFmpeg (`rv10_ra144_piped.rm`: the last
 3 s, each second's tone in place; before the fix none was heard; it also
 checks that such a file is read to its end ahead, and the next file
 isn't), and which RealMedia files get their sound's times put right;
+for 14.4 sound alone (`tone_steps_ra144_piped.rm`), that skips paused
+(one, back, and three in a row) end where asked, each second's tone in
+place after them, that its length is its frames' and not the stated hour,
+and that RealAudio 1.0 (`tone_ra144_v1.ra`) still can't seek (Windows'
+newer libmpv plays no RealAudio 1.0 at all: its first seek, to the start,
+fails and the file ends with nothing played; that part is skipped there);
 and that neither check holds the window (a FIFO named `.wav` or `.rm`).
 `tst_window` checks that the arrow key skips 5 s in that file, landing
-there, and its sound plays on from there. It
+there, and its sound plays on from there, and that the arrow keys skip 5 s
+there and back in the file of 14.4 sound alone, which shows its length. It
 also checks, in about 6 s, what holds on any machine and fails if its part
 of the player is taken out: pacing (three keyframe seeks at once show the
 first one's picture, then the last one's) and the skipped backward keyframe

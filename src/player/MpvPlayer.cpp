@@ -71,6 +71,9 @@ constexpr quint64 kFormatReplyTag = quint64(1) << 60;
 constexpr quint64 kLengthReplyTag = quint64(1) << 59;
 // The same for the read of its tracks that checkLength() sends.
 constexpr quint64 kTracksReplyTag = quint64(1) << 57;
+// The same for the read of the name mpv opened it by (a stream of the
+// app's own, LocalStreams.h).
+constexpr quint64 kOpenedAsReplyTag = quint64(1) << 56;
 // The same for the read of a new file's picture size once its first picture
 // is shown (isVideoSizeSettled()).
 constexpr quint64 kVideoParamsReplyTag = MpvPlayer::kVideoSizeReadTag;
@@ -889,7 +892,10 @@ void MpvPlayer::checkLength()
     //
     // Its tracks first, the same way: a RealMedia file with RealAudio 14.4
     // sound alone can't be seeked in, whatever length it states
-    // (medialength::seekingFor()).
+    // (medialength::seekingFor()), unless it is read with its sound's times
+    // put right, which the name mpv opened it by tells, asked before the
+    // others (mpv answers in the order asked).
+    mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
     mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
 }
@@ -914,13 +920,19 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     const quint64 generation = m_fileGeneration;
     const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
     const bool avi = format.contains(QLatin1String("avi"));
-    if (!mpegAudio && !avi)
+    // RealMedia with 14.4 sound alone, read with its times put right: its
+    // header states an hour (written to a pipe) or nothing, and FFmpeg
+    // guesses from the bitrate. Its frames say (ra144fix::soundSeconds()).
+    const bool ra144 = format == QLatin1String("rm") && m_soundTimesFixed
+                       && m_audioOnlyCodec == QLatin1String("ra_144");
+    if (!mpegAudio && !avi && !ra144)
         return;
     QPointer<MpvPlayer> self(this);
     const QString path = m_currentFile;
-    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio] {
-        const std::optional<double> seconds = mpegAudio ? medialength::scanMpegAudio(path)
-                                                        : medialength::scanAvi(path);
+    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144] {
+        const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path)
+                                              : mpegAudio ? medialength::scanMpegAudio(path)
+                                                          : medialength::scanAvi(path);
         if (!seconds)
             return;
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
@@ -981,7 +993,8 @@ void MpvPlayer::updateSeeking()
     // between files: a seek is allowed, as before the format was asked.
     const medialength::Seeking now
         = m_fileFormat.isEmpty() ? medialength::Seeking{}
-                                 : medialength::seekingFor(m_fileFormat, m_duration, m_audioOnlyCodec);
+                                 : medialength::seekingFor(m_fileFormat, m_duration, m_audioOnlyCodec,
+                                                           m_soundTimesFixed);
     if (!now.clockRuns && m_duration > 0) {
         // Where the clock stands still, a length stated in the header (an
         // hour, in a RealAudio file written to a pipe) is no place on it
@@ -1115,6 +1128,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
             m_videoSizeSettled = true;
             emit videoSizeSettled();
+        } else if ((event.reply_userdata & kOpenedAsReplyTag)
+                   && (event.reply_userdata & ~kOpenedAsReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            m_soundTimesFixed = event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data
+                                && ra144fix::isStreamUrl(QString::fromUtf8(*static_cast<char **>(prop->data)));
+            updateSeeking();
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -1198,6 +1217,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileBytes = 0;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
+        m_soundTimesFixed = false;
         updateSeeking();
         if (m_demuxerOffset != 0.0) {
             m_demuxerOffset = 0.0;
@@ -1408,6 +1428,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             if (v) {
                 m_fileFormat.clear();   // nothing plays: nothing to seek in
                 m_audioOnlyCodec.clear();
+                m_soundTimesFixed = false;
                 updateSeeking();
             }
             emit idleChanged(v);
