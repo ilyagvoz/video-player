@@ -616,8 +616,21 @@ void MpvPlayer::seek(double seconds)
 
 void MpvPlayer::seekRelative(double seconds, bool exact)
 {
-    const double from = (m_seeking || m_lastSeekWasKeyframe) ? m_seekTarget : m_position;
-    seekTo(from + seconds, exact);
+    seekTo(seekBase() + seconds, exact);
+}
+
+double MpvPlayer::seekBase() const
+{
+    return (m_seeking || m_lastSeekWasKeyframe || m_seekHeld) ? m_seekTarget : m_position;
+}
+
+bool MpvPlayer::showsMovingPicture() const
+{
+    // No video track (a song), or a still one (a cover, an image): the
+    // clock is the sound's.
+    const QVariantMap video = getMpvProperty(QStringLiteral("current-tracks/video")).toMap();
+    return !video.isEmpty() && !video.value(QStringLiteral("albumart")).toBool()
+           && !video.value(QStringLiteral("image")).toBool();
 }
 
 void MpvPlayer::seekTo(double seconds, bool exact)
@@ -627,7 +640,8 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     double target = std::max(0.0, seconds);
     if (m_duration > 0 && !m_durationEstimated)
         target = std::min(target, m_duration);
-    const double from = (m_seeking || m_lastSeekWasKeyframe) ? m_seekTarget : m_position;
+    const double from = seekBase();
+    m_seekHeld = false;
     qCDebug(lcSeek, "[%05lld] asked: %.3f s %s, from %.3f s (picture at %.3f s)%s", seekLogClock(), target,
             exact ? "exact" : "keyframe", from, m_position,
             m_seeking && !m_seekExact ? ", waits for the running keyframe seek" : "");
@@ -767,6 +781,13 @@ void MpvPlayer::endSeek(bool landed)
     m_seeking = false;
     m_seekWatchdog->stop();
     m_seekCheck->stop();
+    // Paused on sound alone, mpv's time reads short of an exact seek that
+    // landed (see m_seekHeld): the place is the target. One that landed
+    // late (no more retries above) is where mpv says.
+    m_seekHeld = landed && m_seekExact && !m_seekPending && m_paused && m_position - m_seekTarget <= kLateSeek
+                 && !showsMovingPicture();
+    if (m_seekHeld && m_position != m_seekTarget)
+        qCDebug(lcSeek, "[%05lld] paused on sound: at the target, mpv reads %.3f s", seekLogClock(), m_position);
     // A seek that wasn't made leaves the picture where it was: relative
     // seeks count from there again, and there is nothing to finish.
     if (!landed && !m_seekPending)
@@ -776,7 +797,7 @@ void MpvPlayer::endSeek(bool landed)
         startSeek(m_pendingTarget, m_pendingExact);
     }
     if (!m_seeking)
-        emit positionChanged(m_position);
+        emit positionChanged(position());
 }
 
 void MpvPlayer::checkLength()
@@ -907,6 +928,7 @@ void MpvPlayer::resetSeeking()
     m_seeking = false;
     m_seekPending = false;
     m_lastSeekWasKeyframe = false;
+    m_seekHeld = false;
 }
 
 void MpvPlayer::setVolume(double volume)
@@ -1204,6 +1226,12 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_paused) {
             m_paused = v;
+            // Playing again: from here on mpv's time is where playback is.
+            if (!v && m_seekHeld) {
+                m_seekHeld = false;
+                if (!m_seeking)
+                    emit positionChanged(m_position);
+            }
             emit pausedChanged(v);
         }
         break;
@@ -1218,8 +1246,9 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             // An estimated length that playback passes was too short.
             if (m_durationEstimated && v > m_duration && m_duration > 0)
                 setDurationOverride(v);
-            // While a seek runs, position() is where it goes (see there).
-            if (!m_seeking)
+            // While a seek runs, position() is where it goes (see there),
+            // and so it is paused on sound after one (m_seekHeld).
+            if (!m_seeking && !m_seekHeld)
                 emit positionChanged(v);
         }
         break;

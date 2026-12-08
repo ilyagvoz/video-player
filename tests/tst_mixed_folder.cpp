@@ -1,0 +1,388 @@
+// A real folder is not clean: videos, songs with and without cover art, and
+// the odd empty, cut-short or misnamed file. Opened as a folder, it must play
+// from its first file to its last by itself:
+//   - a file that can't be played is skipped with a short note in the
+//     control bar (never a dialog that stops the list), and marked in the
+//     playlist; every file that can play, plays, once, in order;
+//   - the window keeps the size the user gave it through every file, songs
+//     and cover art included;
+//   - seeking and the volume work on a song;
+//   - a folder of nothing but bad files stops, with a note, and tries no
+//     file twice.
+// Fit on a song (nothing to fit: does nothing) and on cover art (fits the
+// cover's shape, as for a video) is proven in tst_window_size.
+//
+// The folder is made at test time from the sample files in tests/data, a
+// few KB each, so no ffmpeg is needed where the tests run.
+//
+// Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
+// under xvfb-run, or with VP_TEST_OWN_DISPLAY under openbox). Sound goes
+// nowhere (ao=null).
+
+#include "OwnSettings.h"
+#include "player/MpvPlayer.h"
+#include "player/MpvVideoWidget.h"
+#include "playlist/Playlist.h"
+#include "ui/ControlBar.h"
+#include "ui/MainWindow.h"
+
+#include <QApplication>
+#include <QDialog>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QScreen>
+#include <QSignalSpy>
+#include <QSurfaceFormat>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+
+#include <memory>
+
+namespace {
+
+const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+
+QString data(const QString &name)
+{
+    return kData + QLatin1Char('/') + name;
+}
+
+constexpr QSize kUserSize(820, 380);
+
+/// Writes `bytes` to `path`.
+bool writeFile(const QString &path, const QByteArray &bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+
+/// The first `bytes` bytes of the sample `name`: a download or copy that
+/// stopped part-way.
+QByteArray head(const QString &name, int bytes)
+{
+    QFile file(data(name));
+    return file.open(QIODevice::ReadOnly) ? file.read(bytes) : QByteArray();
+}
+
+QStringList names(const QList<QList<QVariant>> &reports)
+{
+    QStringList out;
+    for (const QList<QVariant> &args : reports)
+        out.append(QFileInfo(args.first().toString()).fileName());
+    return out;
+}
+
+/// Everything the window shows while a folder plays that the test must
+/// see, not only how it ends: each size the window had, each dialog that
+/// opened, and each note in the control bar. Polled every 10 ms, also while
+/// a modal dialog waits (its own event loop runs the timer): a dialog that
+/// opened and closed again in less is missed; one that waits for a click
+/// can't be.
+class Watch : public QObject
+{
+public:
+    explicit Watch(MainWindow *window)
+        : m_window(window)
+        , m_size(window->geometry())
+    {
+        connect(&m_timer, &QTimer::timeout, this, &Watch::look);
+        // Each note as it is shown: two bad files in a row can fail within
+        // a few milliseconds, the second note taking the first one's place.
+        connect(window->controls(), &ControlBar::attentionNeeded, this, &Watch::look);
+        m_timer.start(10);
+        look();
+    }
+
+    /// Each geometry other than the one at the start, as text.
+    QStringList otherSizes;
+    /// Each dialog seen, by class and title.
+    QStringList dialogs;
+    /// Each note shown in the control bar, in order, once each.
+    QStringList notes;
+
+    void look()
+    {
+        const QRect now = m_window->geometry();
+        if (now != m_size) {
+            const QString text = QStringLiteral("%1,%2 %3x%4").arg(now.x()).arg(now.y()).arg(now.width()).arg(now.height());
+            if (otherSizes.isEmpty() || otherSizes.last() != text)
+                otherSizes.append(text);
+        }
+        // A dialog is noted, then closed, so a test that sees one fails
+        // where it checks, instead of waiting on a click until it times out.
+        for (QWidget *top : QApplication::topLevelWidgets()) {
+            if (top == m_window || !top->isVisible())
+                continue;
+            if (top->isModal() || qobject_cast<QDialog *>(top)) {
+                dialogs.append(QStringLiteral("%1 \"%2\"").arg(QLatin1String(top->metaObject()->className()),
+                                                                 top->windowTitle()));
+                top->close();
+            }
+        }
+        const QString note = m_window->controls()->message();
+        if (!note.isEmpty() && !notes.contains(note))
+            notes.append(note);
+    }
+
+    bool sawNoteAbout(const QString &name) const
+    {
+        for (const QString &note : notes) {
+            if (note.contains(name))
+                return true;
+        }
+        return false;
+    }
+
+private:
+    MainWindow *m_window;
+    QRect m_size;
+    QTimer m_timer;
+};
+
+} // namespace
+
+// Runs a helper, and ends the test function too if it failed.
+#define STEP(...)                                                                                  \
+    do {                                                                                           \
+        __VA_ARGS__;                                                                               \
+        if (QTest::currentTestFailed())                                                            \
+            return;                                                                                \
+    } while (false)
+
+class TestMixedFolder : public QObject
+{
+    Q_OBJECT
+private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
+    void initTestCase()
+    {
+#ifdef Q_OS_MACOS
+        // As in main.cpp: mpv's renderer needs a 3.2 core profile on macOS.
+        QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        QSurfaceFormat::setDefaultFormat(format);
+#endif
+        ownsettings::use(QStringLiteral("tst_mixed_folder"));
+        QVERIFY(m_dir.isValid());
+    }
+
+    void cleanup()
+    {
+        m_window.reset();
+    }
+
+    // The whole folder plays to its last video, by itself, in a window that
+    // keeps its size; the bad files are skipped with a note each.
+    void mixedFolderPlaysToTheEnd()
+    {
+        const QString folder = m_dir.path() + QStringLiteral("/Mixed");
+        QVERIFY(QDir().mkpath(folder));
+        const auto add = [&](const char *name, const QString &from) {
+            return QFile::copy(data(from), folder + QLatin1Char('/') + QLatin1String(name));
+        };
+        const auto make = [&](const char *name, const QByteArray &bytes) {
+            return writeFile(folder + QLatin1Char('/') + QLatin1String(name), bytes);
+        };
+        QVERIFY(add("01 video.mp4", QStringLiteral("clip_160x90.mp4")));
+        QVERIFY(add("02 song.flac", QStringLiteral("tone.flac")));                  // no picture
+        QVERIFY(add("03 song with cover.mp3", QStringLiteral("tone_cover.mp3")));   // a 300x300 cover
+        QVERIFY(make("04 empty.mp4", QByteArray()));                                // 0 bytes
+        // Its index is whole, its pictures stop after 8 KB of 64: it plays
+        // a moment and ends early.
+        QVERIFY(make("05 cut short.mp4", head(QStringLiteral("clip_30s.mp4"), 8 * 1024)));
+        // Cut inside its index: nothing in it can be read.
+        QVERIFY(make("06 cut in its header.mp4", head(QStringLiteral("clip_30s.mp4"), 1500)));
+        QVERIFY(add("07 notes.mkv", QStringLiteral("not_media.txt")));              // text, named .mkv
+        QVERIFY(add("08 video.mp4", QStringLiteral("rotated_90.mp4")));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        // Four times as fast: the same files, ends and starts, sooner.
+        player->setMpvProperty(QStringLiteral("speed"), 4.0);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        // Each file that mpv played to its own end (a file the list moved on
+        // from early would end otherwise, or not be here). Ended in this
+        // function's scope, so a late report can't reach a list that's gone.
+        QObject scope;
+        QStringList ranToEnd;
+        connect(player, &MpvPlayer::endOfFile, &scope, [&](MpvPlayer::EndReason reason, const QString &path) {
+            if (reason == MpvPlayer::EndReason::Eof)
+                ranToEnd.append(QFileInfo(path).fileName());
+        });
+
+        // The song without a picture stops when it starts, for the seek and
+        // volume checks below; the one with a cover too. (Paused from the
+        // signal itself: at four times the speed a song lasts half a second.)
+        QString pausedAt;
+        connect(player, &MpvPlayer::fileLoaded, &scope, [&](const QString &path) {
+            const QString name = QFileInfo(path).fileName();
+            if (name.startsWith(QLatin1String("02")) || name.startsWith(QLatin1String("03"))) {
+                player->pause();
+                pausedAt = name;
+            }
+        });
+
+        Watch watch(m_window.get());
+        m_window->openFiles({folder});
+
+        // The song with no picture: the window as it was, and the song plays
+        // where it is sent, as loud as it is set.
+        QTRY_COMPARE_WITH_TIMEOUT(pausedAt, QStringLiteral("02 song.flac"), 15000);
+        STEP(seekAndVolume(40));
+        QVERIFY(!player->videoSize().isValid());
+        player->play();
+
+        // The song with a cover: its picture shows in the same window.
+        QTRY_COMPARE_WITH_TIMEOUT(pausedAt, QStringLiteral("03 song with cover.mp3"), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(300, 300), 5000);
+        STEP(seekAndVolume(70));
+        QCOMPARE(player->videoSize(), QSize(300, 300));   // the cover stays after a seek
+        player->play();
+
+        // On to the last video, by itself, which stays on its last frame.
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && QFileInfo(loaded.last().first().toString()).fileName()
+                                     == QStringLiteral("08 video.mp4"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        // A late second load, a late failure, or the window changed once the
+        // list has ended would show by now.
+        QTest::qWait(800);
+        watch.look();
+
+        // Every file that can play played once, in order, and no other.
+        QCOMPARE(names(loaded), QStringList({"01 video.mp4", "02 song.flac", "03 song with cover.mp3",
+                                             "05 cut short.mp4", "08 video.mp4"}));
+        // ...and each but the last ran to its own end: none was cut off.
+        // (The last stays on its last frame; 05 ends at its cut, as it
+        // should, with its "ended early" note below.)
+        QCOMPARE(ranToEnd, QStringList({"01 video.mp4", "02 song.flac", "03 song with cover.mp3", "05 cut short.mp4"}));
+        // Every file that can't failed once, and was told.
+        QCOMPARE(names(failed), QStringList({"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv"}));
+        for (const char *name : {"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv"}) {
+            QVERIFY2(watch.sawNoteAbout(QStringLiteral("Can't play %1").arg(QLatin1String(name))),
+                     qPrintable(QStringLiteral("no note about %1; notes: %2")
+                                    .arg(QLatin1String(name), watch.notes.join(QStringLiteral(" | ")))));
+            QVERIFY2(!m_window->playlist()->failureOf(folder + QLatin1Char('/') + QLatin1String(name)).isEmpty(),
+                     name);
+        }
+        QVERIFY2(watch.sawNoteAbout(QStringLiteral("05 cut short.mp4 ended early")),
+                 qPrintable(watch.notes.join(QStringLiteral(" | "))));
+        // No dialog ever stood in the way.
+        QVERIFY2(watch.dialogs.isEmpty(), qPrintable(watch.dialogs.join(QStringLiteral(", "))));
+        // The window kept the size and place the user gave it throughout.
+        QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(QStringLiteral("the window changed to ")
+                                                            + watch.otherSizes.join(QStringLiteral(", "))));
+        QCOMPARE(m_window->playlist()->currentIndex(), 7);
+        QVERIFY(!player->isIdle());
+        QCOMPARE(player->volume(), 70.0);   // the volume set stays for the files after
+    }
+
+    // Nothing in the folder can be played: each file is tried once, the
+    // player stops with a note, and nothing more happens.
+    void everyFileBadStopsWithANote()
+    {
+        const QString folder = m_dir.path() + QStringLiteral("/Bad");
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(writeFile(folder + QStringLiteral("/a empty.mp4"), QByteArray()));
+        QVERIFY(QFile::copy(data(QStringLiteral("not_media.txt")), folder + QStringLiteral("/b notes.mkv")));
+        QVERIFY(writeFile(folder + QStringLiteral("/c cut in its header.mp4"), head(QStringLiteral("clip_30s.mp4"), 1500)));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        Watch watch(m_window.get());
+        m_window->openFiles({folder});
+
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 3, 15000);
+        // Stopped: nothing is tried again, and the window says what happened.
+        QTest::qWait(3000);
+        watch.look();
+        QCOMPARE(names(failed), QStringList({"a empty.mp4", "b notes.mkv", "c cut in its header.mp4"}));
+        QCOMPARE(loaded.count(), 0);
+        QVERIFY(!m_window->isReadingFolders());
+        QVERIFY(player->isIdle());
+        QVERIFY(!player->isStarting());
+        QVERIFY2(watch.sawNoteAbout(QStringLiteral("Can't play c cut in its header.mp4")),
+                 qPrintable(watch.notes.join(QStringLiteral(" | "))));
+        QVERIFY2(!m_window->controls()->message().isEmpty(), "the note is gone at once");
+        QCOMPARE(m_window->playlist()->count(), 3);
+        for (const QString &file : m_window->playlist()->files())
+            QVERIFY2(!m_window->playlist()->failureOf(file).isEmpty(), qPrintable(file));
+        QVERIFY2(watch.dialogs.isEmpty(), qPrintable(watch.dialogs.join(QStringLiteral(", "))));
+        QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(watch.otherSizes.join(QStringLiteral(", "))));
+    }
+
+private:
+    /// A new window at a size of the user's, which the window system has
+    /// made.
+    void openWindow()
+    {
+        m_window = std::make_unique<MainWindow>();
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        // Software OpenGL (CI machines) draws black frames without it.
+        player->setMpvProperty(QStringLiteral("gpu-dumb-mode"), QStringLiteral("yes"));
+        m_window->showRestored();
+        QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(video);
+        QTRY_VERIFY_WITH_TIMEOUT(video->isReady() || video->hasFailed(), 10000);
+        const QRect available = m_window->screen()->availableGeometry();
+        const QSize size = kUserSize.boundedTo(available.size() - QSize(80, 120));
+        m_window->setGeometry(QRect(available.topLeft() + QPoint(40, 60), size));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
+        QTest::qWait(150);   // a window manager may still move it a little
+    }
+
+    /// On the paused song: a seek goes where it was sent, and the song
+    /// plays on from there; the volume set is the volume mpv plays at.
+    /// At normal speed, for these checks only.
+    ///
+    /// Paused right after a seek in a song, mpv reports a place up to its
+    /// sound buffer short of the target (0.2 s here with ao=null, four
+    /// times that at four times the speed): the sound it has queued is not
+    /// counted yet. It plays from the target, so that is what is checked,
+    /// as the song plays on.
+    void seekAndVolume(double volume)
+    {
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 1.5, 5000);   // the 2 s tone
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        const auto timePos = [player] {
+            return player->getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        };
+        for (const double target : {1.2, 0.3}) {
+            player->seekTo(target, true);
+            QTRY_VERIFY2_WITH_TIMEOUT(timePos() > target - 0.3 && timePos() < target + 0.05,
+                                      qPrintable(QStringLiteral("sent to %1 s, at %2 s").arg(target).arg(timePos())), 5000);
+            player->play();
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);
+            QTest::qWait(150);
+            const double at = timePos();
+            player->pause();
+            QVERIFY2(at >= target - 0.02 && at < target + 0.5,
+                     qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at)));
+            QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
+        }
+        player->setVolume(volume);
+        QTRY_COMPARE_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("volume")).toDouble(), volume, 5000);
+        // The player's own word (the volume bar) follows mpv's report of it.
+        QTRY_COMPARE_WITH_TIMEOUT(player->volume(), volume, 5000);
+        player->setMpvProperty(QStringLiteral("speed"), 4.0);
+    }
+
+    QTemporaryDir m_dir;
+    std::unique_ptr<MainWindow> m_window;
+};
+
+QTEST_MAIN(TestMixedFolder)
+#include "tst_mixed_folder.moc"
