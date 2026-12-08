@@ -478,6 +478,13 @@ def main():
             # A home folder's Library is one only at the start of the path.
             "/opt/homebrew/Users/me/Library/Input Methods/libfoo.dylib",
             "/Volumes/Ext/Users/me/Library/Components/libfoo.dylib",
+            # The two above fail even with the anchor gone, as the add-on
+            # folder is looked for at the matched length from the path's
+            # start. These two are lined up so that, without the anchor,
+            # that length lands on "Video/" and "Components/": only the
+            # anchor fails them.
+            "/opt/homebrew1/Users/xVideo/Library/libfoo.dylib",
+            "/Volumes/Ext/abcdef/Users/xComponents/Library/libfoo.dylib",
             # /Users/Shared is not a home: macOS loads no add-ons from it.
             "/Users/Shared/Library/Input Methods/libfoo.dylib",
             # Through the data volume: still Homebrew, not macOS.
