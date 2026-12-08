@@ -847,6 +847,89 @@ private slots:
         QCOMPARE(relative(root, pick({root + "/disc.cue"})), QStringList({"disc.cue"}));
     }
 
+    void folderPickedWithItsCueSheetPlaysEachTrackOnce()
+    {
+        // An album's folder picked together with its own CUE sheet, and no
+        // track: each track once, in any order of picking (the sheet must
+        // not play the album a second time after the folder's files).
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"Cue/01.flac", "Cue/02.flac", "Cue/03.flac", "Cue/bonus.mkv", "Rip/album.flac",
+                              "Wav/album.flac", "NoFile/live.flac", "Img/disc.bin", "Other/other.mkv"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        // A file for each track.
+        write("Cue/disc.cue", "FILE \"01.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                              "FILE \"02.flac\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n"
+                              "FILE \"03.flac\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\n");
+        // One file for the whole album: as named, written for a .wav that
+        // was ripped to .flac, and with no FILE line (named like the sheet).
+        write("Rip/album.cue", "FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                               "  TRACK 02 AUDIO\n    INDEX 01 03:00:00\n");
+        write("Wav/album.cue", "FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n  TRACK 02 AUDIO\n");
+        write("NoFile/live.cue", "TITLE \"Live\"\n  TRACK 01 AUDIO\n");
+        // A CD image, which no folder plays.
+        write("Img/disc.cue", "FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n");
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+        const auto both = [&root](const QString &folder, const QString &sheet) {
+            // Command line, the folder first and the sheet first; then a drop.
+            const QString f = root + "/" + folder;
+            const QString c = f + "/" + sheet;
+            return QList<QStringList>{relative(root, media::expandPaths({f, c})),
+                                      relative(root, media::expandPaths({c, f})),
+                                      relative(root, media::expandPaths(media::orderDroppedItems({f, c}))),
+                                      relative(root, media::expandPaths(media::orderDroppedItems({c, f})))};
+        };
+
+        const QStringList tracks = {"Cue/01.flac", "Cue/02.flac", "Cue/03.flac", "Cue/bonus.mkv"};
+        for (const QStringList &got : both("Cue", "disc.cue"))
+            QCOMPARE(got, tracks);
+        for (const QStringList &got : both("Rip", "album.cue"))
+            QCOMPARE(got, QStringList({"Rip/album.flac"}));
+        for (const QStringList &got : both("Wav", "album.cue"))
+            QCOMPARE(got, QStringList({"Wav/album.flac"}));
+        for (const QStringList &got : both("NoFile", "live.cue"))
+            QCOMPARE(got, QStringList({"NoFile/live.flac"}));
+
+        // The sheet in a folder below the one picked: still its folder.
+        QStringList all = relative(root, media::expandPaths({root, root + "/Cue/disc.cue"}));
+        QCOMPARE(all.count("Cue/01.flac"), 1);
+        QCOMPARE(all.count("Rip/album.flac"), 1);
+        QVERIFY(!all.contains("Cue/disc.cue"));
+        all = relative(root, pick({root + "/Rip/album.cue", root}));
+        QCOMPARE(all.count("Rip/album.flac"), 1);
+        QVERIFY(!all.contains("Rip/album.cue"));
+
+        // A sheet for a CD image plays: the folder gives nothing of it.
+        for (const QStringList &got : both("Img", "disc.cue"))
+            QCOMPARE(got, QStringList({"Img/disc.cue"}));
+        // A sheet picked with a folder that isn't its own plays, as before.
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/Other"})),
+                 QStringList({"Cue/disc.cue", "Other/other.mkv"}));
+        QCOMPARE(relative(root, pick({root + "/Rip/album.cue", root + "/Other"})),
+                 QStringList({"Rip/album.cue", "Other/other.mkv"}));
+        // A track picked twice on purpose, around its sheet and folder,
+        // still plays twice.
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/01.flac", root + "/Cue/disc.cue", root + "/Cue",
+                                                    root + "/Cue/01.flac"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac", "Cue/03.flac", "Cue/bonus.mkv", "Cue/01.flac"}));
+
+#ifdef Q_OS_UNIX
+        // The folder picked through a link to it.
+        QVERIFY(QFile::link(root + "/Rip", root + "/rip-link"));
+        QCOMPARE(relative(root, media::expandPaths({root + "/rip-link", root + "/Rip/album.cue"})),
+                 QStringList({"rip-link/album.flac"}));
+        // And the sheet picked through it, with the folder by its own path.
+        QCOMPARE(relative(root, media::expandPaths({root + "/rip-link/album.cue", root + "/Rip"})),
+                 QStringList({"Rip/album.flac"}));
+#endif
+    }
+
     void cueSheetsAndPlaylistsAsAppsWriteThem()
     {
         QTemporaryDir tmp;
