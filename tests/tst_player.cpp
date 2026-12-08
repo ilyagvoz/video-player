@@ -516,6 +516,7 @@ private slots:
         double sent = 0;
         for (int i = 1; i <= 5; ++i) {
             sent = press(step);
+            QVERIFY2(sent >= 0, "the seek never ended");
             QVERIFY2(std::abs(sent - (start + i * step)) < 0.05,
                      qPrintable(QStringLiteral("jump %1 went to %2, not %3").arg(i).arg(sent).arg(start + i * step)));
         }
@@ -526,6 +527,7 @@ private slots:
                  qPrintable(QStringLiteral("the bar shows %1, the seek went to %2").arg(bar.last().first().toDouble()).arg(sent)));
         for (int i = 4; i >= 0; --i) {
             sent = press(-step);
+            QVERIFY2(sent >= 0, "the seek never ended");
             QVERIFY2(std::abs(sent - (start + i * step)) < 0.05,
                      qPrintable(QStringLiteral("back %1 went to %2, not %3").arg(5 - i).arg(sent).arg(start + i * step)));
         }
@@ -540,6 +542,7 @@ private slots:
         const double here = player.position();
         QVERIFY2(here > start + 0.1 && here < start + 1.5, qPrintable(QString::number(here)));
         sent = press(step);
+        QVERIFY2(sent >= 0, "the seek never ended");
         QVERIFY2(std::abs(sent - (here + step)) < 0.05,
                  qPrintable(QStringLiteral("after playing went to %1, not %2").arg(sent).arg(here + step)));
     }
