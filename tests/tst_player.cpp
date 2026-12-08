@@ -1183,6 +1183,44 @@ private slots:
         QCOMPARE(ended.first().at(1).toString(), wav);
     }
 
+    // The same for a RealVideo file whose 14.4 sound plays through the
+    // stream that stamps its times (Ra144TimeFix.h): that stream opens the
+    // file with the same share flags (LocalStreams.h, openToRead), so it can
+    // be renamed and deleted while it plays, and plays on to its end.
+    void realMediaInTheStreamCanBeRenamedAndDeletedWhilePlaying()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString folder = dir.path();
+#ifdef Q_OS_WIN
+        while (folder.size() < 270)
+            folder += QStringLiteral("/a-folder-with-a-long-name");
+        QVERIFY(QDir().mkpath(folder));
+#endif
+        const QString film = folder + QStringLiteral("/film.rm");
+        const QString moved = folder + QStringLiteral("/renamed.rm");
+        QVERIFY(QFile::copy(media("rv10_ra144_piped.rm"), film));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(film);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        const QString opened = player.getMpvProperty(QStringLiteral("stream-open-filename")).toString();
+        QVERIFY2(opened.startsWith(QLatin1String("vpra144://")), qPrintable(opened));
+
+        QVERIFY2(QFile::rename(film, moved), "renaming the playing RealMedia file was refused");
+        QVERIFY2(QFile::remove(moved), "deleting the playing RealMedia file was refused");
+        player.seek(7.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(ended.first().at(1).toString(), film);
+    }
+
     // A RealVideo file with RealAudio 14.4 sound as FFmpeg writes it (8 s,
     // a different tone each second, stepTone()), written to a pipe so its
     // header states an hour. FFmpeg stamps all its sound 0:00: after a
@@ -1389,6 +1427,17 @@ private slots:
                 timed[i].ms = quint32(20 * n++);
         }
         QVERIFY(!fixOf(rm({video, audio(1, 4, "lpcJ")}, timed, Ending::File)).needed());
+        // Enough sound packets at 0:00 to look still, but then the times
+        // move on (as sound stamped a block at a time would): the file
+        // carries its times, and is left alone.
+        QList<Packet> blocks = still(40);
+        for (int i = 0, n = 0; i < blocks.size(); ++i) {
+            if (blocks[i].stream == 1) {
+                blocks[i].ms = n < 6 ? 0 : quint32(120 + 20 * (n - 6));
+                ++n;
+            }
+        }
+        QVERIFY(!fixOf(rm({video, audio(1, 4, "lpcJ")}, blocks, Ending::File)).needed());
         QVERIFY(!fixOf(rm({video, audio(1, 4, "dnet")}, still(40), Ending::File)).needed());
         QVERIFY(!fixOf(rm({audio(1, 4, "lpcJ")}, still(40), Ending::File)).needed());
         QVERIFY(!fixOf(rm({video, audio(1, 4, "lpcJ")}, still(4), Ending::File)).needed());
