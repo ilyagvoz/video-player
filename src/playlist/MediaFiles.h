@@ -61,7 +61,9 @@ constexpr int kMaxFolderDepth = 64;
 ///    quietly (those in a folder that is there: one on an unplugged drive
 ///    is kept, for mpv to report); a CUE sheet named with the file it is
 ///    for is left out, and if it names other files too (one file a track),
-///    those play as a playlist's would. Named with other files (a playlist
+///    those play as a playlist's would. So is a CUE sheet named with the
+///    folder of its files (an album's folder and its own sheet): the
+///    folder's files play, each once. Named with other files (a playlist
 ///    and one unrelated video), each plays. A folder named with files or
 ///    playlists that give some of its files gives only the rest: each file
 ///    plays once.

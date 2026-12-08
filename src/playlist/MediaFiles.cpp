@@ -361,6 +361,10 @@ struct Scan
     // doesn't play them again.
     QSet<QString> picked;
     QSet<QString> pickedStems;   // the same without extensions (CUE sheets)
+    // Folders picked (fileKey() with a "/" at the end, of the path as given
+    // and of the real one): a CUE sheet whose files are in one of them is
+    // for files the folder gives (cueIsForPickedFolder()).
+    QSet<QString> pickedFolders;
     // Every file given so far (fileKey()), and what gave it, so that each
     // plays once in whatever order a pick comes (a folder picked with its
     // own playlist and songs, a command line that names the folder first):
@@ -441,6 +445,50 @@ struct Scan
         }
     }
 
+    void pickFolder(const QFileInfo &info)
+    {
+        const auto withSlash = [](const QString &key) {
+            return key.endsWith(QLatin1Char('/')) ? key : key + QLatin1Char('/');
+        };
+        pickedFolders.insert(withSlash(fileKey(info.absoluteFilePath())));
+        const QString real = info.canonicalFilePath();
+        if (!real.isEmpty())
+            pickedFolders.insert(withSlash(fileKey(real)));
+    }
+
+    /// True if a picked folder gives the file at `path` when it is read
+    /// (read()): the file is in that folder or below it, within
+    /// kMaxFolderDepth, with no hidden file or folder on the way, nor a
+    /// bundle. By the path as written or through links.
+    bool pickedFolderGives(const QString &path)
+    {
+        if (folderGivesFrom(path))
+            return true;
+        const QString real = realPath(QFileInfo(path));
+        return !real.isEmpty() && real != path && folderGivesFrom(real);
+    }
+
+    bool folderGivesFrom(const QString &path)
+    {
+        const QFileInfo file(path);
+        if (file.fileName().startsWith(QLatin1Char('.')) || isHidden(file))
+            return false;
+        QString folder = file.absolutePath();
+        for (int depth = 0; depth <= kMaxFolderDepth; ++depth) {
+            QString key = fileKey(folder);
+            if (!key.endsWith(QLatin1Char('/')))
+                key += QLatin1Char('/');
+            if (pickedFolders.contains(key))
+                return true;
+            const QFileInfo dir(folder);
+            const QString parent = dir.absolutePath();
+            if (parent == folder || dir.fileName().startsWith(QLatin1Char('.')) || isHidden(dir) || dir.isBundle())
+                return false;   // the top of the drive, or a folder that no folder scan enters
+            folder = parent;
+        }
+        return false;   // deeper than a folder scan reads
+    }
+
     bool isPicked(const QFileInfo &info)
     {
         if (picked.isEmpty())
@@ -470,6 +518,62 @@ struct Scan
         if (pickedStems.contains(stemKey(cue.absoluteFilePath())))
             return true;
         return std::any_of(files.cbegin(), files.cend(), [this](const QString &f) { return isPickedStem(f); });
+    }
+
+    /// True if the CUE sheet is for files that a folder picked with it
+    /// gives: one of its media files (`tracks`) is in a picked folder, where
+    /// the folder's scan finds it (the album's folder, picked with its own
+    /// sheet). A sheet for a CD image (.bin), or for a file in a hidden
+    /// folder, which no folder gives, isn't.
+    bool cueIsForPickedFolder(const QStringList &tracks)
+    {
+        if (pickedFolders.isEmpty())
+            return false;
+        return std::any_of(tracks.cbegin(), tracks.cend(),
+                           [this](const QString &t) { return hasMediaExtension(t) && pickedFolderGives(t); });
+    }
+
+    /// The files a CUE sheet's tracks are in: each file it names (`files`)
+    /// that is there and may be media, or the media file of that name with
+    /// another extension in its folder (written for "02.wav", ripped to
+    /// "02.flac"). A sheet with no FILE line: the media file named like
+    /// the sheet. Empty if stopped.
+    QStringList cueTracks(const QFileInfo &cue, const QStringList &files)
+    {
+        QStringList tracks;
+        QHash<QString, QString> byStem;   // stemKey() -> media file, of folders listed
+        QSet<QString> listed;
+        const QStringList names = files.isEmpty() ? QStringList{cue.absoluteFilePath()} : files;
+        for (const QString &file : names) {
+            if (!keepGoing())
+                return {};
+            const QFileInfo track(file);
+            if (!files.isEmpty() && track.isFile()) {
+                if (!isKnownNonMedia(track.fileName()))
+                    tracks.append(track.absoluteFilePath());
+                continue;
+            }
+            const QString folder = track.absolutePath();
+            if (!listed.contains(folder)) {
+                listed.insert(folder);
+                QDirIterator it(folder, QDir::Files);
+                while (it.hasNext()) {
+                    if (!keepGoing())
+                        return {};   // stopped: don't finish a big listing on a slow drive
+                    const QString found = it.next();
+                    if (hasMediaExtension(found)) {
+                        const QString key = stemKey(found);
+                        const auto known = byStem.constFind(key);
+                        if (known == byStem.constEnd() || naturalLess(found, *known))
+                            byStem.insert(key, found);   // the same choice whatever the listing's order
+                    }
+                }
+            }
+            const auto found = byStem.constFind(stemKey(track.absoluteFilePath()));
+            if (found != byStem.constEnd())
+                tracks.append(*found);
+        }
+        return tracks;
     }
 
     /// True if one of a playlist's entries names a picked file. First by
@@ -626,50 +730,37 @@ struct Scan
     }
 
     /// A CUE sheet: mpv plays it whole, the files it names with its tracks
-    /// as chapters. One for a picked file is left out, so that file plays
-    /// once; if it names other files too (a sheet with a file for each
-    /// track, picked with one track), its files play as files of their own,
-    /// as a playlist's would, each once (giveNamed(): the picked track plays
-    /// where it comes first).
+    /// as chapters. One for a picked file, or for files of a folder picked
+    /// with it (the album's folder and its own sheet), is left out, so each
+    /// track plays once, in any order of picking: those files play as
+    /// files, as they would without the sheet. If it names several files (a
+    /// sheet with a file for each track), they play as a playlist's would,
+    /// each once (giveNamed(): a track plays where it comes first, from the
+    /// sheet, the folder or a pick).
     void cue(const QFileInfo &info, int playlistDepth)
     {
+        const Source source = playlistDepth > 0 ? ByList : ByPick;
+        if (pickedStems.isEmpty() && pickedFolders.isEmpty()) {
+            giveNamed(info.absoluteFilePath(), source);   // nothing it could be for: no need to read it
+            return;
+        }
         const QStringList files = cueSheetFiles(info.absoluteFilePath());
-        if (!cueIsForPicked(info, files)) {
-            giveNamed(info.absoluteFilePath(), playlistDepth > 0 ? ByList : ByPick);
+        const bool forPicked = cueIsForPicked(info, files);
+        if (forPicked && files.size() < 2)
+            return;
+        const QStringList tracks = cueTracks(info, files);
+        if (!keepGoing())
+            return;
+        if (!forPicked && !cueIsForPickedFolder(tracks)) {
+            giveNamed(info.absoluteFilePath(), source);
             return;
         }
         if (files.size() < 2)
-            return;
-        QHash<QString, QString> byStem;   // stemKey() -> media file, of folders listed
-        QSet<QString> listed;
-        for (const QString &file : files) {
+            return;   // a one-file rip: the folder gives that file
+        for (const QString &track : tracks) {
             if (full() || !keepGoing())
                 return;
-            const QFileInfo track(file);
-            if (track.isFile()) {
-                if (!isKnownNonMedia(track.fileName()))
-                    giveNamed(track.absoluteFilePath(), ByList);
-                continue;
-            }
-            // Written for "02.wav", ripped to "02.flac": the media file of
-            // that name in its folder.
-            const QString folder = track.absolutePath();
-            if (!listed.contains(folder)) {
-                listed.insert(folder);
-                QDirIterator it(folder, QDir::Files);
-                while (it.hasNext()) {
-                    const QString found = it.next();
-                    if (hasMediaExtension(found)) {
-                        const QString key = stemKey(found);
-                        const auto known = byStem.constFind(key);
-                        if (known == byStem.constEnd() || naturalLess(found, *known))
-                            byStem.insert(key, found);   // the same choice whatever the listing's order
-                    }
-                }
-            }
-            const auto found = byStem.constFind(stemKey(track.absoluteFilePath()));
-            if (found != byStem.constEnd())
-                giveNamed(*found, ByList);
+            giveNamed(track, ByList);
         }
     }
 
@@ -911,11 +1002,13 @@ bool naturalLess(const QString &a, const QString &b)
 void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
                const std::function<bool()> &keepGoing, int limit, int maxFolders)
 {
-    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}, {}, {}, false, {}};
+    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}, {}, {}, {}, false, {}};
     // The files picked by name (all of an album's files selected and
     // dropped, say): a playlist or CUE sheet picked with them doesn't play
     // them twice (Scan::playlist(), Scan::cueIsForPicked()). Only those
     // that play: a cover picture or subtitle beside them plays nothing.
+    // And the folders picked: a CUE sheet picked with the folder of its
+    // files doesn't play them twice either (Scan::cueIsForPickedFolder()).
     // Looked up only when a playlist or CUE sheet was picked too.
     const auto localInfo = [](const QString &raw) {
         const QUrl url(raw);
@@ -927,8 +1020,10 @@ void scanPaths(const QStringList &paths, const std::function<void(QStringList)> 
     if (listPicked) {
         for (const QString &raw : paths) {
             const QFileInfo info = localInfo(raw);
-            if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName())
-                && !isKnownNonMedia(info.fileName()))
+            if (info.isDir())
+                scan.pickFolder(info);
+            else if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName())
+                     && !isKnownNonMedia(info.fileName()))
                 scan.pick(info);
         }
     }
