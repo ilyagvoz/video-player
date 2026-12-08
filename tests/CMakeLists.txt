@@ -167,13 +167,16 @@ endif()
 #                    way in: dialog, drop, command line, second start
 #   tst_mixed_folder a folder of videos, songs, cover art and bad files
 #                    plays to its end in a window that keeps its size
+#   tst_hdr_colour   phone HDR video (HLG, HDR10, Dolby Vision 8.4) shows
+#                    natural colour on an ordinary screen, measured in the
+#                    window's pixels (tests/data/make_hdr_clips.py)
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
-                 tst_mixed_folder)
+                 tst_mixed_folder tst_hdr_colour)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
