@@ -252,6 +252,11 @@ BEGIN {
 {
     s = tidy($0)
     if (s == "") next
+    if (s ~ /^\[\.\.\. [0-9]+ lines left out here/) {
+        u = s; sub(/^\[\.\.\. /, "", u); unread += u + 0
+        joinnext = 0; inlist = 0; itemat = 0
+        next
+    }
     prev = last; last = s
     if (joinnext) { txt[joinnext] = txt[joinnext] " " s; joined[joinnext] = 1; joinnext = 0; next }
     if (inlist) {
@@ -301,7 +306,10 @@ END {
     for (i = 1; i <= n; i++) {
         if (!(i in pick)) continue
         line = cut(txt[i], (i in joined) ? 300 : 200)
-        if (--shown == 0 && more > 0) line = line " [+" more " more like these in the log]"
+        if (--shown == 0 && more > 0) {
+            if (unread > 0) line = line " [+" more " more like these, and " unread " lines unread, in the log]"
+            else line = line " [+" more " more like these in the log]"
+        }
         print line
     }
 }'

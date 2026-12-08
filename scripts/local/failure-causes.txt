@@ -28,6 +28,11 @@
 # message): the 1s topped up with 2s, else the 2s, else the 3s; when there
 # are more than fit, the first ones and the last one, with "[+N more ...]".
 # A line is cut to 200 characters, one with joined lines to 300.
+# A line "[... <n> lines left out here: ...]", which the PC's script puts
+# where it left out the middle of a very long step's output, is no cause and
+# ends any join or list, so nothing is joined across the cut; "[+N more ...]"
+# then also says how many lines were not read. (The Mac keeps a step's whole
+# output, so it never makes one, but reads it alike.)
 # A step whose output matches nothing shows its last two lines.
 
 skip ^ninja: build stopped
