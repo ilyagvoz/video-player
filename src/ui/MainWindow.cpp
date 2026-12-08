@@ -529,7 +529,19 @@ void MainWindow::setFilesOnTheWay(bool onTheWay)
     if (m_filesOnTheWay == onTheWay)
         return;
     m_filesOnTheWay = onTheWay;
+    // The batch was just opened, and its files are still to come (a folder
+    // is read first; or the video surface isn't ready): nothing is asked
+    // for yet, so keep the black rather than flash the invitation to open
+    // files until the first one starts.
+    if (!onTheWay)
+        m_outsideStillComing = nothingLoaded() && filesStillComing();
     updatePictureState();
+}
+
+void MainWindow::endOutsideWaitIfDone()
+{
+    if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
+        updatePictureState();
 }
 
 void MainWindow::bringToFront()
@@ -584,6 +596,9 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
         return;
     }
     runRequest(request);
+    // A drop or open that replaced a folder still being read, and has
+    // nothing to play: the black of an open from outside ends.
+    endOutsideWaitIfDone();
 }
 
 bool MainWindow::isQuick(const AddRequest &request)
@@ -823,6 +838,8 @@ void MainWindow::onScanFinished()
         advanceOrFinish();
     }
     playHeldStart();
+    // All read: if nothing of an open from outside plays, its black ends.
+    endOutsideWaitIfDone();
 }
 
 void MainWindow::playHeldStart()
@@ -1123,6 +1140,9 @@ void MainWindow::clearPlaylist()
         resume.push_back(r);
     }
     stopScans();
+    // A folder opened from outside cleared before its first file: no more
+    // black.
+    endOutsideWaitIfDone();
     if (m_playlist->isEmpty())
         return;
     const bool loaded = !nothingLoaded();
@@ -1407,10 +1427,15 @@ void MainWindow::updatePictureState()
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
-    if (nothingLoaded() && m_filesOnTheWay) {
+    // The black after a batch from outside lasts until a file is asked for
+    // (then a file starting keeps it), or until nothing more is to come.
+    if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
+        m_outsideStillComing = false;
+    if (nothingLoaded() && (m_filesOnTheWay || m_outsideStillComing)) {
         // Files opened from outside wait a moment for the rest of their
-        // batch (ExternalOpen): black, as while a file starts, rather than
-        // a moment of "Drop videos here" right after a double-click.
+        // batch (ExternalOpen), or a folder of them is still being read:
+        // black, as while a file starts, rather than a moment of "Drop
+        // videos here" right after a double-click.
         m_empty->hide();
     } else if (nothingLoaded()) {
         m_empty->showWelcome();
