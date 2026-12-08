@@ -48,9 +48,9 @@ How the time is kept down, all inside the one job:
   `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
   error output and starts it once more before the test fails (when both
   starts hang, measured 23 s lost on an idle machine and about 29 s under
-  heavy CPU load). `tst_window` and `tst_window_size`, mostly
-  real-time waits, run as two processes each that share out their test
-  functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=2`), each with
+  heavy CPU load). `tst_window`, `tst_window_size` and `tst_player`
+  (about 37 s alone, headless), mostly real-time waits, run as two
+  processes each that share out their test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=2`), each with
   its own home folder so saved settings stay apart; together they run every
   function. `tst_playlist` runs alone (its background-scan test expects the
   window's thread to keep up). One after another the tests take ~130 s.

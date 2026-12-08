@@ -105,6 +105,16 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   pressed then waits for the new size and fits the new picture
   (`MpvPlayer::isVideoSizeSettled()`). If yet another file is opened before
   that (Next again), the Fit is dropped: a new file never resizes the window.
+  The guards behind that wait are each checked by `tst_player`, made to
+  happen rather than left to timing: a read that finds no size where the
+  last file had one is read again (the test turns the new file's picture
+  off for its first read, then on), and those reads stop after about a
+  second (picture left off, mpv's own size reports turned off); a reply to
+  a read made for the last file that comes once the next has started is
+  dropped, and so is a size report that comes before the next file starts,
+  or while an older file starts after a newer one was asked for (the test
+  stands in for both with mpv's `user-data`, and holds mpv with
+  `tests/HoldMpv.h`).
 
 How close Fit gets, measured on 4,000 random screens at each of eight scaling
 levels (100 % to 300 %):
