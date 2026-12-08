@@ -10,6 +10,7 @@
 
 class QTimer;
 
+#include "player/MediaLength.h"
 #include "player/PlaybackPolicy.h"
 
 struct mpv_handle;
@@ -82,6 +83,14 @@ public:
     double shownPosition() const { return m_position; }
     /// A seek asked for has not finished yet (mpv's playback-restart).
     bool isSeeking() const { return m_seeking; }
+    /// The file playing now can be seeked in. False for formats where any
+    /// seek ends playback (medialength::seekingFor()); seeks asked for in
+    /// them are then not made. True until the file's format is known, a
+    /// moment after it loads, and while nothing plays.
+    bool canSeek() const { return m_seekSupport.canSeek; }
+    /// position() follows playback. False for a file whose clock stands
+    /// still while it plays (RealAudio 1.0): position() is then no place.
+    bool clockRuns() const { return m_seekSupport.clockRuns; }
     /// The newest seek asked for goes to a keyframe near its target (within
     /// a burst: a key held down, a drag), and finishSeek() would land it
     /// exactly.
@@ -190,6 +199,8 @@ signals:
     void idleChanged(bool idle);
     /// The file reached its end and is held there (see setHoldAtEnd()).
     void reachedEnd();
+    /// canSeek() or clockRuns() changed.
+    void seekingChanged();
     /// mpv finished a seek (or the start of a file): the picture and sound
     /// at the new place are ready and playback goes on from there (mpv's
     /// playback-restart).
@@ -219,6 +230,8 @@ private:
     void countFramesIfNeeded(const QString &format);
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
+    /// Works out canSeek() and clockRuns() for this file again.
+    void updateSeeking();
     void estimateLengthFromBitrate();
     void sendSeek(double target, bool exact);
     void onSeekDone();
@@ -283,6 +296,8 @@ private:
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
+    QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
+    medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;
     double m_bitsSum = 0;            // bit/s measured at each tick, summed

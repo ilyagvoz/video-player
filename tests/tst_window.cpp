@@ -1255,6 +1255,98 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 19 && player->position() < 26, 5000);
     }
 
+    // FFmpeg can't seek in some formats (raw H.264 and HEVC, Flash .swf,
+    // id's .roq, RealAudio 1.0; MediaLength.h, seekingFor()): any seek, even
+    // back to the start, ended playback then and there. One arrow key froze
+    // the picture, paused, under a time like "0:06 / 0:00", and Play after
+    // the end did nothing. In them, the keys leave the file playing and say
+    // why, the seek bar takes no click or drag, an unknown length or time
+    // shows as "–:––", and Play after the end plays the file again.
+    void keysLeaveAFileThatCantSeekPlaying()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *controls = m_window->findChild<ControlBar *>();
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(controls && time);
+        m_window->openFiles({data("raw_160x90.h264")});   // 10 s, no length
+        // A moment for mpv to say the file's format, as a user's first key
+        // would come.
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->position() > 0.8, 10000);
+        QCOMPARE(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("–:––"));
+        const QList<QKeySequence> keys = {QKeySequence(Qt::Key_Right), QKeySequence(Qt::Key_Left),
+                                          QKeySequence(Qt::SHIFT | Qt::Key_Right)};
+        for (const QKeySequence &key : keys) {
+            const double before = player->position();
+            QTest::keySequence(m_window.get(), key);
+            QCOMPARE(controls->message(), QStringLiteral("This file can't be skipped through"));
+            QTest::qWait(600);
+            QVERIFY2(!player->isPaused() && !player->isAtEnd(), qPrintable(key.toString()));
+            // Played on from where it was: no jump, no stop.
+            QVERIFY2(player->position() > before + 0.2 && player->position() < before + 2,
+                     qPrintable(QStringLiteral("%1: %2 s, then %3 s").arg(key.toString()).arg(before).arg(player->position())));
+        }
+        // To the end, then Play: the file plays again from its start.
+        setSpeed(player, 4);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QVERIFY(player->isPaused());
+        setSpeed(player, 1);
+        QTest::keyClick(m_window.get(), Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isAtEnd() && player->position() > 0.3
+                                     && player->position() < 3, 10000);
+        const double again = player->position();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > again + 0.3, 5000);
+    }
+
+    void seekBarOfAFileThatCantSeekTakesNoClick()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        // 10 s; its length grows as it plays, a second or two ahead.
+        m_window->openFiles({data("flash_160x96.swf")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->position() > 0.8, 10000);
+        QTRY_VERIFY(seek->maximum() > 0);
+        QVERIFY(seek->isEnabled());   // it shows how far the file has played
+        QCOMPARE(seek->toolTip(), QStringLiteral("This file can't be skipped through"));
+        m_window->showControls();
+        double before = player->position();
+        QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() * 9 / 10, seek->height() / 2));
+        // The bar didn't jump to the click (to snap back a moment later).
+        QVERIFY2(seek->sliderPosition() < seek->maximum() * 0.8,
+                 qPrintable(QStringLiteral("%1 of %2").arg(seek->sliderPosition()).arg(seek->maximum())));
+        QTest::qWait(600);
+        QVERIFY2(!player->isPaused() && !player->isAtEnd() && player->position() > before + 0.2
+                     && player->position() < before + 2,
+                 qPrintable(QStringLiteral("click: %1 s, then %2 s").arg(before).arg(player->position())));
+        before = player->position();
+        QTest::mousePress(seek, Qt::LeftButton, {}, QPoint(seek->width() / 2, seek->height() / 2));
+        QTest::mouseMove(seek, QPoint(seek->width() / 10, seek->height() / 2));
+        QVERIFY(!seek->isSliderDown());
+        QTest::mouseRelease(seek, Qt::LeftButton, {}, QPoint(seek->width() / 10, seek->height() / 2));
+        QTest::qWait(600);
+        QVERIFY2(!player->isPaused() && !player->isAtEnd() && player->position() > before + 0.2
+                     && player->position() < before + 2,
+                 qPrintable(QStringLiteral("drag: %1 s, then %2 s").arg(before).arg(player->position())));
+    }
+
+    void clockThatStandsStillShowsUnknown()
+    {
+        // RealAudio 1.0: mpv's time stays at about -0.3 s while the sound
+        // plays, and it has no length. Not a frozen "0:00 / 0:00".
+        MpvPlayer *player = m_window->player();
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        m_window->openFiles({data("tone_ra144.ra")});   // 6 s
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isStarting(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(time->text(), QStringLiteral("–:–– / –:––"), 3000);
+        QTest::qWait(1000);
+        QCOMPARE(time->text(), QStringLiteral("–:–– / –:––"));
+        QVERIFY(!player->isPaused() && !player->isAtEnd());
+        // A file that can seek, next: its times again.
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(time->text().section(QStringLiteral(" / "), 1), QStringLiteral("0:30"), 10000);
+        QVERIFY(!time->text().contains(QStringLiteral("–")));
+    }
+
     void volumeBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});

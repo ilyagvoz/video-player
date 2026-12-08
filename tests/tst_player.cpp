@@ -1023,6 +1023,54 @@ private slots:
         QVERIFY(!medialength::implausibleVideoLength(30, 30000));
     }
 
+    // Formats FFmpeg can't seek in: any seek ends playback there and then
+    // (MediaLength.h). The player then makes no seek, from anywhere (keys,
+    // the bar, Undo's way back), and the file plays on.
+    void fileThatCantSeekPlaysOnThroughASeek()
+    {
+        using medialength::seekingFor;
+        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq"}) {
+            QVERIFY2(!seekingFor(QString::fromLatin1(format), 0).canSeek, format);
+            QVERIFY2(!seekingFor(QString::fromLatin1(format), 12.5).canSeek, format);   // an estimate
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 0).clockRuns, format);
+        }
+        // RealAudio 1.0 has no length, and its clock stands still; a
+        // RealMedia file with a length (.rm, .rmvb) has an index.
+        QVERIFY(!seekingFor(QStringLiteral("rm"), 0).canSeek);
+        QVERIFY(!seekingFor(QStringLiteral("rm"), 0).clockRuns);
+        QVERIFY(seekingFor(QStringLiteral("rm"), 30).canSeek);
+        QVERIFY(seekingFor(QStringLiteral("rm"), 30).clockRuns);
+        // Raw streams FFmpeg does seek in, also without a length.
+        for (const char *format : {"mpegvideo", "h263", "h261", "obu", "mlp", "truehd", "mov,mp4,m4a,3gp,3g2,mj2", ""})
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 0).canSeek, format);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy changed(&player, &MpvPlayer::seekingChanged);
+        player.load(media("raw_160x90.h264"));   // 10 s
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        QVERIFY(player.clockRuns());
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.5, kTimeoutMs);
+        const double before = player.position();
+        player.seek(5);
+        player.seekRelative(-0.4, true);
+        player.seekTo(0, false);
+        QVERIFY(!player.isSeeking());
+        QTest::qWait(500);
+        QCOMPARE(ended.count(), 0);
+        QVERIFY2(player.position() > before + 0.2 && player.position() < before + 1.5,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(before).arg(player.position())));
+        // The next file can be seeked in again.
+        player.load(media("clip_30s.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && player.currentFile().endsWith(QLatin1String("clip_30s.mp4")),
+                                 kTimeoutMs);
+        QVERIFY(changed.count() >= 2);
+        player.stop();
+    }
+
     void volumeAndMute()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);

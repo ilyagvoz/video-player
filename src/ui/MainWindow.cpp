@@ -52,6 +52,8 @@ constexpr double kLongSeek = 30.0;
 constexpr int kSeekBurstMs = 200;
 // The burst is over when no seek key came for this long: land exactly.
 constexpr int kSeekSettleMs = 250;
+// How long "This file can't be skipped through" shows after a seek key.
+constexpr int kCantSeekMessageMs = 2500;
 const char kVolumeKey[] = "playback/volume";
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
@@ -266,6 +268,9 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
     connect(m_player, &MpvPlayer::positionChanged, m_controls, &ControlBar::setPosition);
+    connect(m_player, &MpvPlayer::seekingChanged, this, [this] {
+        m_controls->setSeekable(m_player->canSeek(), m_player->clockRuns());
+    });
     connect(m_player, &MpvPlayer::volumeChanged, m_controls, &ControlBar::setVolume);
     connect(m_player, &MpvPlayer::mutedChanged, m_controls, &ControlBar::setMuted);
     connect(m_player, &MpvPlayer::mutedChanged, m_actMute, &QAction::setChecked);
@@ -964,8 +969,7 @@ void MainWindow::togglePlayPause()
             && m_player->duration() - m_player->position() < kEndSlack);
     if (!m_player->isIdle() && atEnd) {
         // The last file ended and waits on its last frame: play it again.
-        m_player->seek(0);
-        m_player->play();
+        playFromStart();
         return;
     }
     if (!nothingLoaded()) {
@@ -998,24 +1002,41 @@ void MainWindow::playPrevious()
         // The list has finished on the last file's last frame: Previous
         // plays the file before it at once, as it would have while that
         // file played its last seconds. A single file plays again.
-        if (m_playlist->previous()) {
+        if (m_playlist->previous())
             playCurrent();
-        } else {
-            m_player->seek(0);
-            m_player->play();
-        }
+        else
+            playFromStart();
         return;
     }
     if (loaded && m_player->position() > kRestartThreshold) {
-        m_player->seek(0);
+        if (m_player->canSeek())
+            m_player->seek(0);
+        else
+            playFromStart();
         return;
     }
     if (m_playlist->previous()) {
         playCurrent();
         return;
     }
-    if (loaded)
+    if (loaded) {
+        if (m_player->canSeek())
+            m_player->seek(0);
+        else
+            playFromStart();
+    }
+}
+
+void MainWindow::playFromStart()
+{
+    if (m_player->canSeek()) {
         m_player->seek(0);
+        m_player->play();
+        return;
+    }
+    // In a file that can't be seeked in, a seek to the start would end it
+    // (MpvPlayer::canSeek()): open it again.
+    playCurrent();
 }
 
 void MainWindow::playRow(int row)
@@ -1030,6 +1051,12 @@ void MainWindow::seekBy(double seconds)
 {
     if (m_player->isIdle())
         return;
+    if (!m_player->canSeek()) {
+        // Any seek would end playback in this file: it plays on, and says why.
+        m_controls->showMessage(tr("This file can't be skipped through"), kCantSeekMessageMs);
+        showControls();
+        return;
+    }
     // Exact, so 5 seconds is 5 seconds: a keyframe seek can jump 10 s or
     // more on ordinary movie files, or not move at all. But a key held down
     // repeats every 30-90 ms, faster than an exact seek can finish on big

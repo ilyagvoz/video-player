@@ -34,6 +34,11 @@ public:
     void setPaused(bool paused);
     void setDuration(double seconds);
     void setPosition(double seconds);
+    /// A file that can't be seeked in (`seekable` false): the seek bar takes
+    /// no clicks or drags (SeekSlider::setSeekable()), and a length of 0 is
+    /// shown as unknown, "–:––", not as 0:00. `clockRuns` false: the file's
+    /// clock stands still, so the time played is unknown too.
+    void setSeekable(bool seekable, bool clockRuns = true);
     /// 0..100
     void setVolume(double volume);
     void setMuted(bool muted);
@@ -165,6 +170,8 @@ private:
     QFont m_labelNeedFont;
     double m_duration = 0.0;
     double m_position = 0.0;
+    bool m_seekable = true;
+    bool m_clockRuns = true;
     bool m_seekDragged = false;   // the handle moved since it was grabbed
     double m_volumeLevel = 100.0;
     bool m_muted = false;
