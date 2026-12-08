@@ -464,6 +464,17 @@ private slots:
         QCOMPARE(relative(album, media::expandPaths({album + "/all.m3u"})),
                  QStringList({"music/02 Two.mp3", QString::fromUtf8("music/03 Für Elise.ogg"),
                               "music/01 One.flac", "music/02 Two.mp3"}));
+        // A saved HLS stream is one video in pieces: mpv plays the manifest.
+        QDir().mkpath(album + "/stream");
+        write("stream/video.m3u8", "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+                                   "#EXTINF:4.0,\nseg0.m4s\n#EXTINF:4.0,\nseg1.m4s\n#EXT-X-ENDLIST\n");
+        QCOMPARE(media::expandPaths({album + "/stream/video.m3u8"}), QStringList({album + "/stream/video.m3u8"}));
+        // Playlists and folders are read in the background, never on the
+        // window's thread: they may name any number of files.
+        QVERIFY(media::needsReading({album + "/music/01 One.flac", album + "/album.m3u8"}));
+        QVERIFY(media::needsReading({QUrl::fromLocalFile(album + "/album.pls").toString()}));
+        QVERIFY(media::needsReading({album + "/music"}));
+        QVERIFY(!media::needsReading({album + "/music/01 One.flac", album + "/album.cue", "http://radio.example/x.m3u"}));
         // The limit counts what a playlist gives.
         QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
         // The Open dialog shows playlists and CUE sheets.
@@ -492,6 +503,10 @@ private slots:
                  QStringList({"01 One.flac", "02 Two.flac"}));
         QCOMPARE(relative(root, media::expandPaths({root + "/album.flac", root + "/album.cue"})),
                  QStringList({"album.flac"}));
+        // A cover picture or subtitle picked with it plays nothing: the playlist stays.
+        touch(root, "cover.jpg");
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.m3u", root + "/cover.jpg"})),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
         // Alone, each opens: the playlist as its files, the CUE sheet as itself
         // (mpv plays the file it names, its tracks as chapters).
         QCOMPARE(relative(root, media::expandPaths({root + "/album.m3u"})), QStringList({"01 One.flac", "02 Two.flac"}));

@@ -68,11 +68,6 @@ QStringList localPaths(const QMimeData *mime)
     return paths;
 }
 
-bool containsFolder(const QStringList &paths)
-{
-    return std::any_of(paths.cbegin(), paths.cend(), [](const QString &p) { return QFileInfo(p).isDir(); });
-}
-
 // A few files are quick to look at even on a network drive.
 constexpr qsizetype kQuickItems = 64;
 
@@ -585,7 +580,7 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
 
 bool MainWindow::isQuick(const AddRequest &request)
 {
-    return request.skip == 0 && request.paths.size() <= kQuickItems && !containsFolder(request.paths);
+    return request.skip == 0 && request.paths.size() <= kQuickItems && !media::needsReading(request.paths);
 }
 
 bool MainWindow::replacePending() const
@@ -595,8 +590,8 @@ bool MainWindow::replacePending() const
 
 void MainWindow::runRequest(const AddRequest &request)
 {
-    // A few files: added at once. Folders, and many files (a whole folder
-    // selected and dragged), are read on a thread of their own so the
+    // A few files: added at once. Folders, playlists, and many files (a
+    // whole folder selected and dragged), are read on a thread of their own so the
     // window keeps answering; their files join the list as they are found
     // and the first plays at once.
     if (isQuick(request)) {

@@ -172,9 +172,12 @@ QString resolveEntry(const QString &folder, const QString &entry)
 
 /// The entries of the playlist at `path`, in order, resolved
 /// (resolveEntry()). M3U and M3U8: one entry a line, "#" lines are comments
-/// and extra information. PLS: the FileN= lines, by N.
-QStringList readPlaylist(const QString &path)
+/// and extra information. PLS: the FileN= lines, by N. An HLS manifest (a
+/// saved stream: "#EXT-X-" lines) is one video in pieces, not a list of
+/// things to play: `isStreamManifest` is set, and nothing is returned.
+QStringList readPlaylist(const QString &path, bool *isStreamManifest)
 {
+    *isStreamManifest = false;
     QFile file(path);
     // Even a list of 100,000 files is a few MB: anything much bigger is not a playlist.
     constexpr qint64 kMaxBytes = 16 * 1024 * 1024;
@@ -203,6 +206,10 @@ QStringList readPlaylist(const QString &path)
     } else {
         for (const QString &raw : text.split(QLatin1Char('\n'))) {
             const QString line = raw.trimmed();
+            if (line.startsWith(QLatin1String("#EXT-X-"))) {
+                *isStreamManifest = true;
+                return {};
+            }
             if (!line.isEmpty() && !line.startsWith(QLatin1Char('#')))
                 entries.append(resolveEntry(folder, line));
         }
@@ -293,7 +300,13 @@ struct Scan
         if (depth >= kMaxPlaylistDepth || canonical.isEmpty() || seenPlaylists.contains(canonical))
             return;
         seenPlaylists.insert(canonical);
-        for (const QString &entry : readPlaylist(info.absoluteFilePath())) {
+        bool streamManifest = false;
+        const QStringList entries = readPlaylist(info.absoluteFilePath(), &streamManifest);
+        if (streamManifest) {
+            give({info.absoluteFilePath()});   // mpv plays it as one video
+            return;
+        }
+        for (const QString &entry : entries) {
             if (full() || !keepGoing())
                 return;
             named(entry, depth + 1);
@@ -397,6 +410,16 @@ bool hasMediaExtension(const QString &fileName)
     if (baseName(fileName).startsWith(QLatin1String("._")))
         return false;
     return mediaExtensions().contains(lowerSuffix(fileName));
+}
+
+bool needsReading(const QStringList &paths)
+{
+    return std::any_of(paths.cbegin(), paths.cend(), [](const QString &raw) {
+        const QUrl url(raw);
+        const QString path = url.isLocalFile() ? url.toLocalFile() : raw;
+        const QFileInfo info(path);   // a stream's URL is no file: mpv opens it
+        return info.isDir() || (info.isFile() && isPlaylistFile(path));
+    });
 }
 
 bool isKnownNonMedia(const QString &fileName)
@@ -517,7 +540,8 @@ void scanPaths(const QStringList &paths, const std::function<void(QStringList)> 
     for (const QString &raw : paths) {
         const QUrl url(raw);
         const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
-        if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName()))
+        if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName())
+            && !isKnownNonMedia(info.fileName()))   // a cover picture or subtitle beside it plays nothing
             songFolders.insert(info.absolutePath());
     }
     for (const QString &raw : paths) {
