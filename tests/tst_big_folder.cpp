@@ -8,6 +8,7 @@
 // under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
 // to print the times.
 
+#include "DragPoint.h"
 #include "OwnSettings.h"
 #include "BigFolder.h"
 #include "HoldMpv.h"
@@ -288,7 +289,7 @@ private slots:
             QMimeData mime;
             mime.setUrls({QUrl::fromLocalFile(m_tree.root)});
             const QPoint pos(m_window->width() / 2, m_window->height() / 2);
-            QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(m_window.get(), &enter);
             QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(m_window.get(), &drop);
@@ -1100,7 +1101,7 @@ private:
             urls.append(QUrl::fromLocalFile(p));
         mime.setUrls(urls);
         const QPoint pos(int(m_window->width() * x), m_window->height() / 2);
-        QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &enter);
         QVERIFY(enter.isAccepted());
         QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);

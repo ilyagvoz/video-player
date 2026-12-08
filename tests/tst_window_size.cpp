@@ -15,6 +15,7 @@
 // skipping the pixel checks.
 
 #include "OwnSettings.h"
+#include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "sizing/WindowMemory.h"
@@ -336,7 +337,7 @@ private slots:
 
         // ... and in the pixels mpv drew: no black row or column at any edge.
         if (!m_rendering)
-            QSKIP("No OpenGL picture on this machine: the window checks passed, the pixel check can't run");
+            VP_SKIP("No OpenGL picture on this machine: the window checks passed, the pixel check can't run");
         QImage img;
         EdgeBars bars;
         // Give mpv a few frames to draw at the new size.
@@ -435,7 +436,7 @@ private slots:
         STEP(play("color_3840x2160.mp4", {3840, 2160}));
         m_window->activateWindow();
         if (!QTest::qWaitForWindowActive(m_window.get()))
-            QSKIP("The window can't be made active here, so window shortcuts don't fire");
+            VP_SKIP("The window can't be made active here, so window shortcuts don't fire");
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         QTest::keyClick(m_window.get(), Qt::Key_W);   // Fit's key (F is fullscreen)
         QTRY_COMPARE(fitted.count(), 1);
@@ -882,7 +883,7 @@ private:
             stop();
             if (pixelsRequired())
                 QFAIL("No OpenGL here, and VP_REQUIRE_PIXELS is set");
-            QSKIP("No OpenGL here: the window can't show video, so its size rules can't be tried");
+            VP_SKIP("No OpenGL here: the window can't show video, so its size rules can't be tried");
         }
     }
 

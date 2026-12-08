@@ -1,4 +1,5 @@
 #include "BigFolder.h"
+#include "Skip.h"
 
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
@@ -493,7 +494,7 @@ private slots:
     void folderLinkLoopIsReadOnce()
     {
 #ifdef Q_OS_WIN
-        QSKIP("Folder links need extra rights on Windows");
+        VP_SKIP("Folder links need extra rights on Windows");
 #else
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());

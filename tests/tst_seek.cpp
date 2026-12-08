@@ -17,6 +17,7 @@
 // Sound goes nowhere (ao=null).
 
 #include "OwnSettings.h"
+#include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "ui/ControlBar.h"
@@ -636,7 +637,7 @@ private slots:
     void heldKeyShowsPicturesThenLandsExactly()
     {
         if (m_measureOnly)
-            QSKIP("measuring");
+            VP_SKIP("measuring");
         const Result r = keyHeld(QStringLiteral("Right held 1 s, paused"), Qt::Key_Right, 5, 5, 1000, true);
         report(r);
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
@@ -649,7 +650,7 @@ private slots:
     void singlePressIsExact()
     {
         if (m_measureOnly)
-            QSKIP("measuring");
+            VP_SKIP("measuring");
         const Result r = keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, 31, 3);
         report(r);
         QCOMPARE(r.timeouts, 0);
@@ -660,7 +661,7 @@ private slots:
     void timeShowsTheTargetAtOnce()
     {
         if (m_measureOnly)
-            QSKIP("measuring");
+            VP_SKIP("measuring");
         startAt(31);
         m_window->player()->pause();
         QTRY_VERIFY(m_window->player()->isPaused());
@@ -678,7 +679,7 @@ private slots:
     void dragShowsPicturesThenLandsExactly()
     {
         if (m_measureOnly)
-            QSKIP("measuring");
+            VP_SKIP("measuring");
         const Result r = barDrag(0.1, 0.7, 1500);
         report(r);
         QVERIFY2(r.distinct >= 3, "the picture must follow the handle");
@@ -688,7 +689,7 @@ private slots:
     void clickSeeksOnce()
     {
         if (m_measureOnly)
-            QSKIP("measuring");
+            VP_SKIP("measuring");
         startAt(5);
         m_watch->clear();
         QWindow *win = m_window->windowHandle();
@@ -708,7 +709,7 @@ private slots:
     void measure()
     {
         if (!m_measureOnly)
-            QSKIP("set VP_SEEK_FILES to measure files");
+            VP_SKIP("set VP_SEEK_FILES to measure files");
         for (const QString &path : qEnvironmentVariable("VP_SEEK_FILES").split(QLatin1Char(','), Qt::SkipEmptyParts))
             runAll(path);
     }
