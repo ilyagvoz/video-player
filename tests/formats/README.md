@@ -120,6 +120,9 @@ python3 tests/formats/generate_clips.py /tmp/clips            # needs ffmpeg
 #   macOS: Homebrew's plain ffmpeg has no Vorbis, Theora or Speex encoder;
 #   use ffmpeg-full:  --ffmpeg "$(brew --prefix ffmpeg-full)/bin/ffmpeg"
 #   (scripts/local/build-macos.sh finds, installs or builds one by itself)
+#   Windows: winget's Gyan.FFmpeg has them all; scripts/local/build-windows.ps1
+#   uses the first FFmpeg that passes this check (VP_FFMPEG, the PATH, winget's)
+#   and stops with the fix if none does
 pip install pillow
 python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
     --clips /tmp/clips --out /tmp/results --label "my machine"
