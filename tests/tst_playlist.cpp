@@ -908,6 +908,23 @@ private slots:
         // A sheet for a CD image plays: the folder gives nothing of it.
         for (const QStringList &got : both("Img", "disc.cue"))
             QCOMPARE(got, QStringList({"Img/disc.cue"}));
+        // A sheet for a file that the folder's scan leaves out (in a hidden
+        // folder, or hidden itself) plays: the folder doesn't give the file.
+        touch(root, "Music/.archive/album.flac");
+        touch(root, "Music/Vault/album.flac");
+        write("Music/album.cue", "FILE \".archive/album.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        write("Music/vault.cue", "FILE \"Vault/album.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        for (QStringList got : both("Music", "album.cue")) {
+            got.sort();   // the sheet where it was picked, before or after the folder's files
+            QCOMPARE(got, QStringList({"Music/Vault/album.flac", "Music/album.cue"}));
+        }
+        media::setHiddenCheckForTests([](const QFileInfo &e) { return e.fileName() == QLatin1String("Vault"); });
+        const QStringList hiddenVault = relative(root, pick({root + "/Music/vault.cue", root + "/Music"}));
+        media::setHiddenCheckForTests({});
+        QCOMPARE(hiddenVault, QStringList({"Music/vault.cue"}));
+        QCOMPARE(relative(root, pick({root + "/Music/vault.cue", root + "/Music"})),
+                 QStringList({"Music/Vault/album.flac"}));
+
         // A sheet picked with a folder that isn't its own plays, as before.
         QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/Other"})),
                  QStringList({"Cue/disc.cue", "Other/other.mkv"}));

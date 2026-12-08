@@ -456,18 +456,37 @@ struct Scan
             pickedFolders.insert(withSlash(fileKey(real)));
     }
 
-    /// True if the file at `path` is in a picked folder, or below one, by
-    /// the path as written or through links.
-    bool inPickedFolder(const QString &path)
+    /// True if a picked folder gives the file at `path` when it is read
+    /// (read()): the file is in that folder or below it, within
+    /// kMaxFolderDepth, with no hidden file or folder on the way, nor a
+    /// bundle. By the path as written or through links.
+    bool pickedFolderGives(const QString &path)
     {
-        const auto under = [this](const QString &key) {
-            return std::any_of(pickedFolders.cbegin(), pickedFolders.cend(),
-                               [&key](const QString &folder) { return key.startsWith(folder); });
-        };
-        if (under(fileKey(path)))
+        if (folderGivesFrom(path))
             return true;
         const QString real = realPath(QFileInfo(path));
-        return !real.isEmpty() && under(fileKey(real));
+        return !real.isEmpty() && real != path && folderGivesFrom(real);
+    }
+
+    bool folderGivesFrom(const QString &path)
+    {
+        const QFileInfo file(path);
+        if (file.fileName().startsWith(QLatin1Char('.')) || isHidden(file))
+            return false;
+        QString folder = file.absolutePath();
+        for (int depth = 0; depth <= kMaxFolderDepth; ++depth) {
+            QString key = fileKey(folder);
+            if (!key.endsWith(QLatin1Char('/')))
+                key += QLatin1Char('/');
+            if (pickedFolders.contains(key))
+                return true;
+            const QFileInfo dir(folder);
+            const QString parent = dir.absolutePath();
+            if (parent == folder || dir.fileName().startsWith(QLatin1Char('.')) || isHidden(dir) || dir.isBundle())
+                return false;   // the top of the drive, or a folder that no folder scan enters
+            folder = parent;
+        }
+        return false;   // deeper than a folder scan reads
     }
 
     bool isPicked(const QFileInfo &info)
@@ -502,15 +521,16 @@ struct Scan
     }
 
     /// True if the CUE sheet is for files that a folder picked with it
-    /// gives: one of its media files (`tracks`) is in a picked folder (the
-    /// album's folder, picked with its own sheet). A sheet for a CD image
-    /// (.bin), which no folder gives, isn't.
+    /// gives: one of its media files (`tracks`) is in a picked folder, where
+    /// the folder's scan finds it (the album's folder, picked with its own
+    /// sheet). A sheet for a CD image (.bin), or for a file in a hidden
+    /// folder, which no folder gives, isn't.
     bool cueIsForPickedFolder(const QStringList &tracks)
     {
         if (pickedFolders.isEmpty())
             return false;
         return std::any_of(tracks.cbegin(), tracks.cend(),
-                           [this](const QString &t) { return hasMediaExtension(t) && inPickedFolder(t); });
+                           [this](const QString &t) { return hasMediaExtension(t) && pickedFolderGives(t); });
     }
 
     /// The files a CUE sheet's tracks are in: each file it names (`files`)
