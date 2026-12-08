@@ -51,16 +51,23 @@ bool isSoftwareGlRenderer(const QByteArray &glRenderer);
 class HwdecFailureDetector
 {
 public:
+    /// How the hardware decoder did on one file's first frame.
+    enum class Outcome {
+        None,             // nothing to say: no hardware decoder for this file,
+                          // or already decided for this file
+        HardwareWorked,   // a hardware decoder showed the first frame
+        HardwareFailed,   // it failed before the first frame; software took over
+    };
+
     /// A new file starts (MPV_EVENT_START_FILE).
     void fileStarted();
     /// One mpv log line (prefix as mpv gives it, e.g. "vd"). Needs log
     /// level "warn" or more verbose.
     void logLine(const QString &prefix, const QString &text);
     /// mpv's `hwdec-current` became known for this file ("no" = software).
-    /// Returns true once per file, when the hardware decoder failed before
-    /// the first frame and software took over: worth remembering. A later
-    /// failure in the middle of a file (one damaged frame) never counts.
-    bool hwdecReported(const QString &hwdecCurrent);
+    /// Decides once per file; later calls return None. A later failure in
+    /// the middle of a file (one damaged frame) never counts.
+    Outcome hwdecReported(const QString &hwdecCurrent);
 
 private:
     bool m_sawHardwareError = false;
@@ -71,16 +78,51 @@ private:
 /// so the next file of that codec goes straight to software. An entry lasts
 /// kRememberDays days and only for the app version that wrote it, so a fixed
 /// driver, macOS update or newer libmpv gets tried again.
+///
+/// A failure on one file alone is not enough: a damaged file fails its first
+/// frame in hardware just as a broken decoder does, and mpv can't tell them
+/// apart. So a codec is remembered only when the hardware decoder failed on
+/// the first frame of two different files, with no file of that codec shown
+/// by the hardware decoder in between. The first failure is kept as a
+/// "suspect" (same lifetime rules); a hardware success forgets it. Each file
+/// that fails still plays: mpv decodes it again in software at once.
 namespace hwdecmemory {
 
-inline constexpr char kSettingsGroup[] = "hwdecFailed";
+inline constexpr char kSettingsGroup[] = "hwdecSoftwareOnly";
+inline constexpr char kSuspectGroup[] = "hwdecSuspect";
+/// Written by the app before the two-file rule, when one failure was enough
+/// (possibly one damaged file). Deleted on load, so those codecs get
+/// hardware decoding again at once.
+inline constexpr char kLegacyGroup[] = "hwdecFailed";
 inline constexpr int kRememberDays = 14;
 
-/// The codecs still remembered at `now` for `appVersion`, sorted.
+/// The codecs still remembered at `now` for `appVersion`, sorted. Also
+/// deletes stale entries and stale suspects, and the old one-failure list.
 QStringList load(QSettings &settings, const QString &appVersion, const QDateTime &now);
 /// Remembers `codec` (an mpv codec name such as "prores") from `now` on.
 void remember(QSettings &settings, const QString &codec, const QString &appVersion,
               const QDateTime &now);
+
+/// True if some codec has a lone failure on record (call after load()).
+/// While none has, a hardware success needs no look at the settings.
+bool anySuspect(QSettings &settings);
+
+/// A short, stable id for one file (its path or URL as the player opened
+/// it), so the settings tell files apart without holding their names.
+QString fileId(const QString &path);
+
+/// What one file's outcome meant for its codec.
+enum class Result {
+    Nothing,        // no change
+    FirstFailure,   // this file failed; the codec is a suspect, not remembered
+    Remembered,     // a second, different file failed: software from now on
+    Cleared,        // the hardware decoder worked: an earlier suspect is forgotten
+};
+
+/// Records one file's outcome (HwdecFailureDetector) for `codec`, where
+/// `file` is fileId() of that file.
+Result record(QSettings &settings, HwdecFailureDetector::Outcome outcome, const QString &codec,
+              const QString &file, const QString &appVersion, const QDateTime &now);
 
 } // namespace hwdecmemory
 

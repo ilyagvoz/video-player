@@ -363,6 +363,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         QSettings settings;
         m_hwdecFailedCodecs = playback::hwdecmemory::load(
             settings, appVersion(), QDateTime::currentDateTimeUtc());
+        m_hwdecSuspects = playback::hwdecmemory::anySuspect(settings);
         if (!m_hwdecFailedCodecs.isEmpty())
             applyHwdecCodecs();
     }
@@ -428,20 +429,44 @@ void MpvPlayer::onHwdecCurrent(const QString &hwdec)
         emit logMessage(QStringLiteral("info"),
                         QStringLiteral("[player] video decoder: %1").arg(decoder));
     }
-    if (!m_hwdecDetector.hwdecReported(hwdec))
+    using playback::HwdecFailureDetector;
+    namespace memory = playback::hwdecmemory;
+    const HwdecFailureDetector::Outcome outcome = m_hwdecDetector.hwdecReported(hwdec);
+    if (outcome == HwdecFailureDetector::Outcome::None)
+        return;
+    // The usual case, hardware works and no failure is on record: nothing
+    // to look up or write.
+    if (outcome == HwdecFailureDetector::Outcome::HardwareWorked && !m_hwdecSuspects)
         return;
     const QString codec = getMpvProperty(QStringLiteral("video-format")).toString();
     if (codec.isEmpty() || m_hwdecFailedCodecs.contains(codec))
+        return;
+    // One damaged file fails in hardware just like a broken decoder, so the
+    // codec goes to software only once a second, different file fails too
+    // (PlaybackPolicy.h, hwdecmemory). Either way this file plays: mpv has
+    // already taken it over in software.
+    QSettings settings;
+    const memory::Result result = memory::record(settings, outcome, codec, memory::fileId(m_startedFile),
+                                                 appVersion(), QDateTime::currentDateTimeUtc());
+    m_hwdecSuspects = memory::anySuspect(settings);
+    if (result == memory::Result::FirstFailure) {
+        emit logMessage(QStringLiteral("warn"),
+                        QStringLiteral("[player] hardware decoding of %1 failed on this file, which "
+                                       "plays in software; if another %1 file fails too, %1 is decoded "
+                                       "in software for %2 days")
+                            .arg(codec)
+                            .arg(memory::kRememberDays));
+        return;
+    }
+    if (result != memory::Result::Remembered)
         return;
     emit logMessage(QStringLiteral("warn"),
                     QStringLiteral("[player] hardware decoding of %1 failed on this computer; "
                                    "%1 is decoded in software from now on (for %2 days)")
                         .arg(codec)
-                        .arg(playback::hwdecmemory::kRememberDays));
+                        .arg(memory::kRememberDays));
     m_hwdecFailedCodecs.append(codec);
     m_hwdecFailedCodecs.sort();
-    QSettings settings;
-    playback::hwdecmemory::remember(settings, codec, appVersion(), QDateTime::currentDateTimeUtc());
     // Applied before the next file: changing it now would restart the
     // decoder of the file that is already playing in software.
     m_hwdecCodecsChanged = true;

@@ -293,11 +293,19 @@ virtual Macs failed every ProRes frame, and each failure cost about 2 s. So:
   frames again in software, so nothing is lost.
 - On macOS only VideoToolbox's direct mode is tried: its copy mode runs the
   same decoder and fails the same way.
-- A codec whose hardware decoder failed before showing a single frame is
-  remembered (settings group `hwdecFailed`) and decoded in software at once
-  for 14 days, or until the app version changes; then hardware is tried
-  again. The app logs a line when it remembers one. A damaged frame in the
-  middle of a file never counts.
+- A codec whose hardware decoder failed before showing a single frame on
+  **two different files** is remembered (settings group
+  `hwdecSoftwareOnly`) and decoded in software at once for 14 days, or
+  until the app version changes; then hardware is tried again. One failure
+  alone is only noted (group `hwdecSuspect`, the file kept as a short hash,
+  not its name): a damaged file fails its first frame just as a broken
+  decoder does, so one bad file must not slow every later film of its
+  format. A file of that codec that the hardware decoder shows fine
+  forgets the note. Each file that fails still plays, in software. The app
+  logs a line for each failure and when it remembers a codec. A damaged
+  frame in the middle of a file never counts. The list kept before this
+  rule (group `hwdecFailed`, where one failure was enough) is deleted at
+  start.
 
 What these settings give with the app's drawing path (mpv's render API on
 the app's own OpenGL context), from mpv's source:
