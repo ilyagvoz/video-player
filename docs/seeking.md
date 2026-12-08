@@ -41,6 +41,21 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   landed, the bar, the time and the next press go by the target, until
   playback or the next seek (`MpvPlayer::m_seekHeld`). Video goes by its
   picture's time, as before.
+- **Played again** from there, mpv's first time is still the short one and
+  its next is the target, so the bar flicked back about 0.15 s for a moment.
+  Now the bar, the time and a press keep the target until mpv's time
+  reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
+  short of it (mpv was moved without the player asking), or the next seek
+  or file comes.
+- **Only a little short:** the target counts only while mpv reads at most
+  1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
+  is 5 s or more). Further short, the seek didn't move the sound, and the
+  place is where mpv says. So on a **still picture** with no sound (an image
+  behind a video file's name; the app skips picture files when they are
+  opened), Right and Left do nothing: the time stays 0:00, as Right at the
+  end of a song stays at the end. Before, five presses showed 0:25 on a
+  picture with no length. (For the 15 ms the seek takes, the time shows the
+  5 s it asked for, as it did before the hold was added.)
 - **MPEG-TS and MPEG-PS** files have no index; FFmpeg finds the keyframe
   after the target, not before it, so an exact seek showed a picture up to
   a keyframe gap too late (9 s in a TS with 10 s between keyframes). When an
@@ -183,7 +198,17 @@ sooner than a second without it), after which relative seeks count from the
 picture again. In about 4 s it checks that five 5 s presses paused on a song
 (a 40 s WAV it writes) go 25 s and five back return, also on a 2 s FLAC
 with a cover, with the bar on the target, and that after playing a press
-counts from where playback is. In about 2 s more it checks that a slow exact seek isn't cut
+counts from where playback is. In about 9 s more it checks the rest of
+that hold, each part made to happen, not left to timing: on a still picture
+with no length seven presses leave the time at 0; played again after
+paused jumps, three times, no time the bar or `position()` is given goes
+back; the moment playback starts again the time is the target and a jump
+then counts from it; mpv's time coming in up to 1 s below the target
+(mpv moved there behind the player's back) never sends the bar back, and
+mpv moved further away is followed at once; a jump on a
+playing song isn't held (the bar moves on); and a new file, opened while
+paused after a jump or the moment playback starts again, has its own time
+and its first jump counts from there. In about 2 s more it checks that a slow exact seek isn't cut
 short: a filter (`vf=lavfi=[realtime=speed=10]`, with
 `hr-seek-framedrop=no`) lets mpv decode at most ten times as fast as the file
 plays, so a seek 195 frames past its keyframe takes about 2 s on any machine,
