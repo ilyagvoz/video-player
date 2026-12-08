@@ -10,8 +10,9 @@ struct mpv_handle;
 
 /// The app's own streams that some local files are read through so that
 /// they play right: ADPCM WAVs whose header misstates their bytes per
-/// second ("vpwav://", WavHeaderFix.h) and RealMedia videos whose RealAudio
-/// 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h). And
+/// second ("vpwav://", WavHeaderFix.h), RealMedia videos whose RealAudio
+/// 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h), and
+/// RealAudio's old format, read with no seek ("vpra1://", RealAudio1.h). And
 /// RealMedia files with no index, those included, are read whole ahead of
 /// play, for skips to land (Route::readWhole, RealMediaIndex.h).
 ///

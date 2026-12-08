@@ -32,9 +32,9 @@ struct mpv_handle;
 /// skip ended the file, so medialength::seekingFor() kept such a file from
 /// seeking; it still does when the times weren't put right). Files whose
 /// sound packets carry their times, as the format means them to, other
-/// sound, and RealAudio 1.0 (".ra" 0xfd, an older format with no packets,
-/// which FFmpeg can't write) are opened as before. The file on disk is
-/// never changed.
+/// sound are opened as before, and RealAudio 1.0 (".ra" 0xfd, an older
+/// format with no packets, which FFmpeg can't write) through a stream of its
+/// own (RealAudio1.h). The file on disk is never changed.
 ///
 /// Which files need it is decided as mpv opens them, on a thread of its
 /// own, never on the window's (LocalStreams.h), and such a file is read to

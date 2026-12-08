@@ -5,10 +5,12 @@
 
 #include "HoldMpv.h"
 #include "Skip.h"
+#include "player/LocalStreams.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
 #include "player/Ra144TimeFix.h"
+#include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
 #include "player/WavHeaderFix.h"
 
@@ -234,6 +236,48 @@ double toneAt(const std::vector<qint16> &pcm, double from, double length)
         rises += pcm[i - 1] < 0 && pcm[i] >= 0;
     return end > begin ? rises / (double(end - begin) / 8000) : 0.0;
 }
+// `rm`, RealMedia with RealAudio 14.4 sound alone as FFmpeg writes it,
+// as a file in RealAudio's old format: its 14.4 frames, `times` over, with
+// no packets, after RealAudio's own header. Version 3, RealAudio 1.0's, as
+// tests/data/make_tone_ra1.py writes it; or version 4, RealAudio 2's, the
+// one FFmpeg writes into the stream's header in `rm` (".ra" 0xfd too).
+QByteArray asOldRealAudio(const QByteArray &rm, int times = 1, int version = 3)
+{
+    const auto be16 = [&](qint64 at) { return quint16(quint8(rm[at]) << 8 | quint8(rm[at + 1])); };
+    const auto be32 = [&](qint64 at) { return quint32(be16(at)) << 16 | be16(at + 2); };
+    qint64 at = be32(4);
+    while (at + 8 <= rm.size() && rm.mid(at, 4) != "DATA")
+        at += be32(at + 4);
+    at += 18;
+    QByteArray frames;
+    while (at + 12 <= rm.size() && be16(at) == 0) {
+        const quint16 length = be16(at + 2);
+        if (length <= 12)
+            break;
+        frames += rm.mid(at + 12, length - 12);
+        at += length;
+    }
+    if (version == 4) {
+        const qsizetype header = rm.indexOf(QByteArray(".ra\xfd\0\4", 6));
+        if (header < 4)
+            return {};
+        QByteArray ra = rm.mid(header, be32(header - 4));   // the stream header's codec part
+        for (int i = 0; i < times; ++i)
+            ra.append(frames);
+        return ra;
+    }
+    // Its size, 8 bytes, bytes a minute, 4 bytes, title, author, copyright
+    // and comment (empty), a byte, then the codec.
+    QByteArray body(8, '\0');
+    body.append(char(60000 >> 8)).append(char(60000 & 0xff));
+    body.append(QByteArray(4 + 4 + 1, '\0')).append("\4lpcJ");
+    QByteArray ra(".ra\xfd\0\3", 6);
+    ra.append(char(body.size() >> 8)).append(char(body.size() & 0xff)).append(body);
+    for (int i = 0; i < times; ++i)
+        ra.append(frames);
+    return ra;
+}
+
 // `rm`, a RealMedia file as FFmpeg writes it, with an index added as
 // RealProducer writes one: an INDX chunk per track, each entry a keyframe's
 // time, place and packet number, and PROP's index offset pointing at the
@@ -1609,11 +1653,10 @@ private slots:
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        // Windows' libmpv (newer than Ubuntu's 0.37) plays no RealAudio 1.0
-        // at all: its first seek, to the start, fails, and the file ends at
-        // once with nothing played. Nothing of this change's.
-        if (!fixed && (ended.count() > 0 || ended.wait(500)))
-            QSKIP("this libmpv plays no RealAudio 1.0 at all");
+        // RealAudio 1.0 plays on: a newer libmpv's first seek ended it
+        // (RealAudio1.h, realAudio1PlaysToItsEnd()).
+        if (!fixed)
+            QVERIFY(!ended.wait(500));
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
                                   QStringLiteral("rm"), kTimeoutMs);
         // Within 0.05 s: written to a file, FFmpeg's guess from the bitrate
@@ -1624,6 +1667,92 @@ private slots:
         QVERIFY2(std::abs(player.duration() - seconds) < 0.05, qPrintable(QString::number(player.duration())));
         QCOMPARE(player.canSeek(), fixed);
         QCOMPARE(player.clockRuns(), fixed);
+    }
+
+    // RealAudio's old format (".ra" 0xfd, no packets: RealAudio 1.0, and
+    // a bare .ra of RealAudio 2) plays to its end. A newer mpv than Ubuntu's 0.37 (Windows' and the
+    // Mac's libmpv) seeks to the start as it turns the sound on, and FFmpeg
+    // can't seek in this format: the seek failed and dropped what FFmpeg had
+    // read while it looked at the file, its first 32 KB. A short file ended
+    // at once with nothing heard (under Wine), and a 40 s one lost its first
+    // 8 s. Read through the app's stream that can't seek (RealAudio1.h),
+    // mpv makes no such seek. The sound goes to a file as fast as mpv
+    // decodes it: it must be all there, the first second's tone first.
+    void realAudio1PlaysToItsEnd_data()
+    {
+        QTest::addColumn<QByteArray>("file");
+        QTest::addColumn<double>("seconds");
+        QTest::addColumn<double>("firstTone");   // Hz
+        QFile tone(media("tone_ra144_v1.ra"));
+        QVERIFY(tone.open(QIODevice::ReadOnly));
+        const QByteArray ra1 = tone.readAll();
+        // 301 frames of 20 ms: FFmpeg reads them 1000 bytes at a time, the
+        // last 20 bytes short. Cut to whole 1000 bytes too.
+        QTest::newRow("6 s, a short last read") << ra1 << 6.02 << 440.0;
+        QTest::newRow("6 s, whole reads") << ra1.left(ra1.size() - 20) << 6.0 << 440.0;
+        // Longer than what FFmpeg reads to tell the format (32 KB, 32 s of
+        // 14.4): the 8 s of tone steps, five times over.
+        QFile steps(media("tone_steps_ra144_piped.rm"));
+        QVERIFY(steps.open(QIODevice::ReadOnly));
+        const QByteArray stepsRm = steps.readAll();
+        QTest::newRow("40 s") << asOldRealAudio(stepsRm, 5) << 5 * 8.02 << stepTone(0);
+        // RealAudio 2's header (version 4): FFmpeg reads it the same way.
+        QTest::newRow("40 s, version 4") << asOldRealAudio(stepsRm, 5, 4) << 5 * 8.02 << stepTone(0);
+    }
+
+    void realAudio1PlaysToItsEnd()
+    {
+        QFETCH(QByteArray, file);
+        QFETCH(double, seconds);
+        QFETCH(double, firstTone);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("old.ra"));
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(file) == file.size());
+        }
+        QVERIFY(!file.isEmpty());
+        QVERIFY(realaudio1::isOldFormatFile(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.url, realaudio1::streamUrl(path));
+        QVERIFY(!route.readWhole);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                          {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+        }
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(ended.first().at(1).toString(), path);
+
+        // All of it. mpv's sound output may still be writing the last of it
+        // when the file has ended.
+        std::vector<qint16> heard;
+        const auto heardSeconds = [&] {
+            QFile f(out);
+            if (!f.open(QIODevice::ReadOnly))
+                return 0.0;
+            const QByteArray bytes = f.readAll();
+            heard.resize(size_t(bytes.size() / 2));
+            std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+            return heard.size() / 8000.0;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(heardSeconds() - seconds) < 0.1,
+                                  qPrintable(QStringLiteral("heard %1 s of %2").arg(heard.size() / 8000.0).arg(seconds)),
+                                  3000);
+        const double tone = toneAt(heard, 0.1, 0.6);
+        QVERIFY2(std::abs(tone - firstTone) < 30, qPrintable(QStringLiteral("first %1 Hz, not %2").arg(tone).arg(firstTone)));
     }
 
     // Which RealMedia files get their 14.4 sound stamped: only those whose
