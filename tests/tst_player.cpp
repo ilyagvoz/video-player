@@ -1213,7 +1213,7 @@ private slots:
 
         QVERIFY2(QFile::rename(film, moved), "renaming the playing RealMedia file was refused");
         QVERIFY2(QFile::remove(moved), "deleting the playing RealMedia file was refused");
-        player.seek(5.0);
+        player.seek(7.0);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         player.play();
         QVERIFY(ended.wait(kTimeoutMs));
