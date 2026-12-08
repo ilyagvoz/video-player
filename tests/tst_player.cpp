@@ -237,10 +237,11 @@ double toneAt(const std::vector<qint16> &pcm, double from, double length)
     return end > begin ? rises / (double(end - begin) / 8000) : 0.0;
 }
 // `rm`, RealMedia with RealAudio 14.4 sound alone as FFmpeg writes it,
-// as a RealAudio 1.0 file (".ra" 0xfd, header version 3), as
-// tests/data/make_tone_ra1.py writes one: its 14.4 frames, `times` over,
-// after the old header, with no packets.
-QByteArray asRealAudio1(const QByteArray &rm, int times = 1)
+// as a file in RealAudio's old format: its 14.4 frames, `times` over, with
+// no packets, after RealAudio's own header. Version 3, RealAudio 1.0's, as
+// tests/data/make_tone_ra1.py writes it; or version 4, RealAudio 2's, the
+// one FFmpeg writes into the stream's header in `rm` (".ra" 0xfd too).
+QByteArray asOldRealAudio(const QByteArray &rm, int times = 1, int version = 3)
 {
     const auto be16 = [&](qint64 at) { return quint16(quint8(rm[at]) << 8 | quint8(rm[at + 1])); };
     const auto be32 = [&](qint64 at) { return quint32(be16(at)) << 16 | be16(at + 2); };
@@ -255,6 +256,15 @@ QByteArray asRealAudio1(const QByteArray &rm, int times = 1)
             break;
         frames += rm.mid(at + 12, length - 12);
         at += length;
+    }
+    if (version == 4) {
+        const qsizetype header = rm.indexOf(QByteArray(".ra\xfd\0\4", 6));
+        if (header < 4)
+            return {};
+        QByteArray ra = rm.mid(header, be32(header - 4));   // the stream header's codec part
+        for (int i = 0; i < times; ++i)
+            ra.append(frames);
+        return ra;
     }
     // Its size, 8 bytes, bytes a minute, 4 bytes, title, author, copyright
     // and comment (empty), a byte, then the codec.
@@ -1659,8 +1669,8 @@ private slots:
         QCOMPARE(player.clockRuns(), fixed);
     }
 
-    // RealAudio's old format (".ra" 0xfd, no packets; RealAudio 1.0 here)
-    // plays to its end. A newer mpv than Ubuntu's 0.37 (Windows' and the
+    // RealAudio's old format (".ra" 0xfd, no packets: RealAudio 1.0, and
+    // a bare .ra of RealAudio 2) plays to its end. A newer mpv than Ubuntu's 0.37 (Windows' and the
     // Mac's libmpv) seeks to the start as it turns the sound on, and FFmpeg
     // can't seek in this format: the seek failed and dropped what FFmpeg had
     // read while it looked at the file, its first 32 KB. A short file ended
@@ -1684,7 +1694,10 @@ private slots:
         // 14.4): the 8 s of tone steps, five times over.
         QFile steps(media("tone_steps_ra144_piped.rm"));
         QVERIFY(steps.open(QIODevice::ReadOnly));
-        QTest::newRow("40 s") << asRealAudio1(steps.readAll(), 5) << 5 * 8.02 << stepTone(0);
+        const QByteArray stepsRm = steps.readAll();
+        QTest::newRow("40 s") << asOldRealAudio(stepsRm, 5) << 5 * 8.02 << stepTone(0);
+        // RealAudio 2's header (version 4): FFmpeg reads it the same way.
+        QTest::newRow("40 s, version 4") << asOldRealAudio(stepsRm, 5, 4) << 5 * 8.02 << stepTone(0);
     }
 
     void realAudio1PlaysToItsEnd()
@@ -1700,6 +1713,7 @@ private slots:
             QFile f(path);
             QVERIFY(f.open(QIODevice::WriteOnly) && f.write(file) == file.size());
         }
+        QVERIFY(!file.isEmpty());
         QVERIFY(realaudio1::isOldFormatFile(path));
         const localstreams::Route route = localstreams::routeFor(path);
         QCOMPARE(route.url, realaudio1::streamUrl(path));
