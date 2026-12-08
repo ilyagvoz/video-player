@@ -145,6 +145,14 @@ ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
 ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
        -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
        -c:v rv10 -b:v 20k -g 10 -c:a ac3 -b:a 32k -ac 1 -shortest -f rm - > rv10_ac3_piped.rm
+
+# One JPEG picture each, as raw Motion JPEG (tst_player repeats it into a
+# 1 s .mjpeg): 2.6 KB, which FFmpeg takes for a JPEG picture, and 0.5 KB,
+# in which FFmpeg finds no format
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" -frames:v 1 \
+       -c:v mjpeg -q:v 10 -pix_fmt yuvj420p -f mjpeg jpeg_160x90.mjpeg
+ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
+       -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -f mjpeg jpeg_64x36.mjpeg
 ```
 
 | File | Content |
@@ -186,6 +194,7 @@ ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
 | tone_steps_ra144_piped.rm | RealAudio 14.4 sound alone, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: skips land, each second's tone in place after them (tst_player, tst_window). About 13 KB |
 | rv10_ra144_piped.rm | RealVideo 160x96 + RealAudio 14.4, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: seeks and keeps its sound through a skip (tst_player, tst_window). About 66 KB |
 | rv10_ac3_piped.rm | RealVideo 160x96 + AC-3, 8 s, header states an hour, no index: skips land among the packets mpv has read, not by FFmpeg's search (tst_player). About 87 KB |
+| jpeg_160x90.mjpeg, jpeg_64x36.mjpeg | one JPEG picture each (2.6 KB and 0.5 KB), as raw Motion JPEG: repeated into a 1 s .mjpeg, every picture plays (tst_player) |
 | hdr_sdr_control.mp4 | H.264 320x180, 1 s: a 5x3 grid of flat patches (black, greys, white, colours, skin) with known colours (tst_hdr_colour). Written by `python3 -I make_hdr_clips.py .` |
 | hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
 | hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |

@@ -2885,6 +2885,81 @@ private slots:
         player.stop();
     }
 
+    // Raw Motion JPEG (.mjpeg, .mjpg: JPEG pictures one after another, as
+    // webcams and IP cameras save them) plays every picture. FFmpeg takes
+    // such a file for one JPEG picture when its pictures are over about
+    // 2 KB, and a newer mpv than Ubuntu's 0.37 (Windows' and the Mac's
+    // libmpv) then showed the first picture alone and ended; with smaller
+    // pictures no mpv opened it at all. Read with FFmpeg's raw Motion JPEG
+    // reader, chosen as mpv opens the file (LocalStreams.h,
+    // isRawMotionJpeg()), it is a video of 25 pictures a second.
+    void rawMotionJpegPlaysEveryPicture_data()
+    {
+        QTest::addColumn<QString>("picture");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("2.6 KB pictures, .mjpeg") << QStringLiteral("jpeg_160x90.mjpeg") << QStringLiteral("camera.mjpeg");
+        QTest::newRow("0.5 KB pictures, .MJPG") << QStringLiteral("jpeg_64x36.mjpeg") << QStringLiteral("camera.MJPG");
+    }
+
+    void rawMotionJpegPlaysEveryPicture()
+    {
+        QFETCH(QString, picture);
+        QFETCH(QString, name);
+        QFile one(media(picture.toUtf8().constData()));
+        QVERIFY(one.open(QIODevice::ReadOnly));
+        const QByteArray jpeg = one.readAll();
+        QVERIFY(jpeg.startsWith("\xff\xd8\xff"));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            for (int i = 0; i < 25; ++i)   // 1 s
+                QCOMPARE(f.write(jpeg), jpeg.size());
+        }
+        QVERIFY(localstreams::isMotionJpegFileName(path));
+        QVERIFY(localstreams::isRawMotionJpeg(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.lavfFormat, QStringLiteral("mjpeg"));
+        QVERIFY(route.url.isEmpty());
+        QVERIFY(!route.readWhole);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        double furthest = -1;
+        connect(&player, &MpvPlayer::positionChanged, this, [&](double s) { furthest = std::max(furthest, s); });
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("mjpeg"), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // The last picture shows at 0.96 s.
+        QVERIFY2(furthest > 0.85, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
+    }
+
+    // A file named .mjpeg that isn't raw Motion JPEG (here an AVI) keeps
+    // FFmpeg's own guess, and other names aren't looked into.
+    void motionJpegNameAloneChangesNothing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString avi = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(QFile::copy(media("noindex.avi"), avi));
+        QVERIFY(localstreams::isMotionJpegFileName(avi));
+        QVERIFY(!localstreams::isRawMotionJpeg(avi));
+        QVERIFY(localstreams::routeFor(avi).lavfFormat.isEmpty());
+        const QString jpg = dir.filePath(QStringLiteral("picture.jpg"));
+        QVERIFY(QFile::copy(media("jpeg_160x90.mjpeg"), jpg));
+        QVERIFY(!localstreams::isMotionJpegFileName(jpg));
+        QVERIFY(localstreams::routeFor(jpg).lavfFormat.isEmpty());
+        QVERIFY(!localstreams::isRawMotionJpeg(dir.filePath(QStringLiteral("missing.mjpeg"))));
+    }
+
     void volumeAndMute()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);

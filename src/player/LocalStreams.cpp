@@ -9,6 +9,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
@@ -42,7 +43,7 @@ constexpr char kWholeFileReadahead[] = "86400";
 // opened as it is without a look inside.
 bool mayGoThroughAStream(const QString &path)
 {
-    return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path);
+    return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path);
 }
 
 } // namespace
@@ -69,7 +70,23 @@ Route routeFor(const QString &path)
         // to read the whole file ahead, its 1 s ahead never reached.)
         route.readWhole = !route.url.isEmpty() || rmindex::lacksIndexFile(path);
     }
+    if (isMotionJpegFileName(path) && isRawMotionJpeg(path))
+        route.lavfFormat = QStringLiteral("mjpeg");
     return route;
+}
+
+bool isMotionJpegFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("mjpeg") || suffix == QLatin1String("mjpg");
+}
+
+bool isRawMotionJpeg(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    return file.read(3) == QByteArray("\xff\xd8\xff", 3);
 }
 
 // On Windows not with QFile's own open, which shares only read and write
@@ -198,6 +215,9 @@ void OnLoad::run()
                     if (!route.url.isEmpty())
                         mpv_set_property_string(m_client, "stream-open-filename", route.url.toUtf8().constData());
                     // For this file only: mpv sets them back when the file ends.
+                    if (!route.lavfFormat.isEmpty())
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-format",
+                                                route.lavfFormat.toUtf8().constData());
                     if (route.readWhole) {
                         mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
                                                 kWholeFileReadahead);

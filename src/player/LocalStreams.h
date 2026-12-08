@@ -28,7 +28,27 @@ namespace localstreams {
 struct Route {
     QString url;              ///< the stream to read it through; empty: as it is
     bool readWhole = false;   ///< read it to its end ahead of play, seek among what was read
+    /// FFmpeg's reader to open it with (mpv's demuxer-lavf-format); empty:
+    /// FFmpeg's own guess. "mjpeg" for raw Motion JPEG (isRawMotionJpeg()).
+    QString lavfFormat;
 };
+
+/// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,
+/// IP cameras and old digital cameras save it.
+bool isMotionJpegFileName(const QString &path);
+
+/// Whether the file at `path` is raw Motion JPEG: JPEG pictures one after
+/// another, with nothing around them (it starts with a JPEG picture's
+/// first bytes, FF D8 FF). FFmpeg takes such a file for a single JPEG
+/// picture ("jpeg_pipe", one of its image readers) when its pictures are
+/// over about 2 KB, and finds no format at all in smaller ones. Ubuntu's
+/// mpv 0.37 still plays every picture of a "jpeg_pipe" file; a newer mpv
+/// (the Windows build's libmpv, and the Mac's 0.42) shows its first picture
+/// alone, and the video ends there. Read with FFmpeg's raw Motion JPEG
+/// reader ("mjpeg"), each picture is a frame at 25 a second, on every mpv.
+/// An AVI, QuickTime or multipart (camera stream) file named .mjpeg starts
+/// otherwise and keeps FFmpeg's own guess. Reads the file's first bytes.
+bool isRawMotionJpeg(const QString &path);
 
 /// Whether the file at `path` (a local path, as the player hands it to
 /// mpv) goes through one of the streams. Reads its headers, which can take
