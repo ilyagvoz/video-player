@@ -384,7 +384,7 @@ struct Scan
             tree(info.absoluteFilePath());
         } else if (info.isFile()) {
             if (isPlaylistFile(info.fileName()))
-                playlist(info, playlistDepth);
+                playlist(info, playlistDepth, quiet);
             else if (isCueSheet(info.fileName()) && cueIsForPicked(info))
                 return;
             else if (isKnownNonMedia(info.fileName()) || (playlistDepth > 0 && isPicked(info)))

@@ -585,6 +585,12 @@ private slots:
         write("Album/outer.m3u", "best.m3u\n");
         QCOMPARE(relative(album, pick({album + "/outer.m3u", album + "/01 One.flac"})),
                  QStringList({"01 One.flac", "03 Three.flac"}));
+        // And when that outer list names a picked song itself, a list it
+        // names stays quiet about its files that have gone too.
+        write("Album/stale.m3u", "gone.mp3\n02 Two.flac\n");
+        write("Album/outer2.m3u", "01 One.flac\nstale.m3u\n");
+        QCOMPARE(relative(album, pick({album + "/outer2.m3u", album + "/01 One.flac"})),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
 
         // The folder with its songs and playlist: each song once, as before.
         QCOMPARE(relative(album, media::expandPaths({album})),
