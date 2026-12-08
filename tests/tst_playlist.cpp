@@ -927,8 +927,15 @@ private slots:
         const QStringList hiddenVault = relative(root, pick({root + "/Music/vault.cue", root + "/Music"}));
         media::setHiddenCheckForTests({});
         QCOMPARE(hiddenVault, QStringList({"Music/vault.cue"}));
+        // A file with a hidden mark beside its sheet (as Windows marks one).
+        touch(root, "Music/secret.flac");
+        write("Music/secret.cue", "FILE \"secret.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        media::setHiddenCheckForTests([](const QFileInfo &e) { return e.fileName() == QLatin1String("secret.flac"); });
+        const QStringList hiddenFile = relative(root, pick({root + "/Music/secret.cue", root + "/Music"}));
+        media::setHiddenCheckForTests({});
+        QCOMPARE(hiddenFile, QStringList({"Music/secret.cue", "Music/Vault/album.flac"}));
         QCOMPARE(relative(root, pick({root + "/Music/vault.cue", root + "/Music"})),
-                 QStringList({"Music/Vault/album.flac"}));
+                 QStringList({"Music/secret.flac", "Music/Vault/album.flac"}));
 
         // A sheet picked with a folder that isn't its own plays, as before.
         QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/Other"})),
