@@ -50,6 +50,17 @@ bool isMotionJpegFileName(const QString &path);
 /// otherwise and keeps FFmpeg's own guess. Reads the file's first bytes.
 bool isRawMotionJpeg(const QString &path);
 
+/// Whether the file at `path` is an id RoQ file (.roq, the game video
+/// format) with sound alone: its first chunks are all sound, with no
+/// picture. FFmpeg can't seek in RoQ, and a newer mpv than Ubuntu's 0.37
+/// (the Windows build's libmpv, and the Mac's 0.42) seeks to the start as
+/// it turns a file's sound on, unless the file has a picture: the seek
+/// failed and dropped what FFmpeg had read to tell the format, the first
+/// sound chunk (0.27 s of a 4 s file and of a 60 s one). Such a file goes
+/// through the stream that reads a file as it is and can't seek
+/// (RealAudio1.h), and plays whole on every mpv. Reads its first chunks.
+bool isSoundOnlyRoq(const QString &path);
+
 /// Whether the file at `path` (a local path, as the player hands it to
 /// mpv) goes through one of the streams. Reads its headers, which can take
 /// as long as the drive does: never call it on the window's thread.
