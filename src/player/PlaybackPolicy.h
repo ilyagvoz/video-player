@@ -114,10 +114,56 @@ bool anySuspect(QSettings &settings);
 /// and ".." removed), on Windows the path that the system gives for the
 /// open file (long names, not 8.3 short ones, and a network drive's share
 /// path), and case-folded on Windows and on a macOS disk that ignores case
-/// (the usual kind; one formatted case-sensitive keeps case).
+/// (the usual kind; one formatted case-sensitive keeps case). On macOS a
+/// path through the system's own way to the data disk
+/// (/System/Volumes/Data/Users/...) counts as the usual one (/Users/...).
 /// A URL (https://..., not file://) is taken as written. A copy of a file
 /// is a different file.
 QString fileId(const QString &path);
+
+/// The macOS part of localFileKey() below, here so that the tests can run
+/// its logic on any computer with any answer from the disk, and check on a
+/// Mac that localFileKey() really goes through it (tests/tst_playback.cpp).
+/// Only macOS builds call these from the app.
+namespace mac {
+
+/// What the disk of `path` says about case: `pathconf(path,
+/// _PC_CASE_SENSITIVE)`, 1 if it keeps case, 0 if it ignores case (the
+/// usual Mac disk), -1 if it can't tell (the file is gone, or a disk that
+/// doesn't say). Always -1 off macOS.
+long caseSensitivity(const QString &path);
+
+/// `canonicalPath` as the Mac's usual disks see it, given `caseSensitive`
+/// (caseSensitivity()'s answer for it): one Unicode form (NFC: an accented
+/// letter as one character, not two) and case-folded, unless the disk keeps
+/// case (1), where the path is returned exactly as given.
+QString pathKey(const QString &canonicalPath, long caseSensitive);
+
+/// `canonicalPath` without the Mac's own way to its data disk: since macOS
+/// 10.15 a file such as /Users/me/a.mp4 can also be opened as
+/// /System/Volumes/Data/Users/me/a.mp4, and the real-path lookup can keep that
+/// longer spelling. A path under `dataRoot` becomes `root` + the rest only
+/// when that shorter path is the very same file (same disk, same file
+/// number); else it is returned unchanged. The defaults are the Mac's;
+/// tests pass folders of their own.
+QString withoutDataVolume(const QString &canonicalPath,
+                          const QString &dataRoot = QStringLiteral("/System/Volumes/Data"),
+                          const QString &root = QString());
+
+/// The question localFileKey() asks the disk: caseSensitivity() in the app.
+using CaseQuery = long (*)(const QString &path);
+
+/// localFileKey()'s macOS step for a canonical path (or a gone file's cleaned one):
+/// withoutDataVolume(), then pathKey() with `askCase`'s answer for that path.
+QString key(const QString &canonicalPath, CaseQuery askCase);
+
+} // namespace mac
+
+/// What fileId() names a local file by, before it is hashed: the canonical
+/// path, spelled as described at fileId(). On macOS `askCase` is the
+/// question put to the disk (the app always uses the default; the tests
+/// pass a stand-in to see that it is asked, and followed). Unused elsewhere.
+QString localFileKey(const QString &path, mac::CaseQuery askCase = &mac::caseSensitivity);
 
 /// What one file's outcome meant for its codec.
 enum class Result {
