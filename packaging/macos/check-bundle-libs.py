@@ -190,6 +190,33 @@ def is_system(path):
     return p.startswith(SYSTEM_PREFIXES)
 
 
+_CACHE_LOOKUP = []
+
+
+def system_has(path):
+    """Whether macOS provides this system library, so that an @rpath search
+    stops there. On a Mac: the file, or dyld's shared cache (most system
+    libraries exist only there). Elsewhere (the tests): only the Swift
+    runtime, the one kind of system library that apps load by @rpath."""
+    if os.path.exists(path):
+        return True
+    if sys.platform == "darwin":
+        if not _CACHE_LOOKUP:
+            fn = None
+            try:
+                import ctypes
+                fn = ctypes.CDLL(None)._dyld_shared_cache_contains_path
+                fn.argtypes = [ctypes.c_char_p]
+                fn.restype = ctypes.c_bool
+            except (OSError, AttributeError):
+                fn = None
+            _CACHE_LOOKUP.append(fn)
+        if _CACHE_LOOKUP[0] is not None:
+            return bool(_CACHE_LOOKUP[0](os.fsencode(path)))
+    p = os.path.normpath(path)
+    return p.startswith("/usr/lib/swift/") and os.path.basename(p).startswith("libswift")
+
+
 class Bundle:
     def __init__(self, app):
         self.app = os.path.abspath(app)
@@ -259,7 +286,7 @@ def _slice_of(slices, arch):
     for s in slices:
         if s.arch == arch:
             return s
-    return slices[0] if len(slices) == 1 else None
+    return None
 
 
 def check_bundle(bundle, out):
@@ -292,97 +319,126 @@ def check_bundle(bundle, out):
                     problem(p, s.arch, "LC_RPATH %s points outside the app: dyld looks for "
                                        "@rpath libraries there first" % r)
 
-    all_rpaths = []
-    for p, slices in bundle.files.items():
-        for s in slices:
-            for r in s.rpaths:
-                all_rpaths.append((p, s.arch, r))
-
+    # Walk the load graph the way dyld does, one architecture at a time.
+    # dyld resolves @rpath through the loading image's LC_RPATH entries, then
+    # those of each image in the chain that loaded it, back to the main
+    # executable. Images nothing loads at start (Qt's plug-ins, opened with
+    # dlopen) are walked afterwards as if the main executable opened them.
     loaded = set()   # real paths of bundled libraries that something loads
+    by_real = {}
+    for p in bundle.files:
+        by_real.setdefault(os.path.realpath(p), p)
+    reported = set()
+
+    def report(path, arch, text):
+        if (path, arch, text) not in reported:
+            reported.add((path, arch, text))
+            problem(path, arch, text)
+
+    def resolve(p, s, chain, kind, dep):
+        """Returns the bundled file the dependency loads, or None."""
+        weak = kind == "weak"
+        if dep.startswith("/") and is_system(dep):
+            return None
+        if dep.startswith("@rpath/"):
+            tail = dep[len("@rpath/"):]
+            stack = [(p, r) for r in s.rpaths]
+            for owner, os_ in reversed(chain):
+                stack += [(owner, r) for r in os_.rpaths]
+            for owner, r in stack:
+                base = bundle.expand(r, owner)
+                if base is None:
+                    continue
+                cand = os.path.normpath(os.path.join(base, tail))
+                if is_system(cand):
+                    if system_has(cand):
+                        return None
+                    continue
+                if os.path.isfile(cand):
+                    if bundle.inside(cand):
+                        return cand
+                    report(p, s.arch, "loads %s from %s, outside the app"
+                           % (dep, os.path.realpath(cand)))
+                    return None
+            if weak:
+                notes.append("%s (%s): weak link %s is not in the app (dyld skips it)"
+                             % (bundle.rel(p), s.arch, dep))
+            else:
+                report(p, s.arch, "loads %s, which is not in the app (no LC_RPATH entry "
+                                  "of it or of what loads it leads to it)" % dep)
+            return None
+        if dep.startswith("/"):
+            report(p, s.arch, "loads %s by an absolute path outside the system: another "
+                              "Mac does not have it" % dep)
+            return None
+        target = bundle.expand(dep, p)
+        if target is None:
+            report(p, s.arch, "loads %s: not an absolute, @rpath, @loader_path or "
+                              "@executable_path path" % dep)
+            return None
+        if is_system(target):
+            return None
+        if not os.path.exists(target):
+            if weak:
+                notes.append("%s (%s): weak link %s is not in the app (dyld skips it)"
+                             % (bundle.rel(p), s.arch, dep))
+            else:
+                report(p, s.arch, "loads %s, which is not in the app" % dep)
+            return None
+        if bundle.inside(target):
+            return target
+        report(p, s.arch, "loads %s from %s, outside the app" % (dep, os.path.realpath(target)))
+        return None
+
+    archs = [s.arch for s in exe_slices]
+    for arch in archs:
+        visited = set()
+        exe_slice = _slice_of(exe_slices, arch)
+        queue = [(bundle.exe, exe_slice, [])]
+        roots_done = False
+        while True:
+            while queue:
+                p, s, chain = queue.pop(0)
+                if p in visited:
+                    continue
+                visited.add(p)
+                for kind, dep in s.deps:
+                    if dep == s.id:
+                        continue
+                    target = resolve(p, s, chain, kind, dep)
+                    if target is None:
+                        continue
+                    real = os.path.realpath(target)
+                    loaded.add(real)
+                    tp = by_real.get(real)
+                    if tp is None:
+                        report(p, s.arch, "loads %s, which is not a Mach-O file" % dep)
+                        continue
+                    ts = _slice_of(bundle.files[tp], arch)
+                    if ts is None:
+                        report(p, s.arch, "loads %s, which has no %s code" % (dep, arch))
+                        continue
+                    queue.append((tp, ts, chain + [(p, s)]))
+            if roots_done:
+                break
+            roots_done = True
+            # What nothing loads at start: as if the main executable opened it.
+            for p in sorted(bundle.files):
+                if p not in visited:
+                    ps = _slice_of(bundle.files[p], arch)
+                    if ps is not None:
+                        queue.append((p, ps, [(bundle.exe, exe_slice)]))
     for p, slices in bundle.files.items():
         for s in slices:
             if s.id and s.id.startswith("/") and not is_system(s.id):
                 notes.append("%s (%s): install name is the absolute path %s (harmless at run "
                              "time; nothing in the app links to it)" % (bundle.rel(p), s.arch, s.id))
-            for kind, dep in s.deps:
-                if dep == s.id:
-                    continue
-                weak = kind == "weak"
-                if is_system(dep) and dep.startswith("/"):
-                    continue
-                if dep.startswith("@rpath/"):
-                    tail = dep[len("@rpath/"):]
-                    stack = [(p, r) for r in s.rpaths]
-                    if p != bundle.exe:
-                        es = _slice_of(exe_slices, s.arch)
-                        if es is not None:
-                            stack += [(bundle.exe, r) for r in es.rpaths]
-                    found = None
-                    for owner, r in stack:
-                        base = bundle.expand(r, owner)
-                        if base is None:
-                            continue
-                        cand = os.path.normpath(os.path.join(base, tail))
-                        if is_system(cand):
-                            found = ("system", cand)
-                            break
-                        if os.path.isfile(cand):
-                            found = ("file", cand)
-                            break
-                    if found is None:
-                        # dyld also searches the rpaths of the images that loaded this
-                        # one (a plug-in opened by QtCore): accept a copy in the bundle
-                        # that any of them leads to.
-                        for owner, arch, r in all_rpaths:
-                            if arch != s.arch:
-                                continue
-                            base = bundle.expand(r, owner)
-                            if base is None:
-                                continue
-                            cand = os.path.normpath(os.path.join(base, tail))
-                            if os.path.isfile(cand) and bundle.inside(cand):
-                                found = ("file", cand)
-                                break
-                    if found is None:
-                        if weak:
-                            notes.append("%s (%s): weak link %s is not in the app (dyld skips it)"
-                                         % (bundle.rel(p), s.arch, dep))
-                        else:
-                            problem(p, s.arch, "loads %s, which is not in the app (no LC_RPATH "
-                                               "entry leads to it)" % dep)
-                        continue
-                    if found[0] == "system":
-                        continue
-                    target = found[1]
-                    if bundle.inside(target):
-                        loaded.add(os.path.realpath(target))
-                    else:
-                        problem(p, s.arch, "loads %s from %s, outside the app"
-                                % (dep, os.path.realpath(target)))
-                    continue
-                if dep.startswith("/"):
-                    problem(p, s.arch, "loads %s by an absolute path outside the system: another "
-                                       "Mac does not have it" % dep)
-                    continue
-                target = bundle.expand(dep, p)
-                if target is None:
-                    problem(p, s.arch, "loads %s: not an absolute, @rpath, @loader_path or "
-                                       "@executable_path path" % dep)
-                    continue
-                if is_system(target):
-                    continue
-                if not os.path.exists(target):
-                    if weak:
-                        notes.append("%s (%s): weak link %s is not in the app (dyld skips it)"
-                                     % (bundle.rel(p), s.arch, dep))
-                    else:
-                        problem(p, s.arch, "loads %s, which is not in the app" % dep)
-                    continue
-                if bundle.inside(target):
-                    loaded.add(os.path.realpath(target))
-                else:
-                    problem(p, s.arch, "loads %s from %s, outside the app"
-                            % (dep, os.path.realpath(target)))
+            if s.arch not in archs:
+                # A slice the app never runs (e.g. an extra architecture of a
+                # library): still check where it points.
+                for kind, dep in s.deps:
+                    if dep != s.id:
+                        resolve(p, s, [(bundle.exe, exe_slices[0])], kind, dep)
 
     # The same library twice: two copies would both be loaded (two FFmpegs,
     # two Qt cores), which breaks in odd ways.

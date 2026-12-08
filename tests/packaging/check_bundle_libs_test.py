@@ -297,6 +297,42 @@ def main():
          lambda a, r: rewrite(C(a, "PlugIns", "platforms", "libqcocoa.dylib"),
                               deps=swap(qtgui, "/opt/homebrew/opt/qt/lib/QtGui.framework/Versions/A/QtGui")))
 
+    def unrelated_rpath(a, r):
+        write_macho(C(a, "Private", "libonly.dylib"), "dylib", archs=UNIVERSAL,
+                    ident="@rpath/libonly.dylib", deps=[("load", "/usr/lib/libSystem.B.dylib")])
+        rewrite(exe(a), deps=lambda d: d + [("load", "@rpath/libonly.dylib")])
+        rewrite(C(a, "PlugIns", "platforms", "libqcocoa.dylib"),
+                rpaths=lambda rp: rp + ["@loader_path/../../Private"])
+    case("an rpath of an image that doesn't load the library doesn't count", 1,
+         ["Contents/MacOS/VideoPlayer (arm64): loads @rpath/libonly.dylib, which is not in the app"],
+         unrelated_rpath)
+
+    def chain_rpath(a, r):
+        # libmpv -> @rpath/libA (its own rpath) -> @rpath/libB: libA has no
+        # rpath, so dyld finds libB through libmpv's, the image that loaded libA.
+        write_macho(C(a, "Frameworks", "private", "libA.dylib"), "dylib", archs=UNIVERSAL,
+                    ident="@rpath/libA.dylib", deps=[("load", "@rpath/libB.dylib")])
+        write_macho(C(a, "Frameworks", "private", "libB.dylib"), "dylib", archs=UNIVERSAL,
+                    ident="@rpath/libB.dylib", deps=[("load", "/usr/lib/libSystem.B.dylib")])
+        rewrite(C(a, "Frameworks", "libmpv.2.dylib"), deps=lambda d: d + [("load", "@rpath/libA.dylib")],
+                rpaths=lambda rp: rp + ["@loader_path/private"])
+    case("an rpath of the image that loaded this one counts (dyld's load chain)", 0,
+         ["ok: every library", "7 bundled libraries are loaded"], chain_rpath)
+
+    case("an @rpath library under a system rpath that macOS doesn't have fails", 1,
+         ["Contents/Frameworks/libmpv.2.dylib (x86_64): loads @rpath/libMissingNonSystemLibrary.1.dylib, "
+          "which is not in the app"],
+         lambda a, r: rewrite(C(a, "Frameworks", "libmpv.2.dylib"), only="x86_64",
+                              deps=lambda d: d + [("load", "@rpath/libMissingNonSystemLibrary.1.dylib")]))
+
+    def one_arch_lib(a, r):
+        s = cbl.read_macho(C(a, "Frameworks", "libmpv.2.dylib"))[0]
+        write_macho(C(a, "Frameworks", "libmpv.2.dylib"), "dylib", ident=s.id, deps=s.deps,
+                    rpaths=s.rpaths, archs=("arm64",))
+    case("a library without the app's Intel code fails", 1,
+         ["Contents/MacOS/VideoPlayer (x86_64): loads @executable_path/../Frameworks/libmpv.2.dylib, "
+          "which has no x86_64 code"], one_arch_lib)
+
     case("relative library path fails", 1, ["loads libfoo.dylib: not an absolute"],
          lambda a, r: rewrite(exe(a), deps=lambda d: d + [("load", "libfoo.dylib")]))
 
@@ -325,7 +361,7 @@ def main():
         real = os.path.realpath(app)
 
         def log(name, lines, want_rc, *must):
-            p = os.path.join(root, name + ".log")
+            p = os.path.join(root, "dyld-%d.log" % len(os.listdir(root)))
             with open(p, "w") as f:
                 f.write("\n".join(lines) + "\n")
             rc, out = run_check(app, "--dyld-log", p)
