@@ -159,8 +159,11 @@ def main():
         r, took, pids, _, d = run_with(tmp, "hangs", HANGS, cmd, {"VP_XVFB_START_WAIT": "1"})
         err = r.stderr
         expect("hangs: the script fails, and the command never runs", r.returncode == 1 and not os.path.exists(ran), d)
-        expect("hangs: two waits of 1 s, plus at most 1 s each to stop it (under 6 s in all)",
-               2.0 <= took < 6.0 and len(pids) == 2, d)
+        # About 4 s on an idle machine, 6.4 s with 8 busy loops per core, 8.4 s with 16;
+        # the ceiling leaves room for a busy CI machine. Without the forced stop the
+        # script hangs to the 30 s guard, so the case still fails then.
+        expect("hangs: two waits of 1 s, plus at most 1 s each to stop it (under 10 s in all)",
+               2.0 <= took < 10.0 and len(pids) == 2, d)
         expect("hangs: both tries say it didn't start in time, with what Xvfb printed",
                "with-xvfb: Xvfb did not start within 1 s (try 1 of 2); Xvfb's own output:" in err
                and "with-xvfb: Xvfb did not start within 1 s (try 2 of 2); Xvfb's own output:" in err

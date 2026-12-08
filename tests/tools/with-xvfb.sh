@@ -28,7 +28,9 @@
 # (exits, or isn't ready within VP_XVFB_START_WAIT seconds, 10 by default);
 # then it is started once more, on a display number it picks afresh, before
 # the script gives up. So a start that fails says why, and a one-off hiccup
-# costs about 10 s, not a red test. Worst case about twice the wait.
+# costs a wait, not a red test. Worst case, two starts that hang: measured
+# 23 s on an idle machine and about 29 s under heavy CPU load (two 10 s
+# waits, up to 1 s each to stop a hung Xvfb, and the polling's own time).
 #
 # No window manager, unless VP_XVFB_WM=openbox: then openbox runs on the
 # display first (frames, and the resize steps X11 window managers apply), if
