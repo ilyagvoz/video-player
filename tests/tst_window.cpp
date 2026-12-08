@@ -287,13 +287,17 @@ bool dragRows(PlaylistView *view, const QList<int> &rows, QPoint to)
     const int step = from.y() < to.y() ? 1 : -1;
     const QPoint start = from + QPoint(0, step * (QApplication::startDragDistance() + 4));
     bool letGo = false;
-    // Runs inside the drag: moves on to `to` and lets go there.
-    QTimer::singleShot(50, view, [&] {
+    // Runs inside the drag: moves on to `to` and lets go there. A timer of
+    // this function's own, so it can't fire once the function has returned.
+    QTimer letGoTimer;
+    letGoTimer.setSingleShot(true);
+    QObject::connect(&letGoTimer, &QTimer::timeout, view, [&] {
         QTest::mouseMove(area, (start + to) / 2);
         QTest::mouseMove(area, to);
         QTest::mouseRelease(area, Qt::LeftButton, Qt::NoModifier, to);
         letGo = true;
     });
+    letGoTimer.start(50);
     QTest::mousePress(area, Qt::LeftButton, Qt::NoModifier, from);
     QTest::mouseMove(area, from + QPoint(0, step * 2));
     QTest::mouseMove(area, start);   // past the drag distance: the drag starts, and runs until let go
@@ -1906,6 +1910,7 @@ private slots:
         // whatever order the system's window hands them over in), and the
         // first by name plays.
         const QString dir = picksFolder();
+        QVERIFY2(!dir.isEmpty(), "couldn't make the folder of picks");
         FileDialogPerson person(dir, {QStringLiteral("Ночь.mp3"), QStringLiteral("Episode 10.mp4"),
                                       QStringLiteral("Été.opus"), QStringLiteral("Episode 2.mp4"),
                                       QStringLiteral("Episode 3.mp4")});
@@ -1938,6 +1943,7 @@ private slots:
         // the end of the list, in name order, as a drop on the video does;
         // what plays goes on, and isn't loaded again.
         const QString dir = picksFolder();
+        QVERIFY2(!dir.isEmpty(), "couldn't make the folder of picks");
         MpvPlayer *player = m_window->player();
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         m_window->openFiles({m_show + QStringLiteral("/Ep 1.mp4"), m_show + QStringLiteral("/Ep 2.mp4")});
@@ -1976,6 +1982,8 @@ private slots:
     void cancellingTheFileWindowsChangesNothing()
     {
         // While a file plays: Ctrl+O, then Cancel; the + button, then Cancel.
+        const QString dir = picksFolder();
+        QVERIFY2(!dir.isEmpty(), "couldn't make the folder of picks");
         MpvPlayer *player = m_window->player();
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         const QStringList list = {"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4"};
@@ -1988,7 +1996,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("2 of 3 · Ep 2.mp4"), 10000);
         loaded.clear();
         {
-            FileDialogPerson person(picksFolder(), {});
+            FileDialogPerson person(dir, {});
             QTest::keyClick(m_window.get(), Qt::Key_O, Qt::ControlModifier);
             QVERIFY2(person.failure.isEmpty(), qPrintable(person.failure));
             QVERIFY(person.done);
@@ -1997,7 +2005,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
         m_window->setPlaylistVisible(true);
         {
-            FileDialogPerson person(picksFolder(), {});
+            FileDialogPerson person(dir, {});
             QTest::mouseClick(m_window->findChild<QAbstractButton *>(QStringLiteral("PlaylistAddButton")),
                               Qt::LeftButton);
             QVERIFY2(person.failure.isEmpty(), qPrintable(person.failure));
@@ -2120,21 +2128,21 @@ private:
     /// A folder of picks for the file windows: videos and songs, names that
     /// sort differently as text and as numbers, names in French and
     /// Russian, a broken file, and a text file the window doesn't list.
+    /// Empty if it couldn't be made.
     QString picksFolder()
     {
         const QString dir = m_dir.path() + QStringLiteral("/Picks");
-        if (QDir(dir).exists())
-            return dir;
-        QDir().mkpath(dir);
-        QFile::copy(data("clip_30s.mp4"), dir + QStringLiteral("/Episode 2.mp4"));
-        QFile::copy(data("clip_160x90.mp4"), dir + QStringLiteral("/Episode 10.mp4"));
-        QFile::copy(data("tone.opus"), dir + QStringLiteral("/Été.opus"));
-        QFile::copy(data("tone.mp3"), dir + QStringLiteral("/Ночь.mp3"));
-        QFile::copy(data("not_media.txt"), dir + QStringLiteral("/notes.txt"));
+        if (QFile::exists(dir + QStringLiteral("/Episode 3.mp4")))
+            return dir;   // made by an earlier test (the broken file comes last)
         QFile broken(dir + QStringLiteral("/Episode 3.mp4"));   // random bytes named .mp4
-        if (broken.open(QIODevice::WriteOnly))
-            broken.write(QByteArray(4096, '\x5a'));
-        return dir;
+        const bool made = QDir().mkpath(dir)
+                          && QFile::copy(data("clip_30s.mp4"), dir + QStringLiteral("/Episode 2.mp4"))
+                          && QFile::copy(data("clip_160x90.mp4"), dir + QStringLiteral("/Episode 10.mp4"))
+                          && QFile::copy(data("tone.opus"), dir + QStringLiteral("/Été.opus"))
+                          && QFile::copy(data("tone.mp3"), dir + QStringLiteral("/Ночь.mp3"))
+                          && QFile::copy(data("not_media.txt"), dir + QStringLiteral("/notes.txt"))
+                          && broken.open(QIODevice::WriteOnly) && broken.write(QByteArray(4096, '\x5a')) == 4096;
+        return made ? dir : QString();
     }
 
     /// The Show folder's four files, opened in their order, Ep 1 playing.
