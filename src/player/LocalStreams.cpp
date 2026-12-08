@@ -1,0 +1,205 @@
+#include "LocalStreams.h"
+
+#include "player/Ra144TimeFix.h"
+#include "player/WavHeaderFix.h"
+
+#include <mpv/client.h>
+
+#include <QDir>
+#include <QFile>
+
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  include <fcntl.h>
+#  include <io.h>
+#endif
+
+#include <condition_variable>
+#include <mutex>
+
+namespace localstreams {
+
+namespace {
+
+// The reply mpv gives OnLoad's hook.
+constexpr uint64_t kOnLoadHook = 1;
+
+// mpv's read-ahead, in seconds, for a file read to its end ahead of play
+// (Route::readWhole); mpv still keeps at most demuxer-max-bytes (150 MB).
+constexpr char kWholeFileReadahead[] = "86400";
+
+// The file names a stream may be for, by name alone: anything else is
+// opened as it is without a look inside.
+bool mayGoThroughAStream(const QString &path)
+{
+    return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path);
+}
+
+} // namespace
+
+Route routeFor(const QString &path)
+{
+    Route route;
+    if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
+        route.url = wavfix::streamUrl(path);
+    } else if (ra144fix::isRealMediaFileName(path) && ra144fix::checkFile(path).needed()) {
+        route.url = ra144fix::streamUrl(path);
+        // FFmpeg's RealMedia files have no index: FFmpeg finds a place in
+        // them by a search through the packets, which can take bytes of a
+        // picture for a packet and fail (a skip from the start to 5 s of an
+        // 8 s film landed near 6.8 s; with AC-3 sound too). From the
+        // packets it has read it seeks right. With the sound stamped 0:00
+        // mpv used to read the whole file ahead (its 1 s ahead was never
+        // reached); with the times put right it does so on purpose.
+        route.readWhole = true;
+    }
+    return route;
+}
+
+// On Windows not with QFile's own open, which shares only read and write
+// (FILE_SHARE_READ | FILE_SHARE_WRITE, qtbase's qfsfileengine_win.cpp):
+// mpv's own file stream adds FILE_SHARE_DELETE (mpv's osdep/io.c), so a file
+// that plays can be deleted or renamed in File Explorer, and so can these.
+// The path comes as the player handed it to mpv, with the \\?\ prefix if
+// it is long (MpvPlayer::pathForMpv()).
+bool openToRead(QFile &file, const QString &path)
+{
+#ifdef Q_OS_WIN
+    const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+    const HANDLE handle = CreateFileW(native.c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    const int fd = _open_osfhandle(intptr_t(handle), _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(handle);
+        return false;
+    }
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        _close(fd);   // closes the handle too
+        return false;
+    }
+    return true;
+#else
+    file.setFileName(path);
+    return file.open(QIODevice::ReadOnly);
+#endif
+}
+
+// What OnLoad's thread and a file's check share: the check runs on a
+// thread of its own, which OnLoad doesn't wait for when it closes, since
+// reading a header can wait as long as the drive does.
+struct OnLoad::Shared {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool stop = false;      // OnLoad closes
+    quint64 asked = 0;      // checks started
+    quint64 answered = 0;   // the last one that finished
+    Route route;            // its answer
+};
+
+OnLoad::OnLoad(mpv_handle *mpv)
+    : m_client(mpv_create_client(mpv, "local-streams")), m_shared(std::make_shared<Shared>())
+{
+    if (!m_client)
+        return;
+    // Only the hook and the end wake this thread.
+    for (int id = 1; id < 64; ++id) {
+        if (id != MPV_EVENT_HOOK && id != MPV_EVENT_SHUTDOWN)
+            mpv_request_event(m_client, mpv_event_id(id), 0);
+    }
+    m_ok = mpv_hook_add(m_client, kOnLoadHook, "on_load", 0) >= 0;
+    if (m_ok)
+        m_thread = std::thread([this] { run(); });
+}
+
+OnLoad::~OnLoad()
+{
+    if (!m_client)
+        return;
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        m_shared->stop = true;
+    }
+    m_shared->changed.notify_all();
+    mpv_wakeup(m_client);
+    if (m_thread.joinable())
+        m_thread.join();
+    // A file that came in meanwhile goes on as it is.
+    for (;;) {
+        const mpv_event *event = mpv_wait_event(m_client, 0);
+        if (event->event_id == MPV_EVENT_NONE || event->event_id == MPV_EVENT_SHUTDOWN)
+            break;
+        if (event->event_id == MPV_EVENT_HOOK)
+            mpv_hook_continue(m_client, static_cast<const mpv_event_hook *>(event->data)->id);
+    }
+    mpv_destroy(m_client);
+}
+
+Route OnLoad::routeOf(const QString &path)
+{
+    quint64 ticket;
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        ticket = ++m_shared->asked;
+    }
+    std::thread([shared = m_shared, path, ticket] {
+        const Route route = routeFor(path);
+        {
+            const std::lock_guard<std::mutex> lock(shared->mutex);
+            shared->answered = ticket;
+            shared->route = route;
+        }
+        shared->changed.notify_all();
+    }).detach();
+    std::unique_lock<std::mutex> lock(m_shared->mutex);
+    m_shared->changed.wait(lock, [&] { return m_shared->stop || m_shared->answered == ticket; });
+    return m_shared->stop ? Route() : m_shared->route;
+}
+
+void OnLoad::run()
+{
+    const auto stopping = [this] {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        return m_shared->stop;
+    };
+    for (;;) {
+        const mpv_event *event = mpv_wait_event(m_client, -1);
+        if (event->event_id == MPV_EVENT_SHUTDOWN)
+            break;
+        if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnLoadHook) {
+            const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
+            // The name mpv is about to open: what the player handed it. A
+            // local file that needs one of the streams is opened through it
+            // instead; mpv still reports the file by its own name.
+            char *name = stopping() ? nullptr : mpv_get_property_string(m_client, "stream-open-filename");
+            if (name) {
+                const QString path = QString::fromUtf8(name);
+                mpv_free(name);
+                if (!path.contains(QLatin1String("://")) && mayGoThroughAStream(path)) {
+                    const Route route = routeOf(path);
+                    if (!route.url.isEmpty()) {
+                        mpv_set_property_string(m_client, "stream-open-filename", route.url.toUtf8().constData());
+                        // For this file only: mpv sets it back when the file ends.
+                        if (route.readWhole) {
+                            mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
+                                                    kWholeFileReadahead);
+                        }
+                    }
+                }
+            }
+            mpv_hook_continue(m_client, id);
+        }
+        if (stopping())
+            break;   // ~OnLoad() continues what is left
+    }
+}
+
+} // namespace localstreams

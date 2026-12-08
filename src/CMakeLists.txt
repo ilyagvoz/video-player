@@ -11,6 +11,8 @@
 #             its files to the running app (local socket / named pipe)
 # ---------------------------------------------------------------------------
 add_library(vp_core STATIC
+    player/LocalStreams.cpp
+    player/LocalStreams.h
     player/MediaLength.cpp
     player/MediaLength.h
     player/MidiStream.cpp
@@ -19,6 +21,8 @@ add_library(vp_core STATIC
     player/MpvPlayer.h
     player/PlaybackPolicy.cpp
     player/PlaybackPolicy.h
+    player/Ra144TimeFix.cpp
+    player/Ra144TimeFix.h
     player/WavHeaderFix.cpp
     player/WavHeaderFix.h
     sizing/WindowSizing.cpp

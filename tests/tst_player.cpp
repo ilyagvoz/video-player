@@ -8,6 +8,7 @@
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
+#include "player/Ra144TimeFix.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -1017,20 +1018,29 @@ private slots:
         QVERIFY(!wavfix::isWavFileName(QStringLiteral("c.mp3")));
     }
 
-    // Whether a WAV needs its header put right is read off the window's
-    // thread: on a network drive that stalls, opening it can wait, and the
-    // window would wait with it. Here it is a FIFO named .wav, whose opening
-    // waits until a writer comes, 1.5 s on; load() must return at once.
-    // (The writer then lets each reader in and gives it the end, so the
-    // load fails and mpv lets go.)
-    void wavIsNotReadOnTheWindowsThread()
+    // Whether a WAV needs its header put right, or a RealMedia file its
+    // sound's times, is read off the window's thread: on a network drive
+    // that stalls, opening it can wait, and the window would wait with it.
+    // Here it is a FIFO named .wav or .rm, whose opening waits until a
+    // writer comes, 1.5 s on; load() must return at once. (The writer then
+    // lets each reader in and gives it the end, so the load fails and mpv
+    // lets go.)
+    void headerIsNotReadOnTheWindowsThread_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("WAV") << QStringLiteral("stalled.wav");
+        QTest::newRow("RealMedia") << QStringLiteral("stalled.rm");
+    }
+
+    void headerIsNotReadOnTheWindowsThread()
     {
 #ifdef Q_OS_WIN
         QSKIP("needs a FIFO, a file whose opening waits");
 #else
+        QFETCH(QString, name);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString fifo = dir.filePath(QStringLiteral("stalled.wav"));
+        const QString fifo = dir.filePath(name);
         const QByteArray fifoName = QFile::encodeName(fifo);
         QVERIFY(mkfifo(fifoName.constData(), 0600) == 0);
         QElapsedTimer clock;   // read by the writer
@@ -1171,6 +1181,275 @@ private slots:
         QVERIFY(ended.wait(kTimeoutMs));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         QCOMPARE(ended.first().at(1).toString(), wav);
+    }
+
+    // A RealVideo file with RealAudio 14.4 sound as FFmpeg writes it (8 s,
+    // a different tone each second, stepTone()), written to a pipe so its
+    // header states an hour. FFmpeg stamps all its sound 0:00: after a
+    // skip mpv threw every sound packet away as before the place skipped
+    // to, so the rest played silent, and on every later skip too. The app
+    // reads it through a stream that stamps the sound right
+    // (Ra144TimeFix.h). It also seeks: it has a picture, so it isn't
+    // RealAudio, which can't. FFmpeg wrote it with no index, so mpv reads
+    // it whole ahead of play (LocalStreams.h): read 1 s ahead, as other
+    // files are, a skip from the start to 5 s could land near 6.8 s. The sound
+    // goes to a file (mpv's ao=pcm), as fast as mpv decodes: after a skip
+    // to 5 s it must be the last 3 s, each second's tone in place, in step
+    // with the picture.
+    void ra144VideoKeepsItsSoundAfterASkip()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        const QString film = media("rv10_ra144_piped.rm");
+        QVERIFY(ra144fix::checkFile(film).needed());
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                          {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+        }
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(film);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), film);
+        // Its format and tracks known: RealMedia with a picture seeks, and
+        // its clock runs (with 14.4 sound alone it would do neither).
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("rm"), kTimeoutMs);
+        QTest::qWait(200);
+        QVERIFY(player.canSeek());
+        QVERIFY(player.clockRuns());
+        // Read to its end ahead of play: FFmpeg finds a place in such a
+        // file (no index) by guessing, and can run off its end, unless it
+        // has seen every packet. With sound written to a file mpv reads
+        // ahead that far anyway, so the setting itself is checked too.
+        const auto readahead = [&] {
+            return player.getMpvProperty(QStringLiteral("demuxer-readahead-secs")).toDouble();
+        };
+        QVERIFY2(readahead() >= 3600, qPrintable(QString::number(readahead())));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool(),
+            kTimeoutMs);
+        player.seek(5.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 5.0) < 0.15, qPrintable(QString::number(player.position())));
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+        // From 5 s to the end: 3 s of sound (it was none). mpv's sound
+        // output may still be writing the last of it when the file has
+        // ended.
+        std::vector<qint16> heard;
+        const auto seconds = [&] {
+            QFile file(out);
+            if (!file.open(QIODevice::ReadOnly))
+                return 0.0;
+            const QByteArray bytes = file.readAll();
+            heard.resize(size_t(bytes.size() / 2));
+            std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+            return heard.size() / 8000.0;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - 3.0) < 0.15,
+                                  qPrintable(QStringLiteral("heard %1 s").arg(heard.size() / 8000.0)), 3000);
+        // Second 5's tone, then each next one's, changing a whole second in.
+        for (const auto &[from, second] : {std::pair{0.05, 5}, {0.75, 5}, {1.05, 6}, {1.75, 6}, {2.05, 7},
+                                           {2.75, 7}}) {
+            const double tone = toneAt(heard, from, 0.2);
+            QVERIFY2(std::abs(tone - stepTone(second)) < 30,
+                     qPrintable(QStringLiteral("%1 s after the skip: %2 Hz, second %3 has %4 Hz")
+                                    .arg(from).arg(tone).arg(second).arg(stepTone(second))));
+        }
+
+        // The next file is read ahead as any other: mpv's 1 s.
+        loaded.clear();
+        player.load(media("clip_30s.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(readahead(), 1.0);
+    }
+
+    // Which RealMedia files get their 14.4 sound stamped: only those with a
+    // picture whose 14.4 packets all say 0:00, and only those packets'
+    // times change, to 20 ms a 20-byte frame.
+    void ra144TimeFixOnlyForStillSoundWithAPicture()
+    {
+        // A RealMedia file: .RMF, PROP, a stream header (MDPR) per track,
+        // DATA with its packets (stream number, time in ms, payload size).
+        struct Packet {
+            quint16 stream;
+            quint32 ms;
+            int bytes;
+        };
+        // Written to a file, FFmpeg states the DATA chunk 18 bytes longer
+        // than it is and ends with 8 zero bytes; to a pipe, it states 18.
+        enum class Ending { File, FFmpegFile, Pipe };
+        const auto rm = [](QList<QByteArray> tracks, QList<Packet> packets, Ending ending) {
+            QByteArray d;
+            auto u32 = [&](quint32 v) { for (int i = 3; i >= 0; --i) d.append(char((v >> (8 * i)) & 0xff)); };
+            auto u16 = [&](quint16 v) { d.append(char(v >> 8)); d.append(char(v & 0xff)); };
+            d.append(".RMF");
+            u32(18); u16(0); u32(0); u32(quint32(2 + tracks.size()));
+            d.append("PROP");
+            u32(50); u16(0);
+            d.append(QByteArray(40, '\0'));
+            for (const QByteArray &t : tracks)
+                d.append(t);
+            const qsizetype data = d.size();
+            d.append("DATA");
+            u32(0); u16(0); u32(quint32(packets.size())); u32(0);
+            for (const Packet &p : packets) {
+                u16(0); u16(quint16(12 + p.bytes)); u16(p.stream); u32(p.ms); d.append('\0'); d.append('\2');
+                d.append(QByteArray(p.bytes, char(0x5a)));
+            }
+            const quint32 length = ending == Ending::Pipe         ? 18
+                                   : ending == Ending::FFmpegFile ? quint32(d.size() - data + 18)
+                                                                  : quint32(d.size() - data);
+            for (int i = 0; i < 4; ++i)
+                d[data + 4 + i] = char((length >> (8 * (3 - i))) & 0xff);
+            if (ending == Ending::FFmpegFile)
+                d.append(QByteArray(8, '\0'));
+            return d;
+        };
+        // A stream header: number, MIME type, the codec's own header.
+        const auto track = [](quint16 number, const QByteArray &mime, const QByteArray &codec) {
+            QByteArray b;
+            auto u32 = [&](quint32 v) { for (int i = 3; i >= 0; --i) b.append(char((v >> (8 * i)) & 0xff)); };
+            b.append(char(number >> 8)).append(char(number & 0xff));
+            b.append(QByteArray(28, '\0'));
+            b.append(char(5)).append("Track");
+            b.append(char(mime.size())).append(mime);
+            u32(quint32(codec.size()));
+            b.append(codec);
+            QByteArray c("MDPR");
+            const quint32 size = quint32(10 + b.size());
+            for (int i = 3; i >= 0; --i)
+                c.append(char((size >> (8 * i)) & 0xff));
+            c.append('\0').append('\0');
+            return c + b;
+        };
+        const QByteArray video = track(0, "video/x-pn-realvideo", QByteArray("\0\0\0\x22VIDORV10", 12) + QByteArray(22, '\0'));
+        // RealAudio's header, version 4 (as FFmpeg writes it) or 5, naming
+        // its interleaver and codec; version 3 is always 14.4.
+        const auto audio = [&](quint16 number, int version, const QByteArray &codec) {
+            QByteArray h(".ra\xfd", 4);
+            h.append('\0').append(char(version));
+            if (version == 3)
+                return track(number, "audio/x-pn-realaudio", h + QByteArray(30, '\0'));
+            h.append(QByteArray(version == 5 ? 56 : 50, '\0'));
+            if (version == 5)
+                h.append("Int0").append(codec);
+            else
+                h.append(char(4)).append("Int0").append(char(codec.size())).append(codec);
+            return track(number, "audio/x-pn-realaudio", h + QByteArray(8, '\0'));
+        };
+        // FFmpeg's interleaving: a picture, then four 14.4 packets, all at 0:00.
+        const auto still = [](int frames) {
+            QList<Packet> p;
+            for (int i = 0; i < frames; ++i) {
+                if (i % 4 == 0)
+                    p.append({0, quint32(i * 25), 300});
+                p.append({1, 0, 20});
+            }
+            return p;
+        };
+        const auto fixOf = [](QByteArray bytes) {
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::ReadOnly);
+            const qint64 at = std::min<qint64>(5, bytes.size());
+            buffer.seek(at);
+            const ra144fix::Fix fix = ra144fix::check(buffer);
+            [&] { QCOMPARE(buffer.pos(), at); }();   // left where it was
+            return fix;
+        };
+
+        const QByteArray ffmpeg = rm({video, audio(1, 4, "lpcJ")}, still(40), Ending::File);
+        ra144fix::Fix fix = fixOf(ffmpeg);
+        QVERIFY(fix.needed());
+        QCOMPARE(fix.streams, QList<quint16>{1});
+        QCOMPARE(fix.dataEnd, qint64(ffmpeg.size()));
+        // Written to a pipe: the packets run to the end of the file.
+        QVERIFY(fixOf(rm({video, audio(1, 4, "lpcJ")}, still(40), Ending::Pipe)).needed());
+        QCOMPARE(fixOf(rm({video, audio(1, 4, "lpcJ")}, still(40), Ending::Pipe)).dataEnd, fix.dataEnd);
+        // Other header versions, and the tracks the other way round.
+        QVERIFY(fixOf(rm({video, audio(1, 3, {})}, still(40), Ending::File)).needed());
+        QVERIFY(fixOf(rm({video, audio(1, 5, "lpcJ")}, still(40), Ending::File)).needed());
+        QVERIFY(fixOf(rm({audio(1, 4, "lpcJ"), video}, still(40), Ending::File)).needed());
+        // Sound whose packets carry their times, other sound (AC-3 is
+        // "dnet"), 14.4 with no picture (RealAudio), too little to tell,
+        // and what isn't RealMedia or is cut short: left alone.
+        QList<Packet> timed = still(40);
+        for (int i = 0, n = 0; i < timed.size(); ++i) {
+            if (timed[i].stream == 1)
+                timed[i].ms = quint32(20 * n++);
+        }
+        QVERIFY(!fixOf(rm({video, audio(1, 4, "lpcJ")}, timed, Ending::File)).needed());
+        QVERIFY(!fixOf(rm({video, audio(1, 4, "dnet")}, still(40), Ending::File)).needed());
+        QVERIFY(!fixOf(rm({audio(1, 4, "lpcJ")}, still(40), Ending::File)).needed());
+        QVERIFY(!fixOf(rm({video, audio(1, 4, "lpcJ")}, still(4), Ending::File)).needed());
+        QVERIFY(!fixOf(ffmpeg.left(ffmpeg.indexOf("DATA"))).needed());
+        QVERIFY(!fixOf(QByteArray("not a RealMedia file")).needed());
+        QVERIFY(!fixOf(QByteArray()).needed());
+
+        // Read through it, in pieces of any size: the same bytes, with each
+        // 14.4 packet's time 20 ms a frame before it in that track (two
+        // frames in one packet count two), the pictures' untouched.
+        QList<Packet> packets = still(40);
+        packets.insert(7, Packet{1, 0, 40});
+        // Written to a file (with FFmpeg's ending too) and to a pipe.
+        for (const Ending ending : {Ending::File, Ending::FFmpegFile, Ending::Pipe}) {
+            const QByteArray file = rm({video, audio(1, 4, "lpcJ")}, packets, ending);
+            fix = fixOf(file);
+            QVERIFY(fix.needed());
+            QByteArray expected = file;
+            qint64 at = fix.dataStart;
+            quint32 ms = 0;
+            for (const Packet &p : packets) {
+                if (p.stream == 1) {
+                    for (int i = 0; i < 4; ++i)
+                        expected[at + 6 + i] = char((ms >> (8 * (3 - i))) & 0xff);
+                    ms += quint32(p.bytes / 20 * 20);
+                }
+                at += 12 + p.bytes;
+            }
+            QCOMPARE(at, qint64(file.size()) - (ending == Ending::FFmpegFile ? 8 : 0));
+            for (int piece : {1, 3, 7, 10, 32, 4096}) {
+                QByteArray copy = file;
+                QBuffer packetsRead(&copy);
+                packetsRead.open(QIODevice::ReadOnly);
+                ra144fix::Times times(packetsRead, fix);
+                QByteArray got;
+                for (qint64 from = 0; from < file.size(); from += piece) {
+                    QByteArray part = file.mid(from, piece);
+                    times.apply(from, part.data(), part.size());
+                    got += part;
+                }
+                QVERIFY2(got == expected, qPrintable(QStringLiteral("read %1 bytes at a time").arg(piece)));
+            }
+            // A read far ahead first, then from the start: the same.
+            {
+                QByteArray copy = file;
+                QBuffer packetsRead(&copy);
+                packetsRead.open(QIODevice::ReadOnly);
+                ra144fix::Times times(packetsRead, fix);
+                QByteArray tail = file.mid(file.size() - 100);
+                times.apply(file.size() - 100, tail.data(), tail.size());
+                QCOMPARE(tail, expected.mid(file.size() - 100));
+                QByteArray whole = file;
+                times.apply(0, whole.data(), whole.size());
+                QCOMPARE(whole, expected);
+            }
+        }
+
+        QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("/a/MOVIE.RM")));
+        QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("b.rmvb")));
+        QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("c.ra")));
+        QVERIFY(!ra144fix::isRealMediaFileName(QStringLiteral("d.mp4")));
     }
 
     void pausedSongJumpsAddUp_data()

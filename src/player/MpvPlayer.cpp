@@ -1,7 +1,9 @@
 #include "MpvPlayer.h"
 
+#include "player/LocalStreams.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
+#include "player/Ra144TimeFix.h"
 #include "player/WavHeaderFix.h"
 #include "player/PlaybackPolicy.h"
 
@@ -374,14 +376,20 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (!midi::registerProtocol(m_mpv))
         qWarning("mpv: could not register the MIDI stream; MIDI files won't play");
     // ADPCM WAVs whose header misstates their bytes per second, so seeks
-    // land where the clock says (WavHeaderFix.h).
-    if (wavfix::registerProtocol(m_mpv)) {
-        m_wavOnLoad = std::make_unique<wavfix::OnLoad>(m_mpv);
-        if (!m_wavOnLoad->ok())
-            m_wavOnLoad.reset();
+    // land where the clock says (WavHeaderFix.h), and RealMedia videos whose
+    // RealAudio 14.4 sound FFmpeg stamped 0:00, so the sound survives a skip
+    // (Ra144TimeFix.h): read through streams of the app's own, chosen as
+    // mpv opens a file (LocalStreams.h).
+    const bool wav = wavfix::registerProtocol(m_mpv);
+    const bool rm = ra144fix::registerProtocol(m_mpv);
+    if (wav && rm) {
+        m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
+        if (!m_localStreams->ok())
+            m_localStreams.reset();
     }
-    if (!m_wavOnLoad)
-        qWarning("mpv: could not register the WAV stream; skips in some ADPCM WAVs land late");
+    if (!m_localStreams)
+        qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
+                 "and some RealVideo files lose their sound on a skip");
 
     if (mode == Mode::Render) {
         // Codecs whose hardware decoder already failed on this computer go
@@ -402,13 +410,13 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 MpvPlayer::~MpvPlayer()
 {
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-    if (m_wavOnLoad) {
-        // A file mpv holds while its WAV header is checked (on a stalled
-        // drive that can take long) is not opened after all: stopped first,
-        // mpv drops it when the check is left behind (wavfix::OnLoad).
+    if (m_localStreams) {
+        // A file mpv holds while its header is checked (on a stalled drive
+        // that can take long) is not opened after all: stopped first, mpv
+        // drops it when the check is left behind (localstreams::OnLoad).
         const char *stop[] = {"stop", nullptr};
         mpv_command(m_mpv, stop);
-        m_wavOnLoad.reset();   // its client and thread go before the core
+        m_localStreams.reset();   // its client and thread go before the core
     }
     // Any MpvVideoWidget must have freed its render context before this.
     mpv_terminate_destroy(m_mpv);
@@ -531,9 +539,11 @@ void MpvPlayer::load(const QString &path)
     constexpr bool kWindows = false;
 #endif
     // An ADPCM WAV whose header misstates its bytes per second goes through
-    // a stream that puts that figure right, or its seeks land late: that is
-    // decided as mpv opens it, on a thread of its own, since reading the
-    // header here could hold the window (WavHeaderFix.h, wavfix::OnLoad).
+    // a stream that puts that figure right, or its seeks land late, and a
+    // RealMedia video whose 14.4 sound is all stamped 0:00 through one that
+    // stamps it right, or a skip silences it for good: that is decided as
+    // mpv opens it, on a thread of its own, since reading the header here
+    // could hold the window (LocalStreams.h, localstreams::OnLoad).
     const bool local = !path.contains(QLatin1String("://"));
     const QString target = local && midi::isMidiFileName(path) ? midi::streamUrl(path)
                                                                 : pathForMpv(path, kWindows);
