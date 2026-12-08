@@ -462,12 +462,18 @@ def test_pc():
 
 def main():
     test_rules()
-    tmp = tempfile.mkdtemp(prefix="failure-causes-")
-    try:
-        test_mac(tmp)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    test_help()
+    # The Mac parts run the script's own code under bash with stand-in tools
+    # (#!/bin/bash files): not on Windows, where this test also runs in
+    # build-windows.ps1's ctest step, nor without bash.
+    if os.name == "nt" or not os.path.exists(BASH):
+        print("SKIP: the Mac script's runs (%s)" % ("Windows" if os.name == "nt" else "no bash"))
+    else:
+        tmp = tempfile.mkdtemp(prefix="failure-causes-")
+        try:
+            test_mac(tmp)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        test_help()
     test_pc()
     if FAILURES:
         print("\n%d case(s) failed" % len(FAILURES))
