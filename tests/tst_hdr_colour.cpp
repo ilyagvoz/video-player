@@ -21,8 +21,18 @@
 //   - the two bright patches: brighter than white and than each other, so
 //     highlights keep their detail rather than flattening into one white
 //   - black stays black, dark grey is not lifted
+// It also checks that mpv reads each file's colours as the file declares
+// them (transfer, primaries, matrix, range): exact, so no margin to wear thin.
 // docs/hdr.md has the measured numbers of right and of wrong pictures that
 // the limits below were chosen between.
+//
+// Two ways one renderer draws the same file: mpv's gpu renderer (the Mac and
+// Linux builds) measures each frame's brightness and dims bright scenes
+// (hdr-compute-peak) only where OpenGL has compute shaders. Linux CI's
+// software OpenGL has them; a Mac's OpenGL 4.1 has none, so the Mac draws
+// these clips brighter and closer to the picture (colour difference about
+// 1.7 against 6.5 on CI), with 400 and 1000 cd/m2 closer together. The
+// limits hold for both with a margin; docs/hdr.md has both sets of numbers.
 //
 // Needs a display and OpenGL, like tst_window_size (opt-in: -DVP_UI_TESTS=ON).
 // With VP_REQUIRE_PIXELS=1 (CI), a machine where mpv draws nothing fails.
@@ -83,6 +93,19 @@ constexpr std::array<Patch, kCols * kRows> kPatches{{
 }};
 
 enum PatchIndex { Black = 0, DarkGrey = 1, White = 3, Bright = 4, Peak = 9 };
+
+/// How each clip declares its colours, in mpv's names (video-out-params): the
+/// transfer, primaries, matrix and range mpv must use to show it.
+struct Declared
+{
+    const char *file, *gamma, *primaries, *matrix, *levels;
+};
+constexpr std::array<Declared, 4> kDeclared{{
+    {"hdr_sdr_control.mp4", "bt.1886", "bt.709", "bt.709", "limited"},
+    {"hdr_hlg.mov", "hlg", "bt.2020", "bt.2020-ncl", "limited"},
+    {"hdr_pq.mp4", "pq", "bt.2020", "bt.2020-ncl", "limited"},
+    {"hdr_dv84.mp4", "hlg", "bt.2020", "bt.2020-ncl", "limited"},   // Dolby Vision 8.4: an HLG picture
+}};
 
 struct Lab
 {
@@ -400,9 +423,13 @@ private:
         QVERIFY2(m.lab[Black].L <= 3, qPrintable(why));
         QVERIFY2(m.lab[DarkGrey].L <= 30, qPrintable(why));
         // Highlights keep their detail: 400 and 1000 cd/m2 brighter than
-        // white and than each other (clipped, they are one flat white).
+        // white and than each other (clipped, they are one flat white: both
+        // steps exactly 0). A tone curve without frame measuring (the Mac's
+        // OpenGL) puts 1000 cd/m2 at the screen's white and 400 just below
+        // it: L* 98.3 against 100, pixel values 250 against 255. So the
+        // second step's limit is small; clipped highlights (0) still fail it.
         QVERIFY2(m.lab[Bright].L - m.lab[White].L >= 3, qPrintable(why));
-        QVERIFY2(m.lab[Peak].L - m.lab[Bright].L >= 1.5, qPrintable(why));
+        QVERIFY2(m.lab[Peak].L - m.lab[Bright].L >= 0.5, qPrintable(why));
     }
 
     /// Plays `file` and measures the picture on the screen against `reference`.
@@ -457,6 +484,32 @@ private:
         // VP_HDR_SHOTS=<folder>: keep each measured picture there.
         if (qEnvironmentVariableIsSet("VP_HDR_SHOTS"))
             img.copy(picture).save(qEnvironmentVariable("VP_HDR_SHOTS") + QLatin1Char('/') + file + QStringLiteral(".png"));
+        STEP(checkDeclaredColours(file));
+    }
+
+    /// mpv shows `file` with the colours the file declares: the transfer
+    /// (HLG, PQ or SDR), the primaries, the YCbCr matrix and the range, as
+    /// mpv reports them for the picture it draws (video-out-params: after any
+    /// filter). A wrong matrix moves colours only a little on screen (cyan's
+    /// hue by about 4 degrees, less than the right pictures of two renderers
+    /// differ), and a wrong range passes on a Mac (where the SDR control is
+    /// not judged), so the measured picture can't tell them apart; this can.
+    void checkDeclaredColours(const QString &file)
+    {
+        const auto it = std::find_if(kDeclared.begin(), kDeclared.end(),
+                                     [&](const Declared &d) { return file == QLatin1String(d.file); });
+        QVERIFY2(it != kDeclared.end(), qPrintable(file));
+        MpvPlayer *player = m_window->player();
+        const auto param = [&](const char *name) {
+            return player->getMpvProperty(QStringLiteral("video-out-params/") + QLatin1String(name)).toString();
+        };
+        const QString shown = QStringLiteral("%1/%2/%3/%4").arg(param("gamma"), param("primaries"),
+                                                                 param("colormatrix"), param("colorlevels"));
+        const QString declared = QStringLiteral("%1/%2/%3/%4").arg(QLatin1String(it->gamma), QLatin1String(it->primaries),
+                                                                    QLatin1String(it->matrix), QLatin1String(it->levels));
+        qInfo("%s: mpv shows it as %s (transfer/primaries/matrix/range)", qPrintable(file), qPrintable(shown));
+        QVERIFY2(shown == declared, qPrintable(file + QStringLiteral(": mpv shows it as ") + shown
+                                               + QStringLiteral(", the file declares ") + declared));
     }
 
     std::unique_ptr<MainWindow> m_window;

@@ -35,19 +35,39 @@ reads the window's pixels from the screen. It checks the colour difference
 to the picture (CIEDE2000), how colourful the colours stay, that white is
 not dimmed, that black stays black and dark grey is not lifted, and that
 two patches above white (400 and 1000 cd/m2) stay brighter than white and
-than each other.
+than each other. It also checks that mpv reads each clip's colours as the
+clip declares them (transfer, primaries, YCbCr matrix, range: mpv's
+`video-out-params`), which is exact: a wrong matrix or range moves the
+picture too little to tell from the measured colours alone.
+
+### One renderer, two pictures
+
+mpv's gpu renderer (Linux and macOS builds) measures each frame's
+brightness and dims bright scenes (`hdr-compute-peak`), but only where
+OpenGL has compute shaders (OpenGL 4.3). Linux CI's software OpenGL has
+them. A Mac's OpenGL stops at 4.1 and has none, so mpv turns the
+measuring off there ("Disabling HDR peak computation" in its log), and the
+same clip comes out brighter and closer to the picture. Both pictures are
+right; the limits hold for both with room to spare. The Mac-like numbers
+were measured with mpv 0.42.0 (the macOS build's version) on OpenGL
+limited to 4.1 without compute shaders, not on a Mac.
 
 Measured in the window (HDR10 clip; the HLG clip is within 1 of each):
 
 | Picture | Colour difference | Colourfulness | White (L*) | 400 over white | 1000 over 400 |
 |---|---|---|---|---|---|
-| gpu renderer (Linux, macOS), BT.2390 | 6.3 | 89 % | 85.6 | 10.6 | 3.7 |
-| gpu-next (Windows), BT.2390 | 3.5 | 90 % | 85.9 | 9.3 | 4.8 |
+| gpu renderer with frame measuring (Linux CI), BT.2390 | 6.5 | 89 % | 85.6 | 10.6 | 3.7 |
+| gpu renderer without it (macOS: OpenGL 4.1), BT.2390 | 1.7 | 98 % | 91.3 | 7.0 | 1.7 |
+| gpu-next (Windows), BT.2390 | 3.7 | 90 % | 85.9 | 9.3 | 4.8 |
 | gpu-next, its own spline (before) | 8.9 | 81 % | 74.8 | 11.2 | 14.0 |
 | clipped (`tone-mapping=clip`) | 6.0 | 89 % | 88.6 | 11.4 | 0.0 |
 | HDR signal sent to the screen (`target-trc=pq`) | 16.3 | 39 % | 62.1 | 7.0 | 9.3 |
 | HDR read as SDR (colour tags ignored) | 16.3 | 39 % | 62.1 | 7.0 | 9.3 |
-| limits the test sets | at most 7.5 | at least 85 % | at least 80 | at least 3 | at least 1.5 |
+| limits the test sets | at most 7.5 | at least 85 % | at least 80 | at least 3 | at least 0.5 |
+
+Without frame measuring, BT.2390 puts 1000 cd/m2 at the screen's white and
+400 just below it (pixel value 250 of 255), so "1000 over 400" is small
+there; clipped, it is exactly 0.
 
 Each clip plays as the first file of a new window, and the clips once more
 one after another in one window. libmpv before 0.38 (Linux CI) keeps the
