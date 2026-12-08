@@ -15,8 +15,10 @@ read. This test fails if a FAIL line loses them.
 2. The Mac script's own code, run under bash: its record, run_logged, step,
    step_cause (the awk program) and its whole summary section are cut out of
    build-macos.sh and run with steps that fail in known ways (the rehearsal
-   runs' add-ons, busy disk image and window-test crash; ctest; a step that
-   prints nothing; colour codes and the home folder; a very long line; a
+   runs' add-ons, busy disk image and window-test crash; ctest, with a
+   failed test's Actual and Expected values; a CMake error whose message is
+   under its heading; five failed compiles, two on one shared header; a step
+   that prints nothing; colour codes and the home folder; a very long line; a
    line the result already shows; a program left running). The summary file
    must have "why:" lines under every FAIL line, none elsewhere, and the
    lines that say why. Run again with BASH_COMPAT=3.2 (bash's own 3.2 rules,
@@ -25,10 +27,12 @@ read. This test fails if a FAIL line loses them.
    neither GNU awk nor mawk. bash 3.2 itself and macOS's awk are not run.
 
 3. The PC script, by reading (no PowerShell here): a failed Step keeps its
-   message and its programs' lines as the step's cause; every FAIL that the
-   script sets outside Step sets a cause beside it; both summaries (screen
-   and file) print the why: lines under each line; it reads the same rules
-   file. Whether Get-StepCause chooses as the awk program does is not run.
+   message and its programs' lines as the step's cause (a long step's first
+   5000 and last 15000 lines); Get-StepCause has the awk program's joins
+   and order; every FAIL that the script sets outside Step sets a cause
+   beside it; both summaries (screen and file) print the why: lines under
+   each line; it reads the same rules file. Whether Get-StepCause chooses as
+   the awk program does is not run.
 
 Usage: failure_causes_test.py            (exit 0 when every case holds)
 """
@@ -85,7 +89,7 @@ def test_rules():
             continue
         kind, pat = m.groups()
         kinds.add(kind)
-        if kind not in ("skip", "list", "1", "2", "3"):
+        if kind not in ("skip", "list", "item", "1", "2", "2+", "3"):
             bad.append("%d: unknown kind %s" % (n, kind))
         if pat != pat.rstrip():
             bad.append("%d: the pattern ends in a space" % n)
@@ -98,7 +102,7 @@ def test_rules():
         except re.error as e:
             bad.append("%d: %s (%s)" % (n, pat, e))
     expect("rules: each line a known kind and a portable pattern", not bad, "\n".join(bad))
-    expect("rules: every kind is used", kinds == {"skip", "list", "1", "2", "3"}, str(sorted(kinds)))
+    expect("rules: every kind is used", kinds == {"skip", "list", "item", "1", "2", "2+", "3"}, str(sorted(kinds)))
 
 
 # --- 2. the Mac script's own code, under bash ---------------------------------------------
@@ -172,6 +176,8 @@ ok_fn() { echo 'all fine'; }
 ctest_fn() {
     echo '3/12 Test  #3: tst_seek .........................***Failed    2.31 sec'
     echo 'FAIL!  : TestSeek::seekWhilePaused() Compared values are not the same'
+    echo '   Actual   (player.position()): 12'
+    echo '   Expected (5)                : 5'
     echo '   Loc: [/Users/x/video-player/tests/tst_seek.cpp(212)]'
     echo 'Totals: 20 passed, 1 failed, 0 skipped, 0 blacklisted, 2345ms'
     echo '92% tests passed, 2 tests failed out of 12'
@@ -182,10 +188,20 @@ ctest_fn() {
 }
 ctestv_fn() {
     echo '3: ********* Start testing of TestWindowSize *********'
-    echo '3: FAIL!  : TestWindowSize::fitGivesABarFreeWindow() bars of 12 px left'
+    echo '3: FAIL!  : TestWindowSize::fitGivesABarFreeWindow() Compared values are not the same'
+    echo '3:    Actual   (area.height()): 708'
+    echo '3:    Expected (720)          : 720'
+    echo '3:    Loc: [/Users/x/video-player/tests/tst_window_size.cpp(904)]'
     echo '3: Totals: 5 passed, 1 failed, 0 skipped, 0 blacklisted, 31000ms'
     return 8
 }
+longtest_fn() {
+    echo "FAIL!  : TestWindowSize::fitKeepsTheWholePicture(4K portrait on a small screen) $(printf 'y%.0s' $(seq 1 150))"
+    echo '   Actual   (shown.height()): 1012'
+    echo '   Expected (screen.height()): 1080'
+    return 1
+}
+orphan_fn() { echo '   Actual   (a): 1'; echo 'step done'; return 5; }
 silent_fn() { return 3; }
 noise_fn() { echo 'step one'; echo 'step   two done'; echo 'step three'; return 4; }
 colour_fn() { printf '\033[31merror:   colour   %s/private/file\033[0m\n' "$HOME"; return 1; }
@@ -204,6 +220,33 @@ linger_fn() {
     echo 'error: left a program running'
     return 1
 }
+cmake_fn() {
+    echo '-- The CXX compiler identification is AppleClang 16.0.0'
+    echo 'CMake Error at CMakeLists.txt:24 (find_package):' >&2
+    echo '  Could not find a package configuration file provided by "Qt6" with any' >&2
+    echo '  of the following names:' >&2
+    echo '' >&2
+    echo '    Qt6Config.cmake' >&2
+    echo '-- Configuring incomplete, errors occurred!'
+    return 1
+}
+compile_fn() {
+    # Two files fail on one shared header (the same error line twice, kept
+    # once), three more on their own lines: four errors, one per line.
+    local f
+    echo '[1/80] Building CXX object src/CMakeFiles/vp.dir/main.cpp.o'
+    for f in a b c d e; do
+        echo "FAILED: src/CMakeFiles/vp.dir/ui/$f.cpp.o"
+        echo "/usr/bin/clang++ -O2 -c $HOME/video-player/src/ui/$f.cpp -o src/CMakeFiles/vp.dir/ui/$f.cpp.o"
+        case $f in
+            a|b) echo "In file included from $HOME/video-player/src/ui/$f.cpp:3:"
+                 echo "$HOME/video-player/src/ui/Shared.h:12:5: error: unknown type name 'QWidgte'" ;;
+            *) echo "$HOME/video-player/src/ui/$f.cpp:40:9: error: use of undeclared identifier 'm_$f'" ;;
+        esac
+    done
+    echo 'ninja: build stopped: subcommand failed.'
+    return 1
+}
 block_fn() { echo 'error: the build broke'; return 2; }
 '''
 RUN = r'''
@@ -213,6 +256,8 @@ step "Smoke test (busy disk image)" busy_fn check
 step "Window-size test on the desktop" crash_fn check
 step "Tests (ctest)" ctest_fn check
 step "Window-size test (ctest -V)" ctestv_fn check
+step "Long test failure" longtest_fn check
+step "Values with no FAIL! line" orphan_fn check
 step "Prints nothing" silent_fn check
 step "Prints no reason" noise_fn check
 step "Colour and home" colour_fn check
@@ -225,6 +270,8 @@ if [[ -z ${SKIP_LINGER:-} ]]; then
     echo "linger took $((SECONDS - t0)) s" > "$STATE/linger.txt"
     kill "$(cat "$STATE/linger.pid")" 2>/dev/null
 fi
+step "Configure (CMake)" cmake_fn check
+step "Compile" compile_fn check
 step "Build" block_fn
 step "After the build" ok_fn
 '''
@@ -315,8 +362,8 @@ def check_mac(label, r, text, detail, linger_txt=None):
     stray = [n for n, st, why in blocks if st != "FAIL" and why]
     expect("%s: every FAIL line has why: lines" % label, not lost, "no why: under " + ", ".join(lost) + "\n" + detail)
     expect("%s: no why: lines under other lines" % label, not stray, ", ".join(stray) + "\n" + detail)
-    expect("%s: at most three why: lines each, each at most 200 characters plus its note" % label,
-           all(len(w) <= 3 and all(len(x) <= 200 + len(" [+99 more like these in the log]") for x in w)
+    expect("%s: at most three why: lines each, each at most 300 characters plus its note" % label,
+           all(len(w) <= 3 and all(len(x) <= 300 + len(" [+99 more like these in the log]") for x in w)
                for _, _, w in blocks), detail)
 
     def why(name):
@@ -336,15 +383,25 @@ def check_mac(label, r, text, detail, linger_txt=None):
            and w[2] == "error: tst_window_size exited with code 139" and "missing" not in " ".join(w),
            "\n".join(w) + "\n" + detail)
     w = why("Tests (ctest)")
-    expect("%s: ctest: the FAIL! line, the totals, the failed tests on one line" % label,
-           len(w) == 3 and w[0].startswith("FAIL! : TestSeek::seekWhilePaused()")
+    expect("%s: ctest: the FAIL! line with its values, the totals, the failed tests on one line" % label,
+           len(w) == 3 and w[0] == "FAIL! : TestSeek::seekWhilePaused() Compared values are not the same;"
+                                   " Actual (player.position()): 12; Expected (5) : 5"
            and w[1].startswith("Totals: 20 passed, 1 failed")
            and w[2] == "The following tests FAILED: tst_seek (Failed); tst_launch (SEGFAULT)",
            "\n".join(w) + "\n" + detail)
     w = why("Window-size test (ctest -V)")
-    expect("%s: ctest -V's test number in front of a line is dropped" % label,
-           w == ["FAIL! : TestWindowSize::fitGivesABarFreeWindow() bars of 12 px left",
+    expect("%s: ctest -V's test number in front of a line is dropped; the values under FAIL! joined" % label,
+           w == ["FAIL! : TestWindowSize::fitGivesABarFreeWindow() Compared values are not the same;"
+                 " Actual (area.height()): 708; Expected (720) : 720",
                  "Totals: 5 passed, 1 failed, 0 skipped, 0 blacklisted, 31000ms"], "\n".join(w) + "\n" + detail)
+    w = why("Long test failure")
+    expect("%s: a long FAIL! line keeps its values: a joined line is cut at 300, not 200" % label,
+           len(w) == 1 and 200 < len(w[0]) <= 300
+           and w[0].endswith("; Actual (shown.height()): 1012; Expected (screen.height()): 1080"),
+           "\n".join(w) + "\n" + detail)
+    w = why("Values with no FAIL! line")
+    expect("%s: an Actual line under no chosen line is no cause by itself" % label,
+           w == ["Actual (a): 1", "step done [exit code 5]"], "\n".join(w) + "\n" + detail)
     w = why("Prints nothing")
     expect("%s: a step that prints nothing says so, with its exit code" % label,
            w == ["the step printed nothing (exit code 3)"], "\n".join(w) + "\n" + detail)
@@ -360,6 +417,16 @@ def check_mac(label, r, text, detail, linger_txt=None):
     w = why("4K decoding: decoder and processor use")
     expect("%s: a line the result already shows is left out; repeated lines once" % label,
            w == ["skipped: stand-in ffmpeg: can't encode here"], "\n".join(w) + "\n" + detail)
+    w = why("Configure (CMake)")
+    expect("%s: CMake: the line under its 'CMake Error at' heading is joined onto it" % label,
+           w == ['CMake Error at CMakeLists.txt:24 (find_package): Could not find a package configuration file'
+                 ' provided by "Qt6" with any'], "\n".join(w) + "\n" + detail)
+    w = why("Compile")
+    expect("%s: failed compiles: the compiler's error lines, each once, not ninja's bare FAILED lines" % label,
+           w == ["~/video-player/src/ui/Shared.h:12:5: error: unknown type name 'QWidgte'",
+                 "~/video-player/src/ui/c.cpp:40:9: error: use of undeclared identifier 'm_c'",
+                 "~/video-player/src/ui/e.cpp:40:9: error: use of undeclared identifier 'm_e'"
+                 " [+1 more like these in the log]"], "\n".join(w) + "\n" + detail)
     w = why("Build")
     st_after = by.get("After the build", ("missing", []))[0]
     expect("%s: a failed build step: its why:, and the next step NOT RUN without one" % label,
@@ -420,13 +487,37 @@ def test_pc():
     m = re.search(r"^function Step\(.*?^\}$", text, re.M | re.S)
     step = m.group(0) if m else ""
     expect("PC: a failed Step keeps its message and its programs' lines as its cause",
-           bool(re.search(r"catch \{.*\$script:Causes\[\$name\] = Get-StepCause \$msg \$script:StepOutput", step, re.S))
-           and "$script:StepOutput = New-Object System.Collections.Generic.List[string]" in step, step)
+           bool(re.search(r"catch \{.*\$script:Causes\[\$name\] = Get-StepCause \$msg "
+                          r"\(@\(\$script:StepOutput\) \+ @\(\$script:StepTail\)\)", step, re.S))
+           and "$script:StepOutput = New-Object System.Collections.Generic.List[string]" in step
+           and "$script:StepTail = New-Object 'System.Collections.Generic.Queue[string]'" in step, step)
     m = re.search(r"^function Native\(.*?^\}$", text, re.M | re.S)
     native = m.group(0) if m else ""
     expect("PC: Native keeps each line its program prints while a step runs, its error output too",
-           "$script:StepOutput.Add([string]$line)" in native and "| Out-Host" in native
+           "Add-StepOutput ([string]$line)" in native and "| Out-Host" in native
            and "& $cmd 2>&1 |" in native, native)
+    m = re.search(r"^function Add-StepOutput\(.*?^\}$", text, re.M | re.S)
+    add = m.group(0) if m else ""
+    heads = re.search(r"^\$script:StepHeadMax = ([0-9]+)$", text, re.M)
+    tails = re.search(r"^\$script:StepTailMax = ([0-9]+)$", text, re.M)
+    expect("PC: a long step keeps its first lines and its last ones, where it failed, not only its first",
+           bool(heads and tails) and int(tails.group(1)) >= int(heads.group(1)) > 0
+           and "$script:StepOutput.Count -lt $script:StepHeadMax" in add
+           and "$script:StepTail.Enqueue($line)" in add
+           and re.search(r"if \(\$script:StepTail\.Count -gt \$script:StepTailMax\) "
+                         r"\{ \[void\]\$script:StepTail\.Dequeue\(\) \}", add) is not None, add)
+    m = re.search(r"^function Get-StepCause\(.*?^\}$", text, re.M | re.S)
+    gsc = m.group(0) if m else ""
+    expect("PC: Get-StepCause joins Actual/Expected lines (item) and the line under a 2+ heading, as the Mac's awk does",
+           "$r.Kind -eq 'item' -and $s -cmatch $r.Re" in gsc and "if ($r.Kind -eq 'item') { continue }" in gsc
+           and "$itemOf.Text = $itemOf.Text + '; ' + $s" in gsc
+           and "$joinNext.Text = $joinNext.Text + ' ' + $s" in gsc
+           and "if ($kind.EndsWith('+')) { $joinNext = $c }" in gsc
+           and "[int]($kind.TrimEnd('+'))" in gsc, gsc)
+    expect("PC: Get-StepCause takes the 2s alone when there is no 1, and cuts a joined line at 300",
+           "$from = if ($t1.Count -gt 0) { $t1 } elseif ($t2.Count -gt 0) { $t2 } else { $t3 }" in gsc
+           and "if ($t1.Count -gt 0) {\n        foreach ($c in $t2)" in gsc
+           and "Limit-CauseLine $shown[$i].Text $(if ($shown[$i].Joined) { 300 } else { 200 })" in gsc, gsc)
     expect("PC: Native's error output can't stop the step early on 5.1, and other errors still throw",
            "$ErrorActionPreference = 'Continue'" in native
            and "-notlike 'NativeCommandError*'" in native and "throw $other" in native
