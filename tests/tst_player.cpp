@@ -1413,7 +1413,7 @@ private slots:
         QVERIFY(loaded.wait(kTimeoutMs));
         QCOMPARE(loaded.first().first().toString(), film);
         // Its format and tracks known: RealMedia with a picture seeks, and
-        // its clock runs (with 14.4 sound alone it would do neither).
+        // its clock runs.
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
                                   QStringLiteral("rm"), kTimeoutMs);
         QTest::qWait(200);
