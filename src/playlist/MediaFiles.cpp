@@ -2,7 +2,9 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
+#include <QStringDecoder>
 #include <QSet>
 #include <QThread>
 #include <QUrl>
@@ -28,12 +30,17 @@ const QSet<QString> &mediaExtensions()
         "mpe", "mpeg", "mpg", "mpv", "mts", "mxf", "nsv", "nut", "ogm", "ogv", "qt",
         "rm", "rmvb", "roq", "svi", "ts", "tts", "vob", "vp8", "vp9", "webm", "wmv",
         "wtv", "y4m", "av1", "ivf", "obu",
+        // camcorder and recorder files under names of their own: JVC's .TOD
+        // (MPEG-TS), DVD recorders' .VRO and .m2p (MPEG-PS), Topfield's .trp
+        "tod", "vro", "m2p", "trp",
         // audio
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
         "dff", "dsf", "dts", "dtshd", "eac3", "flac", "m4a", "m4b", "m4r", "mka",
         "mlp", "mp1", "mp2", "mp3", "mpa", "mpc", "oga", "ogg", "opus", "ra", "shn",
         "snd", "spx", "tak", "thd", "tta", "voc", "w64", "wav", "weba", "wma", "wv",
         "xm", "it", "s3m", "mod",
+        // Samsung's voice recorder (.3ga), GSM voice memos, Musepack's old names
+        "3ga", "gsm", "mpp", "mp+",
         // MIDI music: notes the app plays with its own synthesizer (player/MidiStream.h)
         "mid", "midi", "kar", "rmi",
     };
@@ -63,8 +70,38 @@ const QSet<QString> &nonMediaExtensions()
         // other apps' bookkeeping and downloads in progress
         "db", "ds_store", "localized", "torrent", "part", "crdownload", "tmp",
         "bak", "thm", "lrv", "xmp",
+        // a WavPack correction file: read with the .wv beside it, never alone
+        "wvc",
     };
     return set;
+}
+
+QString lowerSuffix(const QString &fileName);
+
+// Playlists that name the files to play: opened or dropped, the files they
+// name take their place in the list (readPlaylist()). mpv could read them
+// itself, but it would then play the files in a list of its own, behind the
+// app's back: the app's list would show the playlist as one item, Next and
+// Previous would skip all of them, and the end of its first file would read
+// as the end of the item. A folder scan doesn't read them: the files they
+// name are found there anyway.
+const QSet<QString> &playlistExtensions()
+{
+    static const QSet<QString> &set = *new QSet<QString>{"m3u", "m3u8", "pls"};   // never destroyed, as above
+    return set;
+}
+
+bool isPlaylistFile(const QString &fileName)
+{
+    return playlistExtensions().contains(lowerSuffix(fileName));
+}
+
+// A list of the tracks of one file (a CD image's .cue sheet): mpv plays the
+// file it names, with its tracks as chapters. Opened by itself it plays; a
+// folder scan doesn't read it (the file it names is found there anyway).
+bool isCueSheet(const QString &fileName)
+{
+    return lowerSuffix(fileName) == QLatin1String("cue");
 }
 
 QString lowerSuffix(const QString &fileName)
@@ -83,6 +120,94 @@ QString baseName(const QString &path)
     const qsizetype slash = std::max(path.lastIndexOf(QLatin1Char('/')),
                                      path.lastIndexOf(QLatin1Char('\\')));
     return path.mid(slash + 1);
+}
+
+/// The text of a playlist file. UTF-8 (an .m3u8 always is; most others are
+/// too); an older .m3u that isn't valid UTF-8 was written in the computer's
+/// own code page: on Windows that is what the system decodes, elsewhere
+/// Latin-1 (the Western code page's letters, which most such files use).
+QString playlistText(const QByteArray &bytes, bool utf8Only)
+{
+    QStringDecoder utf8(QStringConverter::Utf8);   // skips a byte-order mark
+    const QString text = utf8.decode(bytes);
+    if (!utf8.hasError() || utf8Only)
+        return text;
+#ifdef Q_OS_WIN
+    QStringDecoder local(QStringConverter::System);
+    return local.decode(bytes);
+#else
+    return QString::fromLatin1(bytes);
+#endif
+}
+
+#ifndef Q_OS_WIN
+/// True for "C:\..." , "C:/..." and "\\server\share": a Windows path.
+bool isWindowsAbsolute(const QString &entry)
+{
+    return (entry.size() >= 3 && entry.at(0).isLetter() && entry.at(1) == QLatin1Char(':')
+            && (entry.at(2) == QLatin1Char('\\') || entry.at(2) == QLatin1Char('/')))
+           || entry.startsWith(QLatin1String("\\\\"));
+}
+#endif
+
+/// One entry of a playlist as something to open: a local path (relative
+/// ones are relative to the playlist's folder, with either kind of slash,
+/// as Windows apps write them), or a URL as it is.
+QString resolveEntry(const QString &folder, const QString &entry)
+{
+    if (entry.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        const QString local = QUrl(entry).toLocalFile();
+        return local.isEmpty() ? entry : QDir::cleanPath(local);
+    }
+    if (entry.contains(QLatin1String("://")))
+        return entry;   // a stream: mpv opens it
+#ifndef Q_OS_WIN
+    if (isWindowsAbsolute(entry))
+        return entry;   // another computer's drive: reported as missing
+#endif
+    QString path = entry;
+    path.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    return QDir::cleanPath(QDir::isAbsolutePath(path) ? path : QDir(folder).filePath(path));
+}
+
+/// The entries of the playlist at `path`, in order, resolved
+/// (resolveEntry()). M3U and M3U8: one entry a line, "#" lines are comments
+/// and extra information. PLS: the FileN= lines, by N.
+QStringList readPlaylist(const QString &path)
+{
+    QFile file(path);
+    // Even a list of 100,000 files is a few MB: anything much bigger is not a playlist.
+    constexpr qint64 kMaxBytes = 16 * 1024 * 1024;
+    if (file.size() > kMaxBytes || !file.open(QIODevice::ReadOnly))
+        return {};
+    const QString suffix = lowerSuffix(path);
+    const QString text = playlistText(file.readAll(), suffix == QLatin1String("m3u8"));
+    const QString folder = QFileInfo(path).absolutePath();
+    QStringList entries;
+    if (suffix == QLatin1String("pls")) {
+        std::vector<std::pair<int, QString>> numbered;
+        for (const QString &raw : text.split(QLatin1Char('\n'))) {
+            const QString line = raw.trimmed();
+            if (!line.startsWith(QLatin1String("file"), Qt::CaseInsensitive))
+                continue;
+            const qsizetype eq = line.indexOf(QLatin1Char('='));
+            bool isNumber = false;
+            const int n = line.mid(4, eq - 4).toInt(&isNumber);
+            if (eq > 4 && isNumber && eq + 1 < line.size())
+                numbered.emplace_back(n, line.mid(eq + 1).trimmed());
+        }
+        std::stable_sort(numbered.begin(), numbered.end(),
+                         [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (const auto &entry : numbered)
+            entries.append(resolveEntry(folder, entry.second));
+    } else {
+        for (const QString &raw : text.split(QLatin1Char('\n'))) {
+            const QString line = raw.trimmed();
+            if (!line.isEmpty() && !line.startsWith(QLatin1Char('#')))
+                entries.append(resolveEntry(folder, line));
+        }
+    }
+    return entries;
 }
 
 std::atomic<int> g_folderDelayMs{0};
@@ -113,11 +238,15 @@ struct Folder
     int depth = 0;
 };
 
+/// How deep playlists that name other playlists are followed.
+constexpr int kMaxPlaylistDepth = 8;
+
 struct Scan
 {
     const std::function<void(QStringList)> &deliver;
     const std::function<bool()> &keepGoing;
     QSet<QString> seenDirs;   // canonical paths
+    QSet<QString> seenPlaylists;   // canonical paths: a list that names itself is read once
     int left = 0;             // files still wanted
     int foldersLeft = 0;      // also bounds a huge tree with few media files
 
@@ -130,6 +259,45 @@ struct Scan
         left -= int(files.size());
         if (!files.isEmpty())
             deliver(std::move(files));
+    }
+
+    /// One thing opened by name, or named by a playlist: a folder is read
+    /// (tree()), a playlist gives the files it names (playlist()), a file
+    /// is kept unless it is known not to be media, and anything else (a
+    /// URL, a path that has gone) is kept as it is, for mpv to open or
+    /// report.
+    void named(const QString &raw, int playlistDepth)
+    {
+        if (raw.isEmpty())
+            return;
+        QString path = raw;
+        const QUrl url(raw);
+        if (url.isLocalFile())
+            path = url.toLocalFile();
+        const QFileInfo info(path);
+        if (info.isDir()) {
+            tree(info.absoluteFilePath());
+        } else if (info.isFile()) {
+            if (isPlaylistFile(info.fileName()))
+                playlist(info, playlistDepth);
+            else if (!isKnownNonMedia(info.fileName()))
+                give({info.absoluteFilePath()});
+        } else {
+            give({raw});
+        }
+    }
+
+    void playlist(const QFileInfo &info, int depth)
+    {
+        const QString canonical = info.canonicalFilePath();
+        if (depth >= kMaxPlaylistDepth || canonical.isEmpty() || seenPlaylists.contains(canonical))
+            return;
+        seenPlaylists.insert(canonical);
+        for (const QString &entry : readPlaylist(info.absoluteFilePath())) {
+            if (full() || !keepGoing())
+                return;
+            named(entry, depth + 1);
+        }
     }
 
     /// Reads `top` and everything below it, depth first: a folder's own
@@ -217,6 +385,9 @@ QStringList mediaNamePatterns()
     patterns.reserve(mediaExtensions().size());
     for (const QString &ext : mediaExtensions())
         patterns.append(QStringLiteral("*.") + ext);
+    for (const QString &ext : playlistExtensions())
+        patterns.append(QStringLiteral("*.") + ext);
+    patterns.append(QStringLiteral("*.cue"));
     patterns.sort();
     return patterns;
 }
@@ -338,25 +509,26 @@ bool naturalLess(const QString &a, const QString &b)
 void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
                const std::function<bool()> &keepGoing, int limit, int maxFolders)
 {
-    Scan scan{deliver, keepGoing, {}, limit, maxFolders};
+    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders};
+    // A playlist or CUE sheet picked together with other files of its own
+    // folder (all of an album's files selected and dropped) lists those
+    // files: it is left out, so they don't play twice.
+    QSet<QString> songFolders;
+    for (const QString &raw : paths) {
+        const QUrl url(raw);
+        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
+        if (info.isFile() && !isPlaylistFile(info.fileName()) && !isCueSheet(info.fileName()))
+            songFolders.insert(info.absolutePath());
+    }
     for (const QString &raw : paths) {
         if (scan.full() || !keepGoing())
             break;
-        if (raw.isEmpty())
-            continue;
-        QString path = raw;
         const QUrl url(raw);
-        if (url.isLocalFile())
-            path = url.toLocalFile();
-        const QFileInfo info(path);
-        if (info.isDir()) {
-            scan.tree(info.absoluteFilePath());
-        } else if (info.isFile()) {
-            if (!isKnownNonMedia(info.fileName()))
-                scan.give({info.absoluteFilePath()});
-        } else {
-            scan.give({raw});   // a URL, or a path mpv will report as missing
-        }
+        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
+        if (info.isFile() && (isPlaylistFile(info.fileName()) || isCueSheet(info.fileName()))
+            && songFolders.contains(info.absolutePath()))
+            continue;
+        scan.named(raw, 0);
     }
 }
 

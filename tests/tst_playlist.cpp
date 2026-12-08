@@ -392,9 +392,10 @@ private slots:
         QVERIFY(patterns.size() > 50);
         for (const char *p : {"*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm", "*.mp3", "*.flac", "*.m4a"})
             QVERIFY2(patterns.contains(QLatin1String(p)), p);
+        const QStringList lists = {"*.m3u", "*.m3u8", "*.pls", "*.cue"};   // opened, not read from folders
         for (const QString &p : patterns) {
             QVERIFY2(p.startsWith("*.") && p == p.toLower(), qPrintable(p));
-            QVERIFY2(media::hasMediaExtension("x" + p.mid(1)), qPrintable(p));
+            QVERIFY2(media::hasMediaExtension("x" + p.mid(1)) != lists.contains(p), qPrintable(p));
         }
     }
 
@@ -404,6 +405,97 @@ private slots:
             QVERIFY2(media::isKnownNonMedia(name), name);
         for (const char *name : {"a.mp4", "b.xyz", "noext"})
             QVERIFY2(!media::isKnownNonMedia(name), name);
+    }
+
+    void rarerFilesPeopleKeep()
+    {
+        // Camcorder and recorder files under names of their own, voice
+        // recorders' files, Musepack's older names: each played in the real
+        // app on Linux (format check of rarer files), so a folder of them
+        // must not leave them out.
+        for (const char *name : {"MOV001.TOD", "VR_MOVIE.VRO", "rec.m2p", "rec.trp", "Voice 001.3ga",
+                                 "memo.gsm", "song.mpp", "song.mp+"})
+            QVERIFY2(media::hasMediaExtension(name), name);
+        // A WavPack correction file goes with the .wv beside it, never alone.
+        QVERIFY(media::isKnownNonMedia("song.wvc"));
+        QVERIFY(!media::hasMediaExtension("song.wvc"));
+    }
+
+    // --- playlists (M3U, M3U8, PLS) and CUE sheets --------------------------
+
+    void playlistBecomesTheFilesItNames()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"Album/music/01 One.flac", "Album/music/02 Two.mp3",
+                              "Album/music/03 Für Elise.ogg", "Album/Live/a.mkv", "Album/Live/b.mkv",
+                              "Album/notes.txt"})
+            touch(root, QString::fromUtf8(f));
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(root + "/Album/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        // UTF-8 with a byte-order mark and Windows line ends; comments and
+        // #EXTINF lines; a relative path, one with "./", a folder, a file
+        // that is not media, a stream, a file that has gone, and a list
+        // that names itself (read once).
+        write("album.m3u8", "\xEF\xBB\xBF#EXTM3U\r\n#EXTINF:2,One\r\nmusic/01 One.flac\r\n\r\n"
+                            "./music/03 F\xC3\xBCr Elise.ogg\r\nLive\r\nnotes.txt\r\n"
+                            "http://radio.example/stream\r\nmusic/gone.mp3\r\nalbum.m3u8\r\n");
+        // A Windows app's list: backslashes, Latin-1 text ("F\xFCr").
+        write("windows.m3u", "music\\02 Two.mp3\r\nmusic\\03 F\xFCr Elise.ogg\r\n");
+        // PLS: the FileN= lines, by N, whatever their order in the file.
+        write("album.pls", "[playlist]\nFile2=music/02 Two.mp3\nTitle2=Two\nFile1=music/01 One.flac\n"
+                           "NumberOfEntries=2\nVersion=2\n");
+        // A list of lists.
+        write("all.m3u", "windows.m3u\nalbum.pls\n");
+
+        const QString album = root + "/Album";
+        QCOMPARE(media::expandPaths({album + "/album.m3u8"}),
+                 QStringList({album + "/music/01 One.flac", album + QString::fromUtf8("/music/03 Für Elise.ogg"),
+                              album + "/Live/a.mkv", album + "/Live/b.mkv", "http://radio.example/stream",
+                              album + "/music/gone.mp3"}));
+        QCOMPARE(relative(album, media::expandPaths({album + "/windows.m3u"})),
+                 QStringList({"music/02 Two.mp3", QString::fromUtf8("music/03 Für Elise.ogg")}));
+        QCOMPARE(relative(album, media::expandPaths({QUrl::fromLocalFile(album + "/album.pls").toString()})),
+                 QStringList({"music/01 One.flac", "music/02 Two.mp3"}));
+        QCOMPARE(relative(album, media::expandPaths({album + "/all.m3u"})),
+                 QStringList({"music/02 Two.mp3", QString::fromUtf8("music/03 Für Elise.ogg"),
+                              "music/01 One.flac", "music/02 Two.mp3"}));
+        // The limit counts what a playlist gives.
+        QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
+        // The Open dialog shows playlists and CUE sheets.
+        const QStringList patterns = media::mediaNamePatterns();
+        for (const char *p : {"*.m3u", "*.m3u8", "*.pls", "*.cue"})
+            QVERIFY2(patterns.contains(QLatin1String(p)), p);
+    }
+
+    void playlistsInAFolderOrBesideTheirFilesAreNotReadTwice()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"01 One.flac", "02 Two.flac", "album.flac", "album.cue"})
+            touch(root, f);
+        QFile list(root + "/album.m3u");
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        list.write("01 One.flac\n02 Two.flac\n");
+        list.close();
+        // The folder: its media files once, no playlist or CUE sheet.
+        QCOMPARE(relative(root, media::expandPaths({root})),
+                 QStringList({"01 One.flac", "02 Two.flac", "album.flac"}));
+        // All its files selected and dropped: the files once.
+        QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(
+                     {root + "/album.m3u", root + "/02 Two.flac", root + "/01 One.flac"}))),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.flac", root + "/album.cue"})),
+                 QStringList({"album.flac"}));
+        // Alone, each opens: the playlist as its files, the CUE sheet as itself
+        // (mpv plays the file it names, its tracks as chapters).
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.m3u"})), QStringList({"01 One.flac", "02 Two.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.cue"})), QStringList({"album.cue"}));
     }
 
     // --- opening folders ----------------------------------------------------
