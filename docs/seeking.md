@@ -40,7 +40,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   went 24.0 s, not 25. So, paused on sound alone after an exact seek that
   landed, the bar, the time and the next press go by the target, until
   playback or the next seek (`MpvPlayer::m_seekHeld`). Video goes by its
-  picture's time, as before.
+  picture's time, as before. The next seek ends the hold even when it
+  isn't made: a drag back from a held jump to a place between mpv's short
+  reading and the target is a keyframe seek back that mpv's reading has
+  already passed, so it isn't sent and nothing moves. The time is then mpv's reading, as after every
+  keyframe seek paused on a song (under 0.2 s from the target with
+  `ao=null`), until the drag ends and its exact seek lands and holds again.
 - **Played again** from there, mpv's first time is still the short one and
   its next is the target, so the bar flicked back about 0.15 s for a moment.
   Now the bar, the time and a press keep the target until mpv's time
@@ -227,7 +232,8 @@ then counts from it; mpv's time coming in up to 1 s below the target
 mpv moved further away is followed at once; a jump on a
 playing song isn't held (the bar moves on); and a new file, opened while
 paused after a jump or the moment playback starts again, has its own time
-and its first jump counts from there. In about 2 s more it checks that a slow exact seek isn't cut
+and its first jump counts from there; and a keyframe seek that isn't made
+ends the hold, after which finishing it lands exactly. In about 2 s more it checks that a slow exact seek isn't cut
 short: a filter (`vf=lavfi=[realtime=speed=10]`, with
 `hr-seek-framedrop=no`) lets mpv decode at most ten times as fast as the file
 plays, so a seek 195 frames past its keyframe takes about 2 s on any machine,
