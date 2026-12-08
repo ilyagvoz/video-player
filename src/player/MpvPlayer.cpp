@@ -400,7 +400,14 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 MpvPlayer::~MpvPlayer()
 {
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-    m_wavOnLoad.reset();   // its client and thread go before the core
+    if (m_wavOnLoad) {
+        // A file mpv holds while its WAV header is checked (on a stalled
+        // drive that can take long) is not opened after all: stopped first,
+        // mpv drops it when the check is left behind (wavfix::OnLoad).
+        const char *stop[] = {"stop", nullptr};
+        mpv_command(m_mpv, stop);
+        m_wavOnLoad.reset();   // its client and thread go before the core
+    }
     // Any MpvVideoWidget must have freed its render context before this.
     mpv_terminate_destroy(m_mpv);
 }

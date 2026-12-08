@@ -3,7 +3,7 @@
 #include <QString>
 #include <QtGlobal>
 
-#include <atomic>
+#include <memory>
 #include <thread>
 
 class QIODevice;
@@ -65,7 +65,9 @@ QString streamUrl(const QString &path);
 /// stream, on a thread of this object's own: mpv's "on_load" hook, on a
 /// client of its own, with checkFile() there. The player hands mpv a WAV
 /// by its path; mpv waits for this before it opens the file, while the
-/// window goes on. Delete it before the mpv core (mpv_terminate_destroy).
+/// window goes on. Delete it before the mpv core (mpv_terminate_destroy),
+/// after stopping playback: a check that still waits (a stalled drive) is
+/// then left behind, not waited for, and mpv, stopped, doesn't open the file.
 class OnLoad
 {
 public:
@@ -78,11 +80,15 @@ public:
     bool ok() const { return m_ok; }
 
 private:
+    struct Shared;
     void run();
+    // checkFile(path).needed() on a thread of its own; false if OnLoad
+    // closes first.
+    bool needsFix(const QString &path);
 
     mpv_handle *m_client = nullptr;
+    std::shared_ptr<Shared> m_shared;
     bool m_ok = false;
-    std::atomic<bool> m_stop{false};
     std::thread m_thread;
 };
 

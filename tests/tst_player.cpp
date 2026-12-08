@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1057,6 +1058,59 @@ private slots:
         QVERIFY(failed.wait(kTimeoutMs));
         QVERIFY2(clock.elapsed() >= 1500, "the FIFO let a reader in before its writer came");
         QVERIFY2(took < 500, qPrintable(QStringLiteral("load() held the window %1 ms").arg(took)));
+#endif
+    }
+
+    // And closing the player while that check still waits (the drive
+    // stalls on) doesn't wait for it: the window would hang on quitting.
+    // The FIFO's writer comes only 2 s on, to let the waiting check finish.
+    // (That mpv, stopped first, drops the held file instead of opening it
+    // can't be seen here: mpv opens a FIFO without waiting.)
+    void closingDoesNotWaitForAStalledWavCheck()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("needs a FIFO, a file whose opening waits");
+#else
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString fifo = dir.filePath(QStringLiteral("stalled.wav"));
+        const QByteArray fifoName = QFile::encodeName(fifo);
+        QVERIFY(mkfifo(fifoName.constData(), 0600) == 0);
+        QElapsedTimer clock;   // read by the writer
+        struct Writer {
+            std::atomic<bool> stop{false};
+            std::thread thread;
+            ~Writer()
+            {
+                stop = true;
+                if (thread.joinable())
+                    thread.join();
+            }
+        } writer;
+        auto player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+        showLog(*player);
+        clock.start();
+        writer.thread = std::thread([&] {
+            while (clock.elapsed() < 2000)
+                QThread::msleep(10);
+            // Lets each waiting reader in (closing at once gives it the end),
+            // until one came and the test is over, or 2 s.
+            bool came = false;
+            while (!(came && writer.stop) && clock.elapsed() < 4000) {
+                const int fd = ::open(fifoName.constData(), O_WRONLY | O_NONBLOCK);
+                if (fd >= 0) {
+                    ::close(fd);
+                    came = true;
+                }
+                QThread::msleep(10);
+            }
+        });
+        player->load(fifo);
+        QTest::qWait(300);   // mpv waits on the check, which waits on the FIFO
+        const qint64 before = clock.elapsed();
+        player.reset();
+        const qint64 took = clock.elapsed() - before;
+        QVERIFY2(took < 1000, qPrintable(QStringLiteral("closing the player took %1 ms").arg(took)));
 #endif
     }
 

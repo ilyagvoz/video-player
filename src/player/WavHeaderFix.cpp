@@ -22,7 +22,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 
 namespace wavfix {
 
@@ -244,8 +246,20 @@ QString streamUrl(const QString &path)
            + QString::fromLatin1(QUrl::toPercentEncoding(path));
 }
 
+// What OnLoad's thread and a header check share: the check runs on a
+// thread of its own, which OnLoad doesn't wait for when it closes, since
+// reading a header can wait as long as the drive does.
+struct OnLoad::Shared {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool stop = false;      // OnLoad closes
+    quint64 asked = 0;      // checks started
+    quint64 answered = 0;   // the last one that finished
+    bool needed = false;    // its answer
+};
+
 OnLoad::OnLoad(mpv_handle *mpv)
-    : m_client(mpv_create_client(mpv, "wav-header-fix"))
+    : m_client(mpv_create_client(mpv, "wav-header-fix")), m_shared(std::make_shared<Shared>())
 {
     if (!m_client)
         return;
@@ -255,16 +269,22 @@ OnLoad::OnLoad(mpv_handle *mpv)
             mpv_request_event(m_client, mpv_event_id(id), 0);
     }
     m_ok = mpv_hook_add(m_client, kOnLoadHook, "on_load", 0) >= 0;
-    m_thread = std::thread([this] { run(); });
+    if (m_ok)
+        m_thread = std::thread([this] { run(); });
 }
 
 OnLoad::~OnLoad()
 {
     if (!m_client)
         return;
-    m_stop = true;
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        m_shared->stop = true;
+    }
+    m_shared->changed.notify_all();
     mpv_wakeup(m_client);
-    m_thread.join();
+    if (m_thread.joinable())
+        m_thread.join();
     // A file that came in meanwhile goes on as it is.
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, 0);
@@ -276,27 +296,55 @@ OnLoad::~OnLoad()
     mpv_destroy(m_client);
 }
 
+bool OnLoad::needsFix(const QString &path)
+{
+    quint64 ticket;
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        ticket = ++m_shared->asked;
+    }
+    std::thread([shared = m_shared, path, ticket] {
+        const bool needed = checkFile(path).needed();
+        {
+            const std::lock_guard<std::mutex> lock(shared->mutex);
+            shared->answered = ticket;
+            shared->needed = needed;
+        }
+        shared->changed.notify_all();
+    }).detach();
+    std::unique_lock<std::mutex> lock(m_shared->mutex);
+    m_shared->changed.wait(lock, [&] { return m_shared->stop || m_shared->answered == ticket; });
+    return !m_shared->stop && m_shared->needed;
+}
+
 void OnLoad::run()
 {
-    while (!m_stop) {
+    const auto stopping = [this] {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        return m_shared->stop;
+    };
+    for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN)
             break;
-        if (event->event_id != MPV_EVENT_HOOK || event->reply_userdata != kOnLoadHook)
-            continue;
-        const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
-        // The name mpv is about to open: what the player handed it. A local
-        // WAV whose header needs putting right is opened through the stream
-        // instead; mpv still reports the file by its own name.
-        if (char *name = mpv_get_property_string(m_client, "stream-open-filename")) {
-            const QString path = QString::fromUtf8(name);
-            mpv_free(name);
-            if (!path.contains(QLatin1String("://")) && isWavFileName(path) && checkFile(path).needed()) {
-                mpv_set_property_string(m_client, "stream-open-filename",
-                                        streamUrl(path).toUtf8().constData());
+        if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnLoadHook) {
+            const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
+            // The name mpv is about to open: what the player handed it. A
+            // local WAV whose header needs putting right is opened through
+            // the stream instead; mpv still reports the file by its own name.
+            char *name = stopping() ? nullptr : mpv_get_property_string(m_client, "stream-open-filename");
+            if (name) {
+                const QString path = QString::fromUtf8(name);
+                mpv_free(name);
+                if (!path.contains(QLatin1String("://")) && isWavFileName(path) && needsFix(path)) {
+                    mpv_set_property_string(m_client, "stream-open-filename",
+                                            streamUrl(path).toUtf8().constData());
+                }
             }
+            mpv_hook_continue(m_client, id);
         }
-        mpv_hook_continue(m_client, id);
+        if (stopping())
+            break;   // ~OnLoad() continues what is left
     }
 }
 
