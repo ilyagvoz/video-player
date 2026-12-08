@@ -1,4 +1,5 @@
-// The real player window: playlist building (folders, drops), the controls,
+// The real player window: playlist building (folders, drops, the Open Files
+// and Add to Playlist windows, dragging rows to reorder), the controls,
 // the keyboard, fading, the remembered volume, and the look (the app's own
 // stylesheet is loaded, as in main.cpp).
 //
@@ -23,6 +24,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -178,6 +180,137 @@ QStringList names(const Playlist *p)
     for (const QString &f : p->files())
         out.append(QFileInfo(f).fileName());
     return out;
+}
+
+/// Plays the person at the app's own Open Files or Add to Playlist window,
+/// as it shows on Linux (Qt's own dialog: Windows and macOS show the
+/// system's, which no test can drive). Once the window is up, it goes to
+/// `folder`, clicks `picks` there in the order given (Ctrl held from the
+/// second on, so each joins the selection) and presses Open; with no picks
+/// it presses Cancel. Make it, then open the window: it acts while the
+/// window runs.
+class FileDialogPerson : public QObject
+{
+public:
+    FileDialogPerson(QString folder, QStringList picks)
+        : m_folder(std::move(folder))
+        , m_picks(std::move(picks))
+    {
+        connect(&m_poll, &QTimer::timeout, this, &FileDialogPerson::step);
+        m_poll.start(20);
+        m_clock.start();
+    }
+
+    bool done = false;
+    QString title;          // the window's title
+    QStringList handed;     // what the window held as picked when Open was pressed
+    QString failure;        // empty unless something went wrong
+
+private:
+    void step()
+    {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        if (!dialog || !dialog->isVisible()) {
+            if (m_clock.elapsed() > 15000) {
+                failure = QStringLiteral("no file window came up");
+                m_poll.stop();
+            }
+            return;
+        }
+        if (title.isEmpty()) {
+            title = dialog->windowTitle();
+            dialog->setDirectory(m_folder);
+            return;
+        }
+        // The list or the details view, whichever the window shows.
+        QAbstractItemView *view = dialog->findChild<QListView *>(QStringLiteral("listView"));
+        if (!view || !view->isVisible())
+            view = dialog->findChild<QTreeView *>(QStringLiteral("treeView"));
+        auto *buttons = dialog->findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
+        if (!view || !view->isVisible() || !buttons) {
+            failure = QStringLiteral("not Qt's own file window");
+            m_poll.stop();
+            dialog->reject();
+            return;
+        }
+        // The folder is read a moment after the window goes there.
+        QList<QModelIndex> rows;
+        const QModelIndex root = view->rootIndex();
+        for (const QString &pick : m_picks) {
+            for (int row = 0; row < view->model()->rowCount(root); ++row) {
+                const QModelIndex index = view->model()->index(row, 0, root);
+                if (index.data().toString() == pick)
+                    rows.append(index);
+            }
+        }
+        if (rows.size() < m_picks.size()) {
+            if (m_clock.elapsed() > 15000) {
+                failure = QStringLiteral("the window doesn't list all of: ") + m_picks.join(QStringLiteral(", "));
+                m_poll.stop();
+                dialog->reject();
+            }
+            return;
+        }
+        m_poll.stop();
+        if (m_picks.isEmpty()) {
+            QTest::mouseClick(buttons->button(QDialogButtonBox::Cancel), Qt::LeftButton);
+            done = true;
+            return;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            view->scrollTo(rows.at(i));
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, i == 0 ? Qt::NoModifier : Qt::ControlModifier,
+                              view->visualRect(rows.at(i)).center());
+        }
+        handed = dialog->selectedFiles();
+        done = true;
+        QTest::mouseClick(buttons->button(QDialogButtonBox::Open), Qt::LeftButton);
+    }
+
+    QString m_folder;
+    QStringList m_picks;
+    QTimer m_poll;
+    QElapsedTimer m_clock;
+};
+
+/// Drags rows of the playlist panel with the mouse, as a person does: clicks
+/// the first of `rows`, Ctrl+clicks the others, presses on the first one,
+/// moves the mouse and lets go at `to` (in the list's viewport). A real drag
+/// (QDrag, as the mouse starts it), so the panel's own drop code runs.
+bool dragRows(PlaylistView *view, const QList<int> &rows, QPoint to)
+{
+    QWidget *area = view->viewport();
+    const auto centre = [view](int row) { return view->visualRect(view->model()->index(row, 0)).center(); };
+    for (int i = 0; i < rows.size(); ++i)
+        QTest::mouseClick(area, Qt::LeftButton, i == 0 ? Qt::NoModifier : Qt::ControlModifier, centre(rows.at(i)));
+    const QPoint from = centre(rows.first());
+    const int step = from.y() < to.y() ? 1 : -1;
+    const QPoint start = from + QPoint(0, step * (QApplication::startDragDistance() + 4));
+    bool letGo = false;
+    // Runs inside the drag: moves on to `to` and lets go there.
+    QTimer::singleShot(50, view, [&] {
+        QTest::mouseMove(area, (start + to) / 2);
+        QTest::mouseMove(area, to);
+        QTest::mouseRelease(area, Qt::LeftButton, Qt::NoModifier, to);
+        letGo = true;
+    });
+    QTest::mousePress(area, Qt::LeftButton, Qt::NoModifier, from);
+    QTest::mouseMove(area, from + QPoint(0, step * 2));
+    QTest::mouseMove(area, start);   // past the drag distance: the drag starts, and runs until let go
+    return QTest::qWaitFor([&] { return letGo; }, 5000);
+}
+
+/// Where to let go of a drag in the playlist panel to put rows just before
+/// `row` (count(): after the last).
+QPoint dropBefore(PlaylistView *view, int row)
+{
+    const int count = view->model()->rowCount();
+    if (row >= count) {
+        const QRect last = view->visualRect(view->model()->index(count - 1, 0));
+        return QPoint(last.center().x(), last.bottom() - 2);
+    }
+    const QRect rect = view->visualRect(view->model()->index(row, 0));
+    return QPoint(rect.center().x(), rect.top() + 2);
 }
 
 } // namespace
@@ -1762,7 +1895,255 @@ private slots:
         QCOMPARE(m_window->size(), QSize(700, 500));
     }
 
+    // --- The Open Files and Add to Playlist windows, as a person uses them ---
+
+    void openFilesWindowPlaysSeveralPicksInNameOrder()
+    {
+        // Ctrl+O, five files picked in the window in a scrambled order:
+        // videos and songs, "Episode 2" and "Episode 10", names in French
+        // and Russian, and one file that is broken. Each joins the list once,
+        // in name order (as a folder or a drop of the same files plays, and
+        // whatever order the system's window hands them over in), and the
+        // first by name plays.
+        const QString dir = picksFolder();
+        FileDialogPerson person(dir, {QStringLiteral("Ночь.mp3"), QStringLiteral("Episode 10.mp4"),
+                                      QStringLiteral("Été.opus"), QStringLiteral("Episode 2.mp4"),
+                                      QStringLiteral("Episode 3.mp4")});
+        QTest::keyClick(m_window.get(), Qt::Key_O, Qt::ControlModifier);   // runs the window until Open
+        QVERIFY2(person.failure.isEmpty(), qPrintable(person.failure));
+        QVERIFY(person.done);
+        QCOMPARE(person.title, QStringLiteral("Open Media Files"));
+        // The window hands them over in the order of the clicks...
+        QStringList handed;
+        for (const QString &path : person.handed)
+            handed.append(QFileInfo(path).fileName());
+        QCOMPARE(handed, QStringList({"Ночь.mp3", "Episode 10.mp4", "Été.opus", "Episode 2.mp4", "Episode 3.mp4"}));
+        // ...and they play in name order.
+        const QStringList expected = {"Episode 2.mp4", "Episode 3.mp4", "Episode 10.mp4", "Été.opus", "Ночь.mp3"};
+        QTRY_COMPARE(names(m_window->playlist()), expected);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(),
+                                  QStringLiteral("Episode 2.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("1 of 5 · Episode 2.mp4"), 10000);
+        // Next: the broken file is passed over, marked, and the next plays.
+        m_window->findChild<QAbstractButton *>(QStringLiteral("NextButton"))->click();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("3 of 5 · Episode 10.mp4"), 10000);
+        QVERIFY(!m_window->playlist()->failureOf(dir + QStringLiteral("/Episode 3.mp4")).isEmpty());
+        QCOMPARE(names(m_window->playlist()), expected);   // nothing added or lost on the way
+    }
+
+    void addToPlaylistWindowAddsAfterWhatIsThere()
+    {
+        // While a file plays, the panel's + button: two files picked join
+        // the end of the list, in name order, as a drop on the video does;
+        // what plays goes on, and isn't loaded again.
+        const QString dir = picksFolder();
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({m_show + QStringLiteral("/Ep 1.mp4"), m_show + QStringLiteral("/Ep 2.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        loaded.clear();
+        m_window->setPlaylistVisible(true);
+        auto *add = m_window->findChild<QAbstractButton *>(QStringLiteral("PlaylistAddButton"));
+        QVERIFY(add && add->isVisible());
+        FileDialogPerson person(dir, {QStringLiteral("Ночь.mp3"), QStringLiteral("Episode 10.mp4")});
+        QTest::mouseClick(add, Qt::LeftButton);   // runs the window until Open
+        QVERIFY2(person.failure.isEmpty(), qPrintable(person.failure));
+        QVERIFY(person.done);
+        QCOMPARE(person.title, QStringLiteral("Add to Playlist"));
+        QTRY_COMPARE(names(m_window->playlist()),
+                     QStringList({"Ep 1.mp4", "Ep 2.mp4", "Episode 10.mp4", "Ночь.mp3"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTRY_COMPARE(m_window->controls()->message(), QStringLiteral("Added 2 files to the playlist"));
+        QTest::qWait(300);
+        QCOMPARE(loaded.count(), 0);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"));
+        QVERIFY(!player->isPaused());
+        // Ctrl+O while it plays starts a new list with what is picked.
+        // Back to the player (with no window manager, as here, nothing
+        // hands it the focus back when the file window closes).
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        FileDialogPerson again(dir, {QStringLiteral("Été.opus"), QStringLiteral("Episode 2.mp4")});
+        QTest::keyClick(m_window.get(), Qt::Key_O, Qt::ControlModifier);
+        QVERIFY2(again.failure.isEmpty(), qPrintable(again.failure));
+        QVERIFY(again.done);
+        QTRY_COMPARE(names(m_window->playlist()), QStringList({"Episode 2.mp4", "Été.opus"}));
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Episode 2.mp4"), 10000);
+    }
+
+    void cancellingTheFileWindowsChangesNothing()
+    {
+        // While a file plays: Ctrl+O, then Cancel; the + button, then Cancel.
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        const QStringList list = {"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4"};
+        m_window->openFiles({m_show + QStringLiteral("/Ep 1.mp4"), m_show + QStringLiteral("/Ep 2.mp4"),
+                             m_show + QStringLiteral("/Ep 10.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("2 of 3 · Ep 2.mp4"), 10000);
+        loaded.clear();
+        {
+            FileDialogPerson person(picksFolder(), {});
+            QTest::keyClick(m_window.get(), Qt::Key_O, Qt::ControlModifier);
+            QVERIFY2(person.failure.isEmpty(), qPrintable(person.failure));
+            QVERIFY(person.done);
+        }
+        m_window->activateWindow();   // as above: no window manager here
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        m_window->setPlaylistVisible(true);
+        {
+            FileDialogPerson person(picksFolder(), {});
+            QTest::mouseClick(m_window->findChild<QAbstractButton *>(QStringLiteral("PlaylistAddButton")),
+                              Qt::LeftButton);
+            QVERIFY2(person.failure.isEmpty(), qPrintable(person.failure));
+            QVERIFY(person.done);
+        }
+        const double at = player->position();
+        QTest::qWait(400);
+        QCOMPARE(names(m_window->playlist()), list);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 2.mp4"));
+        QCOMPARE(loaded.count(), 0);
+        QVERIFY(!player->isPaused());
+        QVERIFY2(player->position() > at, qPrintable(QStringLiteral("%1 -> %2").arg(at).arg(player->position())));
+        QCOMPARE(m_window->controls()->nowPlaying(), QStringLiteral("2 of 3 · Ep 2.mp4"));
+        QVERIFY2(!m_window->controls()->message().contains(QStringLiteral("Nothing to play"))
+                     && !m_window->controls()->message().contains(QStringLiteral("Added")),
+                 qPrintable(m_window->controls()->message()));
+    }
+
+    // --- Changing the order: drag in the playlist panel ---
+
+    void dragInPanelMakesAFileTheNextOne()
+    {
+        // Ep 1 plays; theme.opus, last, is dragged up to just after it: it
+        // plays next. Ep 1 plays on, from where it was, not loaded again.
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            QSKIP("The test drives a real drag with the mouse on X11 (Linux) only");
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        openShow();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        loaded.clear();
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QTRY_VERIFY(view->isVisible());
+        const double at = player->position();
+        QVERIFY(dragRows(view, {3}, dropBefore(view, 1)));
+        QCOMPARE(names(m_window->playlist()), QStringList({"Ep 1.mp4", "theme.opus", "Ep 2.mp4", "Ep 10.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(view->selectedRows(), QList<int>({1}));   // the moved row stays selected where it landed
+        QTRY_COMPARE(m_window->controls()->nowPlaying(), QStringLiteral("1 of 4 · Ep 1.mp4"));
+        QTest::qWait(300);
+        QCOMPARE(loaded.count(), 0);
+        QVERIFY(!player->isPaused());
+        QVERIFY(player->position() > at);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"));
+        // A row dragged out of the list and let go over the video changes
+        // nothing: no copy, no new list.
+        const QPoint overVideo = view->viewport()->mapFrom(m_window.get(), QPoint(40, m_window->height() / 2));
+        QVERIFY(!view->viewport()->rect().contains(overVideo));
+        QVERIFY(dragRows(view, {2}, overVideo));
+        QTest::qWait(100);
+        QCOMPARE(names(m_window->playlist()), QStringList({"Ep 1.mp4", "theme.opus", "Ep 2.mp4", "Ep 10.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(loaded.count(), 0);
+        // Next plays the file that was moved there.
+        QTest::keyClick(m_window.get(), Qt::Key_N);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("theme.opus"), 10000);
+        QTRY_COMPARE(m_window->controls()->nowPlaying(), QStringLiteral("2 of 4 · theme.opus"));
+    }
+
+    void draggingThePlayingFileKeepsItPlaying()
+    {
+        // The playing file itself is dragged further down: it plays on,
+        // marked where it landed; Next and Previous follow the new order.
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            QSKIP("The test drives a real drag with the mouse on X11 (Linux) only");
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        openShow();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        loaded.clear();
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QTRY_VERIFY(view->isVisible());
+        QVERIFY(dragRows(view, {0}, dropBefore(view, 3)));
+        QCOMPARE(names(m_window->playlist()), QStringList({"Ep 2.mp4", "Ep 10.mp4", "Ep 1.mp4", "theme.opus"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QVERIFY(m_window->playlist()->data(m_window->playlist()->index(2), Playlist::IsCurrentRole).toBool());
+        QTRY_COMPARE(m_window->controls()->nowPlaying(), QStringLiteral("3 of 4 · Ep 1.mp4"));
+        QTest::qWait(300);
+        QCOMPARE(loaded.count(), 0);
+        QVERIFY(!player->isPaused());
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"));
+        QTest::keyClick(m_window.get(), Qt::Key_N);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("theme.opus"), 10000);
+        QTRY_COMPARE(m_window->controls()->nowPlaying(), QStringLiteral("4 of 4 · theme.opus"));
+    }
+
+    void draggingSeveralFilesAboveThePlayingOne()
+    {
+        // Ep 10 and theme.opus, picked together, dragged to the top: they
+        // keep their order; Ep 1 plays on, now third, and Ep 2 is next.
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            QSKIP("The test drives a real drag with the mouse on X11 (Linux) only");
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        openShow();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        loaded.clear();
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QTRY_VERIFY(view->isVisible());
+        QVERIFY(dragRows(view, {2, 3}, dropBefore(view, 0)));
+        QCOMPARE(names(m_window->playlist()), QStringList({"Ep 10.mp4", "theme.opus", "Ep 1.mp4", "Ep 2.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QCOMPARE(view->selectedRows(), QList<int>({0, 1}));
+        QTest::qWait(300);
+        QCOMPARE(loaded.count(), 0);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"));
+        QTest::keyClick(m_window.get(), Qt::Key_N);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 2.mp4"), 10000);
+        QTRY_COMPARE(m_window->controls()->nowPlaying(), QStringLiteral("4 of 4 · Ep 2.mp4"));
+    }
+
 private:
+    /// A folder of picks for the file windows: videos and songs, names that
+    /// sort differently as text and as numbers, names in French and
+    /// Russian, a broken file, and a text file the window doesn't list.
+    QString picksFolder()
+    {
+        const QString dir = m_dir.path() + QStringLiteral("/Picks");
+        if (QDir(dir).exists())
+            return dir;
+        QDir().mkpath(dir);
+        QFile::copy(data("clip_30s.mp4"), dir + QStringLiteral("/Episode 2.mp4"));
+        QFile::copy(data("clip_160x90.mp4"), dir + QStringLiteral("/Episode 10.mp4"));
+        QFile::copy(data("tone.opus"), dir + QStringLiteral("/Été.opus"));
+        QFile::copy(data("tone.mp3"), dir + QStringLiteral("/Ночь.mp3"));
+        QFile::copy(data("not_media.txt"), dir + QStringLiteral("/notes.txt"));
+        QFile broken(dir + QStringLiteral("/Episode 3.mp4"));   // random bytes named .mp4
+        if (broken.open(QIODevice::WriteOnly))
+            broken.write(QByteArray(4096, '\x5a'));
+        return dir;
+    }
+
+    /// The Show folder's four files, opened in their order, Ep 1 playing.
+    void openShow()
+    {
+        m_window->openFiles({m_show + QStringLiteral("/Ep 1.mp4"), m_show + QStringLiteral("/Ep 2.mp4"),
+                             m_show + QStringLiteral("/Ep 10.mp4"), m_show + QStringLiteral("/Extras/theme.opus")});
+    }
+
     QPalette m_systemPalette;
     QTemporaryDir m_dir;
     QString m_show;

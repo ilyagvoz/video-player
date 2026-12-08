@@ -933,7 +933,12 @@ void MainWindow::showOpenDialog()
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, mediaDialogFilters(),
                                                             nullptr, QFileDialog::HideNameFilterDetails);
-    openDropped(files);   // the dialog gives the order of clicks
+    // Several picked files play in name order, first by name first, as a
+    // drop of the same files does: the system windows hand them over in an
+    // order of their own (Windows can put the file clicked last first),
+    // so the order of the clicks is lost anyway. Cancel hands over none:
+    // nothing changes.
+    openDropped(files);
 }
 
 void MainWindow::showOpenFolderDialog()
