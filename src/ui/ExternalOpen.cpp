@@ -56,7 +56,9 @@ void ExternalOpen::flush()
             files += message;
         m_window->openFromOutside(files, FolderScan::Order::AsDrop);
     }
-    // After: by now the first file is asked for (or the window says why
-    // nothing plays), so the invitation to open files doesn't flash back.
+    // After: by now the first file is asked for, or the window says why
+    // nothing plays, or (a folder being read, a video surface not ready) it
+    // keeps black until one of the two; so the invitation to open files
+    // doesn't flash back.
     m_window->setFilesOnTheWay(false);
 }
