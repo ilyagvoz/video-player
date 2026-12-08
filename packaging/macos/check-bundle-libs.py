@@ -106,8 +106,24 @@ HOST_ADDON_FOLDERS = (
     "ScriptingAdditions/",
     "Spelling/",
 )
-# A user's home folder in dyld's list (dyld prints real paths).
-_USER_LIBRARY = re.compile(r"^(?:/System/Volumes/Data)?(?:/Users/[^/]+|/private/var/root|/var/root)/Library/")
+# A user's home folder in dyld's list (dyld prints real paths). /Users/Shared
+# is a folder that every user may write to, not anyone's home: macOS loads
+# no add-ons from it.
+_USER_LIBRARY = re.compile(r"^(?:/Users/(?!Shared/)[^/]+|/private/var/root|/var/root)/Library/")
+# The data volume, where /Library, /Users, /opt and /usr/local really are
+# (macOS links them into the root folder). A path through it is the same
+# file as the path without it, and is judged that way: never as part of
+# macOS for its /System/ start.
+_DATA_VOLUME = "/System/Volumes/Data"
+
+
+def _firmlinked(path):
+    """The normalised path, as seen from the root folder (without the data
+    volume's /System/Volumes/Data prefix)."""
+    p = os.path.normpath(path)
+    if p.startswith(_DATA_VOLUME + "/"):
+        p = p[len(_DATA_VOLUME):]
+    return p
 
 
 class MachOError(Exception):
@@ -210,8 +226,7 @@ def _under(path, root):
 
 
 def is_system(path):
-    p = os.path.normpath(path)
-    return p.startswith(SYSTEM_PREFIXES)
+    return _firmlinked(path).startswith(SYSTEM_PREFIXES)
 
 
 _CACHE_LOOKUP = []
@@ -271,6 +286,8 @@ class Bundle:
                 name = plistlib.load(f).get("CFBundleExecutable")
         except Exception:   # unreadable or not a dictionary: found below by its type
             pass
+        if not isinstance(name, str):   # a number, a list...: found below by its type
+            name = None
         if name and os.path.join(macos, name) in self.files:
             return os.path.join(macos, name)
         exes = [p for p, sl in self.files.items()
@@ -549,7 +566,7 @@ def _home_libraries():
 def host_addon(path):
     """True for an add-on that macOS loads into apps from this Mac's own
     add-on folders (/Library/<folder>/, ~/Library/<folder>/)."""
-    p = os.path.normpath(path)
+    p = _firmlinked(path)
     lib = None
     if p.startswith("/Library/"):
         lib = "/Library/"
