@@ -52,6 +52,12 @@ def asrc(rate=48000, dur=2.0, freq=440, layout="stereo"):
             f"aformat=channel_layouts={layout}"]
 
 
+def test_data(name):
+    """The bytes of a file in tests/data (one not made with FFmpeg)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", name), "rb") as f:
+        return f.read()
+
+
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
@@ -307,6 +313,11 @@ CLIPS = [
              "4d54726b00000017"                      # MTrk, 23 bytes
              "00c000" "00903c64" "30803c00"           # piano, note on C4, half a beat later off
              "00903e64" "30803e00" "00ff2f00")),     # D4, end of track
+    # Tracker music: FFmpeg reads it only through libopenmpt, which the
+    # Mac's self-built libmpv must include (packaging/macos/build-libmpv.sh).
+    # The same file as the smoke tests' (tests/data/make_tune_mod.py).
+    dict(name="audio_mod_tracker", dur=1.9, file="audio_mod_tracker.mod", container="ProTracker module (tracker music)", ac="tracker music (libopenmpt)", kind="audio",
+         data=test_data("tune.mod")),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can

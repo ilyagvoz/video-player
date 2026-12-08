@@ -38,6 +38,9 @@ in the dialog's file-type list.
   MIDI instrument sounds (TimGM6mb, see
   [resources/soundfonts/README.md](resources/soundfonts/README.md)). The seek
   bar, volume and playlist work as for any audio file.
+- **Tracker music.** Amiga and PC tracker modules (.mod, .xm, .it, .s3m)
+  play on Windows, macOS and Linux, through libopenmpt in the playback
+  engine.
 - **Controls that stay out of the way.** They float over the bottom of the
   video and fade, with the pointer, after 2 seconds without movement: play,
   previous/next, a seek bar to click or drag, volume and mute, playlist and

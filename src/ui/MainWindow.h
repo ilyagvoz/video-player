@@ -101,6 +101,16 @@ public:
     /// read; their files join the playlist as they are found.
     bool isReadingFolders() const { return m_scan.has_value() || !m_queue.empty(); }
 
+    /// Files opened from outside (ExternalOpen) are on their way: they wait
+    /// a moment for the rest of their batch. Meanwhile an empty window shows
+    /// black, not its invitation to open files: the person has just opened
+    /// one. When the batch is opened (false) and its files are still to
+    /// come (a folder or many files being read, or files kept until the
+    /// video surface is ready), the black stays until the first file is
+    /// asked for, or until nothing more comes (then the invitation, or the
+    /// "nothing to play" message, shows as for any open).
+    void setFilesOnTheWay(bool onTheWay);
+
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
     /// their media files, recursively) and starts playing the first one.
@@ -245,6 +255,12 @@ private:
     bool nothingLoaded() const;
     /// The last file has ended and waits on its last frame.
     bool listFinished() const;
+    /// Files opened are still to come: a folder (or many files) being read,
+    /// or files kept until the video surface is ready.
+    bool filesStillComing() const { return isReadingFolders() || !m_pendingPaths.isEmpty(); }
+    /// The black after a batch from outside ends once a file is asked for or
+    /// nothing more comes: shows what is right then (a no-op otherwise).
+    void endOutsideWaitIfDone();
     void onMouseMoved(const QPoint &globalPos);
 
     MpvPlayer *m_player;
@@ -306,6 +322,10 @@ private:
     QPersistentModelIndex m_heldStart;
 
     QStringList m_pendingPaths;   // opened before the video surface was ready
+    bool m_filesOnTheWay = false; // setFilesOnTheWay()
+    // A batch from outside is opened, and its files are still to come
+    // (setFilesOnTheWay()): black, until a file is asked for or none comes.
+    bool m_outsideStillComing = false;
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;

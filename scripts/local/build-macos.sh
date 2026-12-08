@@ -77,7 +77,8 @@ MAC_ARCHS=(arm64 x86_64)          # one universal app for Apple Silicon and Inte
 # Pillow 12 needs Python 3.10+; Apple's own python3 is 3.9.
 PIP_PACKAGES=(pip==25.2 aqtinstall==3.3.0 cmake==3.31.10 "pillow==11.3.0; python_version<'3.10'" "pillow==12.1.1; python_version>='3.10'")
 BREW_TOOLS=(meson ninja pkgconf nasm)
-SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4 tests/data/tune.mid)
+SMOKE_MEDIA=(tests/data/clip_160x90.mp4 tests/data/tone.opus tests/data/rotated_90.mp4 tests/data/tune.mid
+             tests/data/tune.mod)   # tracker music: libopenmpt is in libmpv
 PRORES_CLIP=tests/data/prores_1s.mov
 
 # A shell that Rosetta translates runs as Intel code on an Apple Silicon Mac
