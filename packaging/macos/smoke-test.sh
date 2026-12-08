@@ -48,7 +48,13 @@ hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT"
 ls -la "$MNT"
 [[ -L "$MNT/Applications" ]] || { echo "the disk image has no Applications link" >&2; exit 1; }
 ditto "$MNT/Video Player.app" "$WORK/Applications/Video Player.app"
-hdiutil detach "$MNT" -quiet
+# A just-mounted image can be "Resource busy" for a few seconds (Spotlight
+# reads it): try again, and only then force (this run's own read-only mount).
+for attempt in 1 2 3 4 5; do
+    if hdiutil detach "$MNT" -quiet; then break; fi
+    if [[ $attempt == 5 ]]; then hdiutil detach "$MNT" -quiet -force; break; fi
+    echo "hdiutil detach failed, retrying in 3 s"; sleep 3
+done
 trap - EXIT
 
 APP="$WORK/Applications/Video Player.app"

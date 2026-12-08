@@ -390,6 +390,60 @@ def main():
         log("this Mac's audio plug-in is a note, not a failure", clean + [
             "dyld[4242]: %s /Library/Audio/Plug-Ins/HAL/BlackHole.driver/Contents/MacOS/BlackHole" % uuid],
             0, "note: loaded /Library/Audio/Plug-Ins/HAL/BlackHole.driver")
+        # Add-ons macOS may load into any app from this Mac's own folders
+        # (/Library and each user's ~/Library): notes, never failures.
+        addons = [
+            "/Users/me/Library/Input Methods/Squirrel.app/Contents/MacOS/Squirrel",
+            "/Library/Input Methods/GoogleJapaneseInput.app/Contents/MacOS/GoogleJapaneseInput",
+            "/Users/me/Library/Audio/Plug-Ins/Components/Reverb.component/Contents/MacOS/Reverb",
+            "/Library/Audio/Plug-Ins/Components/Synth.component/Contents/MacOS/Synth",
+            "/Library/Audio/Plug-Ins/HAL/Loopback.driver/Contents/MacOS/Loopback",
+            "/Library/CoreMediaIO/Plug-Ins/DAL/VirtualCam.plugin/Contents/MacOS/VirtualCam",
+            "/Library/Video/Professional Video Workflow Plug-Ins/AppleProResRAW.bundle/Contents/MacOS/AppleProResRAW",
+            "/Users/me/Library/Components/Old.component/Contents/MacOS/Old",
+            "/Library/QuickTime/Codec.component/Contents/MacOS/Codec",
+            "/Library/ColorPickers/Picker.colorPicker/Contents/MacOS/Picker",
+        ]
+        for a in addons:
+            log("add-on " + a.split("/")[-1] + " is a note, not a failure", clean + [
+                "dyld[4242]: %s %s" % (uuid, a)], 0, "note: loaded " + a, "an add-on", "ok: every library")
+        log("every kind of add-on at once passes, each listed", clean + [
+            "dyld[4242]: %s %s" % (uuid, a) for a in addons], 0,
+            "%d add-ons from this Mac's add-on folders" % len(addons), *["note: loaded " + a for a in addons])
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = "/Volumes/Data/home/me"   # a home folder outside /Users
+        try:
+            log("an add-on in this user's own ~/Library, wherever home is, is a note", clean + [
+                "dyld[4242]: %s /Volumes/Data/home/me/Library/Input Methods/X.app/Contents/MacOS/X" % uuid],
+                0, "note: loaded /Volumes/Data/home/me/Library/Input Methods/X.app")
+        finally:
+            if old_home is None:
+                del os.environ["HOME"]
+            else:
+                os.environ["HOME"] = old_home
+        log("an image with no UUID is read too (dyld prints <no uuid>)", clean + [
+            "dyld[4242]: <no uuid> /opt/homebrew/lib/libnouuid.dylib"], 1,
+            "FAIL: the app loaded /opt/homebrew/lib/libnouuid.dylib")
+
+        # Still failures, naming the file: the app's own kind of library from
+        # anywhere but the app and macOS, also beside a harmless add-on.
+        outside = [
+            "/opt/homebrew/Cellar/mpv/0.42.0/lib/libmpv.2.dylib",
+            "/opt/homebrew/opt/qt/lib/QtCore.framework/Versions/A/QtCore",
+            "/usr/local/Cellar/ffmpeg/8.0/lib/libavcodec.62.dylib",
+            "/opt/local/lib/libavformat.62.dylib",                       # MacPorts
+            "/opt/homebrew/Library/Input Methods/x.dylib",               # Homebrew's own Library folder
+            "/Library/Frameworks/Vendor.framework/Versions/A/Vendor",    # not an add-on folder
+            "/Users/me/Library/Python/3.9/lib/libfoo.dylib",             # ~/Library, not an add-on folder
+            "/Users/me/video-player/deps/Library/Input Methods/libqjpeg.dylib",  # a build folder
+            "/Users/me/Qt/6.10.1/macos/plugins/platforms/libqcocoa.dylib",
+            "/Library/Input Methods/../../opt/homebrew/lib/libass.9.dylib",
+            "/Library/Developer/CommandLineTools/usr/lib/swift/macosx/libswiftCore.dylib",
+        ]
+        for o in outside:
+            log("outside library fails: " + o, clean + [
+                "dyld[4242]: %s %s" % (uuid, addons[0]), "dyld[4242]: %s %s" % (uuid, o)], 1,
+                "FAIL: the app loaded " + o, "note: loaded " + addons[0])
         log("no dyld list at all fails", ["[ffmpeg] VO: [libmpv] 160x90 yuv420p"], 1,
             "missing or incomplete")
         log("a list with no system library fails", clean[2:4], 1, "missing or incomplete")

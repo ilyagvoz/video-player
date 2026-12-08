@@ -120,7 +120,12 @@ dependence into a "missing" failure, never hide one); the app is signed
 after that. The smoke test runs the same check on the app installed from the
 .dmg, and runs the app with `DYLD_PRINT_LIBRARIES=1`, failing on any image
 dyld really loaded from outside the app and macOS: on a Mac with Homebrew, an
-app that still pointed at it would otherwise start and play. The check's own
+app that still pointed at it would otherwise start and play. Add-ons that
+macOS itself may load into any app from the Mac's own add-on folders (input
+methods, audio, camera and professional video plug-ins and the like, in
+`/Library` or `~/Library`) belong to other programs on that Mac, so they are
+listed as notes, not failures; a library from Homebrew, MacPorts, a build
+folder or anywhere else still fails, naming the file. The check's own
 test, `tests/packaging/check_bundle_libs_test.py`, runs in `ctest` on any
 machine.
 
