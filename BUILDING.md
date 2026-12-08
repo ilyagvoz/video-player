@@ -300,7 +300,10 @@ virtual Macs failed every ProRes frame, and each failure cost about 2 s. So:
   alone is only noted (group `hwdecSuspect`, the file kept as a short hash,
   not its name): a damaged file fails its first frame just as a broken
   decoder does, so one bad file must not slow every later film of its
-  format. A file of that codec that the hardware decoder shows fine
+  format. A file is known by its real path (links followed, case ignored
+  on Windows and on a Mac disk that ignores case, and on Windows long names
+  and a network drive's share path), so the same file opened another way is not a second file;
+  a copy is. A file of that codec that the hardware decoder shows fine
   forgets the note. Each file that fails still plays, in software. The app
   logs a line for each failure and when it remembers a codec. A damaged
   frame in the middle of a file never counts. The list kept before this

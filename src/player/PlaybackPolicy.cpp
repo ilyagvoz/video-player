@@ -1,7 +1,20 @@
 #include "PlaybackPolicy.h"
 
 #include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QSettings>
+#include <QUrl>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+
+#include <string>
+#endif
+#ifdef Q_OS_MACOS
+#include <unistd.h>
+#endif
 
 namespace playback {
 
@@ -175,10 +188,82 @@ bool anySuspect(QSettings &settings)
     return any;
 }
 
+namespace {
+
+#ifdef Q_OS_WIN
+// The path Windows itself gives for the open file: links and junctions
+// resolved, long names (not 8.3 ones) in their real case, a mapped network
+// drive as its \\server\share path. Empty if the file can't be opened.
+QString windowsFinalPath(const QString &path)
+{
+    const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+    // No access asked for: only the name is read. FILE_FLAG_BACKUP_SEMANTICS
+    // also opens a folder.
+    const HANDLE h = CreateFileW(native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return {};
+    std::wstring buf(MAX_PATH + 1, L'\0');
+    const DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    DWORD n = GetFinalPathNameByHandleW(h, buf.data(), DWORD(buf.size()), flags);
+    if (n >= buf.size()) {   // too long for the buffer: n is the size needed
+        buf.resize(n + 1);
+        n = GetFinalPathNameByHandleW(h, buf.data(), DWORD(buf.size()), flags);
+    }
+    CloseHandle(h);
+    if (n == 0 || n >= buf.size())
+        return {};
+    QString result = QString::fromWCharArray(buf.data(), int(n));
+    if (result.startsWith(QLatin1String("\\\\?\\UNC\\")))
+        result = QLatin1String("\\\\") + result.mid(8);
+    else if (result.startsWith(QLatin1String("\\\\?\\")))
+        result = result.mid(4);
+    return QDir::fromNativeSeparators(result);
+}
+#endif
+
+// One spelling for every path that reaches the same local file.
+QString canonicalLocalPath(const QString &path)
+{
+    const QFileInfo info(path);
+    QString canonical;
+#ifdef Q_OS_WIN
+    canonical = windowsFinalPath(info.absoluteFilePath());
+#endif
+    if (canonical.isEmpty())
+        canonical = info.canonicalFilePath();
+    if (canonical.isEmpty())   // gone since it was opened: the cleaned path
+        canonical = QDir::cleanPath(info.absoluteFilePath());
+#if defined(Q_OS_WIN)
+    // Its disks ignore case.
+    canonical = canonical.toCaseFolded();
+#elif defined(Q_OS_MACOS)
+    // Its usual disks ignore case and the Unicode form of a name (an accented
+    // letter as one character or two). A disk formatted case-sensitive keeps
+    // both apart: there "a.mp4" and "A.mp4" can be two files. Unknown (the
+    // file is gone): as the usual disks. (_PC_CASE_SENSITIVE is Darwin's
+    // own name: 1 on a case-sensitive disk, 0 on one that ignores case.)
+#ifdef _PC_CASE_SENSITIVE
+    if (pathconf(QFile::encodeName(canonical).constData(), _PC_CASE_SENSITIVE) != 1)
+#endif
+        canonical = canonical.normalized(QString::NormalizationForm_C).toCaseFolded();
+#endif
+    return canonical;
+}
+
+} // namespace
+
 QString fileId(const QString &path)
 {
+    // The same test for "a URL, not a file" as the playlist's.
+    const QUrl url(path);
+    QString key = path;
+    if (url.isLocalFile())
+        key = canonicalLocalPath(url.toLocalFile());
+    else if (!(url.isValid() && url.scheme().size() > 1))
+        key = canonicalLocalPath(path);
     return QString::fromLatin1(
-        QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+        QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
 }
 
 Result record(QSettings &settings, HwdecFailureDetector::Outcome outcome, const QString &codec,

@@ -27,8 +27,9 @@
 #      checks its signature and notices, plays four sample files (one MIDI) to the end
 #      (and again as Intel code under Rosetta, if Rosetta is installed).
 #   8. Checks that an ordinary H.264 clip uses Apple's hardware decoder, and
-#      times a 1-second ProRes clip in the app, twice, and once more with
-#      hardware decoding off (GitHub's Mac took ~30 s to start one).
+#      times a 1-second ProRes clip in the app, twice, once more with
+#      hardware decoding off (GitHub's Mac took ~30 s to start one), and as
+#      a third file, to show whether the app remembered a failing decoder.
 #   9. The window-size test (when the code has it) in real windows on this
 #      Mac's desktop; on a crash, the crash report and an lldb backtrace.
 #  10. 4K decoding (when the code has it): makes a 4K HEVC 10-bit and a 4K
@@ -366,8 +367,11 @@ run_app() {
 # software. Played twice, as two different files (a copy, then the clip
 # itself): the app remembers a format whose hardware decoder failed only once
 # two different files have failed, so "again" is the worst case a person
-# meets. Then once with hardware decoding off, for comparison. Reported, not failed,
-# unless the app can't play a clip; SLOW when the second play is over 6 s.
+# meets. Then once with hardware decoding off, for comparison, and last a
+# third file (a second copy), which should go straight to software if the
+# app remembered ProRes. Each play's decoder and the app's own "hardware
+# decoding of ..." lines go in the summary. Reported, not failed, unless the
+# app can't play a clip; SLOW when the second or third play is over 6 s.
 H264_CLIP=tests/data/h264_640x360.mp4
 decoding() {
     local secs log label rc
@@ -383,23 +387,53 @@ decoding() {
     echo "H.264: ${hw:-software} decoding, ${secs} s"
     echo "hw ${hw:-none}" >> "$STATE/decoding"
 
-    local prores_copy="$BUILD/decoding-prores-copy.mov"
+    # Copies are other files to the app (it tells files apart by their real
+    # path, so a link to the clip would not do).
+    local prores_copy="$BUILD/decoding-prores-copy.mov" prores_third="$BUILD/decoding-prores-third.mov"
     cp "$(from_src "$PRORES_CLIP")" "$prores_copy"
-    for label in first again hwdec-off; do
+    cp "$(from_src "$PRORES_CLIP")" "$prores_third"
+    local said=""
+    # hwdec-off before the third file: with hardware decoding off the app
+    # notes nothing, so the third file still meets what the first two left.
+    for label in first again hwdec-off third; do
         log="$DIST/prores-$label.log"
         rc=0
         if [[ $label == hwdec-off ]]; then
             secs="$(run_app 120 "$log" --mpv-option hwdec=no "$(from_src "$PRORES_CLIP")")" || rc=$?
         elif [[ $label == first ]]; then
             secs="$(run_app 120 "$log" "$prores_copy")" || rc=$?
+        elif [[ $label == third ]]; then
+            secs="$(run_app 120 "$log" "$prores_third")" || rc=$?
         else
             secs="$(run_app 120 "$log" "$(from_src "$PRORES_CLIP")")" || rc=$?
         fi
-        grep -iE 'Using (software|hardware) decoding|Trying hardware|vt decoder|videotoolbox.*(fail|error)|fall(ing)? ?back' "$log" | head -n 8 || true
+        grep -iE 'Using (software|hardware) decoding|Trying hardware|Looking at hwdec|vt decoder|videotoolbox.*(fail|error)|fall(ing)? ?back|\[player\] (hardware decoding|video decoder)' "$log" | head -n 10 || true
         echo "ProRes 1 s clip, $label: ${secs} s (exit code $rc)"
-        echo "$label $secs" >> "$STATE/decoding"
+        [[ $label == third ]] || echo "$label $secs" >> "$STATE/decoding"
         [[ $rc == 0 ]] || { echo "error: the app could not play the ProRes clip ($label); log: $log" >&2; return 1; }
+        [[ $label == hwdec-off ]] && continue
+        said="$said${said:+; }$label: $(prores_said "$log")"
     done
+    # After the four lines above, which the summary reads in that order.
+    echo "third $secs" >> "$STATE/decoding"
+    echo "player $said" >> "$STATE/decoding"
+}
+
+# prores_said <log>: the decoder the app named, then what its own "hardware
+# decoding of ..." line said, if any, and whether mpv tried hardware at all.
+prores_said() {
+    local log="$1" decoder note
+    decoder="$(grep -oE '\[player\] video decoder: .*' "$log" | head -n1 | sed -E 's/.*video decoder: //' || true)"
+    if grep -q '\[player\] hardware decoding of .* failed on this computer' "$log"; then
+        note="remembered, software from now on"
+    elif grep -q '\[player\] hardware decoding of .* failed on this file' "$log"; then
+        note="first failure noted"
+    elif grep -q 'Looking at hwdec' "$log"; then
+        note="hardware tried"
+    else
+        note="hardware not tried"
+    fi
+    echo "${decoder:-no decoder line}, $note"
 }
 
 # --- 9. window-size test -------------------------------------------------------------
@@ -645,10 +679,10 @@ fi
 
 step "Decoding: hardware, ProRes start-up time" decoding check
 if [[ ${RESULTS[${#RESULTS[@]} - 1]} == PASS* && -s "$STATE/decoding" ]]; then
-    { read -r _ hw; read -r _ t_first; read -r _ t_again; read -r _ t_nohw; } < "$STATE/decoding"
+    { read -r _ hw; read -r _ t_first; read -r _ t_again; read -r _ t_nohw; read -r _ t_third; read -r _ said; } < "$STATE/decoding"
     if [[ $hw == none ]]; then hwtext="H.264 in software (no hardware decoding)"; else hwtext="H.264 in hardware ($hw)"; fi
-    times="ProRes 1 s clip: first $t_first s, again $t_again s, hardware decoding off $t_nohw s"
-    if awk -v t="$t_again" 'BEGIN { exit !(t > 6) }'; then
+    times="ProRes 1 s clip: first $t_first s, again $t_again s, hardware decoding off $t_nohw s, third file $t_third s; app said: $said"
+    if awk -v a="$t_again" -v b="$t_third" 'BEGIN { exit !(a > 6 || b > 6) }'; then
         set_last "SLOW: $hwtext; $times"
     else
         set_last "PASS: $hwtext; $times"
