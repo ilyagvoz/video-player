@@ -112,6 +112,58 @@ $ProgressPreference = 'SilentlyContinue'
 $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
 $PSDefaultParameterValues['Invoke-RestMethod:UseBasicParsing'] = $true
 
+# Each environment variable once, whatever the case of its name. A program
+# that starts this script may hand it both Path and PATH (some agent shells
+# and Node-based tools do). Windows PowerShell 5.1's Start-Process then stops
+# with "Item has already been added. Key in dictionary: 'Path'" whenever it
+# redirects a program's output or uses -NoNewWindow (the smoke test does),
+# and vcvars64.bat's PATH could be lost to the other copy, which would fail a
+# good build. Path's entries are merged; for any other name, the value Windows
+# itself gives programs is kept. Nothing changes when every name is single.
+function Merge-DuplicateEnvironmentNames {
+    try {
+        $groups = @{}
+        foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
+            $key = "$name".ToUpperInvariant()
+            if (-not $groups.ContainsKey($key)) { $groups[$key] = @() }
+            $groups[$key] += "$name"
+        }
+        foreach ($key in @($groups.Keys)) {
+            $names = @($groups[$key])
+            if ($names.Count -lt 2) { continue }
+            $all = [Environment]::GetEnvironmentVariables()
+            $orig = [Environment]::GetEnvironmentVariable($names[0])   # what Windows gives programs now
+            $keep = $orig
+            if ($key -eq 'PATH') {
+                $entries = New-Object System.Collections.ArrayList
+                foreach ($n in $names) {
+                    foreach ($e in ("$($all[$n])" -split ';')) {
+                        if ($e -and -not ($entries -contains $e)) { [void]$entries.Add($e) }
+                    }
+                }
+                $merged = $entries -join ';'
+                if ($merged.Length -lt 32767) { $keep = $merged }   # Windows' limit for one value
+            }
+            # Windows matches a name whatever its case, and each call removes one.
+            for ($i = 0; $i -le $names.Count -and $null -ne [Environment]::GetEnvironmentVariable($names[0]); $i++) {
+                [Environment]::SetEnvironmentVariable($names[0], $null)
+            }
+            $final = $(if ($key -eq 'PATH') { 'Path' } else { $names[0] })
+            try { [Environment]::SetEnvironmentVariable($final, $keep) }
+            catch { [Environment]::SetEnvironmentVariable($final, $orig) }
+            $left = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { "$_".ToUpperInvariant() -eq $key }).Count
+            if ($left -eq 1) {
+                Write-Host "Note: the environment held both $($names -join ' and '); kept one $final$(if ($key -eq 'PATH') { ', with the entries of both' })."
+            } else {
+                Write-Host "Note: the environment holds $left variables named $final in different cases; programs this script starts may fail to start." -ForegroundColor Yellow
+            }
+        }
+    } catch {
+        Write-Host "Note: could not tidy the environment's names ($($_.Exception.Message))" -ForegroundColor Yellow
+    }
+}
+Merge-DuplicateEnvironmentNames
+
 # --- pins (the values the former Windows CI job used) ------------------------
 $QtVersion   = '6.10.1'               # the installers' Qt (BUILDING.md)
 $QtArch      = 'win64_msvc2022_64'    # Qt for MSVC 2022, 64-bit
@@ -621,8 +673,19 @@ Step 'Set up the C++ compiler (MSVC x64)' {
     } else {
         $vcvars = Join-Path $script:VsPath 'VC\Auxiliary\Build\vcvars64.bat'
         if (-not (Test-Path $vcvars)) { throw "no $vcvars" }
-        $envLines = & cmd.exe /d /c "`"$vcvars`" >nul 2>&1 && set"
-        Exec 'vcvars64.bat'
+        # The environment comes back through a file in UTF-16 (a cmd /u that
+        # runs only the set), not through cmd's output: that is in the
+        # console's code page, which would turn the letters of a user name
+        # outside it into '?' in TEMP, USERPROFILE and PATH for the rest of
+        # the build.
+        $envFile = Join-Path ([System.IO.Path]::GetTempPath()) ('vp-vcvars-' + [guid]::NewGuid() + '.txt')
+        try {
+            & cmd.exe /d /c "`"$vcvars`" >nul 2>&1 && cmd /d /u /c set >`"$envFile`""
+            Exec 'vcvars64.bat'
+            $envLines = @(Get-Content -LiteralPath $envFile -Encoding Unicode)
+        } finally {
+            Remove-Item -LiteralPath $envFile -Force -ErrorAction SilentlyContinue
+        }
         foreach ($line in $envLines) {
             if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
         }

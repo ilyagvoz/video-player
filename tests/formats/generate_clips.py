@@ -410,6 +410,9 @@ def main():
     ap.add_argument("--allow-skip", default="",
                     help="comma-separated clip names that may be skipped; any other skip fails")
     args = ap.parse_args()
+    # On Windows, output to a pipe is in the ANSI code page, and one letter
+    # outside it (say, of a user name in a path) would stop this script.
+    sys.stdout.reconfigure(errors="replace")
     if args.check_encoders:
         return check_encoders(args.ffmpeg)
     if not args.out_dir:
