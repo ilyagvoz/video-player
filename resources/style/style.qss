@@ -155,6 +155,16 @@ QSlider#SeekSlider:disabled::handle:horizontal {
     background: transparent;
 }
 
+/* A file that can't be seeked in: how far it has played, in grey, and no
+   handle to take hold of (SeekSlider::setSeekable). */
+QSlider#SeekSlider[seekable="false"]::sub-page:horizontal {
+    background: rgba(255, 255, 255, 0.55);
+}
+
+QSlider#SeekSlider[seekable="false"]::handle:horizontal {
+    background: transparent;
+}
+
 /* ---- Volume ----------------------------------------------------------- */
 
 QSlider#VolumeSlider {
