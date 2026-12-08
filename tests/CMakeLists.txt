@@ -76,6 +76,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mac_build_script_guards
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/build_macos_guards_test.py")
     set_tests_properties(mac_build_script_guards PROPERTIES TIMEOUT 60)
+    # Every FAIL line of the local build summaries (build-macos.sh,
+    # build-windows.ps1) carries "why:" lines from the failed step's own
+    # output: the Mac script's code run under bash (also as bash 3.2, and
+    # with each awk found), the PC script by reading.
+    add_test(NAME local_build_failure_causes
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/failure_causes_test.py")
+    set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60)
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict

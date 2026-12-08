@@ -62,6 +62,9 @@
 #   --clean          delete the build, stage and dist folders first (deps/ is kept)
 #   --skip-formats   don't run the format test
 #
+# The summary is saved to dist/local-build-summary.txt: under each FAIL line,
+# one to three "why:" lines from that step's own output say why it failed
+# (scripts/local/failure-causes.txt).
 # Everything it downloads or builds stays in this folder (deps/, build/,
 # stage/, work/, dist/). The log is saved to dist/local-build-log.txt.
 set -uo pipefail
@@ -142,6 +145,8 @@ export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTA
 
 STEPS=()
 RESULTS=()
+OUTPUTS=()  # a failed step's output file, else empty
+CODES=()    # a failed step's exit code, else empty
 FAILED=0    # any step or check failed: the verdict is FAIL
 BLOCKED=0   # a build step failed: later steps can't run
 STARTED_ALL=$SECONDS
@@ -152,7 +157,37 @@ else
     C_CYAN='' C_GREEN='' C_RED='' C_YELLOW='' C_OFF=''
 fi
 
-record() { STEPS+=("$1"); RESULTS+=("$2"); }
+# record "<name>" "<result>" [<output file> <exit code>]: one line of the
+# summary; a failed step also keeps its output, for the "why:" lines.
+record() { STEPS+=("$1"); RESULTS+=("$2"); OUTPUTS+=("${3:-}"); CODES+=("${4:-}"); }
+
+# run_logged <file> <function>: runs the function in a subshell with -e; its
+# output goes to the screen and the log as before, and into <file> too, so
+# that a failed step's summary line can say why (step_cause). Returns the
+# function's exit code.
+run_logged() {
+    local out="$1" fn="$2" fifo="$STATE/step-output.fifo" tpid rc waited=0
+    rm -f "$fifo" "$out"
+    : > "$out"
+    if mkfifo "$fifo" 2>/dev/null; then
+        tee "$out" < "$fifo" &
+        tpid=$!
+        # A plain command, not part of "if", "||" or "&&": bash ignores set -e
+        # inside those, even in a subshell.
+        ( set -e; "$fn" ) > "$fifo" 2>&1
+        rc=$?
+        # tee ends once nothing writes to the pipe any more. A program the
+        # step left running (none should) could hold it open: then tee is
+        # stopped after 5 s, and only that program's later output is lost.
+        while kill -0 "$tpid" 2>/dev/null && (( waited < 50 )); do sleep 0.1; waited=$((waited + 1)); done
+        kill "$tpid" 2>/dev/null
+        wait "$tpid" 2>/dev/null
+        rm -f "$fifo"
+        return "$rc"
+    fi
+    ( set -e; "$fn" ) 2>&1 | tee "$out"
+    return "${PIPESTATUS[0]}"
+}
 
 # step "<name>" <function> [check]: runs the function in a subshell with -e.
 # A failed step blocks every later one; a failed check is recorded and the
@@ -161,20 +196,103 @@ step() {
     local name="$1" fn="$2" kind="${3:-step}"
     if [[ $BLOCKED == 1 ]]; then record "$name" "NOT RUN"; return; fi
     printf '\n%s=== %s%s\n' "$C_CYAN" "$name" "$C_OFF"
-    local t=$SECONDS rc
-    # A plain command, not part of "if", "||" or "&&": bash ignores set -e
-    # inside those, even in a subshell.
-    ( set -e; "$fn" )
+    local t=$SECONDS rc out="$STATE/step-output-${#STEPS[@]}.txt"
+    run_logged "$out" "$fn"
     rc=$?
     if [[ $rc == 0 ]]; then
+        rm -f "$out"
         record "$name" "PASS ($((SECONDS - t)) s)"
     else
         printf '%sFAILED: %s%s\n' "$C_RED" "$name" "$C_OFF"
-        record "$name" "FAIL"
+        record "$name" "FAIL" "$out" "$rc"
         FAILED=1
         [[ $kind == check ]] || BLOCKED=1
     fi
 }
+
+# step_cause <output file> <exit code> <result>: the one to three lines of a
+# failed step's output that say why it failed, chosen by the rules in
+# scripts/local/failure-causes.txt (the PC's build script reads the same
+# file), tidied and cut to 200 characters. The summary prints them as "why:"
+# lines under the step's FAIL line, so the summary alone says what went
+# wrong. A line that the result itself already shows (the 4K step's) is left
+# out. Plain POSIX awk: macOS's awk is not GNU awk.
+CAUSE_RULES="$ROOT/scripts/local/failure-causes.txt"
+step_cause() {
+    CAUSE_RESULT="$3" CAUSE_HOME="$HOME" awk -v rules="$CAUSE_RULES" -v rc="$2" -v max=3 \
+        -v esc="$(printf '\033')" "$CAUSE_AWK" "$1"
+}
+CAUSE_AWK='
+function tidy(s,   i, h) {
+    gsub(/\r/, "", s)
+    gsub(esc "\\[[0-9;?]*[A-Za-z]", "", s)
+    gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s)
+    sub(/^[0-9]+: /, "", s)
+    h = ENVIRON["CAUSE_HOME"]
+    if (h != "" && h != "/") { while ((i = index(s, h "/")) > 0) s = substr(s, 1, i - 1) "~/" substr(s, i + length(h) + 1) }
+    return s
+}
+function cut(s) { return length(s) > 200 ? substr(s, 1, 197) "..." : s }
+function take(a, c,   j) {
+    if (c <= max) { for (j = 1; j <= c; j++) { pick[a[j]] = 1; shown++ } return }
+    for (j = 1; j < max; j++) { pick[a[j]] = 1; shown++ }
+    pick[a[c]] = 1; shown++; more = c - max
+}
+BEGIN {
+    while ((getline l < rules) > 0) {
+        if (l ~ /^#/ || l !~ /[^ \t]/) continue
+        k = l; sub(/[ \t].*/, "", k)
+        re = l; sub(/^[^ \t]+[ \t]+/, "", re)
+        nr++; kind[nr] = k; rx[nr] = re
+    }
+    close(rules)
+    result = ENVIRON["CAUSE_RESULT"]
+}
+{
+    s = tidy($0)
+    if (s == "") next
+    prev = last; last = s
+    if (inlist) {
+        if (s ~ /^([0-9]+ )?- /) {
+            item = s; sub(/^([0-9]+ )?- /, "", item)
+            txt[listat] = txt[listat] (listn++ ? "; " : " ") item
+            next
+        }
+        inlist = 0
+    }
+    t = ""; lo = tolower(s)
+    for (r = 1; r <= nr; r++) {
+        if (kind[r] == "3") { if (lo ~ rx[r]) { t = "3"; break } }
+        else if (s ~ rx[r]) { t = kind[r]; break }
+    }
+    if (t == "" || t == "skip") next
+    if (length(s) > 15 && index(result, s) > 0) next
+    if (s in seen) next
+    seen[s] = 1
+    n++; txt[n] = s; tier[n] = (t == "list") ? 1 : t + 0
+    if (t == "list") { inlist = 1; listat = n; listn = 0 }
+}
+END {
+    for (i = 1; i <= n; i++) {
+        if (tier[i] == 1) a1[++c1] = i; else if (tier[i] == 2) a2[++c2] = i; else a3[++c3] = i
+    }
+    if (c1 + c2 > 0) {
+        take(a1, c1)
+        for (j = 1; j <= c2 && shown < max; j++) { pick[a2[j]] = 1; shown++ }
+    } else if (c3 > 0) take(a3, c3)
+    if (shown == 0) {
+        if (last == "") { print "the step printed nothing (exit code " rc ")"; exit }
+        if (prev != "") print cut(prev)
+        print cut(last) " [exit code " rc "]"
+        exit
+    }
+    for (i = 1; i <= n; i++) {
+        if (!(i in pick)) continue
+        line = cut(txt[i])
+        if (--shown == 0 && more > 0) line = line " [+" more " more like these in the log]"
+        print line
+    }
+}'
 skip() {   # skip "<name>" "<why>": recorded as NOT RUN when blocked
     if [[ $BLOCKED == 1 ]]; then record "$1" "NOT RUN"; else record "$1" "SKIPPED ($2)"; fi
 }
@@ -186,6 +304,7 @@ from_src() { if [[ -e "$SRC/$1" ]]; then echo "$SRC/$1"; else echo "$ROOT/$1"; f
 # State that later steps need goes in files, as each step runs in a subshell.
 STATE="$DEPS/.local-build"
 mkdir -p "$STATE"
+rm -f "$STATE"/step-output-*.txt
 
 # --- 0. the code -----------------------------------------------------------------
 get_branch() {
@@ -753,6 +872,20 @@ else
 fi
 
 # --- summary -------------------------------------------------------------------------
+# why_lines <i>: the "why:" lines under step i's FAIL line, from what the step
+# printed (step_cause); every FAIL line gets at least one.
+why_lines() {
+    local i="$1" why=""
+    [[ ${RESULTS[$i]} == FAIL* ]] || return 0
+    if [[ -n ${OUTPUTS[$i]} && -f ${OUTPUTS[$i]} ]]; then
+        why="$(step_cause "${OUTPUTS[$i]}" "${CODES[$i]}" "${RESULTS[$i]}" 2>/dev/null)"
+    fi
+    [[ -n $why ]] || why="no reason found (exit code ${CODES[$i]:-?}): see the lines above 'FAILED: ${STEPS[$i]}' in $LOG"
+    printf '%s\n' "$why" | sed 's/^/    why: /'
+}
+WHY=()
+for i in "${!STEPS[@]}"; do WHY[$i]="$(why_lines "$i")"; done
+
 printf '\n%s=== Summary%s\n' "$C_CYAN" "$C_OFF"
 w=0
 for s in "${STEPS[@]}"; do (( ${#s} > w )) && w=${#s}; done
@@ -760,6 +893,7 @@ for i in "${!STEPS[@]}"; do
     r="${RESULTS[$i]}"
     case "$r" in PASS*) c=$C_GREEN ;; FAIL*) c=$C_RED ;; *) c=$C_YELLOW ;; esac
     printf '  %s%-*s  %s%s\n' "$c" "$w" "${STEPS[$i]}" "$r" "$C_OFF"
+    [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}" | sed 's/^/  /'
 done
 echo "  Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
 dmgs=("$DIST"/VideoPlayer-*-macos.dmg)
@@ -781,7 +915,10 @@ SUMMARY="$DIST/local-build-summary.txt"
     fi
     echo "Date: $(date '+%Y-%m-%d %H:%M')"
     echo
-    for i in "${!STEPS[@]}"; do printf '%-*s  %s\n' "$w" "${STEPS[$i]}" "${RESULTS[$i]}"; done
+    for i in "${!STEPS[@]}"; do
+        printf '%-*s  %s\n' "$w" "${STEPS[$i]}" "${RESULTS[$i]}"
+        [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}"
+    done
     echo "Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
 } > "$SUMMARY"
 echo "Summary to paste: $SUMMARY"

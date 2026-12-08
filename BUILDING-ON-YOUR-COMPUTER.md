@@ -190,6 +190,10 @@ installs a test copy in a temporary folder, which it deletes.
 - The summary is also saved in `dist/local-build-summary.txt`
   (`dist\local-build-summary.txt` on Windows). Paste that file's text into the
   mission's "Ask or tell" box, especially after a FAIL.
+- Under each **FAIL** line the summary has one to three `why:` lines: the
+  lines of that step's own output that say why it failed (its error line, a
+  check's own FAIL line, a crash), so the summary alone is enough to fix it.
+  Which lines count is set in `scripts/local/failure-causes.txt`.
 - The full log is `dist/local-build-log.txt`, for when someone asks for it.
 - **SKIPPED** means the code doesn't have that test yet (for example, before
   the window-size or format test is merged), or a tool for it is missing; the

@@ -560,6 +560,7 @@ if ($script:Awake) { Write-Host 'Keeping the PC and its screen awake while this 
 else { Write-Host 'Note: could not ask Windows to stay awake: keep the PC plugged in and awake.' -ForegroundColor Yellow }
 
 $Results = [ordered]@{}
+$Causes = @{}   # each failed step's "why:" lines for the summary, by the step's name
 
 # --- an existing install of the player --------------------------------------------
 # The smoke test installs the new build for this user with the same app id,
@@ -594,20 +595,132 @@ $StartedAll = Get-Date
 
 function Banner($text) { Write-Host ''; Write-Host "=== $text" -ForegroundColor Cyan }
 
+# --- why a step failed -----------------------------------------------------------
+# Under each FAIL line the summary says why, so the summary alone is enough:
+# the step's own message (what it threw), then up to two lines of what its
+# programs printed (Native keeps them while the step runs), chosen by the
+# rules in failure-causes.txt beside this script. build-macos.sh reads the
+# same file; tests/packaging/failure_causes_test.py checks it on Linux.
+$script:StepOutput = $null
+$script:CauseRules = @()
+$causeFile = Join-Path $PSScriptRoot 'failure-causes.txt'
+if (Test-Path -LiteralPath $causeFile) {
+    foreach ($l in @(Get-Content -LiteralPath $causeFile)) {
+        if ($l -match '^#' -or $l -notmatch '\S') { continue }
+        if ($l -match '^(\S+)\s+(.+)$') { $script:CauseRules += [pscustomobject]@{ Kind = $Matches[1]; Re = $Matches[2] } }
+    }
+}
+
+# A line tidied as the rules expect: no colour codes, single spaces, no
+# "<n>: " test number of ctest -V in front, the home folder written as ~.
+function Format-CauseLine([string]$s) {
+    if (-not $s) { return '' }
+    $s = $s -replace ([string][char]27 + '\[[0-9;?]*[A-Za-z]'), ''
+    $s = ($s -replace '\s+', ' ').Trim()   # a message's line breaks too
+    $s = $s -replace '^[0-9]+: ', ''   # ctest -V's test number
+    if ($env:USERPROFILE) {
+        $s = $s -replace ([regex]::Escape($env:USERPROFILE + '\')), '~\'
+        $s = $s -replace ([regex]::Escape(($env:USERPROFILE -replace '\\', '/') + '/')), '~/'   # as CMake and Qt write it
+    }
+    return $s
+}
+function Limit-CauseLine([string]$s) {
+    if ($s.Length -gt 200) { return $s.Substring(0, 197) + '...' }
+    return $s
+}
+
+# Get-StepCause <message> <lines> [max]: the step's message, then up to <max>
+# lines of its output that say why it failed (failure-causes.txt: its own
+# reason first, else a crash or a tool's error, else plain words of failure;
+# more than fit: the first ones and the last, with "[+N more ...]"; none: its
+# last lines).
+function Get-StepCause([string]$message, $lines, [int]$max = 2) {
+    $cands = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $inList = $null
+    $prev = ''
+    $last = ''
+    foreach ($raw in @($lines)) {
+        $s = Format-CauseLine ([string]$raw)
+        if (-not $s) { continue }
+        $prev = $last
+        $last = $s
+        if ($inList) {
+            if ($s -cmatch '^([0-9]+ )?- ') {
+                $sep = if ($inList.Items -gt 0) { '; ' } else { ' ' }
+                $inList.Items = $inList.Items + 1
+                $inList.Text = $inList.Text + $sep + ($s -creplace '^([0-9]+ )?- ', '')
+                continue
+            }
+            $inList = $null
+        }
+        $kind = ''
+        $lower = $s.ToLowerInvariant()
+        foreach ($r in $script:CauseRules) {
+            if ($r.Kind -eq '3') {
+                if ($lower -cmatch $r.Re) { $kind = '3'; break }
+            } elseif ($s -cmatch $r.Re) {
+                $kind = $r.Kind; break
+            }
+        }
+        if (-not $kind -or $kind -eq 'skip') { continue }
+        if ($s.Length -gt 15 -and $message -and $message.Contains($s)) { continue }   # the message says it already
+        if (-not $seen.Add($s)) { continue }
+        $tier = if ($kind -eq 'list') { 1 } else { [int]$kind }
+        $c = [pscustomobject]@{ Index = $cands.Count; Text = $s; Tier = $tier; Items = 0 }
+        $cands.Add($c)
+        if ($kind -eq 'list') { $inList = $c }
+    }
+    $t1 = @($cands | Where-Object { $_.Tier -eq 1 })
+    $t2 = @($cands | Where-Object { $_.Tier -eq 2 })
+    $t3 = @($cands | Where-Object { $_.Tier -eq 3 })
+    $pick = New-Object 'System.Collections.Generic.HashSet[int]'
+    $more = 0
+    $from = if (($t1.Count + $t2.Count) -gt 0) { $t1 } else { $t3 }
+    if ($from.Count -le $max) {
+        foreach ($c in $from) { [void]$pick.Add($c.Index) }
+    } else {
+        for ($i = 0; $i -lt ($max - 1); $i++) { [void]$pick.Add($from[$i].Index) }
+        [void]$pick.Add($from[$from.Count - 1].Index)
+        $more = $from.Count - $max
+    }
+    if (($t1.Count + $t2.Count) -gt 0) {
+        foreach ($c in $t2) { if ($pick.Count -ge $max) { break }; [void]$pick.Add($c.Index) }
+    }
+    $out = @()
+    if ($message) { $out += Limit-CauseLine (Format-CauseLine $message) }
+    $shown = @($cands | Where-Object { $pick.Contains($_.Index) })
+    for ($i = 0; $i -lt $shown.Count; $i++) {
+        $line = Limit-CauseLine $shown[$i].Text
+        if ($i -eq ($shown.Count - 1) -and $more -gt 0) { $line += " [+$more more like these in the log]" }
+        $out += $line
+    }
+    if ($shown.Count -eq 0) {
+        if ($prev) { $out += Limit-CauseLine $prev }
+        if ($last) { $out += Limit-CauseLine $last }
+    }
+    return ,$out
+}
+
 # Runs one step. A failed step blocks every later one; a failed check (-Check)
 # is recorded and the other checks still run.
 function Step($name, [scriptblock]$body, [switch]$Check) {
     if ($script:Blocked) { $script:Results[$name] = 'NOT RUN'; return }
     Banner $name
     $t = Get-Date
+    $script:StepOutput = New-Object System.Collections.Generic.List[string]
     try {
         & $body
         $script:Results[$name] = 'PASS ({0:N0} s)' -f ((Get-Date) - $t).TotalSeconds
     } catch {
-        Write-Host "FAILED: $($_.Exception.Message)" -ForegroundColor Red
+        $msg = $_.Exception.Message
+        Write-Host "FAILED: $msg" -ForegroundColor Red
         $script:Results[$name] = 'FAIL'
+        try { $script:Causes[$name] = Get-StepCause $msg $script:StepOutput } catch { $script:Causes[$name] = @($msg) }
         $script:Failed = $true
         if (-not $Check) { $script:Blocked = $true }
+    } finally {
+        $script:StepOutput = $null
     }
 }
 function Skip($name, $why) {
@@ -619,9 +732,31 @@ function Exec($what) {   # throw if the last native command failed
 }
 
 # Runs a program with its output also in the log (Windows PowerShell's
-# transcript misses output that bypasses the pipeline), then checks its exit code.
+# transcript misses output that bypasses the pipeline), then checks its exit
+# code. Its error output comes along as text (a tool's error, as "CMake Error"
+# or git's "fatal:", is often only there). Inside a step, its lines are kept
+# too, for the summary's "why:" lines (Get-StepCause).
 function Native($what, [scriptblock]$cmd) {
-    & $cmd | Out-Host
+    # In this function only: under 'Stop', Windows PowerShell 5.1 turns a
+    # program's first error line into an exception. Any other error (a
+    # program not found, a cmdlet's error) is still thrown, after the output.
+    $ErrorActionPreference = 'Continue'
+    $other = $null
+    & $cmd 2>&1 | ForEach-Object {
+        $line = $_
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+            if ($_.FullyQualifiedErrorId -notlike 'NativeCommandError*') {
+                if ($null -eq $other) { $other = $_ }
+                return
+            }
+            # (5.1 shows an empty error line as the text System.Management.Automation.RemoteException)
+            $line = "$_"
+            if ($line -match 'RemoteException$') { $line = '' }
+        }
+        if ($null -ne $script:StepOutput -and $script:StepOutput.Count -lt 20000) { $script:StepOutput.Add([string]$line) }
+        $line
+    } | Out-Host
+    if ($null -ne $other) { throw $other }
     Exec $what
 }
 
@@ -665,7 +800,7 @@ Step 'Check the tools' {
         Write-Host ''
         Write-Host 'Install these first (each command in a PowerShell window), then run this again (no new window needed):' -ForegroundColor Yellow
         $bad | ForEach-Object { Write-Host "  - $($_.Tool): $(if ($_.Fix) { $_.Fix } else { $_.Text })" -ForegroundColor Yellow }
-        throw "$($bad.Count) tool(s) missing"
+        throw "$($bad.Count) tool(s) missing: $(@($bad | ForEach-Object { $_.Tool }) -join ', ')"
     }
 }
 
@@ -981,11 +1116,13 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
         $Results[$name] = "PASS (the smoke test installed it over your copy, in $script:PreviousDir)"
     } elseif ($isThisBuild) {
         $Results[$name] = "FAIL (this build is installed over your copy, in $script:PreviousDir, but the smoke test then failed; it stays installed)"
+        $Causes[$name] = @('the smoke test failed after installing this build over your copy: see its why: lines above')
         $Failed = $true
     } elseif (-not $smokeRan) {
         $Results[$name] = 'NOT RUN (your installed copy was not touched)'
     } else {
         $Results[$name] = "FAIL (the smoke test could not install this build over your copy in $script:PreviousDir; if Video Player is missing from the Start menu, install it again)"
+        $Causes[$name] = @('the smoke test could not install this build over your copy: see its why: lines above')
         $Failed = $true
     }
 } elseif ($Install -and $script:Setup -and $smokeOk) {
@@ -1001,12 +1138,20 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
 }
 
 # --- summary --------------------------------------------------------------------
+# Get-WhyLines <step>: the "why:" lines under a FAIL line; every FAIL line has one.
+function Get-WhyLines($k) {
+    if ("$($Results[$k])" -notlike 'FAIL*') { return @() }
+    $why = @($Causes[$k] | Where-Object { $_ })
+    if (-not $why) { $why = @("no reason found: see the lines under '=== $k' in $LogFile") }
+    return @($why | ForEach-Object { "    why: $_" })
+}
 Banner 'Summary'
 $w = ($Results.Keys | Measure-Object -Maximum -Property Length).Maximum
 foreach ($k in $Results.Keys) {
     $v = $Results[$k]
     $color = if ($v -like 'PASS*') { 'Green' } elseif ($v -like 'FAIL*') { 'Red' } else { 'Yellow' }
     Write-Host ("  {0}  {1}" -f $k.PadRight($w), $v) -ForegroundColor $color
+    foreach ($line in (Get-WhyLines $k)) { Write-Host "  $line" -ForegroundColor $color }
 }
 Write-Host ('  Total time: {0:N0} min' -f ((Get-Date) - $StartedAll).TotalMinutes)
 if ($script:Setup -and (Test-Path $script:Setup)) { Write-Host "  Installer:  $script:Setup" }
@@ -1028,7 +1173,10 @@ $summary = @("Video Player local build: $verdict",
              "Windows: $(if ($os) { "$($os.Caption) $($os.Version)" } else { [Environment]::OSVersion.VersionString })",
              "Code: $code",
              "Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm')", '')
-foreach ($k in $Results.Keys) { $summary += ("{0}  {1}" -f $k.PadRight($w), $Results[$k]) }
+foreach ($k in $Results.Keys) {
+    $summary += ("{0}  {1}" -f $k.PadRight($w), $Results[$k])
+    $summary += @(Get-WhyLines $k)
+}
 $summary += ('Total time: {0:N0} min' -f ((Get-Date) - $StartedAll).TotalMinutes)
 $SummaryFile = Join-Path $Dist 'local-build-summary.txt'
 $summary | Set-Content -Path $SummaryFile -Encoding UTF8
