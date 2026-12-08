@@ -63,6 +63,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mac_bundle_libs
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
     set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+    # Two guards of the Mac build script (scripts/local/build-macos.sh), run
+    # under bash with stand-ins for the Mac's tools: the restart out of
+    # Rosetta (once, options intact, never on an Intel Mac), and the FFmpeg
+    # source checked by SHA-256 before any Homebrew install.
+    add_test(NAME mac_build_script_guards
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/build_macos_guards_test.py")
+    set_tests_properties(mac_build_script_guards PROPERTIES TIMEOUT 60)
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict
