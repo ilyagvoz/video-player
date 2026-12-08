@@ -35,7 +35,8 @@
     ],
     "common": [
       "LGPL-2.1"
-    ]
+    ],
+    "note": "Built with one change: in configure, the check for libopenmpt no longer adds \"-lstdc++\" (macOS has no such library; libopenmpt's pkg-config file names Apple's C++ library instead). The change is made by packaging/macos/build-libmpv.sh in Video Player's source code."
   },
   {
     "id": "libplacebo",
@@ -100,6 +101,22 @@
     "group": "engine",
     "texts": [
       "dav1d/COPYING"
+    ],
+    "common": []
+  },
+  {
+    "id": "libopenmpt",
+    "name": "libopenmpt",
+    "what": "Tracker music (MOD, S3M, XM, IT)",
+    "version": "0.8.10",
+    "licence": "BSD-3-Clause",
+    "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz",
+    "platforms": [
+      "macos"
+    ],
+    "group": "engine",
+    "texts": [
+      "libopenmpt/LICENSE"
     ],
     "common": []
   },

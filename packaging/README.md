@@ -80,15 +80,17 @@ libmpv, FFmpeg and friends are built for the macOS of the machine that
 installs them (macOS 26 on GitHub's `macos-latest`), so an app that bundles
 them refuses to start on older Macs. So
 [`macos/build-libmpv.sh`](macos/build-libmpv.sh) builds libmpv from source,
-with every library under it (FFmpeg, dav1d, libplacebo, libass, HarfBuzz,
-FreeType, FriBidi) built for macOS 13 and linked into one
+with every library under it (FFmpeg, dav1d, libopenmpt, libplacebo, libass,
+HarfBuzz, FreeType, FriBidi) built for macOS 13 and linked into one
 `libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It is built
 for Apple Silicon and, cross-compiled on the same machine, for Intel; the
 two are joined into one universal library and the app is built universal
 too. mpv's macOS code includes some Swift, which is compiled with the same
 macOS 13 target. One small patch is applied to mpv 0.42 (in the script): its
 Swift view code refers to a Metal layer that exists only in Vulkan builds,
-and this build uses OpenGL.
+and this build uses OpenGL. And one to FFmpeg's `configure`: its check for
+libopenmpt (tracker music: .mod, .xm, .it, .s3m) links `-lstdc++`, which
+macOS doesn't have; libopenmpt's own pkg-config file names `-lc++` instead.
 
 ```sh
 brew install meson ninja pkgconf nasm
