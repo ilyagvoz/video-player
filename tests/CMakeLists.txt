@@ -63,6 +63,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mac_bundle_libs
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
     set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+    # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
+    # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
+    # merged Path starts with the copy Windows gives programs. Text only.
+    add_test(NAME windows_env_merge
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_env_merge.py")
+    set_tests_properties(windows_env_merge PROPERTIES TIMEOUT 60)
     # Two guards of the Mac build script (scripts/local/build-macos.sh), run
     # under bash with stand-ins for the Mac's tools: the restart out of
     # Rosetta (once, options intact, never on an Intel Mac), and the FFmpeg

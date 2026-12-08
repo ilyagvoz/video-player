@@ -60,8 +60,11 @@ function Merge-DuplicateEnvironmentNames {
             $keep = $orig
             if ($key -eq 'PATH') {
                 $entries = New-Object System.Collections.ArrayList
-                foreach ($n in $names) {
-                    foreach ($e in ("$($all[$n])" -split ';')) {
+                # The copy Windows gives programs comes first, so the first folder on
+                # PATH stays the same; then any folder only the other copies have.
+                $values = @("$orig") + @($names | ForEach-Object { "$($all[$_])" })
+                foreach ($v in $values) {
+                    foreach ($e in ($v -split ';')) {
                         if ($e -and -not ($entries -contains $e)) { [void]$entries.Add($e) }
                     }
                 }
