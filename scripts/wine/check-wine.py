@@ -19,7 +19,10 @@ Phases (in this order; --phases picks some):
              folders named with accents, Asian scripts, emoji, # % & ' ;
              [ ], and a path over 260 characters, open, play and list in
              order from the Open dialog, a drop, the command line and a
-             second start) as Windows programs, from the build folder
+             second start) and the HDR colour test (phone HDR videos
+             show natural colour: the Windows build's renderer differs from
+             the Mac and Linux builds') as Windows programs, from the build
+             folder
   open       one window for all opens: with the installed app open, a second
              start with more files hands them over and ends at once, and the
              open window plays them; the registry's open command, run as
@@ -207,7 +210,8 @@ def phase_install(a):
 # starts the app from the build folder, as Explorer would, with odd names on
 # its command line.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
-              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"), ("tst_odd_names", "windows"))
+              ("tst_single_instance", "offscreen"), ("tst_big_folder", "windows"), ("tst_odd_names", "windows"),
+              ("tst_hdr_colour", "windows"))
 
 
 def phase_tests(a):
@@ -221,6 +225,10 @@ def phase_tests(a):
             # as tests/CMakeLists.txt gives the window tests (Qt 6.4's
             # watchdog caps the whole run, not each function)
             env.update(QTEST_FUNCTION_TIMEOUT="240000", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+        if name == "tst_hdr_colour":
+            # it measures the picture: where mpv draws none, it fails
+            # rather than skips
+            env["VP_REQUIRE_PIXELS"] = "1"
         exe = os.path.join(bindir, name + ".exe")
         if not os.path.isfile(exe):
             log(False, f"unit test {name}", "not built")
