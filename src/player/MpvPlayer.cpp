@@ -373,7 +373,12 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         qWarning("mpv: could not register the MIDI stream; MIDI files won't play");
     // ADPCM WAVs whose header misstates their bytes per second, so seeks
     // land where the clock says (WavHeaderFix.h).
-    if (!wavfix::registerProtocol(m_mpv))
+    if (wavfix::registerProtocol(m_mpv)) {
+        m_wavOnLoad = std::make_unique<wavfix::OnLoad>(m_mpv);
+        if (!m_wavOnLoad->ok())
+            m_wavOnLoad.reset();
+    }
+    if (!m_wavOnLoad)
         qWarning("mpv: could not register the WAV stream; skips in some ADPCM WAVs land late");
 
     if (mode == Mode::Render) {
@@ -395,6 +400,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 MpvPlayer::~MpvPlayer()
 {
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+    m_wavOnLoad.reset();   // its client and thread go before the core
     // Any MpvVideoWidget must have freed its render context before this.
     mpv_terminate_destroy(m_mpv);
 }
@@ -516,16 +522,12 @@ void MpvPlayer::load(const QString &path)
     constexpr bool kWindows = false;
 #endif
     // An ADPCM WAV whose header misstates its bytes per second goes through
-    // a stream that puts that figure right, or its seeks land late
-    // (WavHeaderFix.h). The same: everything reported names `path`.
+    // a stream that puts that figure right, or its seeks land late: that is
+    // decided as mpv opens it, on a thread of its own, since reading the
+    // header here could hold the window (WavHeaderFix.h, wavfix::OnLoad).
     const bool local = !path.contains(QLatin1String("://"));
-    QString target;
-    if (local && midi::isMidiFileName(path))
-        target = midi::streamUrl(path);
-    else if (local && wavfix::isWavFileName(path) && wavfix::checkFile(path).needed())
-        target = wavfix::streamUrl(path);
-    else
-        target = pathForMpv(path, kWindows);
+    const QString target = local && midi::isMidiFileName(path) ? midi::streamUrl(path)
+                                                                : pathForMpv(path, kWindows);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {

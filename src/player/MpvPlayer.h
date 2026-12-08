@@ -8,6 +8,8 @@
 #include <QString>
 #include <QVariant>
 
+#include <memory>
+
 class QTimer;
 
 #include "player/MediaLength.h"
@@ -16,6 +18,7 @@ class QTimer;
 struct mpv_handle;
 struct mpv_event;
 struct mpv_node;
+namespace wavfix { class OnLoad; }
 
 /// Thin Qt wrapper around one libmpv core.
 ///
@@ -255,6 +258,9 @@ private:
 
     mpv_handle *m_mpv = nullptr;
     Mode m_mode;
+    // Picks the WAVs that go through the header-fixing stream, off this
+    // thread (WavHeaderFix.h).
+    std::unique_ptr<wavfix::OnLoad> m_wavOnLoad;
 
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.

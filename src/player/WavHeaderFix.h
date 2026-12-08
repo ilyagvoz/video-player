@@ -3,6 +3,9 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <atomic>
+#include <thread>
+
 class QIODevice;
 struct mpv_handle;
 
@@ -23,6 +26,11 @@ struct mpv_handle;
 /// API) that reads the file as it is, with only those four bytes of the
 /// header put right. Files whose header is right, and all other WAVs, are
 /// opened as before. The file on disk is never changed.
+///
+/// Which WAVs need it is decided on a thread of its own (OnLoad), never on
+/// the window's: reading a header can wait, as on a stalled network drive.
+/// And on Windows the stream opens the file the way mpv opens files, so
+/// that it can still be renamed, moved or deleted while it plays.
 namespace wavfix {
 
 /// Where the header's bytes-per-second figure is and what it should say.
@@ -50,7 +58,32 @@ Fix checkFile(const QString &path);
 /// libmpv refused.
 bool registerProtocol(mpv_handle *mpv);
 
-/// The URL to hand mpv's loadfile for the WAV at `path`.
+/// The URL to hand mpv for the WAV at `path`.
 QString streamUrl(const QString &path);
+
+/// Decides, for each file mpv is about to open, whether it goes through the
+/// stream, on a thread of this object's own: mpv's "on_load" hook, on a
+/// client of its own, with checkFile() there. The player hands mpv a WAV
+/// by its path; mpv waits for this before it opens the file, while the
+/// window goes on. Delete it before the mpv core (mpv_terminate_destroy).
+class OnLoad
+{
+public:
+    explicit OnLoad(mpv_handle *mpv);
+    ~OnLoad();
+    OnLoad(const OnLoad &) = delete;
+    OnLoad &operator=(const OnLoad &) = delete;
+
+    /// False if libmpv refused the client or the hook.
+    bool ok() const { return m_ok; }
+
+private:
+    void run();
+
+    mpv_handle *m_client = nullptr;
+    bool m_ok = false;
+    std::atomic<bool> m_stop{false};
+    std::thread m_thread;
+};
 
 } // namespace wavfix
