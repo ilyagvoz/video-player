@@ -12,6 +12,9 @@
 
 #include <string>
 #endif
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 #ifdef Q_OS_MACOS
 #include <unistd.h>
 #endif
@@ -222,8 +225,66 @@ QString windowsFinalPath(const QString &path)
 }
 #endif
 
+} // namespace
+
+namespace mac {
+
+long caseSensitivity(const QString &path)
+{
+#ifdef Q_OS_MACOS
+    // _PC_CASE_SENSITIVE is Darwin's own name (in <unistd.h>): 1 on a
+    // case-sensitive disk, 0 on one that ignores case. No #ifdef around it:
+    // a Mac build without it must fail, not quietly stop asking.
+    return pathconf(QFile::encodeName(path).constData(), _PC_CASE_SENSITIVE);
+#else
+    Q_UNUSED(path);
+    return -1;
+#endif
+}
+
+QString pathKey(const QString &canonicalPath, long caseSensitive)
+{
+    // The usual Mac disks ignore case and the Unicode form of a name (an
+    // accented letter as one character or two). A disk formatted
+    // case-sensitive keeps both apart: there "a.mp4" and "A.mp4" can be two
+    // files. Unknown (the file is gone): as the usual disks.
+    if (caseSensitive != 1)
+        return canonicalPath.normalized(QString::NormalizationForm_C).toCaseFolded();
+    return canonicalPath;
+}
+
+QString withoutDataVolume(const QString &canonicalPath, const QString &dataRoot, const QString &root)
+{
+#ifdef Q_OS_UNIX
+    const QString prefix = dataRoot + QLatin1Char('/');
+    if (!canonicalPath.startsWith(prefix))
+        return canonicalPath;
+    const QString shorter = root + canonicalPath.mid(dataRoot.size());
+    struct stat viaData;
+    struct stat viaRoot;
+    if (::stat(QFile::encodeName(canonicalPath).constData(), &viaData) != 0
+        || ::stat(QFile::encodeName(shorter).constData(), &viaRoot) != 0)
+        return canonicalPath;   // gone, or no such shorter path
+    if (viaData.st_dev != viaRoot.st_dev || viaData.st_ino != viaRoot.st_ino)
+        return canonicalPath;   // another file of the same name
+    return shorter;
+#else
+    Q_UNUSED(dataRoot);
+    Q_UNUSED(root);
+    return canonicalPath;
+#endif
+}
+
+QString key(const QString &canonicalPath, CaseQuery askCase)
+{
+    const QString path = withoutDataVolume(canonicalPath);
+    return pathKey(path, askCase(path));
+}
+
+} // namespace mac
+
 // One spelling for every path that reaches the same local file.
-QString canonicalLocalPath(const QString &path)
+QString localFileKey(const QString &path, mac::CaseQuery askCase)
 {
     const QFileInfo info(path);
     QString canonical;
@@ -238,20 +299,13 @@ QString canonicalLocalPath(const QString &path)
     // Its disks ignore case.
     canonical = canonical.toCaseFolded();
 #elif defined(Q_OS_MACOS)
-    // Its usual disks ignore case and the Unicode form of a name (an accented
-    // letter as one character or two). A disk formatted case-sensitive keeps
-    // both apart: there "a.mp4" and "A.mp4" can be two files. Unknown (the
-    // file is gone): as the usual disks. (_PC_CASE_SENSITIVE is Darwin's
-    // own name: 1 on a case-sensitive disk, 0 on one that ignores case.)
-#ifdef _PC_CASE_SENSITIVE
-    if (pathconf(QFile::encodeName(canonical).constData(), _PC_CASE_SENSITIVE) != 1)
+    canonical = mac::key(canonical, askCase);
 #endif
-        canonical = canonical.normalized(QString::NormalizationForm_C).toCaseFolded();
+#ifndef Q_OS_MACOS
+    Q_UNUSED(askCase);
 #endif
     return canonical;
 }
-
-} // namespace
 
 QString fileId(const QString &path)
 {
@@ -259,9 +313,9 @@ QString fileId(const QString &path)
     const QUrl url(path);
     QString key = path;
     if (url.isLocalFile())
-        key = canonicalLocalPath(url.toLocalFile());
+        key = localFileKey(url.toLocalFile());
     else if (!(url.isValid() && url.scheme().size() > 1))
-        key = canonicalLocalPath(path);
+        key = localFileKey(path);
     return QString::fromLatin1(
         QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
 }

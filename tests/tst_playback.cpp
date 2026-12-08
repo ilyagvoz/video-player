@@ -24,6 +24,9 @@
 
 #include <string>
 #endif
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 using namespace playback;
 using Outcome = HwdecFailureDetector::Outcome;
@@ -57,6 +60,22 @@ struct Plays
     // What the app's next start would leave out of hardware decoding.
     QStringList remembered(int day) { return hwdecmemory::load(s, version, t0.addDays(day)); }
 };
+
+// A stand-in for the disk's answer about case (hwdecmemory::mac::CaseQuery):
+// says `fakeAnswer` and keeps each path it was asked about.
+long fakeAnswer = 0;
+QStringList fakeAsked;
+long fakeCaseQuery(const QString &path)
+{
+    fakeAsked << path;
+    return fakeAnswer;
+}
+
+[[maybe_unused]] bool writeFile(const QString &path)   // unused on Windows
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write("not really a film") > 0;
+}
 
 } // namespace
 
@@ -340,6 +359,153 @@ private slots:
             qInfo("short name: %s", qPrintable(shortPath));
             QCOMPARE(hwdecmemory::fileId(shortPath), id);
         }
+#endif
+    }
+
+    // The macOS rule on its own, on every computer, with each answer a Mac
+    // disk can give: one Unicode form and case-folded, unless the disk keeps
+    // case. (On a usual Mac disk the real-path lookup already gives back the
+    // stored capitals and accents, so the test above can't see this rule.)
+    void macPathKeyFoldsUnlessDiskKeepsCase()
+    {
+        // "Café" with the accent as a second character (NFD, as old Mac
+        // disks store it) and as one character (NFC).
+        const QString nfd = QStringLiteral("/Films/Cafe\u0301 DAMAGED.mp4");
+        const QString nfc = QStringLiteral("/Films/Caf\u00e9 DAMAGED.mp4");
+        const QString folded = QStringLiteral("/films/caf\u00e9 damaged.mp4");
+        QVERIFY(nfd != nfc);
+        for (const long answer : {0L, -1L}) {   // ignores case; can't tell
+            QCOMPARE(hwdecmemory::mac::pathKey(nfd, answer), folded);
+            QCOMPARE(hwdecmemory::mac::pathKey(nfc, answer), folded);
+            QCOMPARE(hwdecmemory::mac::pathKey(folded, answer), folded);
+        }
+        // A case-sensitive disk: the path exactly as given.
+        QCOMPARE(hwdecmemory::mac::pathKey(nfd, 1), nfd);
+        QCOMPARE(hwdecmemory::mac::pathKey(nfc, 1), nfc);
+        QCOMPARE(hwdecmemory::mac::pathKey(folded, 1), folded);
+    }
+
+    // The macOS step asks the disk about the path as the system spells it,
+    // before any folding, and follows the answer.
+    void macKeyAsksTheDiskAboutTheRealPath()
+    {
+        const QString path = QStringLiteral("/Films/Cafe\u0301 DAMAGED.mp4");   // no such file
+        const QString folded = QStringLiteral("/films/caf\u00e9 damaged.mp4");
+        const struct { long answer; QString key; } cases[] = {{1, path}, {0, folded}, {-1, folded}};
+        for (const auto &c : cases) {
+            fakeAnswer = c.answer;
+            fakeAsked.clear();
+            QCOMPARE(hwdecmemory::mac::key(path, &fakeCaseQuery), c.key);
+            QCOMPARE(fakeAsked, QStringList{path});
+        }
+    }
+
+    // A path through the Mac's own way to its data disk
+    // (/System/Volumes/Data/Users/... for /Users/...) is the usual path when
+    // both are the very same file, and only then. Here two folders stand in
+    // for the two roots, and a hard link for the second way to one file.
+    void macDataVolumePathIsTheSameFile()
+    {
+#ifdef Q_OS_UNIX
+        using hwdecmemory::mac::withoutDataVolume;
+        QTemporaryDir dir;
+        const QString top = QFileInfo(dir.path()).canonicalFilePath();
+        const QString data = top + QStringLiteral("/Data");
+        const QString root = top + QStringLiteral("/root");
+        QVERIFY(QDir().mkpath(data + QStringLiteral("/Users/me")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/Users/me")));
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/DataX/Users/me")));
+        const QString same = QStringLiteral("/Users/me/Damaged.mp4");
+        const QString other = QStringLiteral("/Users/me/Copy.mp4");
+        const QString alone = QStringLiteral("/Users/me/Alone.mp4");
+        QVERIFY(writeFile(data + same));
+        QVERIFY(::link(QFile::encodeName(data + same).constData(), QFile::encodeName(root + same).constData()) == 0);
+        QVERIFY(writeFile(data + other));
+        QVERIFY(writeFile(root + other));   // same name, another file
+        QVERIFY(writeFile(data + alone));
+        QVERIFY(writeFile(top + QStringLiteral("/DataX") + same));
+        // A folder whose name only starts like the data folder's.
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/rootX/Users/me")));
+        QVERIFY(::link(QFile::encodeName(top + QStringLiteral("/DataX") + same).constData(),
+                       QFile::encodeName(top + QStringLiteral("/rootX") + same).constData()) == 0);
+
+        QCOMPARE(withoutDataVolume(data + same, data, root), root + same);
+        QCOMPARE(withoutDataVolume(data + other, data, root), data + other);
+        QCOMPARE(withoutDataVolume(data + alone, data, root), data + alone);
+        QCOMPARE(withoutDataVolume(data + QStringLiteral("/Users/me/Gone.mp4"), data, root),
+                 data + QStringLiteral("/Users/me/Gone.mp4"));
+        QCOMPARE(withoutDataVolume(top + QStringLiteral("/DataX") + same, data, root),
+                 top + QStringLiteral("/DataX") + same);   // only the whole folder name
+        QCOMPARE(withoutDataVolume(root + same, data, root), root + same);
+        // Nothing to do on this computer's own paths (no such data folder
+        // here, or the path isn't under it).
+        QCOMPARE(withoutDataVolume(data + same), data + same);
+#else
+        QSKIP("needs hard links and file numbers; only macOS calls it");
+#endif
+    }
+
+    // On a Mac only: the app's real path through the Mac branch, with the
+    // real disk's answer. Fails if that branch is left out, asks nothing,
+    // ignores the answer, or doesn't fold a name the disk can't vouch for.
+    void macFileKeyGoesThroughTheMacBranch()
+    {
+#ifdef Q_OS_MACOS
+        QTemporaryDir dir;
+        const QString films = dir.filePath(QStringLiteral("films"));
+        QVERIFY(QDir().mkpath(films));
+        const QString a = films + QStringLiteral("/Damaged Cafe\u0301.mp4");
+        QVERIFY(writeFile(a));
+        const QString canonical = QFileInfo(a).canonicalFilePath();
+        QVERIFY(!canonical.isEmpty());
+
+        // The real disk answers (0: ignores case, the usual Mac disk; 1:
+        // formatted case-sensitive), and can't for a file that isn't there.
+        const long answer = hwdecmemory::mac::caseSensitivity(canonical);
+        qInfo("this Mac's disk %s case", answer == 1 ? "keeps" : answer == 0 ? "ignores" : "can't tell");
+        QVERIFY2(answer == 0 || answer == 1, qPrintable(QString::number(answer)));
+        QCOMPARE(hwdecmemory::mac::caseSensitivity(films + QStringLiteral("/Gone.mp4")), -1L);
+
+        // The app's key is the Mac step's, folded unless the disk keeps case.
+        const QString key = hwdecmemory::localFileKey(a);
+        QCOMPARE(key, hwdecmemory::mac::key(canonical, &hwdecmemory::mac::caseSensitivity));
+        QCOMPARE(key, answer == 1 ? canonical
+                                  : canonical.normalized(QString::NormalizationForm_C).toCaseFolded());
+        // It asks the disk about the real path, and follows the answer,
+        // whichever kind of disk this Mac has.
+        const struct { long answer; QString key; } cases[] = {
+            {1, canonical},
+            {0, canonical.normalized(QString::NormalizationForm_C).toCaseFolded()},
+            {-1, canonical.normalized(QString::NormalizationForm_C).toCaseFolded()}};
+        for (const auto &c : cases) {
+            fakeAnswer = c.answer;
+            fakeAsked.clear();
+            QCOMPARE(hwdecmemory::localFileKey(a, &fakeCaseQuery), c.key);
+            QCOMPARE(hwdecmemory::localFileKey(QUrl::fromLocalFile(a).toLocalFile(), &fakeCaseQuery), c.key);
+            QCOMPARE(fakeAsked, (QStringList{canonical, canonical}));
+        }
+
+        // A file that is gone gets no help from the real-path lookup: only
+        // the Mac branch makes these two spellings one file.
+        const QString gone = films + QStringLiteral("/GONE Cafe\u0301.MP4");
+        const QString goneOther = films + QStringLiteral("/gone caf\u00e9.mp4");
+        QVERIFY(!QFileInfo::exists(gone) && !QFileInfo::exists(goneOther));
+        QCOMPARE(hwdecmemory::localFileKey(gone),
+                 QDir::cleanPath(gone).normalized(QString::NormalizationForm_C).toCaseFolded());
+        QCOMPARE(hwdecmemory::fileId(gone), hwdecmemory::fileId(goneOther));
+
+        // The same file through the system's path to the data disk (macOS
+        // 10.15 and later).
+        const QString viaData = QStringLiteral("/System/Volumes/Data") + canonical;
+        if (QFileInfo::exists(viaData)) {
+            QCOMPARE(hwdecmemory::fileId(viaData), hwdecmemory::fileId(a));
+            QCOMPARE(hwdecmemory::fileId(QUrl::fromLocalFile(viaData).toString()), hwdecmemory::fileId(a));
+        } else {
+            qInfo("no %s here: nothing to compare", qPrintable(viaData));
+        }
+#else
+        QCOMPARE(hwdecmemory::mac::caseSensitivity(QDir::tempPath()), -1L);
+        QSKIP("macOS only: the Mac branch isn't built here");
 #endif
     }
 
