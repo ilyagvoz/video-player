@@ -34,7 +34,12 @@ that before the .dmg is made, and again after the app has run.
       Checks what the app really loaded when it ran with
       DYLD_PRINT_LIBRARIES=1 (dyld writes "dyld[<pid>]: <UUID> <path>" for
       each image to stderr): fails on any image outside the bundle and the
-      system, and when the log holds no such list at all.
+      system, naming it, and when the log holds no such list at all. An
+      add-on that macOS itself may load into any app from this Mac's own
+      add-on folders (input methods, audio and video plug-ins, camera
+      plug-ins and the like, in /Library or a user's ~/Library) is not the
+      app's: it is listed as a note, never a failure. A library from
+      Homebrew, MacPorts, a build folder or any other place still fails.
 
 Standard library only; runs with the Python 3.9 that comes with the Xcode
 command line tools, and on Linux for the tests
@@ -76,14 +81,33 @@ FILE_TYPES = {1: "object", 2: "executable", 6: "dylib", 8: "bundle"}
 
 # Where macOS keeps its own libraries (most only inside dyld's shared cache).
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/", "/Library/Apple/")
-# What macOS may add to any app's process at run time; not the app's own
-# dependencies, so the run-time check notes them and does not fail.
-HOST_PLUGIN_PREFIXES = (
-    "/Library/Audio/Plug-Ins/",
-    "/Library/Input Methods/",
-    "/Library/Components/",
-    "/Library/QuickTime/",
+# What macOS may add to any app's process at run time, from this Mac's own
+# add-on folders: input methods, Audio Units and audio drivers, QuickTime
+# components, camera (CoreMediaIO) plug-ins, professional video codecs
+# (/Library/Video/Professional Video Workflow Plug-Ins, loaded by
+# VideoToolbox), colour pickers, Core Image units and the like. They are
+# another program's, installed on this Mac, not the app's own dependencies,
+# so the run-time check lists them as notes and does not fail on them. The
+# same folders exist in /Library and in each user's ~/Library. Nothing the
+# app ships, and no package manager (Homebrew, MacPorts) or build folder,
+# puts a library here.
+HOST_ADDON_FOLDERS = (
+    "Input Methods/",
+    "InputManagers/",
+    "Audio/Plug-Ins/",
+    "Audio/MIDI Drivers/",
+    "Components/",
+    "QuickTime/",
+    "CoreMediaIO/",
+    "Video/",
+    "ColorPickers/",
+    "Graphics/",
+    "Contextual Menu Items/",
+    "ScriptingAdditions/",
+    "Spelling/",
 )
+# A user's home folder in dyld's list (dyld prints real paths).
+_USER_LIBRARY = re.compile(r"^(?:/System/Volumes/Data)?(?:/Users/[^/]+|/private/var/root|/var/root)/Library/")
 
 
 class MachOError(Exception):
@@ -245,7 +269,7 @@ class Bundle:
         try:
             with open(info, "rb") as f:
                 name = plistlib.load(f).get("CFBundleExecutable")
-        except (OSError, plistlib.InvalidFileException, ValueError):
+        except Exception:   # unreadable or not a dictionary: found below by its type
             pass
         if name and os.path.join(macos, name) in self.files:
             return os.path.join(macos, name)
@@ -505,7 +529,42 @@ def fix_rpaths(bundle, out, tool):
 
 # --- what dyld really loaded ------------------------------------------------------
 
-DYLD_LINE = re.compile(r"^(?:dyld\[\d+\]: )?<[0-9A-Fa-f-]*> (/.*)$")
+# dyld 4 (Loader::logLoad): "<%s> %s" after the "dyld[<pid>]: " prefix, the
+# image's UUID, or "no uuid" for an image without one.
+DYLD_LINE = re.compile(r"^(?:dyld\[\d+\]: )?<(?:[0-9A-Fa-f-]*|no uuid)> (/.*)$")
+
+
+def _home_libraries():
+    """This user's ~/Library, as given and as dyld prints it (real path)."""
+    out = []
+    home = os.path.expanduser("~")
+    if home and home != "~" and home != "/":
+        for h in (home, os.path.realpath(home)):
+            p = h.rstrip("/") + "/Library/"
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def host_addon(path):
+    """True for an add-on that macOS loads into apps from this Mac's own
+    add-on folders (/Library/<folder>/, ~/Library/<folder>/)."""
+    p = os.path.normpath(path)
+    lib = None
+    if p.startswith("/Library/"):
+        lib = "/Library/"
+    else:
+        m = _USER_LIBRARY.match(p)
+        if m:
+            lib = m.group(0)
+        else:
+            for h in _home_libraries():
+                if p.startswith(h):
+                    lib = h
+                    break
+    if lib is None:
+        return False
+    return p[len(lib):].startswith(HOST_ADDON_FOLDERS)
 
 
 def check_dyld_log(bundle, log_path, out):
@@ -520,6 +579,7 @@ def check_dyld_log(bundle, log_path, out):
     seen = set()
     inside = 0
     system = 0
+    addons = 0
     for img in images:
         if img in seen:
             continue
@@ -528,12 +588,15 @@ def check_dyld_log(bundle, log_path, out):
             inside += 1
         elif is_system(img):
             system += 1
-        elif img.startswith(HOST_PLUGIN_PREFIXES):
-            notes.append("loaded %s: a plug-in this Mac adds to every app, not part of the app" % img)
+        elif host_addon(img):
+            addons += 1
+            notes.append("loaded %s: an add-on from this Mac's own add-on folders, which macOS "
+                         "may load into any app; not part of the app, so not a failure" % img)
         else:
             problems.append("the app loaded %s, outside the app and the system" % img)
-    out.write("dyld listed %d images: %d from the app, %d from the system.\n"
-              % (len(seen), inside, system))
+    out.write("dyld listed %d images: %d from the app, %d from the system (macOS), "
+              "%d add-ons from this Mac's add-on folders.\n"
+              % (len(seen), inside, system, addons))
     if inside == 0 or system == 0:
         problems.append("dyld's list of loaded libraries is missing or incomplete (%d from the "
                         "app, %d from the system): run the app with DYLD_PRINT_LIBRARIES=1 and "
