@@ -78,7 +78,6 @@ QByteArray string8(const QByteArray &body, qint64 &at)
 // number on.
 struct Track {
     quint16 number = 0;
-    bool picture = false;
     bool ra144 = false;
 };
 
@@ -118,7 +117,6 @@ Track readTrack(const QByteArray &body)
         return t;
     const qint64 length = be32(body.constData() + at);
     const QByteArray codec = body.mid(at + 4, std::min<qint64>(length, body.size() - at - 4));
-    t.picture = mime.startsWith("video/") || codec.mid(4, 4) == "VIDO";
     t.ra144 = mime.startsWith("audio/") && isRa144(codec);
     return t;
 }
@@ -137,7 +135,6 @@ Fix check(QIODevice &file)
         return done({});
     const qint64 size = file.size();
     qint64 at = be32(head + 4);   // the .RMF chunk's own length (18)
-    bool picture = false;
     QList<quint16> ra144;
     qint64 dataStart = -1;
     qint64 dataEnd = 0;
@@ -159,13 +156,12 @@ Fix check(QIODevice &file)
         if (std::memcmp(chunk, "MDPR", 4) == 0) {
             const QByteArray body = file.read(std::min(length - 10, kMaxStreamHeader));
             const Track t = readTrack(body);
-            picture = picture || t.picture;
             if (t.ra144)
                 ra144.append(t.number);
         }
         at += length;
     }
-    if (dataStart < 0 || !picture || ra144.isEmpty())
+    if (dataStart < 0 || ra144.isEmpty())
         return done({});
 
     // The first packets: does a 14.4 track's time stand at 0:00?
@@ -198,6 +194,30 @@ Fix check(QIODevice &file)
     fix.dataStart = dataStart;
     fix.dataEnd = dataEnd;
     return done(fix);
+}
+
+std::optional<double> soundSeconds(QIODevice &file)
+{
+    const qint64 start = file.pos();
+    const Fix fix = check(file);
+    if (!fix.needed())
+        return std::nullopt;
+    // Every packet's header, as Times reads them, the frames counted per
+    // track. A header that makes no sense ends the count: what follows is
+    // read as it is, and so isn't sound mpv's clock counts.
+    std::vector<qint64> frames(size_t(fix.streams.size()), 0);
+    for (qint64 p = fix.dataStart; p + kPacketHeader <= fix.dataEnd;) {
+        char h[kPacketHeader];
+        if (!readAt(file, p, h, kPacketHeader) || be16(h) != 0 || be16(h + 2) <= kPacketHeader)
+            break;
+        const qint64 length = be16(h + 2);
+        const qsizetype k = fix.streams.indexOf(be16(h + 4));
+        if (k >= 0)
+            frames[size_t(k)] += (length - kPacketHeader) / kFrameBytes;
+        p += length;
+    }
+    file.seek(start);
+    return double(*std::max_element(frames.begin(), frames.end())) * kFrameMs / 1000.0;
 }
 
 Times::Times(QIODevice &packets, const Fix &fix)
@@ -333,6 +353,14 @@ Fix checkFile(const QString &path)
     return check(file);
 }
 
+std::optional<double> soundSecondsFile(const QString &path)
+{
+    QFile file;
+    if (!localstreams::openToRead(file, path))
+        return std::nullopt;
+    return soundSeconds(file);
+}
+
 bool registerProtocol(mpv_handle *mpv)
 {
     return mpv_stream_cb_add_ro(mpv, kProtocol, nullptr, streamOpen) >= 0;
@@ -342,6 +370,11 @@ QString streamUrl(const QString &path)
 {
     return QLatin1String(kProtocol) + QLatin1String("://")
            + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+bool isStreamUrl(const QString &url)
+{
+    return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
 }
 
 } // namespace ra144fix

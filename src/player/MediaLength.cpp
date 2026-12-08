@@ -180,7 +180,7 @@ bool implausibleVideoLength(double seconds, qint64 bytes)
     return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;
 }
 
-Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec)
+Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec, bool soundTimesFixed)
 {
     // Measured with mpv 0.37 and FFmpeg 6.1 on 30-second files: a seek to
     // the middle, to 1 s or to the start stops the file at once (raw H.264
@@ -189,13 +189,18 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
     // undone, the file has to be opened again. RealAudio 14.4 alone fails
     // with or without the length in its header (a .ra written to a file
     // states none, one written to a pipe an hour); with RealVideo it seeks.
+    // Both are FFmpeg's RealMedia (".RMF"), with every 14.4 packet stamped
+    // 0:00: read with those times put right, 14.4 alone seeks too, landing
+    // where it was asked to (a skip to 1, 2, 3 and 5.5 s in an 8 s file,
+    // written to a pipe and to a file). RealAudio 1.0 (".ra" 0xfd) has no
+    // packets to put right, and still fails.
     static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
                                         QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
                                         QStringLiteral("swf"), QStringLiteral("roq")};
     Seeking s;
     if (kNoSeek.contains(format)) {
         s.canSeek = false;
-    } else if (format == QLatin1String("rm")
+    } else if (format == QLatin1String("rm") && !soundTimesFixed
                && (!(seconds > 0) || audioOnlyCodec == QLatin1String("ra_144"))) {
         s.canSeek = false;
         s.clockRuns = false;

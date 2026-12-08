@@ -4,13 +4,15 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <optional>
 #include <utility>
 #include <vector>
 
 class QIODevice;
 struct mpv_handle;
 
-/// RealMedia videos whose sound is RealAudio 14.4, as FFmpeg writes them.
+/// RealMedia files whose sound is RealAudio 14.4, as FFmpeg writes them:
+/// videos, and sound alone (.rm, or .ra as FFmpeg names it).
 ///
 /// FFmpeg's RealMedia writer stamps every 14.4 sound packet with the time
 /// 0:00 (it works out a packet's time from the codec's frame length, which
@@ -25,10 +27,14 @@ struct mpv_handle;
 /// So the app hands mpv such a file through a stream of its own
 /// ("vpra144://", mpv's stream_cb API) that reads the file as it is, with
 /// only the 14.4 packets' times put right: 20 ms for every 20-byte frame
-/// before them in that track. Files whose sound packets carry their times,
-/// as the format means them to, other sound, and 14.4 sound with no
-/// picture (RealAudio, which medialength::seekingFor() keeps from
-/// seeking) are opened as before. The file on disk is never changed.
+/// before them in that track. With sound alone mpv's clock then runs, and a
+/// skip lands where it was asked to (before, the clock stood still and any
+/// skip ended the file, so medialength::seekingFor() kept such a file from
+/// seeking; it still does when the times weren't put right). Files whose
+/// sound packets carry their times, as the format means them to, other
+/// sound, and RealAudio 1.0 (".ra" 0xfd, an older format with no packets,
+/// which FFmpeg can't write) are opened as before. The file on disk is
+/// never changed.
 ///
 /// Which files need it is decided as mpv opens them, on a thread of its
 /// own, never on the window's (LocalStreams.h), and such a file is read to
@@ -46,10 +52,20 @@ struct Fix {
 
 /// Reads the RealMedia headers of `file` (open, any position) and the
 /// first packets' headers, and says whether the times of its 14.4 sound
-/// need putting right: only in a file with a picture track, and only when
-/// at least 5 packets (100 ms) of that sound in its first 256 packets all
-/// say 0:00. Leaves the position where it was.
+/// need putting right: only when at least 5 packets (100 ms) of that sound
+/// in its first 256 packets all say 0:00. Leaves the position where it was.
 Fix check(QIODevice &file);
+
+/// How long the sound lasts in a file that check() says needs its times
+/// put right, in seconds: 20 ms a 14.4 frame, in its longest such track. Its
+/// header doesn't say: written to a pipe it states an hour, and written to
+/// a file FFmpeg states none. Reads every packet's header (12 bytes for
+/// each 20 ms of sound alone), so call it off the window's thread.
+/// Nothing if the file needs no fix. Leaves the position where it was.
+std::optional<double> soundSeconds(QIODevice &file);
+
+/// soundSeconds() on the file at `path`; nothing if it can't be read.
+std::optional<double> soundSecondsFile(const QString &path);
 
 /// True for the file names that may be RealMedia (.rm, .rmvb, .ra).
 bool isRealMediaFileName(const QString &path);
@@ -87,5 +103,9 @@ bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv's loadfile for the file at `path`.
 QString streamUrl(const QString &path);
+
+/// True if mpv opened `url` (its stream-open-filename) through this stream:
+/// the file's 14.4 sound times were put right.
+bool isStreamUrl(const QString &url);
 
 } // namespace ra144fix

@@ -327,6 +327,7 @@ private:
     qint64 m_fileBytes = 0;
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
+    bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;

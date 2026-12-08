@@ -113,7 +113,9 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
-# 10 s; RealAudio 1.0 (14.4) whose clock stands still, 6 s
+# 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
+# seek in it as it is (its clock stands still), but the app reads it with
+# its sound's times put right (Ra144TimeFix.h), and it seeks
 ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=10" \
        -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -f h264 raw_160x90.h264
 ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=10" \
@@ -123,6 +125,14 @@ ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a r
 # The same written to a pipe, as a stream recorder writes it: its header
 # states an hour
 ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a real_144 -f rm - > tone_ra144_piped.ra
+# RealAudio 1.0 (".ra" 0xfd), which FFmpeg can't write: the frames of
+# tone_ra144.ra with the old header (make_tone_ra1.py), 6 s
+python3 make_tone_ra1.py tone_ra144.ra tone_ra144_v1.ra
+# RealAudio 14.4 sound alone, a tone each second (400 Hz + 200 Hz a
+# second), 8 s, written to a pipe: its header states an hour, and FFmpeg
+# stamps all its sound 0:00 (Ra144TimeFix.h)
+ffmpeg -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
+       -c:a real_144 -ac 1 -f rm - > tone_steps_ra144_piped.rm
 # RealVideo with RealAudio 14.4 sound, a tone each second (400 Hz + 200 Hz
 # a second, as tst_player's stepTone()), 8 s, written to a pipe: its header
 # states an hour, and FFmpeg stamps all its sound 0:00 (Ra144TimeFix.h)
@@ -171,6 +181,8 @@ ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
-| raw_160x90.h264, flash_160x96.swf, tone_ra144.ra, tone_ra144_piped.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_piped.ra states a length of an hour |
+| raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still |
+| tone_ra144.ra, tone_ra144_piped.ra | RealAudio 14.4 sound alone in RealMedia, as FFmpeg writes it, 6 s: no length in its header, or (written to a pipe) an hour. Read with its times put right, it seeks and shows 6 s (tst_player) |
+| tone_steps_ra144_piped.rm | RealAudio 14.4 sound alone, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: skips land, each second's tone in place after them (tst_player, tst_window). About 13 KB |
 | rv10_ra144_piped.rm | RealVideo 160x96 + RealAudio 14.4, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: seeks and keeps its sound through a skip (tst_player, tst_window). About 66 KB |
 | rv10_ac3_piped.rm | RealVideo 160x96 + AC-3, 8 s, header states an hour, no index: skips land among the packets mpv has read, not by FFmpeg's search (tst_player). About 87 KB |

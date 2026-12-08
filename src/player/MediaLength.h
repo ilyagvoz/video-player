@@ -48,7 +48,11 @@ struct Seeking {
 /// a length, or RealAudio 14.4 sound alone), whose clock doesn't move
 /// either: a .ra written to a pipe, as a stream recorder writes it, states
 /// an hour in its header. A RealMedia file with a length and other sound or
-/// a picture (.rm, .rmvb) has an index and seeks.
-Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec = {});
+/// a picture (.rm, .rmvb) has an index and seeks. `soundTimesFixed`: the
+/// file is RealMedia whose 14.4 sound the app reads with its times put
+/// right (Ra144TimeFix.h); its clock runs and it seeks, sound alone too,
+/// whatever length it states.
+Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec = {},
+                   bool soundTimesFixed = false);
 
 } // namespace medialength
