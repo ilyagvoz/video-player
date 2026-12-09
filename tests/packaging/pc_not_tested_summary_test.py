@@ -39,8 +39,11 @@ print what build-macos.sh's awk program (NOTES_AWK) prints. This test:
    reads both through test-notes.py right after each step, unless the step
    didn't run, names tst_window (which the PC run leaves out), prints the
    lines under their step on the screen and in the summary file, and the
-   second line when any test didn't run; and it stays plain ASCII. Whether
-   Windows PowerShell runs these lines as read is not run.
+   second line when any test didn't run; and it stays plain ASCII. It reads
+   the script twice: as it is, and with Windows' line ends, as Git for
+   Windows checks it out on the owner's PC (core.autocrlf=true, its
+   installer's default), where this test runs too. Whether Windows
+   PowerShell runs these lines as read is not run.
 
 Usage: pc_not_tested_summary_test.py [CMAKE CTEST [GENERATOR [MAKE_PROGRAM]]]
        (exit 0 when every case holds)
@@ -67,6 +70,9 @@ def expect(name, ok, detail=""):
         FAILURES.append(name)
         if detail:
             print("    " + detail.replace("\n", "\n    "))
+
+
+_expect = expect
 
 
 def read(p):
@@ -379,15 +385,21 @@ def test_same_as_mac(tmp, real=None):
 
 # --- 3. the PC script, by reading ------------------------------------------------------
 
-def test_pc():
-    raw = open(PC, "rb").read()
+def test_pc(raw, where=""):
+    """Reads build-windows.ps1 (its bytes): where says how its lines end."""
+    def expect(name, ok, detail=""):   # each case names the line ends it read
+        _expect(name + where, ok, detail)
     try:
         raw.decode("ascii")
         ascii_ok = True
     except UnicodeDecodeError:
         ascii_ok = False
     expect("PC: build-windows.ps1 is plain ASCII (Windows PowerShell 5.1 reads it in the PC's code page)", ascii_ok)
-    text = raw.decode("ascii", errors="replace")
+    # The cases below read the script's lines as lines, whatever ends them:
+    # Git for Windows checks text files out with Windows' line ends unless
+    # told otherwise (core.autocrlf=true, its installer's default), so on
+    # the owner's PC this file ends its lines in CR LF.
+    text = raw.decode("ascii", errors="replace").replace("\r\n", "\n")
 
     m = re.search(r"^function Get-TestNotes\(.*?^\}$", text, re.M | re.S)
     gtn = m.group(0) if m else ""
@@ -483,7 +495,11 @@ def main():
         test_same_as_mac(tmp, real)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    test_pc()
+    raw = open(PC, "rb").read()
+    test_pc(raw)
+    # As a clone on the owner's PC has it (Git for Windows' default): every
+    # line ending in CR LF. The same cases must hold.
+    test_pc(raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"), " (Windows' line ends)")
     if FAILURES:
         print("\n%d case(s) failed" % len(FAILURES))
         return 1
