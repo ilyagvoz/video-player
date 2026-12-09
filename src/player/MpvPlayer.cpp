@@ -485,6 +485,22 @@ void MpvPlayer::setReadDelayForTests(int ms)
     g_readDelayMs = std::max(0, ms);
 }
 
+void MpvPlayer::holdReadAnswersForTests(bool hold)
+{
+    m_holdReadAnswers = hold;
+    if (!hold)
+        passReadAnswersForTests();
+}
+
+void MpvPlayer::passReadAnswersForTests()
+{
+    const auto held = std::exchange(m_heldReadAnswers, {});
+    for (const auto &[read, value] : held) {
+        if (read.context)
+            read.done(value);
+    }
+}
+
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
 {
     NodeBuilder node(value);
@@ -1204,8 +1220,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             QVariant value;
             if (event.error >= 0 && prop && prop->format == MPV_FORMAT_NODE && prop->data)
                 value = nodeToVariant(static_cast<mpv_node *>(prop->data));
-            if (read.context)
-                read.done(value);
+            if (read.context) {
+                if (m_holdReadAnswers)
+                    m_heldReadAnswers.emplace_back(read, value);
+                else
+                    read.done(value);
+            }
         } else if ((event.reply_userdata & kLengthReplyTag)
             && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
