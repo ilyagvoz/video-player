@@ -20,8 +20,10 @@ second, so the pitch heard on an output says where in the film it is. After
 each move the film must have gone on from where it was (no restart to 0:00,
 no stall), and the sound may not have been silent on both outputs for longer
 than MAX_GAP_S. Once the sound has arrived on an output it must play on
-there: a break of up to HOLD_GAP_S passes (a busy machine's sound server can
-miss a tenth of a second), a longer one fails (a pause, a mute, a stall).
+there, at its own pace: breaks that together last up to HOLD_GAP_S pass (a
+busy machine's sound server can miss a tenth of a second), more fails (a
+pause, a mute, a stall, choppy sound), and so does a film more than
+POS_BEHIND_S behind where it should be (a jump back).
 
 Needs pulseaudio, pactl and parec (Ubuntu: pulseaudio, pulseaudio-utils) and
 an X display for the app (ctest runs it under tests/tools/with-xvfb.sh).
@@ -57,16 +59,18 @@ START_WAIT_S = 15.0   # the app's start, the sound's first samples (CI load)
 MOVE_WAIT_S = 4.0     # for the sound to arrive at the new default output
 HOLD_S = 1.5          # how long it must then stay there, and only there
 MAX_GAP_S = 1.0       # the longest silence allowed on both outputs at a move
-# The longest break allowed once the sound has arrived on an output, while it
-# is held there. A starved sound server, on a machine busy with other work,
-# was seen to drop 80-95 ms; the player's own faults (a pause, a mute, a
-# sound restart, a stall) leave 0.3 s or more. Smaller than MAX_GAP_S, as no
-# move is going on then.
+# How long the breaks in the sound may last, all together, once the sound has
+# arrived on an output, while it is held there. A starved sound server, on a
+# machine busy with other work, was seen to drop 80-95 ms; the player's own
+# faults (a pause, a mute, a sound restart, a stall) leave 0.25 s or more,
+# and choppy sound adds up past it. Smaller than MAX_GAP_S, as no move is
+# going on then.
 HOLD_GAP_S = 0.2
 # Where the film is, by its pitch, against where it should be (where it was
-# plus the time since). A restart puts it seconds back, a stall falls behind
-# by the length of the stall; the pitch reading itself is good to about 0.2 s.
-POS_BEHIND_S = 1.2
+# plus the time since). A restart or a jump back puts it behind; a stall
+# leaves a break in the sound too. The pitch reading, which leaves breaks
+# out, was at most 0.15 s behind in 20 runs beside full CPU load.
+POS_BEHIND_S = 0.35
 POS_AHEAD_S = 0.6
 
 
@@ -327,11 +331,12 @@ class Run:
 
     def hold(self, sink, other, at, pos_at, what):
         """`sink` plays, alone, for HOLD_S, and the film goes on at its own
-        pace from (at, pos_at), with no break in the sound longer than
-        HOLD_GAP_S. Returns the newest (time, position)."""
+        pace from (at, pos_at), with breaks in the sound that together last
+        no longer than HOLD_GAP_S. Returns the newest (time, position)."""
         rec = self.recorders[sink]
         offset = os.path.getsize(rec.path) & ~1
-        silent_run = longest = 0
+        silent_run = longest = breaks = 0
+        BREAK_MIN = int(0.02 * RATE)
         end = time.monotonic() + HOLD_S
         last = (at, pos_at)
         bad_since = None
@@ -342,15 +347,22 @@ class Run:
             # Every sample the output got since the hold began: the longest
             # run of silence in them is the longest break in the sound.
             samples, offset = rec.read_from(offset)
+            # A run of 20 ms or more is a break (a tone's own crossings are
+            # a sample or two); all breaks together may last HOLD_GAP_S, so
+            # sound that keeps breaking off (choppy) fails too.
             for x in samples:
                 if -QUIET <= x <= QUIET:
                     silent_run += 1
                     longest = max(longest, silent_run)
                 else:
+                    if silent_run >= BREAK_MIN:
+                        breaks += silent_run
                     silent_run = 0
-            if longest / RATE > HOLD_GAP_S:
-                raise Failure(f"{what}: the sound on '{sink}' broke off for {longest / RATE:.2f} s after "
-                              f"it had arrived (at most {HOLD_GAP_S} s)")
+            in_breaks = breaks + (silent_run if silent_run >= BREAK_MIN else 0)
+            if longest / RATE > HOLD_GAP_S or in_breaks / RATE > HOLD_GAP_S:
+                raise Failure(f"{what}: the sound on '{sink}' broke off after it had arrived: "
+                              f"longest break {longest / RATE:.2f} s, all breaks {in_breaks / RATE:.2f} s "
+                              f"(at most {HOLD_GAP_S} s)")
             if seen[other][0] > QUIET:
                 raise Failure(f"{what}: sound on '{other}' too (peak {seen[other][0]}), not only on '{sink}'")
             p, pos = seen[sink]

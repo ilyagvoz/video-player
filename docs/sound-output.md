@@ -58,24 +58,34 @@ second, so the pitch on an output says where in the film the sound is from.
    speakers.
 
 After each move the film must have gone on from where it was, at its own
-pace (a restart or a stall fails it), and the two outputs together may not
-be silent for more than 1 s. Then the sound must stay on the new output
-alone for 1.5 s, playing on: a break of up to 0.2 s passes, since a sound
-server on a busy machine can drop about a tenth of a second (80-95 ms was
-seen), while a pause, a mute or a reload of the sound output in the player
-leaves 0.25 s or more. It judges by the samples the outputs get, not by
-what the player reports.
+pace, and the two outputs together may not be silent for more than 1 s.
+Then the sound must stay on the new output alone for 1.5 s, playing on:
+
+- Breaks in the sound may last 0.2 s all together. A sound server on a
+  busy machine can drop about a tenth of a second (80-95 ms was seen),
+  while a pause, a mute or a reload of the sound output in the player
+  leaves 0.25 s or more, and choppy sound adds up past it.
+- By its pitch, the film may be at most 0.35 s behind where it should be
+  (where it was plus the time since) and 0.6 s ahead. Normal runs beside
+  full CPU load were at most 0.15 s behind; a jump back of 0.5 s is 0.5 s
+  behind. A jump back of 0.3 s or less passes.
+
+It judges by the samples the outputs get, not by what the player reports.
 
 It fails when broken on purpose: a stand-in player whose stream may not be
 moved (the sound stays on the speakers), and the app changed to jump back
 to the start, to pause for 1.5 s, or to mute for 1.5 s just after the
 switch, all went red. So did the real app broken from outside through
 mpv's IPC (`--extra-mpv-option input-ipc-server=...`) once the sound had
-reached the headphones: a jump to the start, back 0.5 s or 1 s, or ahead
-2 s; a pause of 0.3, 0.7 or 1.5 s; a mute of 0.7 or 1.5 s; one reload of
-the sound output; the volume down to 5 %; and a helper that moved the
-stream back to the speakers every 50 ms. A pause of 0.08 or 0.15 s and a
-mute of 0.1 s pass. Choosing `audio-device=pulse/speakers` is no such
+reached the headphones: a jump to the start; an exact jump back of 0.5 s
+or 1 s, and mpv's usual (keyframe) jump back of 1 s; a jump ahead of 2 s;
+a pause of 0.3, 0.7 or 1.5 s; a mute of 0.7 or 1.5 s; choppy sound (four
+or five mutes or pauses of 0.1-0.12 s, 0.3 s apart); one reload of the
+sound output; the volume down to 5 %; and a helper that moved the stream
+back to the speakers every 50 ms. One pause of 0.08 or 0.15 s, or one mute
+of 0.1 s, passes; two pauses of 0.08 s fail, as each leaves about 0.12 s
+of silence. A reload of the sound output at the moment the default
+changes, which is what mpv does on Windows and macOS, passes (6 of 6). Choosing `audio-device=pulse/speakers` is no such
 break on Linux: PulseAudio moves the stream anyway.
 
 Details of the set-up, learned the hard way:
