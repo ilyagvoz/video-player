@@ -300,16 +300,22 @@ def real_ctest(tmp, cmake, ctest, generator=None, make=None):
     """Runs the stand-ins with a real ctest; returns its LastTest.log and its output file, or None."""
     src, build = os.path.join(tmp, "real-src"), os.path.join(tmp, "real-build")
     os.makedirs(src)
-    with open(os.path.join(src, "emit.py"), "w") as f:
+    # In UTF-8, which CMake reads: Python's own path is in the file, and on a
+    # PC whose user name has letters outside English (C:/Users/<name>/AppData/
+    # Local/Programs/Python/...) Python 3.12's default, the Windows code page,
+    # can't write them, or writes bytes CMake reads as other letters.
+    with open(os.path.join(src, "emit.py"), "w", encoding="utf-8") as f:
         f.write(EMIT)
-    with open(os.path.join(src, "CMakeLists.txt"), "w") as f:
+    with open(os.path.join(src, "CMakeLists.txt"), "w", encoding="utf-8") as f:
         f.write(REAL_LISTS.replace("@PY@", sys.executable.replace("\\", "/")))
     # The generator the project itself is built with (Ninja on the PC), so
     # the configure needs nothing more than the build had.
     gen = (["-G", generator] if generator else []) + (["-DCMAKE_MAKE_PROGRAM=" + make] if make else [])
-    r = subprocess.run([cmake, "-S", src, "-B", build] + gen, capture_output=True, text=True, timeout=60)
+    # (Its output as bytes: it may hold that path, in UTF-8, which the code page can't always read.)
+    r = subprocess.run([cmake, "-S", src, "-B", build] + gen, capture_output=True, timeout=60)
     if r.returncode != 0:
-        expect("a real ctest run: the stand-ins' project configures", False, r.stdout[-1500:] + r.stderr[-1500:])
+        said = (r.stdout + r.stderr).decode("utf-8", errors="replace")
+        expect("a real ctest run: the stand-ins' project configures", False, said[-3000:])
         return None
     r = subprocess.run([ctest, "--test-dir", build, "--output-on-failure"], capture_output=True, timeout=60)
     out = os.path.join(tmp, "real-ctest-output.txt")
