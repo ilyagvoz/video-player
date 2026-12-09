@@ -350,6 +350,33 @@ QStringList cueSheetFiles(const QString &path)
     return files;
 }
 
+/// Sorts a folder's entries (name, path) in natural order of their names,
+/// each name's naturalSortKey() worked out once: the same order as sorting
+/// by naturalLess(), at a fraction of the cost for a big folder.
+void sortByName(std::vector<std::pair<QString, QString>> &entries)
+{
+    if (entries.size() < 2)
+        return;
+    std::vector<std::u32string> keys;
+    keys.reserve(entries.size());
+    for (const auto &entry : entries)
+        keys.push_back(naturalSortKey(entry.first));
+    // The positions are sorted, not the entries: moving three strings at
+    // each step costs more than the comparisons themselves.
+    std::vector<quint32> order(entries.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = quint32(i);
+    std::sort(order.begin(), order.end(), [&](quint32 a, quint32 b) {
+        const int byKey = keys[a].compare(keys[b]);
+        return byKey != 0 ? byKey < 0 : entries[a].first.compare(entries[b].first) < 0;   // naturalCompare()'s tie-break
+    });
+    std::vector<std::pair<QString, QString>> sorted;
+    sorted.reserve(entries.size());
+    for (const quint32 i : order)
+        sorted.push_back(std::move(entries[i]));
+    entries = std::move(sorted);
+}
+
 struct Scan
 {
     const std::function<void(QStringList)> &deliver;
@@ -851,9 +878,8 @@ struct Scan
                 dirs.emplace_back(name, entry.absoluteFilePath());
             }
         }
-        const auto byName = [](const Named &a, const Named &b) { return naturalLess(a.first, b.first); };
-        std::sort(files.begin(), files.end(), byName);
-        std::sort(dirs.begin(), dirs.end(), byName);
+        sortByName(files);
+        sortByName(dirs);
 
         QStringList out;
         out.reserve(qsizetype(std::min<size_t>(files.size(), size_t(std::max(left, 0)))));
@@ -1047,6 +1073,59 @@ int naturalCompare(const QString &a, const QString &b)
 bool naturalLess(const QString &a, const QString &b)
 {
     return naturalCompare(a, b) < 0;
+}
+
+// The key is the name as naturalCompare() walks it, one token after another:
+//  - a mark (an accent written as a character of its own) gives nothing;
+//  - a run of digits gives 1, the number's length without its leading zeros
+//    (one digit at least), then each digit's value (0-9);
+//  - any other character gives its sortLetter() + 2.
+// Keys equal up to a token start the same kind of token, so a number's
+// length meets the other number's length, a digit meets a digit, and a
+// number (1) comes before any letter (2 and up), as a digit comes before a
+// letter in naturalCompare(). A name whose tokens run out first is the
+// smaller, as there. Each unit is a char32_t, so a letter never meets a
+// number's marker or length by accident.
+std::u32string naturalSortKey(const QString &name)
+{
+    std::u32string key;
+    key.reserve(size_t(name.size()) + 4);
+    const qsizetype n = name.size();
+    qsizetype i = 0;
+    while (i < n) {
+        const QChar c = name.at(i);
+        const char16_t u = c.unicode();
+        // Most names are plain ASCII: no marks, digits 0-9, and case folding
+        // that only lowers A-Z (what sortLetter() gives for them).
+        const bool ascii = u < 0x80;
+        const bool digit = ascii ? (u >= u'0' && u <= u'9') : c.isDigit();
+        if (!ascii && !digit && isMark(c)) {
+            ++i;
+            continue;
+        }
+        if (ascii && !digit) {
+            key.push_back(char32_t(u >= u'A' && u <= u'Z' ? u + 32 : u) + 2);
+            ++i;
+            continue;
+        }
+        if (digit) {
+            qsizetype end = i;
+            while (end < n && name.at(end).isDigit())
+                ++end;
+            qsizetype start = i;
+            while (start + 1 < end && name.at(start) == QLatin1Char('0'))
+                ++start;
+            key.push_back(1);
+            key.push_back(char32_t(end - start));
+            for (qsizetype k = start; k < end; ++k)
+                key.push_back(char32_t(name.at(k).digitValue()));
+            i = end;
+            continue;
+        }
+        key.push_back(char32_t(sortLetter(c).unicode()) + 2);
+        ++i;
+    }
+    return key;
 }
 
 LeftOut scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
