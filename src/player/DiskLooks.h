@@ -1,0 +1,41 @@
+#pragma once
+
+#include <functional>
+
+/// Looks at a file on disk taken on a thread of their own, so that a drive
+/// that is slow to answer never holds up the window: why a file failed to
+/// open (MpvPlayer::failLoad()), its size as it starts (checkLength()),
+/// whether it and the files after it are gone (missing::checkLater()), and
+/// how the app's own streams read it (LocalStreams.h).
+///
+/// On a network share whose server went silent such a look waits until
+/// the computer's share client gives up: 20 s to minutes. Nobody waits for
+/// it, so it may still run when the app quits; and if the share answers
+/// while the app tears down what the look reports to, the look could touch
+/// what is already gone. So every such look is counted, as long as its
+/// thread runs, and the app's end asks for the count (main.cpp: finish()):
+/// with a look still running, it ends at once, without the rest of its
+/// teardown, as it does for a playback engine or a folder's reading left
+/// behind.
+namespace disklooks {
+
+/// Runs `work` on a thread of its own, counted from now until it has ended.
+/// `name` names the thread where the system lets a program do so (Linux,
+/// macOS; 15 characters at most), for debuggers, crash reports and the
+/// tests' stand-in for a silent drive (tests/tools/silent_drive.cpp).
+/// What `work` holds is let go of before the count goes down.
+void start(const char *name, std::function<void()> work);
+
+/// The looks started that haven't ended yet.
+int stillRunning();
+
+/// Waits up to `ms` for every look to end. True if none is left.
+bool waitForAll(int ms);
+
+/// The threads' names.
+inline constexpr const char kFailedFileName[] = "look:failed";
+inline constexpr const char kFileSizeName[] = "look:size";
+inline constexpr const char kGoneFilesName[] = "look:gone";
+inline constexpr const char kStreamRouteName[] = "look:route";
+
+} // namespace disklooks

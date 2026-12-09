@@ -1,5 +1,6 @@
 #include "LocalStreams.h"
 
+#include "player/DiskLooks.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
@@ -216,7 +217,9 @@ Route OnLoad::routeOf(const QString &path)
         const std::lock_guard<std::mutex> lock(m_shared->mutex);
         ticket = ++m_shared->asked;
     }
-    std::thread([shared = m_shared, path, ticket] {
+    // Counted until it ends (DiskLooks.h): OnLoad doesn't wait for it as
+    // it closes, and so neither may the app's end.
+    disklooks::start(disklooks::kStreamRouteName, [shared = m_shared, path, ticket] {
         const Route route = routeFor(path);
         {
             const std::lock_guard<std::mutex> lock(shared->mutex);
@@ -224,7 +227,7 @@ Route OnLoad::routeOf(const QString &path)
             shared->route = route;
         }
         shared->changed.notify_all();
-    }).detach();
+    });
     std::unique_lock<std::mutex> lock(m_shared->mutex);
     m_shared->changed.wait(lock, [&] { return m_shared->stop || m_shared->answered == ticket; });
     return m_shared->stop ? Route() : m_shared->route;

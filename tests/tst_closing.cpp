@@ -26,7 +26,8 @@
 //     them waits, and closing doesn't wait for it (it waited up to 2 s);
 //   - a file on the share that failed to open: the player's look at why
 //     waits on a thread of its own, and closing doesn't wait for it, nor
-//     does its late answer do anything once the player is gone;
+//     does its late answer do anything once the player is gone; the look
+//     is counted meanwhile (DiskLooks.h), so the app's end knows of it;
 //   - with nothing stuck, closing is as before: the engine is gone when the
 //     window is (nothing left to finish), and quickly.
 // The whole app's close and quit with the same silent drive:
@@ -37,6 +38,7 @@
 
 #include "OwnSettings.h"
 #include "SlowDrive.h"
+#include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -265,8 +267,14 @@ private slots:
                                 .arg(ms)
                                 .arg(kCloseLimitMs)));
         QCOMPARE(engineclose::stillClosing(), 0);   // nothing stuck in the engine
+        // But the look is still running, and counted: the app's end knows
+        // of it (main.cpp: finish(), which then ends the app at once).
+        QCOMPARE(disklooks::stillRunning(), 1);
+        QVERIFY(!disklooks::waitForAll(0));
         // The look answers now, to no player: nothing happens.
         QTest::qWait(kLookMs + 300);
+        QVERIFY2(disklooks::waitForAll(10000), "the look never ended");
+        QCOMPARE(disklooks::stillRunning(), 0);
     }
 
     // Nothing waits: the close is as it always was, the engine gone with
@@ -292,6 +300,9 @@ private slots:
         qInfo("closed in %lld ms", ms);
         QCOMPARE(engineclose::stillClosing(), 0);
         QVERIFY2(ms < kCloseLimitMs, qPrintable(QStringLiteral("closing took %1 ms").arg(ms)));
+        // No look at a file is left either (its size, as it started, took a
+        // moment): the app's end would be the usual one.
+        QVERIFY(disklooks::waitForAll(0));
     }
 
 private:
