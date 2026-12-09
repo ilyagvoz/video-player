@@ -2886,6 +2886,51 @@ private slots:
         QVERIFY2(std::abs(player.position() - 10) < 0.15, qPrintable(QString::number(player.position())));
     }
 
+    // An AVI's count asks to go on at every chunk. Told to stop partway, it
+    // gives no length at all: what it had counted so far would be too short.
+    void aviScanStoppedGivesNoLength()
+    {
+        const QString path = media("noindex.avi");
+        int asked = 0;
+        const std::optional<double> whole = medialength::scanAvi(path, [&] { return ++asked > 0; });
+        QVERIFY2(whole && std::abs(*whole - 12.0) < 0.15, qPrintable(QString::number(whole.value_or(-1))));
+        const int all = asked;
+        QVERIFY2(all > 100, qPrintable(QString::number(all)));   // a chunk a frame
+        // Stopped halfway through the frames: no further asks, no length.
+        asked = 0;
+        QVERIFY(!medialength::scanAvi(path, [&] { return ++asked <= all / 2; }));
+        QCOMPARE(asked, all / 2 + 1);
+        // Stopped at the very last ask: still no length.
+        asked = 0;
+        QVERIFY(!medialength::scanAvi(path, [&] { return ++asked < all; }));
+        QCOMPARE(asked, all);
+    }
+
+    // RealAudio 14.4's count asks to go on at every packet. Told to stop
+    // partway, it gives no length at all, and leaves the position as it was.
+    void ra144CountStoppedGivesNoLength()
+    {
+        QFile file(media("tone_ra144.ra"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.seek(5));
+        int asked = 0;
+        const std::optional<double> whole = ra144fix::soundSeconds(file, [&] { return ++asked > 0; });
+        QCOMPARE(whole.value_or(0), 6.02);
+        QCOMPARE(file.pos(), qint64(5));
+        const int all = asked;
+        QVERIFY2(all > 10, qPrintable(QString::number(all)));
+        // Stopped halfway through the packets: no further asks, no length.
+        asked = 0;
+        QVERIFY(!ra144fix::soundSeconds(file, [&] { return ++asked <= all / 2; }));
+        QCOMPARE(asked, all / 2 + 1);
+        QCOMPARE(file.pos(), qint64(5));
+        // Stopped at the very last ask: still no length.
+        asked = 0;
+        QVERIFY(!ra144fix::soundSeconds(file, [&] { return ++asked < all; }));
+        QCOMPARE(asked, all);
+        QCOMPARE(file.pos(), qint64(5));
+    }
+
     void implausibleLengths()
     {
         // An AVI written to a pipe: 2^30 frames at 25 fps, 370 MB.
