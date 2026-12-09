@@ -80,7 +80,9 @@ void EmptyState::showWelcome()
     m_title->setText(tr("Drop videos or a folder here"));
     const QString open = QKeySequence(QKeySequence::Open).toString(QKeySequence::NativeText);
     const QString folder = QKeySequence(QStringLiteral("Ctrl+Shift+O")).toString(QKeySequence::NativeText);
-    m_text->setText(tr("%1 to open files · %2 for a folder").arg(open, folder));
+    // In a narrow window the line wraps: the "·" stays at the end of the
+    // first part (a no-break space before it), never at the start of a line.
+    m_text->setText(tr("%1 to open files\u00A0· %2 for a folder").arg(open, folder));
     m_openFiles->show();
     m_openFolder->show();
 }

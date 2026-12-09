@@ -17,6 +17,7 @@
 #include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
+#include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/UiTiming.h"
@@ -44,6 +45,7 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QTextLayout>
 #include <QTest>
 #include <QTimer>
 #include <QUrl>
@@ -1015,6 +1017,83 @@ private slots:
         view->selectionModel()->select(other, QItemSelectionModel::ClearAndSelect);
         QCOMPARE(orangeIn(other), 0);
         m_window->setPlaylistVisible(false);
+    }
+
+    void mediaKeysPlayPauseAndSkip()
+    {
+        // The everyday walk on Windows: the keyboard's own play/pause key
+        // (a laptop's Fn row, a media keyboard) did nothing. Now it does
+        // what Space does, Next and Previous what N and P do, and the Play
+        // and Pause keys that some keyboards and headsets send apart do only
+        // what they say.
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+
+        QTest::keyClick(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        QTRY_VERIFY(!player->isPaused());
+        QTest::keyClick(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        QTRY_VERIFY(player->isPaused());
+
+        // Pause while paused, and Play while playing, change nothing. (A
+        // wrong toggle shows within this wait: mpv answers a pause in a few
+        // milliseconds.)
+        QTest::keyClick(m_window.get(), Qt::Key_MediaPause);
+        QTest::qWait(400);
+        QVERIFY(player->isPaused());
+        QTest::keyClick(m_window.get(), Qt::Key_MediaPlay);
+        QTRY_VERIFY(!player->isPaused());
+        QTest::keyClick(m_window.get(), Qt::Key_MediaPlay);
+        QTest::qWait(400);
+        QVERIFY(!player->isPaused());
+        QTest::keyClick(m_window.get(), Qt::Key_MediaPause);
+        QTRY_VERIFY(player->isPaused());
+
+        QTest::keyClick(m_window.get(), Qt::Key_MediaNext);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QTest::keyClick(m_window.get(), Qt::Key_MediaPrevious);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
+    }
+
+    void hintsNeverStartALineWithADot()
+    {
+        // The everyday walk: the playlist's hint wrapped as "Drop files or
+        // folders here to add · Drag to reorder" over "· Delete removes".
+        // A "·" belongs to the end of a line, never its start, at any width
+        // the panel or a narrow window gives the text.
+        m_window->openFiles({data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 1, 10000);
+        auto *listHint = m_window->findChild<QLabel *>(QStringLiteral("PlaylistDropHint"));
+        auto *startHint = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        QVERIFY(listHint && startHint);
+        auto *empty = m_window->findChild<EmptyState *>(QStringLiteral("EmptyState"));
+        QVERIFY(empty);
+        empty->showWelcome();
+        for (QLabel *label : {listHint, startHint}) {
+            // A "\n" in a label's plain text is a forced line break.
+            QString text = label->text();
+            text.replace(QLatin1Char('\n'), QChar::LineSeparator);
+            QVERIFY2(text.contains(QChar(0x00B7)), qPrintable(text));
+            for (int width = 80; width <= 520; width += 2) {
+                // As a word-wrapped QLabel lays out its plain text.
+                QTextLayout layout(text, label->font());
+                QTextOption option(Qt::AlignCenter);
+                option.setWrapMode(QTextOption::WordWrap);
+                layout.setTextOption(option);
+                layout.beginLayout();
+                for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
+                    line.setLineWidth(width);
+                layout.endLayout();
+                for (int i = 0; i < layout.lineCount(); ++i) {
+                    const QTextLine line = layout.lineAt(i);
+                    const QString shown = text.mid(line.textStart(), line.textLength()).trimmed();
+                    QVERIFY2(!shown.startsWith(QChar(0x00B7)),
+                             qPrintable(QStringLiteral("%1 px: line \"%2\" of \"%3\"").arg(width).arg(shown, text)));
+                }
+            }
+        }
     }
 
     void unplayableFileIsMarkedInThePlaylist()

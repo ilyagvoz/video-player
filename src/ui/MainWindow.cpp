@@ -406,9 +406,20 @@ void MainWindow::createActions()
     quit->setMenuRole(QAction::QuitRole);
     m_fileActions = {open, openFolder, add, nullptr, quit};
 
-    QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause, {Qt::Key_Space});
-    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P});
-    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N});
+    // The keyboard's own media keys (a laptop's Fn row, a media keyboard,
+    // a headset's button) do the same as Space, N and P while the window
+    // has the keys. Windows hands them to the window in front; a Mac keeps
+    // them for its own Now Playing, so there they never arrive.
+    QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause,
+                              {Qt::Key_Space, Qt::Key_MediaTogglePlayPause});
+    // Some keyboards and headsets send Play and Pause apart: each does only
+    // what it says.
+    make(tr("Play"), [this] { if (m_player->isPaused() || nothingLoaded()) togglePlayPause(); },
+         {Qt::Key_MediaPlay});
+    make(tr("Pause"), [this] { if (!nothingLoaded() && !m_player->isPaused()) m_player->togglePause(); },
+         {Qt::Key_MediaPause});
+    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P, Qt::Key_MediaPrevious});
+    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_MediaNext});
     QAction *back = make(tr("Back 5 Seconds"), [this] { seekBy(-kShortSeek); }, {Qt::Key_Left});
     QAction *forward = make(tr("Forward 5 Seconds"), [this] { seekBy(kShortSeek); }, {Qt::Key_Right});
     QAction *backLong = make(tr("Back 30 Seconds"), [this] { seekBy(-kLongSeek); },
