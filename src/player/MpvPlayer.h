@@ -170,9 +170,13 @@ public:
     /// keeps holding the answers after them: so a test can have an answer
     /// arrive after the next file has started, or at a moment of its
     /// choice. heldReadAnswersForTests() counts those waiting.
+    /// Test builds only: these three are compiled only into
+    /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
+    /// links with vp_add_test(... HOOKS). The app links vp_core, which has
+    /// none of them, so a call from the app fails to link.
     void holdReadAnswersForTests(bool hold);
     void passReadAnswersForTests();
-    int heldReadAnswersForTests() const { return int(m_heldReadAnswers.size()); }
+    int heldReadAnswersForTests() const;
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -396,9 +400,6 @@ private:
     };
     std::map<quint64, PendingRead> m_reads;
     quint64 m_lastRead = 0;
-    // holdReadAnswersForTests(): answers held back, with their values.
-    bool m_holdReadAnswers = false;
-    std::vector<std::pair<PendingRead, QVariant>> m_heldReadAnswers;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;

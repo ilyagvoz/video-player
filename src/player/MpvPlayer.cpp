@@ -85,6 +85,19 @@ constexpr quint64 kReadReplyTag = quint64(1) << 55;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
+
+#ifdef VP_TEST_HOOKS
+// holdReadAnswersForTests(), test builds only (src/CMakeLists.txt): per
+// player, whether answers are held, and those held, in the order mpv sent
+// them, each ready to be passed on. Players live on the GUI thread, as their
+// events and these calls do, so no lock.
+struct HeldReadAnswers
+{
+    bool hold = false;
+    std::vector<std::function<void()>> answers;
+};
+std::map<const MpvPlayer *, HeldReadAnswers> g_heldReadAnswers;
+#endif
 // A read that finds no picture size, where the last file had one, is made
 // again this often, this many times in all, before the file counts as one
 // without video.
@@ -451,6 +464,9 @@ MpvPlayer::~MpvPlayer()
     }
     // Any MpvVideoWidget must have freed its render context before this.
     mpv_terminate_destroy(m_mpv);
+#ifdef VP_TEST_HOOKS
+    g_heldReadAnswers.erase(this);   // the answers still held are dropped
+#endif
 }
 
 // --- generic access ---------------------------------------------------------
@@ -485,21 +501,31 @@ void MpvPlayer::setReadDelayForTests(int ms)
     g_readDelayMs = std::max(0, ms);
 }
 
+#ifdef VP_TEST_HOOKS
 void MpvPlayer::holdReadAnswersForTests(bool hold)
 {
-    m_holdReadAnswers = hold;
+    g_heldReadAnswers[this].hold = hold;
     if (!hold)
         passReadAnswersForTests();
 }
 
 void MpvPlayer::passReadAnswersForTests()
 {
-    const auto held = std::exchange(m_heldReadAnswers, {});
-    for (const auto &[read, value] : held) {
-        if (read.context)
-            read.done(value);
-    }
+    const auto it = g_heldReadAnswers.find(this);
+    if (it == g_heldReadAnswers.end())
+        return;
+    // Taken out first: an answer can ask again (and be held), or end the hold.
+    const auto held = std::exchange(it->second.answers, {});
+    for (const auto &pass : held)
+        pass();
 }
+
+int MpvPlayer::heldReadAnswersForTests() const
+{
+    const auto it = g_heldReadAnswers.find(this);
+    return it == g_heldReadAnswers.end() ? 0 : int(it->second.answers.size());
+}
+#endif
 
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
 {
@@ -1252,12 +1278,19 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             QVariant value;
             if (event.error >= 0 && prop && prop->format == MPV_FORMAT_NODE && prop->data)
                 value = nodeToVariant(static_cast<mpv_node *>(prop->data));
-            if (read.context) {
-                if (m_holdReadAnswers)
-                    m_heldReadAnswers.emplace_back(read, value);
-                else
-                    read.done(value);
+            if (!read.context)
+                break;
+#ifdef VP_TEST_HOOKS
+            if (const auto held = g_heldReadAnswers.find(this);
+                held != g_heldReadAnswers.end() && held->second.hold) {
+                held->second.answers.push_back([read, value] {
+                    if (read.context)
+                        read.done(value);
+                });
+                break;
             }
+#endif
+            read.done(value);
         } else if ((event.reply_userdata & kLengthReplyTag)
             && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
