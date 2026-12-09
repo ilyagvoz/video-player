@@ -1534,6 +1534,18 @@ private slots:
         QCOMPARE(media::expandPaths({list.fileName()}, 20, media::kMaxFolders, &cut).size(), 20);
         QVERIFY(!cut.any());
 
+        // A playlist that fills the list, picked with the folder of its
+        // songs: the folder adds nothing more (each song plays once).
+        QFile songs(tmp.path() + QStringLiteral("/songs.m3u"));
+        QVERIFY(songs.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 20; ++i)
+            songs.write(QStringLiteral("Top/song %1.mp3\n").arg(i).toUtf8());
+        songs.close();
+        QCOMPARE(media::expandPaths({songs.fileName(), top}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+        QCOMPARE(media::expandPaths({songs.fileName(), top}, 19, media::kMaxFolders, &cut).size(), 19);
+        QVERIFY(cut.files);
+
         // The window's reading (FolderScan) says nothing either.
         media::setScanLimitsForTests(20, 0);
         const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
