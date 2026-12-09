@@ -20,8 +20,19 @@
 
 #include <algorithm>
 #include <memory>
+#include <random>
+
+#ifdef Q_OS_LINUX
+#include <ctime>
+#endif
 
 namespace {
+
+/// The reading thread's own time to hand over the first file of a folder of
+/// 25,000, as a share of the time the same thread takes, right after, to
+/// sort the same names with naturalLess() alone
+/// (firstFileOfAHugeFolderCostsLittleWork()).
+constexpr double kHugeFolderFirstFileCpuShare = 1.0;
 
 /// Creates an empty file (and its folders) under `root`.
 void touch(const QString &root, const QString &relative)
@@ -1338,6 +1349,144 @@ private slots:
             std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
             QCOMPARE(shuffled, ordered);
         }
+    }
+
+    void naturalSortKeyGivesTheSameOrder()
+    {
+        // A big folder sorts by naturalSortKey() (then the plain text), not
+        // by naturalCompare() itself: the two orders must be one. Random
+        // names from the characters that decide it: digits (also Arabic-
+        // Indic ones, which are digits too, and leading zeros), letters of
+        // both cases, an accented letter as one character and as a letter
+        // and a mark, other scripts, a character outside the BMP (two
+        // UTF-16 units), punctuation, and a control character.
+        const QList<QString> parts = {
+            "0", "1", "2", "9", "00", "a", "A", "b", "Z", "e", "\u00e9", "\u00c9", "\u0301", "\u0660",
+            "\u0663", "\u0416", "\u0436", "\u8a71", "\U0001F600", " ", ".", "-", "_", "\x01", "~",
+        };
+        QRandomGenerator random(20261209);
+        const auto name = [&] {
+            QString n;
+            const int length = random.bounded(1, 9);
+            for (int k = 0; k < length; ++k)
+                n += parts.at(random.bounded(int(parts.size())));
+            return n;
+        };
+        const auto sign = [](int v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
+        const auto byKey = [&](const QString &a, const QString &b) {
+            const int k = media::naturalSortKey(a).compare(media::naturalSortKey(b));
+            return sign(k != 0 ? k : a.compare(b));
+        };
+        for (int round = 0; round < 50000; ++round) {
+            const QString a = name();
+            // Half of the pairs share a start, so the later tokens decide.
+            const QString b = round % 2 ? name() : a.left(random.bounded(int(a.size()) + 1)) + name();
+            if (byKey(a, b) != sign(media::naturalCompare(a, b)))
+                QFAIL(qPrintable(QStringLiteral("\"%1\" and \"%2\": the key says %3, naturalCompare() %4")
+                                     .arg(a, b).arg(byKey(a, b)).arg(sign(media::naturalCompare(a, b)))));
+        }
+    }
+
+    void namesOfTheSameNumberKeepAFixedOrder()
+    {
+        // "Track 1", "Track 01" and "Track 001" are the same number and the
+        // same letters: naturalSortKey() can't tell them apart, and the
+        // plain text decides ("001" before "01" before "1"), as in
+        // naturalCompare(). A folder of them read from the disk, created in
+        // a shuffled order, plays in that one order.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/Same";
+        QVERIFY(QDir().mkpath(root));
+        QStringList names;
+        for (int n = 1; n <= 300; ++n) {
+            for (const char *pad : {"", "0", "00"})
+                names.append(QStringLiteral("Track %1%2.mp3").arg(QLatin1String(pad)).arg(n));
+        }
+        QStringList shuffled = names;
+        std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937(20261209));
+        for (const QString &name : shuffled)
+            touch(root, name);
+        QStringList expected = names;
+        std::sort(expected.begin(), expected.end(), media::naturalLess);
+        QCOMPARE(expected.mid(0, 4), QStringList({"Track 001.mp3", "Track 01.mp3", "Track 1.mp3", "Track 002.mp3"}));
+        QCOMPARE(relative(root, media::expandPaths({root})), expected);
+    }
+
+    void firstFileOfAHugeFolderCostsLittleWork()
+    {
+        // The first file of a folder of 25,000 can play only once all of
+        // its names are read and sorted. That work was 0.3 s of the reading
+        // thread's own time in a Debug build here, most of it sorting, and
+        // on a busy computer it stretched to over 2 s before the first file
+        // played (tst_big_folder's openAFolderOf25000Files). Now about
+        // 0.1 s.
+        //
+        // A bar in milliseconds went over now and then beside heavy load,
+        // even as the best of three scans: the thread's own CPU time leaves
+        // out waits for a CPU, but not the cache misses, page faults and
+        // kernel time a busy machine adds, and a slow spell lasts long
+        // enough to cover all three. So the scan is held to a yardstick
+        // measured on the same thread right after it, which a slow spell
+        // slows alike: sorting the same 25,000 names with naturalLess(), as
+        // the folder's names were sorted before. Reading the folder and
+        // sorting its names must cost less than that sort alone did. Here
+        // that share is about 0.45 (at most 0.8 beside heavy load), and
+        // with the old sort back, more than 1.2 every time.
+        //
+        // Linux only: CI's Debug build, which these figures are for.
+#ifndef Q_OS_LINUX
+        QSKIP("The thread's CPU time is measured on Linux only");
+#else
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/All";
+        QVERIFY(QDir().mkpath(root));
+        QStringList names;
+        for (int i = 25000; i >= 1; --i) {
+            names.append(QStringLiteral("Track %1.mp3").arg(i));
+            QVERIFY(bigfolder::touchFile(root + QLatin1Char('/') + names.last()));
+        }
+        media::expandPaths({root});   // the folder's listing is in memory, as right after it is made
+        const auto cpuUs = [] {
+            timespec ts{};
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+            return qint64(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+        };
+        double best = -1;
+        QStringList rounds;
+        for (int round = 0; round < 3; ++round) {
+            qint64 start = cpuUs();
+            qint64 scanUs = -1;
+            QString first;
+            media::scanPaths({root}, [&](const QStringList &files) {
+                if (scanUs < 0) {
+                    scanUs = cpuUs() - start;
+                    first = files.first();
+                }
+            }, [&] { return scanUs < 0; }, media::scanFileLimit(), media::scanFolderLimit());
+            QCOMPARE(first, root + "/Track 1.mp3");
+
+            QStringList sorted = names;
+            start = cpuUs();
+            std::sort(sorted.begin(), sorted.end(), media::naturalLess);
+            const qint64 yardstickUs = std::max<qint64>(1, cpuUs() - start);
+            QCOMPARE(sorted.first(), QStringLiteral("Track 1.mp3"));
+
+            const double share = double(scanUs) / double(yardstickUs);
+            best = best < 0 ? share : std::min(best, share);
+            rounds.append(QStringLiteral("%1 ms / %2 ms = %3")
+                              .arg(scanUs / 1000).arg(yardstickUs / 1000).arg(share, 0, 'f', 2));
+        }
+        const QString detail = rounds.join(QStringLiteral("; "));
+        if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))
+            qInfo("first of 25,000 files handed over after this share of a naturalLess() sort of the names: %s",
+                  qPrintable(detail));
+        QVERIFY2(best < kHugeFolderFirstFileCpuShare,
+                 qPrintable(QStringLiteral("reading 25,000 files to the first one cost %1 of a naturalLess() sort "
+                                           "of their names at best (%2)")
+                                .arg(best, 0, 'f', 2).arg(detail)));
+#endif
     }
 
     void backgroundScanGivesTheSameListInBatches()

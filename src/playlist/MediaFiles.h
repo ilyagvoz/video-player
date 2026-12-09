@@ -4,6 +4,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <string>
 
 class QFileInfo;
 
@@ -36,6 +37,16 @@ bool isKnownNonMedia(const QString &fileName);
 /// ties so the order is total and stable.
 bool naturalLess(const QString &a, const QString &b);
 int naturalCompare(const QString &a, const QString &b);
+
+/// naturalCompare()'s order worked out once for a name, so that a folder of
+/// tens of thousands of files sorts in a moment: two keys compare (as plain
+/// numbers, std::u32string's own order) as naturalCompare() compares the
+/// names, all but its last tie-break, the plain text, which is the
+/// caller's. naturalCompare() looks up each letter's case and accents again
+/// at every comparison; for 25,000 names that took a quarter of a second of
+/// the reading thread's time before the first file could play, and several
+/// times that on a busy computer.
+std::u32string naturalSortKey(const QString &name);
 
 /// How deep below an opened folder files are still looked for. Real media
 /// folders are a few levels deep; this only bounds a pathological tree.
