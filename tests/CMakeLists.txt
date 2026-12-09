@@ -159,6 +159,22 @@ if(VP_APP_QUIT_TEST)
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
         ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings")
 
+    # The whole app quits at once while it still counts an MP3's length
+    # (each frame made slow with VP_TEST_COUNT_PAUSE_US: 23 s in full); with
+    # the stop broken, its exit waits ~17 s for the count. The same script
+    # runs in the Mac build script's step of the same name; the PC check
+    # kit has its twin. About 6 s. (Python 3: found above.)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME app_quit_during_count
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/quit_during_count.py"
+                         --app $<TARGET_FILE:VideoPlayer>
+                         --file "${VP_TEST_DATA_DIR}/vbr_noxing.mp3"
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-during-count"
+                         --mpv-option gpu-dumb-mode=yes)
+        set_tests_properties(app_quit_during_count PROPERTIES TIMEOUT 120)
+    endif()
+
     # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
     # a 10-bit HEVC clip, the kind 4K films are: it must play to the end and
     # log which decoder did it. Where no hardware decoder exists (CI machines

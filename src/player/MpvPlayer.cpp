@@ -325,6 +325,19 @@ QString appVersion()
     return QCoreApplication::applicationVersion();
 }
 
+// A count of a file's length that gave no answer because it was told to
+// stop: says so, and why (`live` is the generation the player is at now;
+// all ones once it is closed). The checks that quit the app mid-count
+// (tests/tools/quit_during_count.py, the PC check kit) look for this line:
+// it shows that the count still ran at the quit, and was stopped by it.
+void sayIfStopped(const QString &path, quint64 live, quint64 generation)
+{
+    if (live == generation)
+        return;   // not stopped: the file has no length to count
+    qInfo("mpv: stopped counting the length of %s: %s", qPrintable(QFileInfo(path).fileName()),
+          live == ~quint64(0) ? "the player closed" : "another file started");
+}
+
 } // namespace
 
 MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
@@ -1123,6 +1136,9 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     }
     QPointer<MpvPlayer> self(this);
     const QString path = m_currentFile;
+    // (The checks that quit mid-count read this and sayIfStopped()'s line.)
+    qInfo("mpv: counting the length of %s (%s)", qPrintable(QFileInfo(path).fileName()),
+          motionJpeg ? "pictures" : ra144 ? "packets" : mpegAudio ? "frames" : "chunks");
     QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg,
                                           live = m_liveGeneration, quick = m_motionJpegQuickCountBytes,
                                           countBig = m_motionJpegCounted] {
@@ -1154,6 +1170,8 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                 = medialength::countMotionJpeg(path, [&] { return live->load() == generation; });
             if (pictures)
                 tell(*pictures, true);
+            else
+                sayIfStopped(path, live->load(), generation);
             return;
         }
         // The same for the others: on a slow drive each reads about the
@@ -1163,8 +1181,10 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
         const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path, goOn)
                                               : mpegAudio ? medialength::scanMpegAudio(path, goOn)
                                                           : medialength::scanAvi(path, goOn);
-        if (!seconds)
+        if (!seconds) {
+            sayIfStopped(path, live->load(), generation);
             return;
+        }
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
             if (!self || self->m_fileGeneration != generation)
                 return;
