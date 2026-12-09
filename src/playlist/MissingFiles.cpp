@@ -69,7 +69,11 @@ bool isInside(const QString &path, const QString &folder)
 {
     if (folder.isEmpty() || !isLocal(path))
         return false;
-    const QString f = cleaned(folder);
+    // Both made absolute the same way, by name alone (no question to the
+    // disk): on Windows a path with no drive ("/media/stick") gets the
+    // current drive in front ("C:/media/stick"), on either side alike, so
+    // "/" is "C:/" and "/a.mp4" still lies inside it.
+    const QString f = cleaned(QFileInfo(folder).absoluteFilePath());
     const QString p = cleaned(QFileInfo(path).absoluteFilePath());
 #ifdef Q_OS_WIN
     constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
