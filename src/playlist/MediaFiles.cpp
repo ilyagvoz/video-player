@@ -958,30 +958,26 @@ bool hasMediaExtension(const QString &fileName)
     return mediaExtensions().contains(lowerSuffix(fileName));
 }
 
-bool needsReading(const QStringList &paths)
+bool namesOnlyFiles(const QStringList &paths)
+{
+    return std::all_of(paths.cbegin(), paths.cend(), [](const QString &raw) {
+        const QUrl url(raw);
+        if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
+            return true;   // a stream: mpv opens it
+        const QString path = url.isLocalFile() ? url.toLocalFile() : raw;
+        if (isPlaylistFile(path))
+            return false;
+        return hasMediaExtension(path) || isCueSheet(path) || isKnownNonMedia(path);
+    });
+}
+
+bool anyFolder(const QStringList &paths)
 {
     return std::any_of(paths.cbegin(), paths.cend(), [](const QString &raw) {
         const QUrl url(raw);
         if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
-            return false;   // a stream: mpv opens it
-        const QString path = url.isLocalFile() ? url.toLocalFile() : raw;
-        // Told by the name where it can be: this runs on the window's
-        // thread, and on a network drive each look at the disk is a round
-        // trip to the server (seconds while a NAS wakes its disks). A
-        // folder ("Season 1"), a playlist, or a file of a kind the name
-        // doesn't tell, is read on the reading thread, which tells them
-        // apart. Only the name of a video or audio file, of a CUE sheet
-        // (the tracks of one file beside it), or of a file that is surely
-        // no media (a film's subtitles or poster, dropped with it, which
-        // adding passes over) is looked at here: a folder can have such a
-        // name too, and must not be read on this thread. As a file, the
-        // look is the one adding it makes anyway, and a film dropped with
-        // its .srt on "Play now" while a folder reads plays at once.
-        if (isPlaylistFile(path))
-            return true;
-        if (!hasMediaExtension(path) && !isCueSheet(path) && !isKnownNonMedia(path))
-            return true;
-        return QFileInfo(path).isDir();
+            return false;   // a stream
+        return QFileInfo(url.isLocalFile() ? url.toLocalFile() : raw).isDir();
     });
 }
 

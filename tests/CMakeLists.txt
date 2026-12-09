@@ -280,6 +280,15 @@ if(VP_UI_TESTS)
         vp_copy_soundfont(${name})
     endforeach()
 
+    # tst_big_folder's network drive that is slow to answer (SlowDrive.h):
+    # the C library's file calls defined in the test program itself, which
+    # Qt's and mpv's calls reach only if the program exports them (Linux).
+    target_sources(tst_big_folder PRIVATE SlowDrive.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(tst_big_folder PROPERTIES ENABLE_EXPORTS ON)
+        target_link_libraries(tst_big_folder PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+
     # The window-size rules at display scaling: 125 % and 150 % (common on
     # Windows laptops), 175 %, and 200 % (a Retina Mac). A few cases each:
     # Fit leaves no bar, checked on the screen's own pixels (also for phone

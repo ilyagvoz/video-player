@@ -3626,6 +3626,70 @@ private slots:
         QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
     }
 
+    void aPipeNamedLikeASongIsNotCounted()
+    {
+        // A pipe named like a song (a program's output, say) plays, and its
+        // length isn't counted: the count would open the pipe once its
+        // writer is gone, and wait there for ever, on the thread pool that
+        // quitting waits for.
+#ifdef Q_OS_WIN
+        QSKIP("Windows has no pipes among the files");
+#else
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray pipe = QFile::encodeName(dir.filePath(QStringLiteral("song.mp3")));
+        QVERIFY(::mkfifo(pipe.constData(), 0600) == 0);
+        QFile song(media("tone.mp3"));
+        QVERIFY(song.open(QIODevice::ReadOnly));
+        const QByteArray bytes = song.readAll();
+        // A reader that a failed test leaves waiting in open() gets a
+        // writer, then the pipe's end: the program can end.
+        const auto letGo = qScopeGuard([&pipe] {
+            const int fd = ::open(pipe.constData(), O_WRONLY | O_NONBLOCK);
+            if (fd >= 0)
+                ::close(fd);
+        });
+        // The song is written into the pipe as soon as mpv opens it (it
+        // fits in the pipe at once), then the pipe is closed.
+        std::atomic<bool> written{false};
+        std::thread writer([&pipe, &bytes, &written] {
+            QElapsedTimer waited;
+            waited.start();
+            int fd = -1;
+            while (fd < 0 && waited.elapsed() < kTimeoutMs) {
+                fd = ::open(pipe.constData(), O_WRONLY | O_NONBLOCK);   // no reader yet: fails
+                if (fd < 0)
+                    QThread::msleep(10);
+            }
+            if (fd < 0)
+                return;
+            ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+            for (qsizetype done = 0; done < bytes.size();) {
+                const ssize_t n = ::write(fd, bytes.constData() + done, size_t(bytes.size() - done));
+                if (n <= 0)
+                    break;
+                done += n;
+            }
+            ::close(fd);
+            written = true;
+        });
+        const auto join = qScopeGuard([&writer] { writer.join(); });
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            player.load(QString::fromLocal8Bit(pipe));
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY_WITH_TIMEOUT(written.load(), kTimeoutMs);
+            QTest::qWait(500);   // a count would have opened the pipe by now
+        }
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY2(QThreadPool::globalInstance()->waitForDone(5000), "the count waits on the pipe");
+        qInfo("the pool was done %lld ms after the player was closed", clock.elapsed());
+#endif
+    }
+
     // The same for the player's other counts of a file's length, each of
     // which reads about the whole file (on a slow drive, seconds or more):
     // an MP3's frames, an AVI's chunks, a RealAudio 14.4 file's packets.

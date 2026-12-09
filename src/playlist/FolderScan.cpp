@@ -3,12 +3,15 @@
 #include "MediaFiles.h"
 
 #include <QDeadlineTimer>
+#include <QFileInfo>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <thread>
 
 namespace {
 
@@ -29,6 +32,15 @@ std::condition_variable &liveChanged()
 }
 int g_live = 0;   // under liveLock()
 
+// Lives as long as the program, on the thread of the first look() (the
+// window's): the answers of looks that came late are handed to it, never to
+// an object that may be deleted meanwhile.
+QObject *lookPostbox()
+{
+    static QObject *box = new QObject;
+    return box;
+}
+
 } // namespace
 
 FolderScan::FolderScan(const QStringList &paths, Order order, int skip, QObject *parent)
@@ -46,6 +58,59 @@ bool FolderScan::waitForAllThreads(int ms)
 {
     std::unique_lock<std::mutex> lock(liveLock());
     return liveChanged().wait_for(lock, std::chrono::milliseconds(ms), [] { return g_live == 0; });
+}
+
+std::optional<FolderScan::Look> FolderScan::look(const QStringList &paths, Order order, int waitMs,
+                                                 QObject *context, std::function<void(const Look &)> late)
+{
+    struct Answer
+    {
+        std::mutex lock;
+        std::condition_variable came;
+        bool done = false;       // under `lock`
+        bool tooLate = false;    // under `lock`: no one waits; post it
+        Look look;               // under `lock`, once done
+    };
+    const auto answer = std::make_shared<Answer>();
+    QObject *box = lookPostbox();
+    {
+        const std::lock_guard<std::mutex> lock(liveLock());
+        ++g_live;
+    }
+    std::thread([answer, box, paths, order, context = QPointer<QObject>(context), late = std::move(late)] {
+        Look look;
+        // The names were told on the window's thread (namesOnlyFiles());
+        // what only the disk can tell is whether one is a folder after
+        // all ("Show.mkv"): that one is read like any folder.
+        look.read = !media::namesOnlyFiles(paths) || media::anyFolder(paths);
+        if (!look.read)
+            look.files = media::expandPaths(order == Order::AsDrop ? media::orderDroppedItems(paths) : paths);
+        bool post = false;
+        {
+            const std::lock_guard<std::mutex> lock(answer->lock);
+            answer->done = true;
+            post = answer->tooLate;
+            if (!post)
+                answer->look = look;
+        }
+        answer->came.notify_all();
+        // `context` is only read on its own thread, where it is deleted.
+        if (post) {
+            QMetaObject::invokeMethod(box, [context, late, look] {
+                if (context)
+                    late(look);
+            }, Qt::QueuedConnection);
+        }
+        const std::lock_guard<std::mutex> lock(liveLock());
+        --g_live;
+        liveChanged().notify_all();
+    }).detach();
+
+    std::unique_lock<std::mutex> lock(answer->lock);
+    if (answer->came.wait_for(lock, std::chrono::milliseconds(std::max(0, waitMs)), [&] { return answer->done; }))
+        return std::move(answer->look);
+    answer->tooLate = true;
+    return std::nullopt;
 }
 
 FolderScan::~FolderScan()
@@ -87,7 +152,9 @@ void FolderScan::start()
         // hold back files already found.
         const QStringList ordered = order == Order::AsDrop ? media::orderDroppedItems(paths) : paths;
         int toSkip = skip;
+        bool foundAny = false;
         const media::LeftOut leftOut = media::scanPaths(ordered, [&](QStringList files) {
+            foundAny = true;
             if (toSkip > 0) {
                 const qsizetype n = std::min<qsizetype>(toSkip, files.size());
                 files.remove(0, n);
@@ -106,9 +173,19 @@ void FolderScan::start()
                 QMetaObject::invokeMethod(this, [this] { onFound(); }, Qt::QueuedConnection);
         }, keepGoing, media::scanFileLimit(), media::scanFolderLimit());
 
-        post([this, shared, leftOut] {
+        // What the window says if nothing was found, or something left out,
+        // names the folder if one was asked for: told here, as the look can
+        // take a while on a network drive.
+        bool oneFolder = false;
+        if (paths.size() == 1 && (leftOut.any() || !foundAny) && !shared->stopping.load()) {
+            const QUrl url(paths.first());
+            oneFolder = QFileInfo(url.isLocalFile() ? url.toLocalFile() : paths.first()).isDir();
+        }
+
+        post([this, shared, leftOut, oneFolder] {
             m_running = false;
             m_leftOut = leftOut;
+            m_oneFolder = oneFolder;
             sendFound();
             if (!shared->stopping.load())
                 emit finished();
