@@ -318,7 +318,7 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
 {
     // Measured with mpv 0.37 and FFmpeg 6.1 on 30-second files: a seek to
     // the middle, to 1 s or to the start stops the file at once (raw H.264
-    // and HEVC, Dirac, MJPEG) or jumps to the end of what has been read so
+    // and HEVC, Dirac, MJPEG as "jpeg_pipe") or jumps to the end of what has been read so
     // far (.swf, .roq, .ra). A list, not a test seek: a failed seek can't be
     // undone, the file has to be opened again. RealAudio 14.4 alone fails
     // with or without the length in its header (a .ra written to a file
@@ -333,9 +333,9 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
     // isRawMotionJpeg()). FFmpeg's raw Motion JPEG reader numbers the
     // pictures as it reads them, 25 a second, and finds a place by reading
     // on to it (once: it keeps the places it has read): with mpv 0.37 and
-    // 0.42, a seek forward, back, or past the end (to the last picture)
-    // lands on the picture FFmpeg decodes at that time, in 0.1 s through
-    // 150 MB, 1.2 s through 1.5 GB read from the disk cache.
+    // 0.42, a seek forward or back lands on the picture FFmpeg decodes at
+    // that time, in 0.1 s through 150 MB, 1.2 s through 1.5 GB read from
+    // the disk cache.
     static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
                                         QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
                                         QStringLiteral("swf"), QStringLiteral("roq")};
