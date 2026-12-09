@@ -163,6 +163,27 @@ if(VP_APP_QUIT_TEST)
                      "-DSETTINGS=${CMAKE_CURRENT_BINARY_DIR}/app-hevc-settings"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/expect_decoder.cmake")
     set_tests_properties(app_hevc_decodes PROPERTIES TIMEOUT 120)
+
+    # The sound follows the system's default output while a film plays
+    # (headphones plugged in, then out): the whole app against a PulseAudio
+    # server of the test's own, judged by which output gets the film's
+    # samples and where in the film they come from (docs/sound-output.md).
+    # About 8 s, mostly playing. Needs pulseaudio and pulseaudio-utils;
+    # without them it reports itself skipped (exit 77).
+    if(Python3_Interpreter_FOUND AND NOT WIN32 AND NOT APPLE)
+        find_program(VP_PULSEAUDIO_PROGRAM pulseaudio)
+        if(NOT VP_PULSEAUDIO_PROGRAM)
+            message(STATUS "sound_follows_output: pulseaudio not found, so it is skipped "
+                           "(install pulseaudio pulseaudio-utils)")
+        endif()
+        add_test(NAME sound_follows_output
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/sound/sound_follows_output_test.py"
+                         --app $<TARGET_FILE:VideoPlayer>
+                         --clip "${VP_TEST_DATA_DIR}/chirp_30s.mp4")
+        set_tests_properties(sound_follows_output PROPERTIES
+            TIMEOUT 120 SKIP_RETURN_CODE 77 COST 50)
+    endif()
 endif()
 
 # The real window (video, controls, playlist panel, keyboard, drops). Needs a

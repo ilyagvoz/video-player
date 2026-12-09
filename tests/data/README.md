@@ -41,6 +41,14 @@ ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=22050" -t 
 ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
        -c:a libopus -b:a 16k -ac 1 tone.opus
 
+# 30 s film whose sound is a rising tone: 300 Hz at 0:00, 40 Hz higher each
+# second, so the pitch heard on an output says where in the film it is
+# (tests/sound/sound_follows_output_test.py). About 43 KB
+ffmpeg -f lavfi -i "color=c=0x3060a0:size=160x90:rate=5:duration=30" \
+       -f lavfi -i "aevalsrc='0.5*sin(2*PI*(300*t+20*t*t))':s=16000:d=30" \
+       -c:v libx264 -preset veryslow -crf 51 -g 50 -pix_fmt yuv420p \
+       -c:a libopus -b:a 8k -ac 1 -shortest -movflags +faststart chirp_30s.mp4
+
 # 160x90 stored, tagged to be shown rotated by 90 degrees (so 90x160)
 ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
        -c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -an plain.mp4
