@@ -2,6 +2,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <optional>
 
 /// Lengths of files whose own headers don't say, or say it wrong, so the
@@ -23,6 +24,41 @@ std::optional<double> scanMpegAudio(const QString &path);
 /// if `path` isn't an AVI with a video stream.
 std::optional<double> scanAvi(const QString &path);
 
+/// FFmpeg's raw Motion JPEG reader gives a file no rate of its own: it
+/// reads every one at its "framerate" option's default, 25 pictures a
+/// second (mpv's container-fps), which the app leaves as it is.
+constexpr double kMotionJpegRate = 25.0;
+
+/// How many pictures a raw Motion JPEG file holds (JPEG pictures one after
+/// another, as webcams and IP cameras save them to .mjpeg/.mjpg), which
+/// says no length of its own: mpv's grows as it reads the file. Counted:
+/// the whole file is read, which takes about 0.3 s a GB from the disk
+/// cache, as long as the disk takes to read it otherwise. Pictures start
+/// with a JPEG start marker followed by another marker; one inside a
+/// picture's header (a thumbnail) isn't counted. Asks `goOn` at every
+/// picture, and every 8 MB where there is none, and stops (nothing) when
+/// it says no. Call it off the GUI thread.
+/// Nothing if `path` doesn't start with a JPEG picture.
+std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The same number, estimated in milliseconds from a few MB of the file:
+/// the pictures a byte holds, measured at 256 places spread over it, times
+/// its size. Within 0.1% where the pictures' size changes little over the
+/// file (a camera's recording of one scene); off by a fifth or more where
+/// it changes many times over (a scene that goes from still to busy).
+/// Asks `goOn` at each place, and stops (nothing) when it says no: on a
+/// slow drive the 256 reads can take seconds.
+std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
+
+/// For tests: countMotionJpeg() waits this long after each picture, so a
+/// small file counts as slowly as a big one on a slow drive. 0, the
+/// default, waits not at all.
+void setMotionJpegCountPauseForTests(int microseconds);
+
+/// A raw Motion JPEG file up to this size is counted at once; a bigger one
+/// is estimated first, then counted (MpvPlayer).
+constexpr qint64 kMotionJpegQuickCountBytes = 256LL * 1024 * 1024;
+
 /// True if `seconds` can't be the length of a video file of `bytes` bytes:
 /// over a day at under 2 KB a second. An AVI written where the writer
 /// couldn't go back to fill in its header (a capture to a pipe, say) claims
@@ -42,7 +78,7 @@ struct Seeking {
 /// length is `seconds` (0 if unknown), and whose only sound, in a file
 /// without video, is in FFmpeg's codec `audioOnlyCodec` (empty for a file
 /// with video, or while unknown). Raw video streams (H.264, HEVC, Dirac,
-/// MJPEG), Flash .swf and id's .roq game videos have no index and no
+/// and MJPEG as FFmpeg guesses it, "jpeg_pipe"), Flash .swf and id's .roq game videos have no index and no
 /// timestamps to find a place by: FFmpeg can't seek in them, though mpv
 /// calls every local file seekable. Nor in RealAudio 1.0 (.ra: "rm" without
 /// a length, or RealAudio 14.4 sound alone), whose clock doesn't move
@@ -51,7 +87,9 @@ struct Seeking {
 /// a picture (.rm, .rmvb) has an index and seeks. `soundTimesFixed`: the
 /// file is RealMedia whose 14.4 sound the app reads with its times put
 /// right (Ra144TimeFix.h); its clock runs and it seeks, sound alone too,
-/// whatever length it states.
+/// whatever length it states. Raw MJPEG read with FFmpeg's raw Motion JPEG
+/// reader ("mjpeg", as the app opens a .mjpeg/.mjpg file) seeks: a seek
+/// lands on the picture at that time, 25 a second.
 Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec = {},
                    bool soundTimesFixed = false);
 

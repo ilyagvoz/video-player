@@ -9,6 +9,7 @@
 #include <QString>
 #include <QVariant>
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -62,6 +63,15 @@ public:
     /// stand in for a report, or for a reply that comes late.
     static constexpr quint64 kVideoSizeReportId = 7;
     static constexpr quint64 kVideoSizeReadTag = quint64(1) << 58;
+    /// Raw Motion JPEG files over `quickCountBytes` get an estimated length
+    /// at once, then the counted one (medialength::countMotionJpeg()); with
+    /// `count` false, the estimate alone. So a test can see an estimate,
+    /// and how playback and seeks put it right, in a small file.
+    void setMotionJpegCounting(qint64 quickCountBytes, bool count)
+    {
+        m_motionJpegQuickCountBytes = quickCountBytes;
+        m_motionJpegCounted = count;
+    }
     Mode mode() const { return m_mode; }
 
     // --- state (last values reported by mpv) --------------------------------
@@ -339,6 +349,11 @@ private:
 
     // A length that corrects the file's own (duration()).
     quint64 m_fileGeneration = 0;    // changes with each file started
+    // m_fileGeneration as a counting thread reads it, to stop when the
+    // file it counts is no longer the one playing.
+    std::shared_ptr<std::atomic<quint64>> m_liveGeneration = std::make_shared<std::atomic<quint64>>(0);
+    qint64 m_motionJpegQuickCountBytes = medialength::kMotionJpegQuickCountBytes;
+    bool m_motionJpegCounted = true;
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
