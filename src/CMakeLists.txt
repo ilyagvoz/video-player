@@ -46,6 +46,8 @@ add_library(vp_core_parts OBJECT
     playlist/MediaFiles.h
     playlist/FolderScan.cpp
     playlist/FolderScan.h
+    playlist/MissingFiles.cpp
+    playlist/MissingFiles.h
     instance/SingleInstance.cpp
     instance/SingleInstance.h
     power/KeepAwake.cpp

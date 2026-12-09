@@ -3,6 +3,7 @@
 
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
+#include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 
 #include <QDir>
@@ -328,6 +329,116 @@ private slots:
         QVERIFY(p.failureOf("/m/broken.mp4").isEmpty());
         QVERIFY(!p.data(p.index(0), Qt::ToolTipRole).toString().contains("Can't play"));
         QVERIFY(!p.data(p.index(0), Qt::ForegroundRole).isValid());
+    }
+
+    // Many files marked at once (a run of files that are gone): each is
+    // marked, with one change report for the rows they span.
+    void manyFilesAreMarkedInOneStep()
+    {
+        Playlist p;
+        QStringList files;
+        for (int i = 0; i < 2000; ++i)
+            files.append(QStringLiteral("/stick/%1.mp4").arg(i));
+        p.setFiles(QStringList{"/disk/first.mp4"} + files + QStringList{"/disk/last.mp4"});
+        QSignalSpy changed(&p, &Playlist::dataChanged);
+        p.setFailed(files, "the file is no longer there");
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed.first().at(0).value<QModelIndex>().row(), 1);
+        QCOMPARE(changed.first().at(1).value<QModelIndex>().row(), 2000);
+        for (const QString &file : files)
+            QCOMPARE(p.failureOf(file), QStringLiteral("the file is no longer there"));
+        QVERIFY(p.failureOf("/disk/first.mp4").isEmpty());
+        QVERIFY(p.failureOf("/disk/last.mp4").isEmpty());
+        // Marked again for the same reason: nothing changes, nothing repaints.
+        p.setFailed(files, "the file is no longer there");
+        QCOMPARE(changed.count(), 1);
+        // Each still plays when it can: its mark goes alone.
+        p.clearFailed(files.at(5));
+        QVERIFY(p.failureOf(files.at(5)).isEmpty());
+        QVERIFY(!p.failureOf(files.at(6)).isEmpty());
+    }
+
+    // The highest folder that is gone above a file that is gone: every file
+    // below it can be passed over without asking the disk again.
+    void goneFolderIsTheHighestOneGone()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = QDir::cleanPath(dir.path());
+        QVERIFY(QDir().mkpath(root + "/Stays"));
+        // The file alone is gone: its folder is there, so nothing is.
+        QVERIFY(missing::goneFolder(root + "/Stays/gone.mp4").isEmpty());
+        // Its folder is gone: that folder.
+        QCOMPARE(missing::goneFolder(root + "/Moved/gone.mp4"), root + "/Moved");
+        // A drive with folders in folders, gone: the highest gone one.
+        QCOMPARE(missing::goneFolder(root + "/Stick/Shows/Season 2/e01.mp4"), root + "/Stick");
+        // Either kind of slash, and ".." spelled out.
+        QCOMPARE(missing::goneFolder(QDir::toNativeSeparators(root + "/Stays/../Stick/a/b.mp4")), root + "/Stick");
+        // A link is not a file on a disk.
+        QVERIFY(missing::goneFolder("https://example.com/gone/video.mp4").isEmpty());
+        QVERIFY(missing::goneFolder(QString()).isEmpty());
+    }
+
+    // How far a run of gone files reaches, as the window asks it.
+    void findRunStopsAtTheFirstFileThatIsThere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = QDir::cleanPath(dir.path());
+        QVERIFY(QDir().mkpath(root + "/Stays"));
+        QFile there(root + "/Stays/04.mp4");
+        QVERIFY(there.open(QIODevice::WriteOnly));
+        there.close();
+        // Only files deleted: the next ones of its folder are asked about,
+        // up to the first that is there.
+        missing::Run run = missing::findRun(root + "/Stays/01.mp4", true,
+                                            {root + "/Stays/02.mp4", root + "/Stays/03.mp4", root + "/Stays/04.mp4",
+                                             root + "/Stays/05.mp4"},
+                                            1000);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 2);
+        // Another folder is left to mpv, even if its files are gone.
+        run = missing::findRun(root + "/Stays/01.mp4", true, {root + "/Elsewhere/02.mp4"}, 1000);
+        QCOMPARE(run.following, 0);
+        // A folder gone: all below it, subfolders too, by name alone, up to
+        // a file elsewhere.
+        run = missing::findRun(root + "/Stick/S1/01.mp4", false,
+                               {root + "/Stick/S1/02.mp4", root + "/Stick/S2/01.mp4", root + "/Stays/04.mp4",
+                                root + "/Stick/S2/02.mp4"},
+                               1000);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 2);
+        // The file is there after all (a file cut short, not a drive gone).
+        run = missing::findRun(root + "/Stays/04.mp4", true, {root + "/Stays/05.mp4"}, 1000);
+        QVERIFY(!run.gone);
+        QCOMPARE(run.following, 0);
+        // No time to ask: nothing more is passed over.
+        run = missing::findRun(root + "/Stays/01.mp4", true, {root + "/Stays/02.mp4"}, 0);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 0);
+    }
+
+    void isInsideGoesByNameAlone()
+    {
+        QVERIFY(missing::isInside("/media/stick/a.mp4", "/media/stick"));
+        QVERIFY(missing::isInside("/media/stick/Shows/S1/a.mp4", "/media/stick"));
+        QVERIFY(missing::isInside("/media/stick/a.mp4", "/media/stick/"));
+        // A folder whose name starts the same is another folder.
+        QVERIFY(!missing::isInside("/media/stick2/a.mp4", "/media/stick"));
+        QVERIFY(!missing::isInside("/media/stick", "/media/stick"));
+        QVERIFY(!missing::isInside("/media/other/a.mp4", "/media/stick"));
+        QVERIFY(!missing::isInside("/media/stick/a.mp4", QString()));
+        QVERIFY(!missing::isInside("https://host/media/stick/a.mp4", "/media/stick"));
+        // The top of a drive or of the disk.
+        QVERIFY(missing::isInside("/a.mp4", "/"));
+#ifdef Q_OS_WIN
+        QVERIFY(missing::isInside("E:\\Films\\a.mp4", "E:/"));
+        QVERIFY(missing::isInside("e:/films/a.mp4", "E:/Films"));   // any case
+        QVERIFY(missing::isInside("//server/share/Films/a.mp4", "//server/share"));
+        QVERIFY(!missing::isInside("F:/Films/a.mp4", "E:/"));
+#else
+        QVERIFY(!missing::isInside("/Media/Stick/a.mp4", "/media/stick"));   // case counts here
+#endif
     }
 
     void dragDataNamesRows()

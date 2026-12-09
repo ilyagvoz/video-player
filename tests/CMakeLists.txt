@@ -231,6 +231,10 @@ endif()
 #                    way in: dialog, drop, command line, second start
 #   tst_mixed_folder a folder of videos, songs, cover art and bad files
 #                    plays to its end in a window that keeps its size
+#   tst_vanished_files files that go away under a playing list (deleted,
+#                    renamed, a folder moved, a drive pulled out while a file
+#                    on it plays) are skipped with one note, a run of them in
+#                    one step, and the rest of the list plays
 #   tst_hdr_colour   phone HDR video (HLG, HDR10, Dolby Vision 8.4) shows
 #                    natural colour on an ordinary screen, measured in the
 #                    window's pixels (tests/data/make_hdr_clips.py)
@@ -240,7 +244,7 @@ endif()
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
-                 tst_mixed_folder tst_hdr_colour)
+                 tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.

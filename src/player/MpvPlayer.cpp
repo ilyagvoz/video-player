@@ -762,12 +762,17 @@ QString MpvPlayer::pathForMpv(const QString &path, bool forWindows)
     return path;   // relative: mpv makes it whole itself
 }
 
+QString MpvPlayer::goneReason()
+{
+    return tr("the file is no longer there");
+}
+
 QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
 {
     const QFileInfo info(path);
     if (!path.contains(QLatin1String("://"))) {
         if (!info.exists())
-            return tr("the file is no longer there");
+            return goneReason();
         if (info.isFile() && !info.isReadable())
             return tr("there is no permission to read the file");
         if (info.isFile() && info.size() == 0)

@@ -2,6 +2,7 @@
 
 #include "player/MpvPlayer.h"
 #include "playlist/FolderScan.h"
+#include "playlist/MissingFiles.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>
@@ -259,6 +260,19 @@ private:
     void showDropZone(bool show);
     void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
+    /// The file that played stopped short (MpvPlayer::fileIncomplete).
+    void onFileIncomplete(const QString &path);
+    void showCutShort(const QString &path);
+    /// The current file failed because it is not there, or stopped short
+    /// (`whilePlaying`): asks the disk, off the window's thread, whether it
+    /// is gone and how many of the files after it are gone too
+    /// (missing::findRun()), then onGoneChecked().
+    void checkGone(const QString &path, bool whilePlaying);
+    /// The answer: the note, the marks, and, if the list waited for it
+    /// (onEndOfFile()), the files after it that are gone (`goneAfter`, if
+    /// they still follow it) passed over at once.
+    void onGoneChecked(const QString &path, bool whilePlaying, const QStringList &goneAfter,
+                       const missing::Run &run);
     void onCurrentRemoved();
     void updateTitle();
     void updateNavigation();
@@ -347,6 +361,12 @@ private:
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
+    // checkGone(): the latest check (a newer one, or a new file, makes an
+    // older answer of no use), the file it is of, and whether the list
+    // waits for it to go on.
+    quint64 m_goneCheck = 0;
+    QString m_goneCheckPath;
+    bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't started yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;

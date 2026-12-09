@@ -225,6 +225,27 @@ middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
 to add after it (an empty folder, say), it says nothing.
 
+Files can go away under a playing list: deleted, renamed, a folder moved,
+a USB stick or network share gone. A file that is gone is skipped with a
+note ("Can't play 2.mp4: the file is no longer there") and marked in the
+list, and the list goes on. A run of them goes in one step, after one try:
+if the file's folder is gone, everything below the highest folder that is
+gone (a whole drive, subfolders included) is passed over without asking
+the disk again; if only files of a folder that is still there were
+deleted, the next ones in that folder are checked, for 250 ms at most at a
+time. The disk is asked on a thread of its own, so a share that takes
+long to answer never holds the window. One note says how many: "Can't play 001.mp4 or 1,999 more: they are
+no longer there". A file whose drive goes away while it plays stops where
+the drive went, and the note says "2.mp4 stopped: the file is no longer
+there", not that it is cut short. (mpv hands out its log after its other
+news, so on a busy computer its word that the data ended early can come
+after the end; then the file that stopped isn't named, and the note is
+about the next ones: "Can't play 2.mp4 or 1 more". The same for a
+transport stream, of which mpv never says so.) Rows added, removed or
+dragged while the answer is out don't stop the list: it goes on from
+where the file is then. A gone file plays again once it is back.
+`tests/tst_vanished_files` checks all of this.
+
 ## 5. Empty state
 
 When nothing is loaded the whole window is a drop target:

@@ -237,6 +237,8 @@ public:
     /// a MIDI file that is damaged or whose instrument sounds are missing,
     /// not a media file or damaged.
     static QString describeLoadError(const QString &path, int mpvError);
+    /// describeLoadError()'s words for a local file that is not there.
+    static QString goneReason();
 
     /// The name mpv is given for the local file `path`. On Windows
     /// (`forWindows`) a path of 248 characters or more gets the "\\?\"
