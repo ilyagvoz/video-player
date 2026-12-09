@@ -8,6 +8,8 @@
 #include "player/MpvPlayer.h"
 #include "power/KeepAwake.h"
 
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -242,6 +244,147 @@ private slots:
         QCOMPARE(w.requests->holds, 2);
         QCOMPARE(w.requests->releases, 1);
         QCOMPARE(w.requests->mostHeld, 1);
+        QVERIFY(!w.requests->outOfTurn);
+    }
+
+    // The watcher never waits for mpv. It reads the picture as a file's
+    // first picture is shown, when mpv's core is still busy starting the
+    // decoders and the video output: a plain read (getMpvProperty()) waits
+    // for it then, 0.2-0.5 s on a busy computer, and the window stops
+    // answering meanwhile (tst_big_folder's bar is 250 ms). Here every plain
+    // read waits 500 ms, as on such a computer: the watcher's own work at
+    // each report of the picture stays far below that, from a film to a
+    // song and back, and the screen is still held and let go as before.
+    void neverWaitsForMpv()
+    {
+        MpvPlayer::setReadDelayForTests(500);
+        const auto undo = qScopeGuard([] { MpvPlayer::setReadDelayForTests(0); });
+        auto requests = std::make_shared<Requests>();
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        // Slots run in the order they were connected: these two go around
+        // the watcher's own.
+        QElapsedTimer clock;
+        qint64 longest = 0;
+        int reports = 0;
+        const auto before = [&] { clock.start(); };
+        const auto after = [&] {
+            longest = std::max(longest, clock.elapsed());
+            ++reports;
+        };
+        connect(&player, &MpvPlayer::videoSizeSettled, this, before);
+        connect(&player, &MpvPlayer::videoSizeChanged, this, before);
+        KeepAwake awake(&player, std::make_unique<CountingBackend>(requests));
+        connect(&player, &MpvPlayer::videoSizeSettled, this, after);
+        connect(&player, &MpvPlayer::videoSizeChanged, this, after);
+        const auto playing = [&](const char *name) {
+            return player.currentFile() == media(name) && !player.isIdle() && !player.isPaused()
+                   && player.isVideoSizeSettled() && player.position() > 0.1;
+        };
+
+        player.load(media("clip_30s.mp4"));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(playing("clip_30s.mp4") && awake.isHeld(), kTimeoutMs);
+
+        // The song (with a cover) at a quarter speed: let go while it still
+        // plays, by the answer about its picture.
+        player.setMpvProperty(QStringLiteral("speed"), 0.25);
+        player.load(media("tone_cover.m4a"));
+        QTRY_VERIFY_WITH_TIMEOUT(playing("tone_cover.m4a"), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!awake.isHeld(), kTimeoutMs);
+        QVERIFY2(!player.isIdle() && !player.isPaused() && !player.isAtEnd() && player.position() < 1.8,
+                 qPrintable(QStringLiteral("let go only at %1 s of the song").arg(player.position())));
+        player.setMpvProperty(QStringLiteral("speed"), 1.0);
+
+        player.load(media("clip_30s.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(playing("clip_30s.mp4") && awake.isHeld(), kTimeoutMs);
+        QCOMPARE(requests->holds, 2);
+        QCOMPARE(requests->releases, 1);
+        QVERIFY(!requests->outOfTurn);
+
+        QVERIFY(reports >= 3);
+        QVERIFY2(longest < 100, qPrintable(QStringLiteral("the watcher held the window for %1 ms at a report of the "
+                                                          "picture: it waited for mpv").arg(longest)));
+    }
+
+    // An answer about the picture that comes only after its file has gone, or
+    // after it was stopped, is dropped (KeepAwake::readPicture()). The answers
+    // are held back (MpvPlayer::holdReadAnswersForTests()), as mpv can be that
+    // late on a busy computer: the film's answer ("a moving picture") comes
+    // only once a song (with a cover) has started after it, or right as the
+    // film is stopped, before a song starts. Either way it must not keep the
+    // screen on, not even for a moment, while the song plays. Each row fails
+    // if its half of the check is taken out: the file's generation, or idle.
+    // The holding needs a test build (MpvPlayer.h, vp_add_test's HOOKS).
+    void lateAnswerForAFileGoneIsDropped_data()
+    {
+        QTest::addColumn<bool>("stopFirst");
+        QTest::newRow("a song next") << false;
+        QTest::newRow("stopped, then a song") << true;
+    }
+    void lateAnswerForAFileGoneIsDropped()
+    {
+        QFETCH(bool, stopFirst);
+        Watched w;
+        const auto undo = qScopeGuard([&] { w.player->holdReadAnswersForTests(false); });
+        w.player->holdReadAnswersForTests(true);
+
+        // The film plays; its answer waits, so the screen isn't held yet.
+        w.player->load(media("clip_30s.mp4"));
+        w.player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(w.playing("clip_30s.mp4") && w.player->heldReadAnswersForTests() >= 1,
+                                 kTimeoutMs);
+        QVERIFY(!w.awake->isHeld());
+
+        if (stopFirst) {
+            // The film's answer comes as the player reports it has stopped,
+            // right after the watcher's own slot (slots run in the order
+            // they were connected), while the film's picture size is still
+            // reported (mpv drops it a moment later). The watcher asks again
+            // when the size goes: that answer is held back until the song
+            // has started, so it can't put things right before then.
+            // The row fails if the answer wasn't passed at the stop, or the
+            // size was gone by then: a moving picture needs a picture size
+            // (KeepAwake::readPicture()), so the answer would count as none
+            // with or without the check on stopping, and the row would test
+            // nothing.
+            bool passedAtStop = false;
+            bool sizeAtStop = false;
+            const QMetaObject::Connection atStop =
+                connect(w.player.get(), &MpvPlayer::idleChanged, this, [&](bool idle) {
+                    if (idle && w.player->heldReadAnswersForTests() > 0) {
+                        passedAtStop = true;
+                        sizeAtStop = w.player->videoSize().isValid();
+                        w.player->passReadAnswersForTests();
+                    }
+                });
+            // Only this stop: passedAtStop and sizeAtStop are gone after this block.
+            const auto disconnectAtStop = qScopeGuard([&] { disconnect(atStop); });
+            w.player->stop();
+            QTRY_VERIFY_WITH_TIMEOUT(w.player->isIdle() && !w.player->videoSize().isValid(), kTimeoutMs);
+            QVERIFY(!w.awake->isHeld());
+            QVERIFY2(!w.awake->state().movingPicture,
+                     "the answer about the film, come after it stopped, counts as a moving picture");
+            QVERIFY2(passedAtStop, "no answer about the film was waiting when it stopped: the check on stopping "
+                                   "was not put to the test");
+            QVERIFY2(sizeAtStop, "the film's picture size was gone when it stopped: the check on stopping "
+                                 "was not put to the test");
+        }
+
+        // The song starts and plays; the film's answer (and the song's own,
+        // if still held) comes only now, the film's first. Its cover is a
+        // picture, so the song has a picture size, as the film had.
+        w.player->load(media("tone_cover.m4a"));
+        w.player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(w.playing("tone_cover.m4a"), kTimeoutMs);
+        QVERIFY2(!w.awake->isHeld() && w.requests->holds == 0,
+                 "the screen was kept on as the song started, by the answer about the film before it");
+        w.player->holdReadAnswersForTests(false);
+        QTest::qWait(200);
+
+        QVERIFY2(w.requests->holds == 0,
+                 "the screen was kept on during the song by the answer about the film before it");
+        QVERIFY(!w.awake->isHeld());
+        QVERIFY(!w.awake->state().movingPicture);
         QVERIFY(!w.requests->outOfTurn);
     }
 

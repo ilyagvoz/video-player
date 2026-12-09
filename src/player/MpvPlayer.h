@@ -3,13 +3,17 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <QSize>
 #include <QString>
 #include <QVariant>
 
 #include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
+#include <vector>
 
 class QTimer;
 
@@ -144,9 +148,48 @@ public:
     QStringList hwdecFailedCodecs() const;
 
     /// Generic escape hatch for mpv properties and commands not wrapped here
-    /// (see https://mpv.io/manual/stable/#properties). getMpvProperty() blocks
-    /// briefly on the core; the others are asynchronous.
+    /// (see https://mpv.io/manual/stable/#properties). getMpvProperty() waits
+    /// for mpv's core: briefly when it is idle, but 0.2-0.5 s on a busy
+    /// computer while mpv starts a file (its decoders and video output), so
+    /// the window freezes if it reads then: readMpvProperty() asks without
+    /// waiting. The others are asynchronous.
     QVariant getMpvProperty(const QString &name) const;
+    /// Reads mpv's property `name` without waiting: `done` gets its value
+    /// (invalid if mpv has none) later, on this object's thread, from the
+    /// event loop, unless `context` is gone by then. mpv answers reads in the
+    /// order they were asked, after the reports it sent before.
+    void readMpvProperty(const QString &name, QObject *context, std::function<void(const QVariant &)> done);
+    /// Tests: each getMpvProperty() call waits `ms` first, as a read waits
+    /// for mpv's core while it starts a file on a busy computer, so a test
+    /// can tell whether a part of the app reads that way at such a moment.
+    /// 0 (the default) waits for nothing.
+    static void setReadDelayForTests(int ms);
+    /// Tests: while held, the answers to readMpvProperty() wait here, in the
+    /// order mpv sent them, and are passed on (still unless their `context`
+    /// is gone) when the hold ends, or by passReadAnswersForTests(), which
+    /// keeps holding the answers after them: so a test can have an answer
+    /// arrive after the next file has started, or at a moment of its
+    /// choice. heldReadAnswersForTests() counts those waiting.
+    void holdReadAnswersForTests(bool hold);
+    void passReadAnswersForTests();
+    int heldReadAnswersForTests() const;
+    /// Tests: while held, mpv's playback-restarts (a file's first picture
+    /// shown, a seek done) wait here, unread, as if mpv hadn't sent them
+    /// (a file whose first picture never comes, from a stalled drive), and
+    /// are passed on, in order, when the hold ends; those of a file that
+    /// has ended are dropped as the next one starts.
+    void holdPlaybackRestartsForTests(bool hold);
+    /// Tests: each look at a file that has loaded, on disk (whether it is
+    /// still there, and its size: checkLength()), or that failed (why:
+    /// failLoad()), waits `ms` first, as on a network drive that is slow to
+    /// answer, so a test can tell whether the window waits for that look.
+    /// 0 (the default) waits for nothing.
+    static void setFileLookDelayForTests(int ms);
+    /// Test builds only: the five functions above (holdReadAnswersForTests()
+    /// to setFileLookDelayForTests()) are compiled only into
+    /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
+    /// links with vp_add_test(... HOOKS). The app links vp_core, which has
+    /// none of them, so a call from the app fails to link.
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -154,6 +197,11 @@ public slots:
     /// Replaces whatever is playing with `path` (a local file or URL).
     void load(const QString &path);
     void stop();
+    /// What is asked for from now on is a fresh start (a new list, a row
+    /// picked, Play now): a file asked for before it that failed, and whose
+    /// look at the disk is still to answer (failLoad()), is no longer
+    /// reported, with loadFailed() or endOfFile(), when that look answers.
+    void forgetEarlierFailures();
     void play();
     void pause();
     void togglePause();
@@ -195,6 +243,8 @@ public:
     /// a MIDI file that is damaged or whose instrument sounds are missing,
     /// not a media file or damaged.
     static QString describeLoadError(const QString &path, int mpvError);
+    /// describeLoadError()'s words for a local file that is not there.
+    static QString goneReason();
 
     /// The name mpv is given for the local file `path`. On Windows
     /// (`forWindows`) a path of 248 characters or more gets the "\\?\"
@@ -208,9 +258,17 @@ signals:
     void fileLoaded(const QString &path);
     /// Playback of `path` stopped. Only Eof and Error mean the file ended on
     /// its own; Stop means it was replaced or stopped.
+    ///
+    /// An Error comes right after loadFailed(), once a look at the file, on
+    /// a thread of its own, has said why it failed: a moment later, or, on a
+    /// network share that has just dropped, after its network timeout. If
+    /// another file is asked for (load()), or playback stopped (stop()),
+    /// meanwhile, or the file had already been replaced when it failed, it
+    /// doesn't come: it would say nothing of what plays now.
     void endOfFile(MpvPlayer::EndReason reason, const QString &path);
     /// Playback of `path` failed; `message` says why in plain words
-    /// (describeLoadError()).
+    /// (describeLoadError()). Comes also for a file replaced meanwhile (see
+    /// endOfFile()), unless that same file was asked for again.
     void loadFailed(const QString &path, const QString &message);
     /// `path` played to its end, but the end came early: the file is cut
     /// short (an unfinished download or copy). What was there played.
@@ -246,10 +304,38 @@ private:
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void readVideoParams();
+    /// What describeLoadError() needs to know of a local file, from the disk.
+    struct FileLook
+    {
+        bool asked = false;   // false: a link, nothing on a disk was asked
+        bool exists = false;
+        bool isFile = false;
+        bool readable = false;
+        qint64 size = -1;
+    };
+    /// Looks at `path` on the disk (any thread): one question, which on a
+    /// network share that has dropped can wait for the network timeout.
+    static FileLook lookAtFile(const QString &path);
+    static QString describeLoadError(const QString &path, int mpvError, const FileLook &look);
+    /// A file that failed, while the disk is asked why (failLoad()).
+    struct Failure
+    {
+        QString path;
+        int error = 0;
+        bool ofNewest = false;   // of the file asked for last, not one before it
+        quint64 loads = 0;       // m_nextLoadToken then
+        quint64 stops = 0;       // m_stops then
+        quint64 ofLoad = 0;      // the load() it came of, or one before it (any earlier one)
+    };
+    /// `path` failed with mpv's `error`: reports it with loadFailed() and
+    /// endOfFile(), once a look at the file, on a thread of its own, has
+    /// said why (finishFailure()).
     void failLoad(const QString &path, int error);
+    void finishFailure(const Failure &failure, const FileLook &look);
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
+    void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);
@@ -268,6 +354,11 @@ private:
     bool showsMovingPicture() const;
     void checkSeekIgnored();
     void resetSeeking();
+    // The wait of seekTo() for a raw Motion JPEG file's first picture ends:
+    // it is shown (`shown`), or it took too long. A seek that waited goes.
+    void endFirstPictureWait(bool shown);
+    // MPV_EVENT_PLAYBACK_RESTART.
+    void onPlaybackRestart();
     void applyHwdecCodecs();
 
     mpv_handle *m_mpv = nullptr;
@@ -285,6 +376,17 @@ private:
     quint64 m_lastLoadToken = 0;              // the last load() asked for
     qint64 m_lastLoadEntry = -1;              // its entry id (-1: mpv hasn't said, 0: any)
     bool m_starting = false;                  // isStarting()
+    quint64 m_stops = 0;                      // stop() calls (failLoad())
+    quint64 m_freshFrom = 0;                  // the first load() of the latest fresh start (forgetEarlierFailures())
+    // Files that failed, whose look at the disk is still to answer: how many
+    // looks, and the last load() of that file (0: none since it failed), so
+    // a late answer leaves out a file asked for again (finishFailure()).
+    struct Failing
+    {
+        int looks = 0;
+        quint64 lastLoad = 0;
+    };
+    QHash<QString, Failing> m_failing;
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
@@ -294,6 +396,7 @@ private:
     bool m_paused = false;
     bool m_idle = true;
     bool m_atEnd = false;
+    bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
     double m_duration = 0.0;
     double m_position = 0.0;   // mpv's time-pos
@@ -309,6 +412,11 @@ private:
     bool m_seekTaken = true;         // mpv has replied to the newest one
     bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
     bool m_seekForward = true;       // the way the newest seek moves
+    // A raw Motion JPEG file (.mjpeg/.mjpg) has started, and mpv hasn't
+    // shown its first picture yet: a seek waits for it, as the pending one
+    // (seekTo()), and goes with the first playback-restart, or after
+    // kFirstPictureWaitMaxMs (m_firstPictureWait).
+    bool m_seekWaitsForFirstPicture = false;
     // An exact seek landed while paused on sound alone (no picture, or a
     // still one like a cover), and nothing has played since. mpv's time-pos
     // there reads short of where the seek went by the sound output's buffer
@@ -327,6 +435,7 @@ private:
     bool m_resumeHeld = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
+    QTimer *m_firstPictureWait = nullptr;   // the limit on m_seekWaitsForFirstPicture
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
     int m_lateRetries = 0;           // seeks again to this target after landing late
@@ -341,6 +450,8 @@ private:
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
+    bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet
+    double m_heldDuration = -1;      // a length of over a day that waits for that answer (< 0: none)
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
@@ -357,6 +468,15 @@ private:
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
+
+    // Reads asked by readMpvProperty(), by their number, until mpv answers.
+    struct PendingRead
+    {
+        QPointer<QObject> context;
+        std::function<void(const QVariant &)> done;
+    };
+    std::map<quint64, PendingRead> m_reads;
+    quint64 m_lastRead = 0;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;

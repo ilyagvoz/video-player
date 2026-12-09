@@ -8,8 +8,10 @@
 #include <QStringList>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 class QThread;
 class QTimer;
@@ -43,9 +45,31 @@ public:
     /// it longer, and then it ends on its own, without the window waiting.
     ~FolderScan() override;
 
-    /// Waits up to `ms` for the threads of every scan, stopped ones too, to
-    /// end. For quitting the app. True if none is left.
+    /// Waits up to `ms` for the threads of every scan, stopped ones too, and
+    /// of every look(), to end. For quitting the app. True if none is left.
     static bool waitForAllThreads(int ms);
+
+    /// What a look at a few files told (look()).
+    struct Look
+    {
+        /// One of them is a folder after all (named like a file: "Film.mkv"):
+        /// they are read as a folder is, in the background.
+        bool read = false;
+        /// Otherwise what they give, in order: media::expandPaths() of them
+        /// (a CUE sheet's tracks, say). Empty if nothing in them plays.
+        QStringList files;
+    };
+    /// A few files opened or dropped together, named like media files
+    /// (media::namesOnlyFiles()): looks at them on the disk on a thread of
+    /// its own, as on a network drive one look can take a second or more (a
+    /// NAS waking its disks, a share on busy Wi-Fi), and the window must not
+    /// stop answering for it. Waits up to `waitMs` for the answer, which a
+    /// local disk gives in well under a millisecond: returns it if it came
+    /// in time. If not, returns none, and `late` gets it on `context`'s
+    /// thread once it comes, unless `context` is gone by then. Call it on
+    /// the thread of `context`, which has an event loop.
+    static std::optional<Look> look(const QStringList &paths, Order order, int waitMs, QObject *context,
+                                    std::function<void(const Look &)> late);
 
     void start();
     /// No filesFound() or finished() is sent after this returns.
@@ -59,6 +83,11 @@ public:
     /// (media::kMaxFiles, media::kMaxFolders, media::kMaxFolderDepth). Set
     /// by the time finished() is sent.
     media::LeftOut leftOut() const { return m_leftOut; }
+    /// One folder was asked for (and it is there). Told only when the
+    /// window has something to say about it: by the time finished() is
+    /// sent, if nothing was found or a bound left something out. Looked at
+    /// on the reading thread, so the window doesn't look at the disk.
+    bool askedOneFolder() const { return m_oneFolder; }
 
 signals:
     /// The next files of the list (never empty).
@@ -88,6 +117,7 @@ private:
     QPointer<QThread> m_thread;   // deletes itself once it has ended
     bool m_running = false;
     media::LeftOut m_leftOut;
+    bool m_oneFolder = false;
     QTimer *m_batchTimer;         // sends what waits, 100 ms after the last batch
     bool m_sentAny = false;       // the first batch went out
     QElapsedTimer m_sinceSent;    // since the last batch (or the start)

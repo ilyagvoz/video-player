@@ -4,6 +4,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <string>
 
 class QFileInfo;
 
@@ -20,10 +21,21 @@ bool hasMediaExtension(const QString &fileName);
 /// "Video and audio files" filter of the Open dialogs.
 QStringList mediaNamePatterns();
 
-/// True if any of `paths` is a folder or a playlist (.m3u, .m3u8, .pls):
-/// something that may name any number of files, on any drive, so it is read
-/// in the background (FolderScan), never on the window's thread.
-bool needsReading(const QStringList &paths);
+/// True if each of `paths` is, by its name alone, a file the window can add
+/// at once with a few others: a video or audio file, a CUE sheet, a file
+/// that is certainly not media (isKnownNonMedia(): a film's subtitles,
+/// poster or notes picked with it, left out when added), or a stream (a
+/// URL). The window looks at them on the disk on a thread of its own first
+/// (FolderScan::look()), as one may be a folder after all (anyFolder()).
+/// False if one is a playlist, or has a name that tells nothing (no
+/// extension, an unknown one: it may be a folder): those are read in the
+/// background. Looks at no disk.
+bool namesOnlyFiles(const QStringList &paths);
+
+/// True if any of `paths` (local paths or file URLs; streams are skipped)
+/// is a folder. Looks at the disk for each: on a network drive each look
+/// is a round trip to the server, so never call it on the window's thread.
+bool anyFolder(const QStringList &paths);
 
 /// True for files that are certainly not something to play: pictures,
 /// subtitles, text, documents, archives, programs, and dot files (such as
@@ -36,6 +48,16 @@ bool isKnownNonMedia(const QString &fileName);
 /// ties so the order is total and stable.
 bool naturalLess(const QString &a, const QString &b);
 int naturalCompare(const QString &a, const QString &b);
+
+/// naturalCompare()'s order worked out once for a name, so that a folder of
+/// tens of thousands of files sorts in a moment: two keys compare (as plain
+/// numbers, std::u32string's own order) as naturalCompare() compares the
+/// names, all but its last tie-break, the plain text, which is the
+/// caller's. naturalCompare() looks up each letter's case and accents again
+/// at every comparison; for 25,000 names that took a quarter of a second of
+/// the reading thread's time before the first file could play, and several
+/// times that on a busy computer.
+std::u32string naturalSortKey(const QString &name);
 
 /// How deep below an opened folder files are still looked for. Real media
 /// folders are a few levels deep; this only bounds a pathological tree.

@@ -89,8 +89,9 @@ signals:
 
 private:
     void update();
-    /// Reads whether the file playing has a moving picture (once its
-    /// picture is known: MpvPlayer::videoSizeSettled()).
+    /// Asks whether the file playing has a moving picture (once its
+    /// picture is known: MpvPlayer::videoSizeSettled()), without waiting
+    /// for mpv; the answer updates the request.
     void readPicture();
 
     QPointer<MpvPlayer> m_player;

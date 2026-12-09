@@ -1,0 +1,71 @@
+Qt 6.4.2's GDI font engine (QWindowsFontEngine) uses GetOutlineTextMetricsW's
+answer without checking it. For a font that has a cmap table but no outline
+metrics, GDI answers 0: Wine does so for a colour bitmap emoji font such as
+Noto Color Emoji (fonts-noto-color-emoji). Qt then mallocs 0 bytes, reads
+otmpFullName out of whatever the heap held there, and passes that as a
+string to QString::fromWCharArray, which crashes in some launches (an
+unaligned or non-canonical pointer: "page fault on read access to
+FFFFFFFFFFFFFFFF" in Qt6Core at QString::fromUtf16+0x2A), whenever the app
+first draws text with an emoji, e.g. a file name.
+
+This makes getOutlineTextMetric() return nullptr when GDI gives no metrics,
+uses such a font as GDI's non-TrueType fonts are used (no cmap), and lets
+properties() fall back to QFontEngine::properties(). Qt 6.10.1 has the same
+code, but its Windows builds draw with DirectWrite by default, so the
+release build (MSVC, Qt 6.10.1) doesn't reach it.
+
+Applied by scripts/wine/build-and-test.sh with patch -p1 in qtbase.
+
+--- a/src/gui/text/windows/qwindowsfontengine.cpp
++++ b/src/gui/text/windows/qwindowsfontengine.cpp
+@@ -66,11 +66,19 @@
+     return QFontEngine::lineThickness();
+ }
+ 
++// nullptr if the font has no outline metrics: GDI answers 0 then, as Wine
++// does for a colour bitmap font such as Noto Color Emoji, and the memory
++// would hold no metrics, only what malloc left there.
+ static OUTLINETEXTMETRIC *getOutlineTextMetric(HDC hdc)
+ {
+     const auto size = GetOutlineTextMetrics(hdc, 0, nullptr);
++    if (size < sizeof(OUTLINETEXTMETRIC))
++        return nullptr;
+     auto otm = reinterpret_cast<OUTLINETEXTMETRIC *>(malloc(size));
+-    GetOutlineTextMetrics(hdc, size, otm);
++    if (!otm || GetOutlineTextMetrics(hdc, size, otm) == 0) {
++        free(otm);
++        return nullptr;
++    }
+     return otm;
+ }
+ 
+@@ -108,6 +116,10 @@
+         cmap = QFontEngine::getCMap(reinterpret_cast<const uchar *>(cmapTable.constData()),
+                        cmapTable.size(), &symb, &cmapSize);
+     }
++    // A cmap but no outline metrics: used as GDI's other fonts are.
++    OUTLINETEXTMETRIC *otm = cmap ? getOutlineTextMetric(hdc) : nullptr;
++    if (!otm)
++        cmap = nullptr;
+     if (!cmap) {
+         ttf = false;
+         symb = false;
+@@ -116,7 +128,6 @@
+     designToDevice = 1;
+     _faceId.index = 0;
+     if (cmap) {
+-        OUTLINETEXTMETRIC *otm = getOutlineTextMetric(hdc);
+         unitsPerEm = int(otm->otmEMSquare);
+         const QFixed unitsPerEmF(unitsPerEm);
+         designToDevice = unitsPerEmF / QFixed::fromReal(fontDef.pixelSize);
+@@ -847,6 +858,10 @@
+     HDC hdc = m_fontEngineData->hdc;
+     HGDIOBJ oldfont = SelectObject(hdc, hf);
+     OUTLINETEXTMETRIC *otm = getOutlineTextMetric(hdc);
++    if (!otm) {
++        DeleteObject(SelectObject(hdc, oldfont));
++        return QFontEngine::properties();
++    }
+     Properties p;
+     p.emSquare = unitsPerEm;
+     p.italicAngle = otm->otmItalicAngle;

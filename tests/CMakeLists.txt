@@ -28,20 +28,66 @@ endif()
 # they still run every function. 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
+# A stand-in for a network share whose server went silent: from a given
+# byte on, reads of one file wait (tools/silent_drive.cpp). Loaded with
+# LD_PRELOAD by the tests of closing while such a read waits, so Linux only.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(vp_silent_drive MODULE tools/silent_drive.cpp)
+    target_link_libraries(vp_silent_drive PRIVATE ${CMAKE_DL_LIBS})
+    # The stand-in itself: a waiting look goes on once the "server answers
+    # again" file exists, also when that file lies in the folder whose
+    # looks wait (it crashed there once). Well under 1 s.
+    add_executable(silent_release_probe tools/silent_release_probe.cpp)
+    find_package(Threads REQUIRED)
+    target_link_libraries(silent_release_probe PRIVATE Threads::Threads)
+    add_dependencies(silent_release_probe vp_silent_drive)
+    add_test(NAME silent_drive_release_in_looks
+             COMMAND $<TARGET_FILE:silent_release_probe> "${CMAKE_CURRENT_BINARY_DIR}/silent-release-probe")
+    set_tests_properties(silent_drive_release_in_looks PROPERTIES TIMEOUT 30
+        ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:vp_silent_drive>")
+endif()
+
+# A crash report that shows the thread that crashed (tests/CrashReport.cpp):
+# linked into every Qt Test program on Linux. On a crash in any thread it
+# prints that thread's own stack from inside it, then, where gdb is
+# installed, stops the whole program and has gdb print every thread. Qt's own
+# report starts gdb while the other threads run on, so it could show where
+# the main thread had got to instead. Nothing runs until a test crashes.
+set(VP_CRASH_REPORT "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(vp_crash_report OBJECT CrashReport.cpp)
+    set(VP_CRASH_REPORT vp_crash_report)
+endif()
+
+# vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
+# vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "HOOKS" "" "")
+    if(arg_HOOKS)
+        set(core vp_core_test_hooks)
+    else()
+        set(core vp_core)
+    endif()
     add_executable(${name} ${name}.cpp)
-    target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
+    target_link_libraries(${name} PRIVATE ${core} Qt6::Test ${VP_CRASH_REPORT})
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
-    # tst_player (about 37 s, mostly real-time waits for playback) runs as
-    # VP_TEST_SHARDS processes, as the long window tests do below.
+    # tst_player (about 85 s one function after another, mostly real-time
+    # waits for playback) runs as several processes, as the long window
+    # tests do below: three at least, since in two the functions fell 55 s
+    # and 30 s (the Motion JPEG seek alone takes 13 s), and the 55 s one was
+    # the longest test of CI's run; in three the longest share is about 35 s.
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        foreach(i RANGE 1 ${VP_TEST_SHARDS})
-            set(test "${name}_${i}of${VP_TEST_SHARDS}")
+        set(shards 3)
+        if(VP_TEST_SHARDS GREATER 3)
+            set(shards ${VP_TEST_SHARDS})
+        endif()
+        foreach(i RANGE 1 ${shards})
+            set(test "${name}_${i}of${shards}")
             add_test(NAME ${test}
                      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
-                             ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+                             ${i} ${shards} $<TARGET_FILE:${name}>)
             set_tests_properties(${test} PROPERTIES
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
                 TIMEOUT 300 COST 100)
@@ -56,12 +102,12 @@ function(vp_add_test name)
     vp_copy_soundfont(${name})
 endfunction()
 
-vp_add_test(tst_player)     # MpvPlayer against real files, headless
+vp_add_test(tst_player HOOKS)   # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
-vp_add_test(tst_keep_awake) # the screen stays on while a video plays (src/power/KeepAwake.h)
+vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(NOT WIN32 AND TARGET Qt6::DBus)
@@ -148,8 +194,71 @@ if(VP_APP_QUIT_TEST)
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
     # Settings of its own (VP_SETTINGS_DIR), never the person's.
+    # Nothing waits on a drive here, so its quit is the usual one, never the
+    # quick exit (src/main.cpp: finish()), which says so.
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
-        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings")
+        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings"
+        FAIL_REGULAR_EXPRESSION "Quitting without waiting")
+
+    # The whole app quits at once while it still counts an MP3's length
+    # (each frame made slow with VP_TEST_COUNT_PAUSE_US: 23 s in full); with
+    # the stop broken, its exit waits ~17 s for the count. The same script
+    # runs in the Mac build script's step of the same name; the PC check
+    # kit has its twin. About 6 s. (Python 3: found above.)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME app_quit_during_count
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/quit_during_count.py"
+                         --app $<TARGET_FILE:VideoPlayer>
+                         --file "${VP_TEST_DATA_DIR}/vbr_noxing.mp3"
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-during-count"
+                         --mpv-option gpu-dumb-mode=yes)
+        set_tests_properties(app_quit_during_count PROPERTIES TIMEOUT 120)
+    endif()
+
+    # The whole app closes, and quits, at once while its film's reads wait
+    # on a network share whose server went silent: a stand-in silent server
+    # (tools/silent_drive.cpp, loaded with LD_PRELOAD, so Linux only) never
+    # answers again, and the app must still exit within 1 s, exit code 0,
+    # with the window's size saved. Before, it waited as long as the share
+    # client did (16-57 s on a stand-in share). The third: only the count of
+    # an MP3's length is stuck (reads from Qt's thread pool alone wait), and
+    # the quit must not wait for it either (~QApplication would). The
+    # fourth: only one of the app's looks at a file on the share is stuck
+    # (src/player/DiskLooks.h), each kind in turn, one app run each: why a
+    # file failed to open, a film's size, whether a file is gone, how the
+    # app's streams read it. The quit must end by the quick exit, not run
+    # the rest of its teardown beside that look: a kind the app's end
+    # doesn't count fails its row. About 3 s each, the fourth about 6 s.
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(vp_silent_app
+            ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/close_with_drive_silent.py"
+            --app $<TARGET_FILE:VideoPlayer> --shim $<TARGET_FILE:vp_silent_drive>
+            --mpv-option gpu-dumb-mode=yes)
+        foreach(how close quit)
+            add_test(NAME app_${how}_with_drive_silent
+                     COMMAND ${vp_silent_app} --how ${how} --file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
+                             --work "${CMAKE_CURRENT_BINARY_DIR}/app-${how}-with-drive-silent")
+        endforeach()
+        add_test(NAME app_quit_with_count_stuck
+                 COMMAND ${vp_silent_app} --how quit --file "${VP_TEST_DATA_DIR}/vbr_noxing.mp3"
+                         --stuck count --silent-after 20000 --silent-thread pooled
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-count-stuck")
+        # Its proof is the quick exit's own line (without it the app ends at
+        # once anyway, beside the stuck look); 3 s, as its last wait takes
+        # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
+        # starved computer). One test, its four kinds in turn: one display,
+        # and no four tests at once on CI's few cores.
+        add_test(NAME app_quit_with_look_stuck
+                 COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
+                         --looks failed,size,gone,route
+                         --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
+                         --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
+        set_tests_properties(app_close_with_drive_silent app_quit_with_drive_silent app_quit_with_count_stuck
+                             app_quit_with_look_stuck PROPERTIES TIMEOUT 120)
+    endif()
 
     # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
     # a 10-bit HEVC clip, the kind 4K films are: it must play to the end and
@@ -163,6 +272,27 @@ if(VP_APP_QUIT_TEST)
                      "-DSETTINGS=${CMAKE_CURRENT_BINARY_DIR}/app-hevc-settings"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/expect_decoder.cmake")
     set_tests_properties(app_hevc_decodes PROPERTIES TIMEOUT 120)
+
+    # The sound follows the system's default output while a film plays
+    # (headphones plugged in, then out): the whole app against a PulseAudio
+    # server of the test's own, judged by which output gets the film's
+    # samples and where in the film they come from (docs/sound-output.md).
+    # About 8 s, mostly playing. Needs pulseaudio and pulseaudio-utils;
+    # without them it reports itself skipped (exit 77).
+    if(Python3_Interpreter_FOUND AND NOT WIN32 AND NOT APPLE)
+        find_program(VP_PULSEAUDIO_PROGRAM pulseaudio)
+        if(NOT VP_PULSEAUDIO_PROGRAM)
+            message(STATUS "sound_follows_output: pulseaudio not found, so it is skipped "
+                           "(install pulseaudio pulseaudio-utils)")
+        endif()
+        add_test(NAME sound_follows_output
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/sound/sound_follows_output_test.py"
+                         --app $<TARGET_FILE:VideoPlayer>
+                         --clip "${VP_TEST_DATA_DIR}/chirp_30s.mp4")
+        set_tests_properties(sound_follows_output PROPERTIES
+            TIMEOUT 120 SKIP_RETURN_CODE 77 COST 50)
+    endif()
 endif()
 
 # The real window (video, controls, playlist panel, keyboard, drops). Needs a
@@ -186,6 +316,10 @@ endif()
 #                    way in: dialog, drop, command line, second start
 #   tst_mixed_folder a folder of videos, songs, cover art and bad files
 #                    plays to its end in a window that keeps its size
+#   tst_vanished_files files that go away under a playing list (deleted,
+#                    renamed, a folder moved, a drive pulled out while a file
+#                    on it plays) are skipped with one note, a run of them in
+#                    one step, and the rest of the list plays
 #   tst_hdr_colour   phone HDR video (HLG, HDR10, Dolby Vision 8.4) shows
 #                    natural colour on an ordinary screen, measured in the
 #                    window's pixels (tests/data/make_hdr_clips.py)
@@ -195,9 +329,9 @@ endif()
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
-                 tst_mixed_folder tst_hdr_colour)
+                 tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
-        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
+        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test ${VP_CRASH_REPORT})
         # The app's stylesheet and icons, so the window looks as it does in the app.
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
@@ -210,7 +344,9 @@ if(VP_UI_TESTS)
         # hung run.
         # tst_seek too (about 19 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
-        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek)$")
+        # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
+        # most of it waiting for a slow drive's stand-in or for playback).
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
                 add_test(NAME ${test}
@@ -230,6 +366,33 @@ if(VP_UI_TESTS)
         vp_copy_mpv_runtime(${name})
         vp_copy_soundfont(${name})
     endforeach()
+
+    # tst_big_folder's network drive that is slow to answer (SlowDrive.h):
+    # the C library's file calls defined in the test program itself, which
+    # Qt's and mpv's calls reach only if the program exports them (Linux).
+    target_sources(tst_big_folder PRIVATE SlowDrive.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(tst_big_folder PROPERTIES ENABLE_EXPORTS ON)
+        target_link_libraries(tst_big_folder PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+
+    # Closing the window while its film's reads wait on a silent network
+    # share (tst_closing.cpp): a stand-in silent server, loaded with
+    # LD_PRELOAD, so Linux only. About 15 s, mostly playing up to the byte
+    # where the reads stop.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(tst_closing tst_closing.cpp SlowDrive.cpp)
+        target_link_libraries(tst_closing PRIVATE vp_ui Qt6::Test ${CMAKE_DL_LIBS} ${VP_CRASH_REPORT})
+        set_target_properties(tst_closing PROPERTIES ENABLE_EXPORTS ON)   # SlowDrive.h
+        set_target_properties(tst_closing PROPERTIES AUTORCC ON)
+        target_sources(tst_closing PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
+        target_compile_definitions(tst_closing PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
+        add_dependencies(tst_closing vp_silent_drive)
+        add_test(NAME tst_closing COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_closing>)
+        set_tests_properties(tst_closing PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;LD_PRELOAD=$<TARGET_FILE:vp_silent_drive>"
+            TIMEOUT 300 COST 100)
+    endif()
 
     # The window-size rules at display scaling: 125 % and 150 % (common on
     # Windows laptops), 175 %, and 200 % (a Retina Mac). A few cases each:
@@ -345,7 +508,7 @@ if(VP_UI_TESTS)
         VP_APP_PATH="${VP_TEST_DATA_DRIVE}$<TARGET_FILE:VideoPlayer>")
 
     add_executable(tst_launch tst_launch.cpp)
-    target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)
+    target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test ${VP_CRASH_REPORT})
     add_dependencies(tst_launch VideoPlayer)
     target_compile_definitions(tst_launch PRIVATE
         VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
@@ -382,4 +545,14 @@ if(VP_TEST_OWN_DISPLAY)
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
 else()
     set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
+endif()
+
+# A test whose program printed a crash report fails, whatever its exit code:
+# a thread that ends the program at the moment of a crash can otherwise leave
+# exit code 0 (tests/CrashReport.cpp). Only Linux test programs print it.
+if(VP_CRASH_REPORT)
+    get_property(vp_all_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS vp_all_tests)
+        set_property(TEST ${test} APPEND PROPERTY FAIL_REGULAR_EXPRESSION "=== Crash report: signal")
+    endforeach()
 endif()

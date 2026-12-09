@@ -2,6 +2,7 @@
 
 #include "player/MpvPlayer.h"
 #include "playlist/FolderScan.h"
+#include "playlist/MissingFiles.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>
@@ -89,6 +90,9 @@ public:
     /// saves what its video area shows right now (the OpenGL widget's own
     /// framebuffer) to that file, then answers `vp-test-grab-done <file>
     /// ok|failed`. Lets a test check the picture the user actually sees.
+    /// `script-message vp-test-close` closes the window, as its close button
+    /// does, and `script-message vp-test-quit` quits, as the Quit menu item
+    /// does (tests/tools/close_with_drive_silent.py).
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file
@@ -107,7 +111,8 @@ public:
     void bringToFront();
 
     /// True while folders (or many files) opened or dropped are still being
-    /// read; their files join the playlist as they are found.
+    /// read; their files join the playlist as they are found. Also while a
+    /// few files wait for a drive that is slow to answer (classify()).
     bool isReadingFolders() const { return m_scan.has_value() || !m_queue.empty(); }
 
     /// Files opened from outside (ExternalOpen) are on their way: they wait
@@ -180,7 +185,8 @@ private:
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
     /// nothing plays, the first added file starts. A few files are added at
-    /// once; folders, or many files, are read in the background
+    /// once, if the disk answers at once (a network drive may not:
+    /// classify()); folders, or many files, are read in the background
     /// (FolderScan) and join the list as they are found, the first file
     /// starting as soon as it is known.
     void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false,
@@ -198,6 +204,20 @@ private:
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
     struct AddRequest {
+        // How it joins the list (classify()).
+        enum class Kind {
+            Read,      // read in the background (FolderScan): folders, many files
+            Quick,     // a few files, looked at: `files` join at once
+            Looking,   // a few files whose look at the disk is late: it waits, as a folder being read
+        };
+        Kind kind = Kind::Read;
+        QStringList files;   // Quick: what joins the list
+        quint64 look = 0;    // Looking: the look it waits for
+        // When it was made: each open or drop counts up (m_lastOpen). Late
+        // looks at the disk answer in any order, and files dropped higher
+        // in the list go in above files opened before them, so neither the
+        // order of answers nor the list tells which was opened first.
+        quint64 open = 0;
         QStringList paths;
         FolderScan::Order order = FolderScan::Order::AsGiven;
         bool replace = false;
@@ -213,10 +233,24 @@ private:
         int skip = 0;
         QPersistentModelIndex after;
     };
-    /// Adds it now, or starts reading its folders.
+    /// Tells how a new request joins the list (its `kind`). A few files,
+    /// named like media files, are looked at on the disk (is one a folder
+    /// after all, what do they give) on a thread of their own, and the
+    /// window waits a moment for the answer: a local disk gives it at once,
+    /// and the files join the list at once, as they always did. On a
+    /// network drive one look can take a second or more; then the window
+    /// goes on, and the request waits for its look as a folder being read
+    /// waits for its first files (onLookAnswered()). Anything else is read
+    /// in the background.
+    void classify(AddRequest &request);
+    /// The late answer of a request's look (classify()): it joins the list
+    /// as it would have at once, in the order made.
+    void onLookAnswered(quint64 look, const FolderScan::Look &answer);
+    /// Adds it now, starts reading its folders, or (Looking) has it wait
+    /// for its look.
     void runRequest(const AddRequest &request);
-    /// A few files, no folder: quick to look at, so added at once, even
-    /// while folders are being read.
+    /// A few files, no folder, looked at: added at once, even while
+    /// folders are being read.
     static bool isQuick(const AddRequest &request);
     /// Adds a quick request now. Opens still to come that were made before
     /// it (the folder being read, and the first `ahead` that wait) and
@@ -224,33 +258,46 @@ private:
     /// them, right after the playing file.
     void runQuick(const AddRequest &request, size_t ahead);
     /// Where a request still to come puts its files: before the first file
-    /// added later at its place that is still there, else at its place.
+    /// (in the list) of those added later at its place that are still
+    /// there, else at its place.
     static QPersistentModelIndex placeBefore(const AddRequest &request);
     /// Runs the quick requests that wait, once the list they join is known.
     void runQuickWaiting();
-    /// The folder being read will replace the list, and nothing of it has
-    /// come yet.
+    /// Something opened before `open` (AddRequest::open) may still start,
+    /// if nothing plays when its files come: a folder being read that has
+    /// added nothing yet, or an open that waits (its look at the disk is
+    /// late, or it waits its turn), wherever in the list it goes.
+    bool openedEarlierStillToCome(quint64 open) const;
+    /// The folder being read (or the files whose look is late) will replace
+    /// the list, and nothing of it has come yet.
     bool replacePending() const;
-    /// Runs the requests that waited, up to the next folder to read.
+    /// Runs the requests that waited, up to the next folder to read (or
+    /// files whose look is late).
     void runQueue();
+    /// What is done once a reading (or a late look) has ended: the list
+    /// that ran out goes on, files held back play, the black of an open
+    /// from outside ends.
+    void afterReading();
     void onScanFiles(const QStringList &files);
     /// Files of the folder being read that are dragged away from the rest
     /// of it no longer mark where the rest goes.
     void onRowsAboutToMove(const QList<int> &rows);
     void onScanFinished();
-    /// Plays the files held back by runQuick() if what came before them
-    /// turned out to have nothing to play.
+    /// Plays the files held back by runQuick() if what was opened before
+    /// them turned out to have nothing to play: of those held, the files
+    /// opened first, once nothing opened before them is still to come.
     void playHeldStart();
     /// Stops reading and forgets the requests that wait (the list is
     /// replaced or cleared).
     void stopScans();
     void updateBusyCursor();
-    /// Says nothing could be played from `asked`.
-    void reportNothingToPlay(const QStringList &asked);
+    /// Says nothing could be played from `asked`; `oneFolder`: it is one
+    /// folder (told by whoever looked at the disk, so the window doesn't).
+    void reportNothingToPlay(const QStringList &asked, bool oneFolder);
     /// Says what the reading of `asked` left out at its bounds (very rare:
     /// media::kMaxFiles files or media::kMaxFolders folders at once), so
     /// nothing is cut off without a word.
-    void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added);
+    void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
@@ -259,6 +306,23 @@ private:
     void showDropZone(bool show);
     void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
+    /// The file that played stopped short (MpvPlayer::fileIncomplete).
+    void onFileIncomplete(const QString &path);
+    void showCutShort(const QString &path);
+    /// The current file failed because it is not there, or stopped short
+    /// (`whilePlaying`): asks the disk, off the window's thread, whether it
+    /// is gone and how many of the files after it are gone too
+    /// (missing::findRun()), then onGoneChecked().
+    void checkGone(const QString &path, bool whilePlaying);
+    /// A new list, a row picked, Play now: no file has failed in what plays
+    /// from here (--exit-on-end's code), and a file before it whose failure
+    /// is still being looked at isn't reported over it.
+    void startAfresh();
+    /// The answer: the note, the marks, and, if the list waited for it
+    /// (onEndOfFile()), the files after it that are gone (`goneAfter`, if
+    /// they still follow it) passed over at once.
+    void onGoneChecked(const QString &path, bool whilePlaying, const QStringList &goneAfter,
+                       const missing::Run &run);
     void onCurrentRemoved();
     void updateTitle();
     void updateNavigation();
@@ -270,11 +334,14 @@ private:
     void saveVolume();
     /// Idle, and no file asked for: really nothing playing.
     bool nothingLoaded() const;
+    /// No file is on its way any more: if mpv is idle already, the start
+    /// screen shows in a moment, unless one is asked for meanwhile.
+    void settleIfIdle();
     /// The last file has ended and waits on its last frame.
     bool listFinished() const;
     /// Files opened are still to come: a folder (or many files) being read,
     /// or files kept until the video surface is ready.
-    bool filesStillComing() const { return isReadingFolders() || !m_pendingPaths.isEmpty(); }
+    bool filesStillComing() const { return isReadingFolders() || !m_pending.empty(); }
     /// The black after a batch from outside ends once a file is asked for or
     /// nothing more comes: shows what is right then (a no-op otherwise).
     void endOutsideWaitIfDone();
@@ -336,10 +403,25 @@ private:
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
     // Files added while something opened before them was still to come, and
-    // not started for that reason: they play if that turns out empty.
-    QPersistentModelIndex m_heldStart;
+    // not started for that reason, with when each was opened: the first
+    // opened of them plays if all opened before it turns out empty
+    // (playHeldStart()). Late looks can answer in any order, so more than
+    // one can be held; one taken out of the list meanwhile is passed over.
+    // Once anything is asked to play (playCurrent()), none is held.
+    struct HeldStart {
+        QPersistentModelIndex first;   // the first of its files
+        quint64 open = 0;              // AddRequest::open
+    };
+    std::vector<HeldStart> m_heldStarts;
+    quint64 m_lastOpen = 0;   // the last open or drop (AddRequest::open)
 
-    QStringList m_pendingPaths;   // opened before the video surface was ready
+    // Opened before the video surface was ready, each open as it came.
+    struct PendingOpen {
+        QStringList paths;
+        FolderScan::Order order = FolderScan::Order::AsGiven;
+    };
+    std::vector<PendingOpen> m_pending;
+    quint64 m_lastLook = 0;   // the last look classify() started
     bool m_filesOnTheWay = false; // setFilesOnTheWay()
     // A batch from outside is opened, and its files are still to come
     // (setFilesOnTheWay()): black, until a file is asked for or none comes.
@@ -347,6 +429,12 @@ private:
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
+    // checkGone(): the latest check (a newer one, or a new file, makes an
+    // older answer of no use), the file it is of, and whether the list
+    // waits for it to go on.
+    quint64 m_goneCheck = 0;
+    QString m_goneCheckPath;
+    bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't started yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;

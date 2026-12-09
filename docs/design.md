@@ -214,6 +214,22 @@ laid out artist / album (6,400 folders, 6,000 songs, about 0.1 s) and one
 folder of 25,000 files (about 0.3 s, as the whole folder is listed before
 its first file is known).
 
+Even a few files are looked at on the disk on a thread of their own
+(`FolderScan::look()`): on a network drive one look can take a second or
+more (a NAS waking its disks, a share on busy Wi-Fi). The window waits
+for the answer 0.1 s at most; a local disk gives it in well under a
+millisecond, so there they join the list at once, as above. On a slower
+drive the window goes on, and they wait their turn as a folder being read
+does: they join when the drive answers, in the order opened, "Play now"
+plays them right after the playing file then, opening in place of the
+list replaces it then, and Clear and Undo bring them back. Only the names
+decide which files may go this way (videos, songs, CUE sheets, streams,
+and a film's subtitles, poster or notes picked with it); the look asks
+the disk only whether one of them is a folder after all ("Show.mkv"),
+which is then read as a folder. `tests/tst_big_folder` opens them on a
+drive that takes 0.6 s for each look, and wants the window never to stop
+for over 0.2 s.
+
 One open or drop adds at most 200,000 files and reads at most 50,000
 folders (`media::kMaxFiles`, `media::kMaxFolders`): far past real
 libraries, they only stop a runaway walk such as a whole drive dropped by
@@ -224,6 +240,27 @@ the first 200,000 of Music" (a long folder name is shortened in its
 middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
 to add after it (an empty folder, say), it says nothing.
+
+Files can go away under a playing list: deleted, renamed, a folder moved,
+a USB stick or network share gone. A file that is gone is skipped with a
+note ("Can't play 2.mp4: the file is no longer there") and marked in the
+list, and the list goes on. A run of them goes in one step, after one try:
+if the file's folder is gone, everything below the highest folder that is
+gone (a whole drive, subfolders included) is passed over without asking
+the disk again; if only files of a folder that is still there were
+deleted, the next ones in that folder are checked, for 250 ms at most at a
+time. The disk is asked on a thread of its own, so a share that takes
+long to answer never holds the window. One note says how many: "Can't play 001.mp4 or 1,999 more: they are
+no longer there". A file whose drive goes away while it plays stops where
+the drive went, and the note says "2.mp4 stopped: the file is no longer
+there", not that it is cut short. (mpv hands out its log after its other
+news, so on a busy computer its word that the data ended early can come
+after the end; then the file that stopped isn't named, and the note is
+about the next ones: "Can't play 2.mp4 or 1 more". The same for a
+transport stream, of which mpv never says so.) Rows added, removed or
+dragged while the answer is out don't stop the list: it goes on from
+where the file is then. A gone file plays again once it is back.
+`tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state
 

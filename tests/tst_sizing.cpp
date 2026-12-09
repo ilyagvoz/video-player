@@ -173,6 +173,7 @@ private slots:
     void restoreKeepsMaximizedAndMinimum();
     void restoreWithoutScreens();
     void windowLostAfterMonitorChange();
+    void windowTooLargeAfterMonitorChange();
     void fitBecomesRememberedSize();
     void settingsRoundTrip();
     void settingsRejectGarbage();
@@ -1128,6 +1129,63 @@ void TestSizing::windowLostAfterMonitorChange()
     QVERIFY(isWindowLost(QRect(0, -1, 800, 500), 0, laptop));
     // Nothing to check against.
     QVERIFY(!isWindowLost(QRect(5000, 5000, 800, 500), title, Screens()));
+}
+
+void TestSizing::windowTooLargeAfterMonitorChange()
+{
+    // A 2560x1440 monitor beside a 1080p laptop; a big window on it, client
+    // area and title bar 2160x1180 (what start-up keeps on screen).
+    const Screens both{windows1080p(), rightOf1080p()};
+    const QRect big(2000, 100, 2160, 1180);
+    QVERIFY(!isWindowTooLarge(big, both));
+
+    // That monitor set to 1920x1080 (or swapped for a smaller one): the
+    // window, still mostly on it and not lost, no longer fits it.
+    Screen smaller = rightOf1080p();
+    smaller.geometry.setSize(QSize(1920, 1080));
+    smaller.available.setSize(QSize(1920, 1040));
+    const Screens shrunk{windows1080p(), smaller};
+    QVERIFY(!isWindowLost(big, kWindowsFrame.top(), shrunk));
+    QVERIFY(isWindowTooLarge(big, shrunk));
+    // Taller than it only, or wider only: too large all the same.
+    QVERIFY(isWindowTooLarge(QRect(2000, 0, 1000, 1100), shrunk));
+    QVERIFY(isWindowTooLarge(QRect(1950, 100, 1940, 700), shrunk));
+    // Smaller than the screen, left hanging off its edge: the user's.
+    QVERIFY(!isWindowTooLarge(QRect(3200, 100, 1000, 700), shrunk));
+    // Fitting it exactly: not too large. Also when it hangs off an edge,
+    // just as wide (off the top) or just as tall (off the right) as the
+    // screen's available area.
+    QVERIFY(!isWindowTooLarge(smaller.available, shrunk));
+    QVERIFY(!isWindowTooLarge(QRect(1920, -50, 1920, 600), shrunk));
+    QVERIFY(!isWindowTooLarge(QRect(3500, 0, 800, 1040), shrunk));
+    // The taskbar counts: taller than the area above it, though not than
+    // the whole screen, is too large.
+    QVERIFY(isWindowTooLarge(QRect(2000, 20, 1000, 1060), shrunk));
+
+    // Measured against the screen holding most of the window, not the
+    // primary one: on the larger second monitor, wider and taller than the
+    // laptop allows but within its own area, hanging off its right edge.
+    QVERIFY(!isWindowTooLarge(QRect(3000, 100, 2200, 1200), both));
+
+    // Stretched across both monitors, wholly on them, wider than either:
+    // the user's.
+    const QRect across(500, 100, 3000, 900);
+    QVERIFY(!isWindowTooLarge(across, both));
+    // One of the two unplugged: what is left of it can't hold it.
+    QVERIFY(isWindowTooLarge(across, Screens{windows1080p()}));
+
+    // A 1440p monitor's scaling raised from 100 % to 150 % in Windows'
+    // display settings: Windows keeps the window's logical size, while the
+    // screen's shrinks to 1707x960 logical (912 above the taskbar).
+    const Screen at100{QStringLiteral("\\\\.\\DISPLAY1"), QRect(0, 0, 2560, 1440), QRect(0, 0, 2560, 1392), 1.0, true};
+    const QRect window(100, 100, 1800, 1000);
+    QVERIFY(!isWindowTooLarge(window, Screens{at100}));
+    QVERIFY(!isWindowLost(window, kWindowsFrame.top(), Screens{windows1440pAt150()}));
+    QVERIFY(isWindowTooLarge(window, Screens{windows1440pAt150()}));
+
+    // Nothing to check against.
+    QVERIFY(!isWindowTooLarge(big, Screens()));
+    QVERIFY(!isWindowTooLarge(QRect(), both));
 }
 
 void TestSizing::restoreWithoutScreens()

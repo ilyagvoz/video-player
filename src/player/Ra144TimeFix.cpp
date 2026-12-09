@@ -1,6 +1,7 @@
 #include "Ra144TimeFix.h"
 
 #include "player/LocalStreams.h"
+#include "player/MediaLength.h"
 
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
@@ -196,7 +197,7 @@ Fix check(QIODevice &file)
     return done(fix);
 }
 
-std::optional<double> soundSeconds(QIODevice &file)
+std::optional<double> soundSeconds(QIODevice &file, const std::function<bool()> &goOn)
 {
     const qint64 start = file.pos();
     const Fix fix = check(file);
@@ -207,6 +208,11 @@ std::optional<double> soundSeconds(QIODevice &file)
     // read as it is, and so isn't sound mpv's clock counts.
     std::vector<qint64> frames(size_t(fix.streams.size()), 0);
     for (qint64 p = fix.dataStart; p + kPacketHeader <= fix.dataEnd;) {
+        if (goOn && !goOn()) {
+            file.seek(start);
+            return std::nullopt;
+        }
+        medialength::pauseForTests();
         char h[kPacketHeader];
         if (!readAt(file, p, h, kPacketHeader) || be16(h) != 0 || be16(h + 2) <= kPacketHeader)
             break;
@@ -353,12 +359,12 @@ Fix checkFile(const QString &path)
     return check(file);
 }
 
-std::optional<double> soundSecondsFile(const QString &path)
+std::optional<double> soundSecondsFile(const QString &path, const std::function<bool()> &goOn)
 {
     QFile file;
     if (!localstreams::openToRead(file, path))
         return std::nullopt;
-    return soundSeconds(file);
+    return soundSeconds(file, goOn);
 }
 
 bool registerProtocol(mpv_handle *mpv)

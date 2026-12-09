@@ -4,6 +4,7 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -60,12 +61,15 @@ Fix check(QIODevice &file);
 /// put right, in seconds: 20 ms a 14.4 frame, in its longest such track. Its
 /// header doesn't say: written to a pipe it states an hour, and written to
 /// a file FFmpeg states none. Reads every packet's header (12 bytes for
-/// each 20 ms of sound alone), so call it off the window's thread.
-/// Nothing if the file needs no fix. Leaves the position where it was.
-std::optional<double> soundSeconds(QIODevice &file);
+/// each 20 ms of sound alone: on a slow drive, about as long as reading
+/// the file), so call it off the window's thread. Asks `goOn` at every
+/// packet, and stops (nothing) when it says no: the app's exit waits for
+/// it otherwise. Nothing if the file needs no fix. Leaves the position
+/// where it was.
+std::optional<double> soundSeconds(QIODevice &file, const std::function<bool()> &goOn = {});
 
 /// soundSeconds() on the file at `path`; nothing if it can't be read.
-std::optional<double> soundSecondsFile(const QString &path);
+std::optional<double> soundSecondsFile(const QString &path, const std::function<bool()> &goOn = {});
 
 /// True for the file names that may be RealMedia (.rm, .rmvb, .ra).
 bool isRealMediaFileName(const QString &path);

@@ -26,7 +26,7 @@
 #   - Inno Setup from its own GitHub releases (jrsoftware/issrc)
 #   - Qt 6.4.2 built here for Windows from Ubuntu's qt6-base source package
 #     (apt-get source; Qt's download site, which aqtinstall uses, is not
-#     reachable from every machine). The owner's installers use Qt 6.10.1
+#     reachable from every machine), with the fixes in scripts/wine/qt-patches. The owner's installers use Qt 6.10.1
 #     for MSVC: this build proves the code, the packaging and the installer
 #     script, not that exact binary.
 #   - Wine, FFmpeg, Xvfb, openbox from Ubuntu.
@@ -101,10 +101,13 @@ step() {   # step "name" command...  (times it; stops the script if it fails)
 packages() {
     # wine: the wine, wineserver and wineboot commands (wine64 and wine32
     # are only the loaders); xz-utils:
-    # llvm-mingw's .tar.xz
-    local pkgs=(wine wine64 wine32:i386 xz-utils p7zip-full xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
+    # llvm-mingw's .tar.xz; fonts-noto-color-emoji: the colour emoji font
+    # that the emoji-named starts of check-wine.py need (Wine offers the
+    # machine's fonts through fontconfig, and only such a font makes Qt's
+    # unpatched GDI font code crash, so without it that check proves nothing)
+    local pkgs=(wine wine64 wine32:i386 xz-utils p7zip-full patch xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
                 qt6-base-dev qt6-base-dev-tools libgl1-mesa-dri ffmpeg dpkg-dev cmake ninja-build
-                python3 python3-pil curl ca-certificates)
+                python3 python3-pil curl ca-certificates fontconfig fonts-noto-color-emoji)
     if [ $DO_APT -eq 1 ]; then
         dpkg --print-foreign-architectures | grep -qx i386 || $SUDO dpkg --add-architecture i386
         # apt-get source needs the deb-src lines
@@ -114,10 +117,15 @@ packages() {
         $SUDO apt-get update -qq
         DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
     fi
-    for c in wine wineserver wineboot xz curl 7z Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source; do
+    for c in wine wineserver wineboot xz curl 7z patch Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source fc-list; do
         command -v "$c" >/dev/null || { echo "missing: $c (run without --no-apt, or install it)"; exit 1; }
     done
     /usr/bin/python3 -c 'import PIL' || { echo "missing: python3-pil"; exit 1; }
+    # The emoji-named starts (check-wine.py, open phase) must run for real:
+    # stop here, before the long build, if no colour emoji font is visible.
+    local colour; colour=$(fc-list :color=true family | head -1)
+    [ -n "$colour" ] || { echo "missing: a colour emoji font (fonts-noto-color-emoji; run without --no-apt, or install it)"; exit 1; }
+    echo "colour emoji font: $colour"
     # Ubuntu's Wine 9.0 crashes at start ("free(): invalid pointer" in
     # wineserver) when the user's runtime folder is missing, as on servers
     # and containers. A desktop session always has it.
@@ -163,7 +171,17 @@ downloads() {
 qt_for_windows() {
     # "-network": Qt Network is built too (the app's single-instance
     # hand-off); a Qt built here before it was needs building again.
-    local stamp="$QT_WIN/.built-$QT_SRC_VERSION-network"
+    # The stamp also names the patches in scripts/wine/qt-patches (their
+    # SHA-256), so a Qt built without one of them is built again.
+    local patches="$REPO/scripts/wine/qt-patches"
+    # no .patch file (or no folder) means no fixes: Ubuntu's Qt as it is
+    local patch_files=() patch_id=none p
+    for p in "$patches"/*.patch; do [ -f "$p" ] && patch_files+=("$p"); done
+    if [ ${#patch_files[@]} -gt 0 ]; then
+        patch_id=$(cat "${patch_files[@]}" | sha256sum | cut -c1-12)
+    fi
+    echo "Qt patches: ${#patch_files[@]} (stamp id $patch_id)"
+    local stamp="$QT_WIN/.built-$QT_SRC_VERSION-network-patches-$patch_id"
     if [ -f "$stamp" ]; then echo "Qt for Windows already built: $QT_WIN"; return; fi
     local src="$WORK/qt-src"
     rm -rf "$src"; mkdir -p "$src"
@@ -173,6 +191,11 @@ qt_for_windows() {
     [ "$(sha256sum "$deb" | cut -d' ' -f1)" = "$QT_DEBIAN_SHA256" ] || { echo "Qt patches checksum mismatch" >&2; exit 1; }
     # unpack with Ubuntu's patches (security fixes) applied
     ( cd "$src" && dpkg-source -x "qt6-base_${QT_SRC_VERSION}.dsc" qtbase >/dev/null )
+    # and this project's own fixes to that Qt (each file says what and why)
+    for p in ${patch_files[@]+"${patch_files[@]}"}; do
+        patch -p1 --forward --batch -d "$src/qtbase" < "$p" >/dev/null || { echo "Qt patch failed: $p" >&2; exit 1; }
+    done
+    rm -rf "$QT_WIN"   # an older build's files, if any, don't stay beside the new ones
     # Ubuntu's host Qt (same 6.4.2) provides moc, rcc and uic.
     # Off: modules the app doesn't use (Qt Network stays on: the app's
     # single-instance hand-off uses its local sockets); tablet support (its header,

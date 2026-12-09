@@ -1,18 +1,27 @@
 #include "instance/SingleInstance.h"
+#include "player/DiskLooks.h"
+#include "player/EngineClose.h"
+#include "playlist/FolderScan.h"
+#include "player/MediaLength.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 #include "ui/Notices.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
 #include <QIcon>
 #include <QSettings>
 #include <QTextStream>
+#include <QThreadPool>
 #include <QSurfaceFormat>
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 namespace {
@@ -47,6 +56,68 @@ void useSettingsDirFromEnvironment()
     qInfo("Settings: kept in %s (VP_SETTINGS_DIR)", qPrintable(QDir::toNativeSeparators(path)));
 }
 
+/// VP_TEST_COUNT_PAUSE_US, for the checks that quit the app while it still
+/// counts a file's length (tests/tools/quit_during_count.py, run by ctest,
+/// the Mac build script and the PC check kit): each count waits this many
+/// microseconds at each step (an MP3 frame, an AVI chunk, a RealAudio
+/// packet, a Motion JPEG picture), as a big file on a slow drive would make
+/// it, so a small sample file counts for seconds on any computer. At most
+/// a second a step. Unset, as for everyone else, nothing changes.
+void useCountPauseFromEnvironment()
+{
+    const int us = qEnvironmentVariableIntValue("VP_TEST_COUNT_PAUSE_US");
+    if (us <= 0)
+        return;
+    medialength::setScanPauseForTests(std::min(us, 1000000));
+    qInfo("Length counts: %d us a step (VP_TEST_COUNT_PAUSE_US)", std::min(us, 1000000));
+}
+
+/// How long the app's end waits, at most, for the looks at files and the
+/// counts of a file's length that are still going (finish()). A look on a
+/// drive that answers takes well under a millisecond; a count stops at its
+/// next step (a few ms, 50 ms in the quit checks' slow counts). Either
+/// takes longer only if a drive that doesn't answer holds it.
+constexpr int kLastWaitMs = 500;
+
+/// The app's end, once the window, and the player with it, are gone. Some
+/// things may still read from a drive that stopped answering, such as a
+/// network share whose server went silent: a playback engine left to close
+/// on its own, after the player's wait for it (EngineClose.h), a folder's
+/// reading or a look at files, after the window's wait for them
+/// (~MainWindow), the looks at a file (why it failed, its size, whether it
+/// is gone: DiskLooks.h), which nobody waits for, and which the teardown
+/// must not run beside (the drive may answer just then, and the look report
+/// to what is being torn down), and a count of a file's length stuck in a
+/// read (Qt's global thread pool, which ~QApplication would wait for: as
+/// long as the drive does, 20 s to minutes, with the window gone, and the
+/// app could not be started again meanwhile, as a new start hands its files
+/// to this one).
+/// Then the app ends at once, without the rest of its teardown:
+/// whatever is worth keeping is already saved (the window's size and place,
+/// the volume: ~MainWindow, each QSettings writes as it goes), the
+/// single-instance server is closed, and the system frees the rest.
+/// Otherwise the app ends as it always did.
+int finish(int code)
+{
+    // Each of these had its wait already.
+    const bool engines = engineclose::stillClosing() == 0;
+    const bool folders = FolderScan::waitForAllThreads(0);
+    // These share one last wait.
+    const QDeadlineTimer last(kLastWaitMs);
+    const auto left = [&last] { return int(std::max<qint64>(0, last.remainingTime())); };
+    const bool looks = engines && folders && disklooks::waitForAll(left());
+    const bool allDone = looks && QThreadPool::globalInstance()->waitForDone(left());
+    if (allDone)
+        return code;
+    qWarning("Quitting without waiting for %s, still reading a drive that doesn't answer",
+             !engines   ? "the player's engine"
+             : !folders ? "a folder's reading"
+             : !looks   ? "a look at a file"
+                        : "a count of a file's length");
+    std::fflush(nullptr);
+    std::_Exit(code);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -65,6 +136,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("VideoPlayer"));
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
     useSettingsDirFromEnvironment();   // before anything reads a setting
+    useCountPauseFromEnvironment();
 
     // The look (docs/design.md): stylesheet and window icon, compiled in.
     QFile qss(QStringLiteral(":/style/style.qss"));
@@ -122,52 +194,56 @@ int main(int argc, char *argv[])
         files.append(info.exists() ? info.absoluteFilePath() : arg);
     }
 
-    // One window for all opens: if Video Player already runs, it plays
-    // these files (SingleInstance), and this start ends here.
-    std::unique_ptr<SingleInstance> instance;
-    const QString testKey = qEnvironmentVariable("VP_INSTANCE_KEY");
-    const bool scripted = isScriptedRun(parser, {QStringLiteral("exit-on-end"), QStringLiteral("mpv-option"),
-                                                 QStringLiteral("test-hooks"), QStringLiteral("new-instance")});
-    if (!testKey.isEmpty() || !scripted) {
-        instance = std::make_unique<SingleInstance>(testKey.isEmpty() ? SingleInstance::defaultKey() : testKey);
-        switch (instance->start(files)) {
-        case SingleInstance::Role::Sent:
-            return 0;
-        case SingleInstance::Role::Primary:
-            break;
-        case SingleInstance::Role::Standalone:
-            qWarning("Opening a window of its own: %s", qPrintable(instance->errorString()));
-            instance.reset();
-            break;
+    int code = 0;
+    {   // the window, the player and the single-instance server go at its end
+        // One window for all opens: if Video Player already runs, it plays
+        // these files (SingleInstance), and this start ends here.
+        std::unique_ptr<SingleInstance> instance;
+        const QString testKey = qEnvironmentVariable("VP_INSTANCE_KEY");
+        const bool scripted = isScriptedRun(parser, {QStringLiteral("exit-on-end"), QStringLiteral("mpv-option"),
+                                                     QStringLiteral("test-hooks"), QStringLiteral("new-instance")});
+        if (!testKey.isEmpty() || !scripted) {
+            instance = std::make_unique<SingleInstance>(testKey.isEmpty() ? SingleInstance::defaultKey() : testKey);
+            switch (instance->start(files)) {
+            case SingleInstance::Role::Sent:
+                return 0;
+            case SingleInstance::Role::Primary:
+                break;
+            case SingleInstance::Role::Standalone:
+                qWarning("Opening a window of its own: %s", qPrintable(instance->errorString()));
+                instance.reset();
+                break;
+            }
         }
-    }
 
-    MainWindow window;
-    window.setExitOnEnd(parser.isSet(exitOnEnd));
-    if (parser.isSet(testHooks))
-        window.enableTestHooks();
-    for (const QString &opt : parser.values(mpvOption)) {
-        const qsizetype eq = opt.indexOf(QLatin1Char('='));
-        if (eq <= 0) {
-            qWarning("Ignoring --mpv-option %s (expected name=value)", qPrintable(opt));
-            continue;
+        MainWindow window;
+        window.setExitOnEnd(parser.isSet(exitOnEnd));
+        if (parser.isSet(testHooks))
+            window.enableTestHooks();
+        for (const QString &opt : parser.values(mpvOption)) {
+            const qsizetype eq = opt.indexOf(QLatin1Char('='));
+            if (eq <= 0) {
+                qWarning("Ignoring --mpv-option %s (expected name=value)", qPrintable(opt));
+                continue;
+            }
+            window.player()->setMpvProperty(opt.left(eq), opt.mid(eq + 1));
         }
-        window.player()->setMpvProperty(opt.left(eq), opt.mid(eq + 1));
-    }
-    // Files from Finder (macOS) and from later starts of the app.
-    auto *external = new ExternalOpen(&window);
-    app.installEventFilter(external);
-    window.showRestored();   // the size and place it had last time
+        // Files from Finder (macOS) and from later starts of the app.
+        auto *external = new ExternalOpen(&window);
+        app.installEventFilter(external);
+        window.showRestored();   // the size and place it had last time
 
-    if (instance) {
-        QObject::connect(instance.get(), &SingleInstance::filesReceived,
-                         external, &ExternalOpen::addFromOtherStart);
-        // With the files of starts that come right after this one: Explorer
-        // starts the app once per selected file.
-        external->add(files);
-    } else {
-        window.openFiles(files);   // waits for the video surface if needed
-    }
+        if (instance) {
+            QObject::connect(instance.get(), &SingleInstance::filesReceived,
+                             external, &ExternalOpen::addFromOtherStart);
+            // With the files of starts that come right after this one: Explorer
+            // starts the app once per selected file.
+            external->add(files);
+        } else {
+            window.openFiles(files);   // waits for the video surface if needed
+        }
 
-    return app.exec();
+        code = app.exec();
+    }
+    return finish(code);
 }

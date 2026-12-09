@@ -139,7 +139,12 @@ void WindowSizer::keepOnScreen()
         return;
     const sizing::Screens screens = sizing::currentScreens();
     const QMargins margins = marginsForFit();
-    if (!sizing::isWindowLost(visibleWindow(), margins.top(), screens))
+    // Lost, or now larger than the screen it is on (that screen got
+    // smaller under it): what a start-up would place anew. The client area
+    // and title bar are what start-up keeps on screen.
+    const bool lost = sizing::isWindowLost(visibleWindow(), margins.top(), screens);
+    const QRect clientAndTitle = m_window->geometry().marginsAdded(QMargins(0, margins.top(), 0, 0));
+    if (!lost && !sizing::isWindowTooLarge(clientAndTitle, screens))
         return;
     // Placed as at start-up: on the screen holding most of it, else the
     // primary one; shrunk only if it is larger than that screen.
@@ -150,11 +155,25 @@ void WindowSizer::keepOnScreen()
         sizing::restorePlacement(here, screens, kDefaultSize, m_window->minimumSize());
     if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
         return;
-    qInfo("Window: off the screens after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
-          here.geometry.x(), here.geometry.y(), here.geometry.width(), here.geometry.height(),
+    qInfo("Window: %s after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
+          lost ? "off the screens" : "larger than its screen", here.geometry.x(), here.geometry.y(),
+          here.geometry.width(), here.geometry.height(),
           placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
           placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
-    m_window->setGeometry(placed.geometry);   // the move saves it (rule 3)
+    if (!lost) {
+        // The screen got smaller under the window, perhaps only for a while
+        // (a resolution lowered for a game, a projector, a larger scaling):
+        // as at start-up (restore()), what was saved is the size the user
+        // chose, and it stays until they change the window. With the larger
+        // screen back, the next start opens at it again. A save still
+        // waiting is not written first: it is more likely the system's own
+        // move at the change (Windows moves a window whose scaling changed)
+        // than the user's, and would be saved at the new scaling.
+        m_keepSaved = true;
+        m_restoredGeometry = placed.geometry;
+        m_restoredMaximized = false;
+    }
+    m_window->setGeometry(placed.geometry);   // a lost window's new place is saved (rule 3)
 }
 
 bool WindowSizer::isNormal() const

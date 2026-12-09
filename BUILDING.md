@@ -133,7 +133,24 @@ With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
 itself plays a short clip with `--exit-on-end` and must exit with code 0. It
 opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
-teardown fault into a failure. CI runs it that way in its Linux job.
+teardown fault into a failure. CI runs it that way in its Linux job. With
+Python 3 it also runs `app_quit_during_count` (`tests/tools/quit_during_count.py`):
+the app quits while it still counts an MP3's length in the background (the
+count made slow on purpose with `VP_TEST_COUNT_PAUSE_US`, 23 s in full) and
+must exit within 5 s of the file's end, saying it stopped the count. An app
+from before `VP_TEST_COUNT_PAUSE_US` (no "Length counts:" line) fails first
+as "too old for this step", not as a slow or broken quit. The Mac
+build script runs the same script on the app from its disk image, and the PC
+check kit has the same step.
+
+On Linux, with Python 3, it also runs `app_close_with_drive_silent`,
+`app_quit_with_drive_silent` and `app_quit_with_count_stuck`
+(`tests/tools/close_with_drive_silent.py`): the app's film, or the count of
+an MP3's length, stops getting answers from its drive, as when a network
+share's server goes silent, and closing the window, or quitting, must still
+end the app within 1 s, exit code 0, with the window's size saved. The silent
+drive is a stand-in, `tests/tools/silent_drive.cpp`, loaded with `LD_PRELOAD`:
+from a given byte on, reads of one file wait for ever.
 
 More drive the real window. They need a display and OpenGL, so they are
 built only with `-DVP_UI_TESTS=ON`:
@@ -170,6 +187,13 @@ built only with `-DVP_UI_TESTS=ON`:
   Explorer (one start each, all at once) become one list in one window,
   with or without the player already open; a start after a crash plays as
   normal.
+- `tst_closing` (Linux): closing the window while its film's reads wait on
+  a silent network share (the stand-in above): the window closes within 1 s,
+  also after Next, and with a look at newly opened files held on the share
+  (`SlowDrive.h`); the size the user gave it is still saved, and the
+  playback engine left to finish ends once the reads go on; with nothing
+  stuck, the engine is gone with the window, as before
+  (`src/player/EngineClose.h`).
 - `tst_seek`: how the picture follows the arrow keys (one press, held down),
   a click on the seek bar and a drag of its handle, on a file whose
   keyframes are 20 s apart: pictures show while a key is held or the handle
@@ -232,6 +256,53 @@ On Windows the app is a GUI program: start it with
 `Start-Process -Wait -PassThru` to get its exit code, and read the
 `Playing` lines with a debug-output viewer (they go to the debugger, not the
 console).
+
+### When a test crashes (Linux)
+
+Every Qt Test program on Linux carries a crash report of its own
+(`tests/CrashReport.cpp`; nothing runs until a crash). On SIGSEGV, SIGBUS,
+SIGILL, SIGFPE or SIGABRT in any thread (an `abort()`, a failed assert,
+`qFatal` and Qt Test's own time-out included) it prints, after Qt's
+`Received signal` line with the test function's name (that line comes only
+while tests run, inside `QTest::qExec`):
+
+```
+=== Crash report: signal 11 (SIGSEGV) in thread 8525 "Thread (pooled)" (not the main thread, which is 8524), address 0x0 ===
+--- Stack of the thread that crashed, taken in that thread ---
+...one line per frame: module(function+offset)[address]...
+--- gdb: thread 8525, the one that crashed ---
+...the same stack with names and lines...
+--- gdb: every thread ---
+...
+=== End of crash report ===
+```
+
+The first stack is taken inside the crashing thread before anything else
+runs, so it is that thread's own, even when the crash is on one of mpv's
+threads or a thread pool's: start there. Qt's own report, which this
+replaces (it sets `QTEST_DISABLE_STACK_DUMP=1` unless that is already set),
+started gdb while the other threads ran on, so it showed where the main
+thread had got to; when the main thread finished the tests meanwhile, the
+crash was lost and the program passed.
+
+One exception: on Qt Test's time-out ("Test function timed out") the
+crashing thread is Qt's "QtTest Watchdog", and where the test waited is in
+the main thread's stack in the gdb part.
+
+The gdb parts come where `gdb` is installed (`sudo apt install gdb`; they
+take about a second, 30 s at most). Under ctest or a script the whole
+program is stopped for them, so no thread moves on, and let go afterwards.
+Run by hand from an interactive shell it is not stopped (the shell would
+report it as "Stopped"): the other threads may run on while gdb starts, but
+none can end the program before the report does. Without gdb (GitHub's
+Ubuntu runner has none), the report names the crashing thread's frames in
+the test program's own file (the test and the app code linked into it) with
+function, file and line, by `addr2line`, which comes with the compiler; for
+a library frame, `addr2line -Cfipe MODULE OFFSET` on the same build. Either way the program then ends with the crash's own signal,
+as before (exit status, ctest's result, and a core dump where enabled).
+
+Set the environment variable `VP_CRASH_REPORT=0` when running a test to
+turn the report off, leaving Qt's own.
 
 ## Continuous integration
 
