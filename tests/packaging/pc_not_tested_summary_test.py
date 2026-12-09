@@ -39,8 +39,11 @@ print what build-macos.sh's awk program (NOTES_AWK) prints. This test:
    reads both through test-notes.py right after each step, unless the step
    didn't run, names tst_window (which the PC run leaves out), prints the
    lines under their step on the screen and in the summary file, and the
-   second line when any test didn't run; and it stays plain ASCII. Whether
-   Windows PowerShell runs these lines as read is not run.
+   second line when any test didn't run; and it stays plain ASCII. It reads
+   the script twice: as it is, and with Windows' line ends, as Git for
+   Windows checks it out on the owner's PC (core.autocrlf=true, its
+   installer's default), where this test runs too. Whether Windows
+   PowerShell runs these lines as read is not run.
 
 Usage: pc_not_tested_summary_test.py [CMAKE CTEST [GENERATOR [MAKE_PROGRAM]]]
        (exit 0 when every case holds)
@@ -67,6 +70,9 @@ def expect(name, ok, detail=""):
         FAILURES.append(name)
         if detail:
             print("    " + detail.replace("\n", "\n    "))
+
+
+_expect = expect
 
 
 def read(p):
@@ -294,16 +300,22 @@ def real_ctest(tmp, cmake, ctest, generator=None, make=None):
     """Runs the stand-ins with a real ctest; returns its LastTest.log and its output file, or None."""
     src, build = os.path.join(tmp, "real-src"), os.path.join(tmp, "real-build")
     os.makedirs(src)
-    with open(os.path.join(src, "emit.py"), "w") as f:
+    # In UTF-8, which CMake reads: Python's own path is in the file, and on a
+    # PC whose user name has letters outside English (C:/Users/<name>/AppData/
+    # Local/Programs/Python/...) Python 3.12's default, the Windows code page,
+    # can't write them, or writes bytes CMake reads as other letters.
+    with open(os.path.join(src, "emit.py"), "w", encoding="utf-8") as f:
         f.write(EMIT)
-    with open(os.path.join(src, "CMakeLists.txt"), "w") as f:
+    with open(os.path.join(src, "CMakeLists.txt"), "w", encoding="utf-8") as f:
         f.write(REAL_LISTS.replace("@PY@", sys.executable.replace("\\", "/")))
     # The generator the project itself is built with (Ninja on the PC), so
     # the configure needs nothing more than the build had.
     gen = (["-G", generator] if generator else []) + (["-DCMAKE_MAKE_PROGRAM=" + make] if make else [])
-    r = subprocess.run([cmake, "-S", src, "-B", build] + gen, capture_output=True, text=True, timeout=60)
+    # (Its output as bytes: it may hold that path, in UTF-8, which the code page can't always read.)
+    r = subprocess.run([cmake, "-S", src, "-B", build] + gen, capture_output=True, timeout=60)
     if r.returncode != 0:
-        expect("a real ctest run: the stand-ins' project configures", False, r.stdout[-1500:] + r.stderr[-1500:])
+        said = (r.stdout + r.stderr).decode("utf-8", errors="replace")
+        expect("a real ctest run: the stand-ins' project configures", False, said[-3000:])
         return None
     r = subprocess.run([ctest, "--test-dir", build, "--output-on-failure"], capture_output=True, timeout=60)
     out = os.path.join(tmp, "real-ctest-output.txt")
@@ -379,15 +391,21 @@ def test_same_as_mac(tmp, real=None):
 
 # --- 3. the PC script, by reading ------------------------------------------------------
 
-def test_pc():
-    raw = open(PC, "rb").read()
+def test_pc(raw, where=""):
+    """Reads build-windows.ps1 (its bytes): where says how its lines end."""
+    def expect(name, ok, detail=""):   # each case names the line ends it read
+        _expect(name + where, ok, detail)
     try:
         raw.decode("ascii")
         ascii_ok = True
     except UnicodeDecodeError:
         ascii_ok = False
     expect("PC: build-windows.ps1 is plain ASCII (Windows PowerShell 5.1 reads it in the PC's code page)", ascii_ok)
-    text = raw.decode("ascii", errors="replace")
+    # The cases below read the script's lines as lines, whatever ends them:
+    # Git for Windows checks text files out with Windows' line ends unless
+    # told otherwise (core.autocrlf=true, its installer's default), so on
+    # the owner's PC this file ends its lines in CR LF.
+    text = raw.decode("ascii", errors="replace").replace("\r\n", "\n")
 
     m = re.search(r"^function Get-TestNotes\(.*?^\}$", text, re.M | re.S)
     gtn = m.group(0) if m else ""
@@ -483,7 +501,11 @@ def main():
         test_same_as_mac(tmp, real)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    test_pc()
+    raw = open(PC, "rb").read()
+    test_pc(raw)
+    # As a clone on the owner's PC has it (Git for Windows' default): every
+    # line ending in CR LF. The same cases must hold.
+    test_pc(raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"), " (Windows' line ends)")
     if FAILURES:
         print("\n%d case(s) failed" % len(FAILURES))
         return 1
