@@ -498,12 +498,17 @@ private slots:
         m_window->togglePlayPause();
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && awake->isHeld(), 5000);
 
-        // The next file is a song.
+        // The next file is a song (2 s, played at a quarter speed): let go
+        // while it still plays, as it is sound alone, not at its end.
+        setSpeed(player, 0.25);
         m_window->playNext();
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == QLatin1String("tone.opus")
                                      && player->isVideoSizeSettled(), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!awake->isHeld(), 5000);
         QCOMPARE(m_screen->held, 0);
+        QVERIFY2(!player->isIdle() && !player->isPaused() && !player->isAtEnd() && player->position() < 1.8,
+                 qPrintable(QStringLiteral("let go only at %1 s of the song").arg(player->position())));
+        setSpeed(player, 1);
         // And back to the film.
         m_window->playPrevious();
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == QLatin1String("clip_30s.mp4")

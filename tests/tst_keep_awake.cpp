@@ -222,9 +222,20 @@ private slots:
         QCOMPARE(w.requests->holds, 1);      // never let go between the two films
         QCOMPARE(w.requests->releases, 0);
 
+        // The song (2 s, with a cover) plays at a quarter speed, so it is
+        // still playing when the screen is let go: let go because it is
+        // sound alone, not because it, or the film before, ended.
+        QSignalSpy idled(w.player.get(), &MpvPlayer::idleChanged);
+        w.player->setMpvProperty(QStringLiteral("speed"), 0.25);
         w.player->load(media("tone_cover.m4a"));
         QTRY_VERIFY_WITH_TIMEOUT(w.playing("tone_cover.m4a"), kTimeoutMs);
         QTRY_VERIFY_WITH_TIMEOUT(!w.awake->isHeld(), kTimeoutMs);
+        QVERIFY2(!w.player->isIdle() && !w.player->isPaused() && !w.player->isAtEnd()
+                     && w.player->position() < 1.8,
+                 qPrintable(QStringLiteral("let go only at %1 s of the song").arg(w.player->position())));
+        for (const QList<QVariant> &args : idled)
+            QVERIFY2(!args.at(0).toBool(), "went idle between the film and the song");
+        w.player->setMpvProperty(QStringLiteral("speed"), 1.0);
 
         w.player->load(media("clip_30s.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(w.playing("clip_30s.mp4") && w.awake->isHeld(), kTimeoutMs);
@@ -394,8 +405,12 @@ private slots:
     static int displayAssertions()
     {
         CFDictionaryRef byProcess = nullptr;
-        if (IOPMCopyAssertionsByProcess(&byProcess) != kIOReturnSuccess || !byProcess)
+        if (IOPMCopyAssertionsByProcess(&byProcess) != kIOReturnSuccess)
             return -1;
+        // No dictionary: nobody on the Mac holds any assertion (powerd
+        // gives none for an empty list).
+        if (!byProcess)
+            return 0;
         int count = 0;
         const int pid = int(getpid());
         CFNumberRef key = CFNumberCreate(nullptr, kCFNumberIntType, &pid);
