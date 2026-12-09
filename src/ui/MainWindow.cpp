@@ -906,23 +906,27 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
         if (one.isDir())
             name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
     }
-    const QLocale locale;
-    QString text;
-    if (leftOut.files) {
-        const QString n = locale.toString(added);
-        text = name.isEmpty() ? tr("Added %1 files, the most at once. The rest were left out").arg(n)
-                              : tr("Added %1 files of %2, the most at once. The rest were left out").arg(n, name);
-    } else if (leftOut.folders) {
-        const QString n = locale.toString(media::scanFolderLimit());
-        text = name.isEmpty() ? tr("Read %1 folders, the most at once. The rest were left out").arg(n)
-                              : tr("Read %1 folders of %2, the most at once. The rest were left out").arg(n, name);
-    } else {
-        const QString n = locale.toString(media::kMaxFolderDepth);
-        text = name.isEmpty() ? tr("Folders more than %1 levels deep were left out").arg(n)
-                              : tr("Folders more than %1 levels deep in %2 were left out").arg(n, name);
-    }
+    const QString text = leftOutMessage(name, leftOut, added);
     // Longer than other messages: it says something is missing.
     m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
+}
+
+QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added)
+{
+    const QLocale locale;
+    if (leftOut.files) {
+        const QString n = locale.toString(added);
+        return name.isEmpty() ? tr("Some files were left out: added the first %1").arg(n)
+                              : tr("Some files were left out: added the first %1 of %2").arg(n, name);
+    }
+    if (leftOut.folders) {
+        const QString n = locale.toString(media::scanFolderLimit());
+        return name.isEmpty() ? tr("Some folders were left out: read the first %1").arg(n)
+                              : tr("Some folders were left out: read the first %1 of %2").arg(n, name);
+    }
+    const QString n = locale.toString(media::kMaxFolderDepth);
+    return name.isEmpty() ? tr("Some folders were left out: more than %1 levels deep").arg(n)
+                          : tr("Some folders were left out: more than %1 levels deep in %2").arg(n, name);
 }
 
 void MainWindow::reportNothingToPlay(const QStringList &asked)
