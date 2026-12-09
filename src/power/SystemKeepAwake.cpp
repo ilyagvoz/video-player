@@ -51,8 +51,9 @@ public:
     }
     void hold() override
     {
-        m_held = true;
-        if (SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) == 0)
+        if (SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) != 0)
+            m_held = true;
+        else
             qWarning("Windows did not take the request to keep the screen on");
     }
     void release() override
