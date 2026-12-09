@@ -24,6 +24,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QIcon>
 #include <QImage>
+#include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -830,7 +831,9 @@ void MainWindow::onScanFinished()
     m_scan.reset();
     job.scan->deleteLater();
 
-    if (job.added == 0)
+    if (job.scan->leftOut().any())
+        reportLeftOut(job.request.paths, job.scan->leftOut(), job.added);
+    else if (job.added == 0)
         reportNothingToPlay(job.request.paths);
     else if (!job.playing)
         m_controls->showMessage(job.added == 1 ? tr("Added 1 file to the playlist")
@@ -889,6 +892,37 @@ void MainWindow::updateBusyCursor()
         QApplication::setOverrideCursor(Qt::BusyCursor);
     else
         QApplication::restoreOverrideCursor();
+}
+
+void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added)
+{
+    // The folder's name when one folder was opened ("Music"), else no name.
+    QString name;
+    if (asked.size() == 1) {
+        QString first = asked.first();
+        if (const QUrl url(first); url.isLocalFile())
+            first = url.toLocalFile();
+        const QFileInfo one(first);
+        if (one.isDir())
+            name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
+    }
+    const QLocale locale;
+    QString text;
+    if (leftOut.files) {
+        const QString n = locale.toString(added);
+        text = name.isEmpty() ? tr("Added %1 files, the most at once. The rest were left out").arg(n)
+                              : tr("Added %1 files of %2, the most at once. The rest were left out").arg(n, name);
+    } else if (leftOut.folders) {
+        const QString n = locale.toString(media::scanFolderLimit());
+        text = name.isEmpty() ? tr("Read %1 folders, the most at once. The rest were left out").arg(n)
+                              : tr("Read %1 folders of %2, the most at once. The rest were left out").arg(n, name);
+    } else {
+        const QString n = locale.toString(media::kMaxFolderDepth);
+        text = name.isEmpty() ? tr("Folders more than %1 levels deep were left out").arg(n)
+                              : tr("Folders more than %1 levels deep in %2 were left out").arg(n, name);
+    }
+    // Longer than other messages: it says something is missing.
+    m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
 }
 
 void MainWindow::reportNothingToPlay(const QStringList &asked)

@@ -41,6 +41,26 @@ int naturalCompare(const QString &a, const QString &b);
 /// folders are a few levels deep; this only bounds a pathological tree.
 constexpr int kMaxFolderDepth = 64;
 
+/// The most files one open or drop adds, and the most folders it reads.
+/// Far past real libraries (a music library laid out artist / album has a
+/// folder per album: 400 artists with 15 albums each is 6,400 folders);
+/// they only bound a runaway walk, such as a whole drive dropped by
+/// mistake. Folders are read in the background (FolderScan), and 200,000
+/// files fill the list in a few seconds. A folder reached twice (a link
+/// that loops back) is read once and counts once.
+constexpr int kMaxFiles = 200000;
+constexpr int kMaxFolders = 50000;
+
+/// What a scan left out because it reached one of its bounds. Nothing is
+/// left out quietly: the window tells the person (MainWindow).
+struct LeftOut
+{
+    bool files = false;     ///< it stopped at `limit` files: more were there
+    bool folders = false;   ///< it stopped after `maxFolders` folders: more were there
+    bool deep = false;      ///< folders more than kMaxFolderDepth levels down weren't read
+    bool any() const { return files || folders || deep; }
+};
+
 /// Expands `paths` (files, folders, or URLs given as text) into an ordered
 /// list of things to play:
 ///  - a folder becomes its media files, in natural order, followed by each
@@ -73,15 +93,28 @@ constexpr int kMaxFolderDepth = 64;
 ///    kept as it is;
 ///  - `paths` keeps its own order; files come back as absolute paths.
 /// Stops after `limit` entries or `maxFolders` folders read, so dropping a
-/// whole disk returns in reasonable time instead of freezing the app.
-QStringList expandPaths(const QStringList &paths, int limit = 20000, int maxFolders = 5000);
+/// whole disk ends in reasonable time; `leftOut`, if not null, says whether
+/// it stopped short (and why).
+QStringList expandPaths(const QStringList &paths, int limit = kMaxFiles, int maxFolders = kMaxFolders,
+                        LeftOut *leftOut = nullptr);
 
 /// expandPaths() a piece at a time, for reading big folders in the
 /// background (FolderScan): `deliver` gets the files in playlist order, a
 /// folder's worth (or one named file) per call, never an empty list. Before
-/// each folder `keepGoing` is asked; false stops the walk.
-void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
-               const std::function<bool()> &keepGoing, int limit = 20000, int maxFolders = 5000);
+/// each folder `keepGoing` is asked; false stops the walk (and is no bound
+/// reached: nothing is marked left out for it). Returns what a bound left
+/// out.
+LeftOut scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
+                  const std::function<bool()> &keepGoing, int limit = kMaxFiles, int maxFolders = kMaxFolders);
+
+/// Tests only: the bounds FolderScan reads with, in place of kMaxFiles and
+/// kMaxFolders, so a window test can reach them with a small folder. 0
+/// (the default) for either keeps its constant. Set it while nothing is read.
+void setScanLimitsForTests(int files, int folders);
+/// The bounds FolderScan reads with: kMaxFiles and kMaxFolders, unless a
+/// test set others (setScanLimitsForTests()).
+int scanFileLimit();
+int scanFolderLimit();
 
 /// Tests only: wait this long before reading each folder, as a slow network
 /// drive does. 0 (the default) turns it off.

@@ -238,6 +238,10 @@ private:
     void updateBusyCursor();
     /// Says nothing could be played from `asked`.
     void reportNothingToPlay(const QStringList &asked);
+    /// Says what the reading of `asked` left out at its bounds (very rare:
+    /// media::kMaxFiles files or media::kMaxFolders folders at once), so
+    /// nothing is cut off without a word.
+    void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
