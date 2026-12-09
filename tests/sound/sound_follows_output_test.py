@@ -62,9 +62,10 @@ MAX_GAP_S = 1.0       # the longest silence allowed on both outputs at a move
 # How long the breaks in the sound may last, all together, once the sound has
 # arrived on an output, while it is held there. A starved sound server, on a
 # machine busy with other work, was seen to drop 80-95 ms; the player's own
-# faults (a pause, a mute, a sound restart, a stall) leave 0.25 s or more,
-# and choppy sound adds up past it. Smaller than MAX_GAP_S, as no move is
-# going on then.
+# faults (a pause, a mute, a sound restart, a stall) leave more, though not
+# by much: 0.20-0.32 s was measured on an idle machine (docs/sound-output.md),
+# and load only lengthens them. Choppy sound adds up past it. Smaller than
+# MAX_GAP_S, as no move is going on then.
 HOLD_GAP_S = 0.2
 # Where the film is, by its pitch, against where it should be (where it was
 # plus the time since). A restart or a jump back puts it behind; a stall
