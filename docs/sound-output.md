@@ -64,7 +64,10 @@ Then the sound must stay on the new output alone for 1.5 s, playing on:
 - Breaks in the sound may last 0.2 s all together. A sound server on a
   busy machine can drop about a tenth of a second (80-95 ms was seen),
   while a pause, a mute or a reload of the sound output in the player
-  leaves 0.25 s or more, and choppy sound adds up past it.
+  leaves more than that limit, though not by much: 0.22-0.28 s for a
+  reload or a 0.25 s pause, and 0.20-0.32 s for a mute (it can be caught
+  as the sound comes back), in runs on an idle machine. A busy machine
+  only makes such a break longer. Choppy sound adds up past the limit.
 - By its pitch, the film may be at most 0.35 s behind where it should be
   (where it was plus the time since) and 0.6 s ahead. Normal runs beside
   full CPU load were at most 0.15 s behind; a jump back of 0.5 s is 0.5 s

@@ -85,6 +85,24 @@ constexpr quint64 kReadReplyTag = quint64(1) << 55;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
+
+#ifdef VP_TEST_HOOKS
+// The test hooks' state, test builds only (src/CMakeLists.txt), per player.
+// Players live on the GUI thread, as their events and these calls do, so no
+// lock.
+struct TestHolds
+{
+    // holdReadAnswersForTests(): whether answers are held, and those held,
+    // in the order mpv sent them, each ready to be passed on.
+    bool holdReads = false;
+    std::vector<std::function<void()>> answers;
+    // holdPlaybackRestartsForTests(): whether restarts are held, and how
+    // many are (this file's).
+    bool holdRestarts = false;
+    int heldRestarts = 0;
+};
+std::map<const MpvPlayer *, TestHolds> g_testHolds;
+#endif
 // A read that finds no picture size, where the last file had one, is made
 // again this often, this many times in all, before the file counts as one
 // without video.
@@ -467,6 +485,9 @@ MpvPlayer::~MpvPlayer()
     }
     // Any MpvVideoWidget must have freed its render context before this.
     mpv_terminate_destroy(m_mpv);
+#ifdef VP_TEST_HOOKS
+    g_testHolds.erase(this);   // what is still held is dropped
+#endif
 }
 
 // --- generic access ---------------------------------------------------------
@@ -501,30 +522,41 @@ void MpvPlayer::setReadDelayForTests(int ms)
     g_readDelayMs = std::max(0, ms);
 }
 
+#ifdef VP_TEST_HOOKS
 void MpvPlayer::holdReadAnswersForTests(bool hold)
 {
-    m_holdReadAnswers = hold;
+    g_testHolds[this].holdReads = hold;
     if (!hold)
         passReadAnswersForTests();
 }
 
 void MpvPlayer::passReadAnswersForTests()
 {
-    const auto held = std::exchange(m_heldReadAnswers, {});
-    for (const auto &[read, value] : held) {
-        if (read.context)
-            read.done(value);
-    }
+    const auto it = g_testHolds.find(this);
+    if (it == g_testHolds.end())
+        return;
+    // Taken out first: an answer can ask again (and be held), or end the hold.
+    const auto held = std::exchange(it->second.answers, {});
+    for (const auto &pass : held)
+        pass();
+}
+
+int MpvPlayer::heldReadAnswersForTests() const
+{
+    const auto it = g_testHolds.find(this);
+    return it == g_testHolds.end() ? 0 : int(it->second.answers.size());
 }
 
 void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
 {
-    m_holdRestarts = hold;
+    TestHolds &holds = g_testHolds[this];
+    holds.holdRestarts = hold;
     if (hold)
         return;
-    for (; m_heldRestarts > 0; --m_heldRestarts)
+    for (; holds.heldRestarts > 0; --holds.heldRestarts)
         onPlaybackRestart();
 }
+#endif
 
 void MpvPlayer::onPlaybackRestart()
 {
@@ -1324,12 +1356,19 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             QVariant value;
             if (event.error >= 0 && prop && prop->format == MPV_FORMAT_NODE && prop->data)
                 value = nodeToVariant(static_cast<mpv_node *>(prop->data));
-            if (read.context) {
-                if (m_holdReadAnswers)
-                    m_heldReadAnswers.emplace_back(read, value);
-                else
-                    read.done(value);
+            if (!read.context)
+                break;
+#ifdef VP_TEST_HOOKS
+            if (const auto held = g_testHolds.find(this);
+                held != g_testHolds.end() && held->second.holdReads) {
+                held->second.answers.push_back([read, value] {
+                    if (read.context)
+                        read.done(value);
+                });
+                break;
             }
+#endif
+            read.done(value);
         } else if ((event.reply_userdata & kLengthReplyTag)
             && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -1455,7 +1494,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         resetSeeking();
-        m_heldRestarts = 0;   // the last file's (holdPlaybackRestartsForTests())
+#ifdef VP_TEST_HOOKS
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
+            held->second.heldRestarts = 0;   // the last file's (holdPlaybackRestartsForTests())
+#endif
         ++m_fileGeneration;
         m_liveGeneration->store(m_fileGeneration);
         m_bitrateTimer->stop();
@@ -1568,10 +1610,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_PLAYBACK_RESTART:
-        if (m_holdRestarts) {
-            ++m_heldRestarts;   // holdPlaybackRestartsForTests()
+#ifdef VP_TEST_HOOKS
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdRestarts) {
+            ++held->second.heldRestarts;   // holdPlaybackRestartsForTests()
             break;
         }
+#endif
         onPlaybackRestart();
         break;
 

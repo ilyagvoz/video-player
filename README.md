@@ -134,3 +134,6 @@ ctest --test-dir build --output-on-failure
 `src/player`, `src/sizing` and `src/playlist` build into the `vp_core`
 library, which has no widgets, so tests link it without a display. The
 widgets build into `vp_ui`, which the app and the window test link.
+Test builds also make `vp_core_test_hooks`, the same library with
+`MpvPlayer`'s test-only hooks compiled in, for the tests that need them;
+the app never links it (`src/CMakeLists.txt`).

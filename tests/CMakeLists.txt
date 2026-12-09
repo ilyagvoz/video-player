@@ -28,9 +28,17 @@ endif()
 # they still run every function. 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
+# vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
+# vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "HOOKS" "" "")
+    if(arg_HOOKS)
+        set(core vp_core_test_hooks)
+    else()
+        set(core vp_core)
+    endif()
     add_executable(${name} ${name}.cpp)
-    target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
+    target_link_libraries(${name} PRIVATE ${core} Qt6::Test)
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
@@ -56,12 +64,12 @@ function(vp_add_test name)
     vp_copy_soundfont(${name})
 endfunction()
 
-vp_add_test(tst_player)     # MpvPlayer against real files, headless
+vp_add_test(tst_player HOOKS)   # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
-vp_add_test(tst_keep_awake) # the screen stays on while a video plays (src/power/KeepAwake.h)
+vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(NOT WIN32 AND TARGET Qt6::DBus)
