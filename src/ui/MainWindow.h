@@ -407,6 +407,7 @@ private:
     // opened of them plays if all opened before it turns out empty
     // (playHeldStart()). Late looks can answer in any order, so more than
     // one can be held; one taken out of the list meanwhile is passed over.
+    // Once anything is asked to play (playCurrent()), none is held.
     struct HeldStart {
         QPersistentModelIndex first;   // the first of its files
         quint64 open = 0;              // AddRequest::open
