@@ -30,6 +30,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -38,6 +39,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -49,6 +51,7 @@ struct Drive
     int delayMs = 0;
     bool holding = false;
     int holdMaxMs = 0;
+    std::vector<std::string> through;   // held: looks under these go on (letGo(folder))
     int held = 0;              // looks held right now
     int looks = 0;
     int looksOnMain = 0;
@@ -64,6 +67,21 @@ Drive &drive()
 
 std::atomic<bool> g_on{false};   // a folder is slow: look at the paths
 
+// `path` is `folder` or under it (`folder` with no "/" at the end).
+bool isUnder(const char *path, const std::string &folder)
+{
+    const size_t n = folder.size();
+    return n > 0 && std::strncmp(path, folder.c_str(), n) == 0 && (path[n] == '/' || path[n] == '\0');
+}
+
+std::string cleanFolder(const QString &folder)
+{
+    QString clean = QDir::cleanPath(QFileInfo(folder).absoluteFilePath());
+    while (clean.size() > 1 && clean.endsWith(QLatin1Char('/')))
+        clean.chop(1);
+    return clean.toStdString();
+}
+
 bool onMainThread()
 {
     return long(syscall(SYS_gettid)) == long(getpid());
@@ -76,19 +94,24 @@ void look(const char *path)
         return;
     Drive &d = drive();
     std::unique_lock<std::mutex> lock(d.lock);
-    const size_t n = d.folder.size();
-    if (n == 0 || std::strncmp(path, d.folder.c_str(), n) != 0 || (path[n] != '/' && path[n] != '\0'))
+    if (!isUnder(path, d.folder))
         return;
     ++d.looks;
     if (onMainThread())
         ++d.looksOnMain;
-    if (d.holding) {
+    const auto goesOn = [&d, path] {
+        return !d.holding || std::any_of(d.through.cbegin(), d.through.cend(),
+                                         [path](const std::string &folder) { return isUnder(path, folder); });
+    };
+    if (!goesOn()) {
         ++d.held;
         d.changed.notify_all();
-        d.changed.wait_for(lock, std::chrono::milliseconds(d.holdMaxMs), [&d] { return !d.holding; });
+        d.changed.wait_for(lock, std::chrono::milliseconds(d.holdMaxMs), goesOn);
         --d.held;
         return;
     }
+    if (d.holding)
+        return;
     const int ms = d.delayMs;
     lock.unlock();
     if (ms > 0)
@@ -104,10 +127,8 @@ F real(const char *name)
 void start(const QString &folder)
 {
     Drive &d = drive();
-    QString clean = QDir::cleanPath(QFileInfo(folder).absoluteFilePath());
-    while (clean.size() > 1 && clean.endsWith(QLatin1Char('/')))
-        clean.chop(1);
-    d.folder = clean.toStdString();
+    d.folder = cleanFolder(folder);
+    d.through.clear();
     d.looks = 0;
     d.looksOnMain = 0;
 }
@@ -313,6 +334,16 @@ void letGo()
     d.changed.notify_all();
 }
 
+void letGo(const QString &folder)
+{
+    Drive &d = drive();
+    {
+        const std::lock_guard<std::mutex> lock(d.lock);
+        d.through.push_back(cleanFolder(folder));
+    }
+    d.changed.notify_all();
+}
+
 bool waitUntilHeld(int ms)
 {
     Drive &d = drive();
@@ -356,6 +387,7 @@ bool available()
 void slowDown(const QString &, int) {}
 void hold(const QString &, int) {}
 void letGo() {}
+void letGo(const QString &) {}
 bool waitUntilHeld(int)
 {
     return false;

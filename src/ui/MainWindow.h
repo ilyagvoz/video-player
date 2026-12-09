@@ -213,6 +213,11 @@ private:
         Kind kind = Kind::Read;
         QStringList files;   // Quick: what joins the list
         quint64 look = 0;    // Looking: the look it waits for
+        // When it was made: each open or drop counts up (m_lastOpen). Late
+        // looks at the disk answer in any order, and files dropped higher
+        // in the list go in above files opened before them, so neither the
+        // order of answers nor the list tells which was opened first.
+        quint64 open = 0;
         QStringList paths;
         FolderScan::Order order = FolderScan::Order::AsGiven;
         bool replace = false;
@@ -258,6 +263,11 @@ private:
     static QPersistentModelIndex placeBefore(const AddRequest &request);
     /// Runs the quick requests that wait, once the list they join is known.
     void runQuickWaiting();
+    /// Something opened before `open` (AddRequest::open) may still start,
+    /// if nothing plays when its files come: a folder being read that has
+    /// added nothing yet, or an open that waits (its look at the disk is
+    /// late, or it waits its turn), wherever in the list it goes.
+    bool openedEarlierStillToCome(quint64 open) const;
     /// The folder being read (or the files whose look is late) will replace
     /// the list, and nothing of it has come yet.
     bool replacePending() const;
@@ -273,8 +283,9 @@ private:
     /// of it no longer mark where the rest goes.
     void onRowsAboutToMove(const QList<int> &rows);
     void onScanFinished();
-    /// Plays the files held back by runQuick() if what came before them
-    /// turned out to have nothing to play.
+    /// Plays the files held back by runQuick() if what was opened before
+    /// them turned out to have nothing to play: of those held, the files
+    /// opened first, once nothing opened before them is still to come.
     void playHeldStart();
     /// Stops reading and forgets the requests that wait (the list is
     /// replaced or cleared).
@@ -392,8 +403,16 @@ private:
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
     // Files added while something opened before them was still to come, and
-    // not started for that reason: they play if that turns out empty.
-    QPersistentModelIndex m_heldStart;
+    // not started for that reason, with when each was opened: the first
+    // opened of them plays if all opened before it turns out empty
+    // (playHeldStart()). Late looks can answer in any order, so more than
+    // one can be held; one taken out of the list meanwhile is passed over.
+    struct HeldStart {
+        QPersistentModelIndex first;   // the first of its files
+        quint64 open = 0;              // AddRequest::open
+    };
+    std::vector<HeldStart> m_heldStarts;
+    quint64 m_lastOpen = 0;   // the last open or drop (AddRequest::open)
 
     // Opened before the video surface was ready, each open as it came.
     struct PendingOpen {
