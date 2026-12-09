@@ -209,7 +209,18 @@ listing; hidden files and folders (and, on every system, names starting
 with a dot), folders reached twice through a link (a loop included) and
 folders more than 64 levels down are skipped.
 A 2,000-file folder takes about 20 ms on a local disk; `tests/tst_big_folder`
-times it, and the same folder on a simulated slow drive.
+times it, and the same folder on a simulated slow drive, a music library
+laid out artist / album (6,400 folders, 6,000 songs, about 0.1 s) and one
+folder of 25,000 files (about 0.3 s, as the whole folder is listed before
+its first file is known).
+
+One open or drop adds at most 200,000 files and reads at most 50,000
+folders (`media::kMaxFiles`, `media::kMaxFolders`): far past real
+libraries, they only stop a runaway walk such as a whole drive dropped by
+mistake. Nothing is cut off without a word: when a bound is reached, or
+folders more than 64 levels down are skipped, the message line says so
+for 12 s, e.g. "Added 200,000 files of Music, the most at once. The rest
+were left out".
 
 ## 5. Empty state
 
