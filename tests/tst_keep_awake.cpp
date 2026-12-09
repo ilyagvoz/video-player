@@ -342,12 +342,15 @@ private slots:
             // when the size goes: that answer is held back until the song
             // has started, so it can't put things right before then.
             bool sizeAtStop = false;
-            connect(w.player.get(), &MpvPlayer::idleChanged, this, [&](bool idle) {
-                if (idle && w.player->heldReadAnswersForTests() > 0) {
-                    sizeAtStop = w.player->videoSize().isValid();
-                    w.player->passReadAnswersForTests();
-                }
-            });
+            const QMetaObject::Connection atStop =
+                connect(w.player.get(), &MpvPlayer::idleChanged, this, [&](bool idle) {
+                    if (idle && w.player->heldReadAnswersForTests() > 0) {
+                        sizeAtStop = w.player->videoSize().isValid();
+                        w.player->passReadAnswersForTests();
+                    }
+                });
+            // Only this stop: sizeAtStop is gone after this block.
+            const auto disconnectAtStop = qScopeGuard([&] { disconnect(atStop); });
             w.player->stop();
             QTRY_VERIFY_WITH_TIMEOUT(w.player->isIdle() && !w.player->videoSize().isValid(), kTimeoutMs);
             QVERIFY(!w.awake->isHeld());
