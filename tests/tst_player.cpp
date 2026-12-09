@@ -2904,7 +2904,9 @@ private slots:
     // thread goes on meanwhile. If another file is asked for, or playback
     // is stopped, before the answer, its end doesn't come (a playlist would
     // move on past what the user asked for); its note does, unless the same
-    // file was asked for again, which reports for itself.
+    // file was asked for again, which reports for itself (also once it has
+    // played and another file is asked for after it), or a fresh start (a
+    // new list, a row picked) came since, which it says nothing of.
     void aFailedFileIsReportedOnceTheDiskSaysWhy()
     {
         constexpr int kLookMs = 2000;
@@ -2914,8 +2916,9 @@ private slots:
         QVERIFY(dir.isValid());
         // One player each, side by side, so the waits for the look overlap:
         // left alone, another file asked for, the same file asked for again
-        // (it is back), stopped.
-        enum { Alone, Other, Again, Stopped, Count };
+        // (it is back), stopped, the same file asked for again and then
+        // another, a fresh start with another file.
+        enum { Alone, Other, Again, Stopped, AgainThenOther, Fresh, Count };
         std::vector<QStringList> events(Count);
         std::vector<int> mpvFailed(Count, 0);
         std::vector<std::unique_ptr<MpvPlayer>> players;   // after what they report into, so gone first
@@ -2969,8 +2972,21 @@ private slots:
         QSignalSpy loadedAgain(players[Again].get(), &MpvPlayer::fileLoaded);
         players[Again]->load(gone.at(Again));
         players[Stopped]->stop();
+        QVERIFY(QFile::copy(media("clip_160x90.mp4"), gone.at(AgainThenOther)));
+        QSignalSpy loadedAgainThenOther(players[AgainThenOther].get(), &MpvPlayer::fileLoaded);
+        players[AgainThenOther]->load(gone.at(AgainThenOther));
+        QSignalSpy loadedFresh(players[Fresh].get(), &MpvPlayer::fileLoaded);
+        players[Fresh]->forgetEarlierFailures();
+        players[Fresh]->load(media("clip_160x90.mp4"));
         QVERIFY(loadedOther.wait(kTimeoutMs));
         QTRY_COMPARE_WITH_TIMEOUT(loadedAgain.count(), 1, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(loadedFresh.count(), 1, kTimeoutMs);
+        // It played after all; then another file is asked for, still
+        // before the look at its first try has answered.
+        QTRY_COMPARE_WITH_TIMEOUT(loadedAgainThenOther.count(), 1, kTimeoutMs);
+        QCOMPARE(loadedAgainThenOther.first().at(0).toString(), gone.at(AgainThenOther));
+        players[AgainThenOther]->load(media("clip_160x90.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(loadedAgainThenOther.count(), 2, kTimeoutMs);
         QVERIFY2(clock.elapsed() - failedAt < kLookMs - 500, "mpv took too long to load the other files");
         for (int i = 0; i < Count; ++i)
             QVERIFY2(events[i].isEmpty(), qPrintable(events[i].join(QStringLiteral("; "))));
@@ -2989,6 +3005,8 @@ private slots:
         QCOMPARE(events[Other].size(), 1);
         QCOMPARE(events[Stopped].size(), 1);
         QVERIFY2(events[Again].isEmpty(), qPrintable(events[Again].join(QStringLiteral("; "))));
+        QVERIFY2(events[AgainThenOther].isEmpty(), qPrintable(events[AgainThenOther].join(QStringLiteral("; "))));
+        QVERIFY2(events[Fresh].isEmpty(), qPrintable(events[Fresh].join(QStringLiteral("; "))));
         QCOMPARE(players[Again]->currentFile(), gone.at(Again));
         QVERIFY(!players[Again]->isIdle());
         tick.stop();

@@ -197,6 +197,11 @@ public slots:
     /// Replaces whatever is playing with `path` (a local file or URL).
     void load(const QString &path);
     void stop();
+    /// What is asked for from now on is a fresh start (a new list, a row
+    /// picked, Play now): a file asked for before it that failed, and whose
+    /// look at the disk is still to answer (failLoad()), is no longer
+    /// reported, with loadFailed() or endOfFile(), when that look answers.
+    void forgetEarlierFailures();
     void play();
     void pause();
     void togglePause();
@@ -320,6 +325,7 @@ private:
         bool ofNewest = false;   // of the file asked for last, not one before it
         quint64 loads = 0;       // m_nextLoadToken then
         quint64 stops = 0;       // m_stops then
+        quint64 ofLoad = 0;      // the load() it came of, or one before it (any earlier one)
     };
     /// `path` failed with mpv's `error`: reports it with loadFailed() and
     /// endOfFile(), once a look at the file, on a thread of its own, has
@@ -371,6 +377,16 @@ private:
     qint64 m_lastLoadEntry = -1;              // its entry id (-1: mpv hasn't said, 0: any)
     bool m_starting = false;                  // isStarting()
     quint64 m_stops = 0;                      // stop() calls (failLoad())
+    quint64 m_freshFrom = 0;                  // the first load() of the latest fresh start (forgetEarlierFailures())
+    // Files that failed, whose look at the disk is still to answer: how many
+    // looks, and the last load() of that file (0: none since it failed), so
+    // a late answer leaves out a file asked for again (finishFailure()).
+    struct Failing
+    {
+        int looks = 0;
+        quint64 lastLoad = 0;
+    };
+    QHash<QString, Failing> m_failing;
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it

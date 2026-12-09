@@ -47,6 +47,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <memory>
@@ -1452,6 +1453,65 @@ private slots:
         QVERIFY(m_window->player()->isIdle());
         QCOMPARE(m_window->windowTitle(), QStringLiteral("Video Player"));
         QVERIFY(!m_window->playlist()->failureOf(last).isEmpty());
+    }
+
+    void aLateFailureIsNotReportedOverANewList()
+    {
+        // A plays; the next file, on a network drive that is slow to
+        // answer, is gone. Next: it fails, and while the drive is asked
+        // why, a new list is opened, from the local disk. The drive's late
+        // answer says nothing of the new list: no "Can't play" shows over
+        // it, and a scripted run (--exit-on-end) whose new list all played
+        // ends with 0, not 1.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString gone = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(gone, kData + QStringLiteral("/clip_160x90.mp4")));
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString film = local.path() + QStringLiteral("/New List/Film.mp4");
+        QVERIFY(makeFile(film, a));
+        m_window->openFiles({a, gone});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, gone}), 10000);
+        MpvPlayer *player = m_window->player();
+        QVERIFY(untilLoaded(*player, a));
+        QVERIFY(QFile::remove(gone));
+        player->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));   // the new list ends
+        QSignalSpy log(player, &MpvPlayer::logMessage);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        m_window->playNext();
+        // mpv's own word that it couldn't open it: the drive is asked why now.
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(log.cbegin(), log.cend(),
+                                             [](const QList<QVariant> &args) {
+                                                 return args.at(1).toString().contains(QLatin1String("Failed to open"));
+                                             }),
+                                 20000);
+        QCOMPARE(failed.count(), 0);
+        m_window->setExitOnEnd(true);
+        const auto exitOff = qScopeGuard([this] { m_window->setExitOnEnd(false); });
+        m_window->openFiles({film});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({film}), 10000);
+        QVERIFY(untilLoaded(*player, film));
+        // Well past the drive's answer (one look at the file, 0.6 s).
+        QTest::qWait(3 * kSlowLookMs);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY2(!m_window->controls()->message().contains(QLatin1String("Can't play")),
+                 qPrintable(m_window->controls()->message()));
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+        // The new list plays to its end: the scripted run's exit, and its code.
+        QTimer giveUp;
+        giveUp.setSingleShot(true);
+        connect(&giveUp, &QTimer::timeout, qApp, [] { QApplication::exit(99); });
+        giveUp.start(20000);
+        player->seek(28.5);
+        const int code = QApplication::exec();
+        giveUp.stop();
+        QCOMPARE(code, 0);
+        QCOMPARE(failed.count(), 0);
     }
 
     void filesOnASlowNetworkDriveJoinInTheOrderMade()

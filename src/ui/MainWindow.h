@@ -303,6 +303,10 @@ private:
     /// is gone and how many of the files after it are gone too
     /// (missing::findRun()), then onGoneChecked().
     void checkGone(const QString &path, bool whilePlaying);
+    /// A new list, a row picked, Play now: no file has failed in what plays
+    /// from here (--exit-on-end's code), and a file before it whose failure
+    /// is still being looked at isn't reported over it.
+    void startAfresh();
     /// The answer: the note, the marks, and, if the list waited for it
     /// (onEndOfFile()), the files after it that are gone (`goneAfter`, if
     /// they still follow it) passed over at once.

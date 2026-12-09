@@ -707,6 +707,8 @@ void MpvPlayer::load(const QString &path)
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
+    if (const auto failing = m_failing.find(path); failing != m_failing.end())
+        failing->lastLoad = token;   // asked for again while its failure is looked at
     m_lastLoadToken = token;
     m_lastLoadEntry = -1;
     m_starting = true;
@@ -848,7 +850,10 @@ void MpvPlayer::failLoad(const QString &path, int error)
     }
     // Is it the file asked for last (started, or failed to start), or one
     // before it whose end came late? And what has been asked since.
-    const Failure failure{path, error, !m_starting, m_nextLoadToken, m_stops};
+    const bool ofNewest = !m_starting;
+    const Failure failure{path, error, ofNewest, m_nextLoadToken, m_stops,
+                          ofNewest ? m_lastLoadToken : m_lastLoadToken - 1};
+    ++m_failing[path].looks;
     QPointer<MpvPlayer> self(this);
     QObject *box = fileLookPostbox();
     std::thread([self, box, failure] {
@@ -871,13 +876,29 @@ void MpvPlayer::finishFailure(const Failure &failure, const FileLook &look)
     // nothing of what plays now, so endOfFile() doesn't come. (It would have
     // come before that, when it was answered at once; a playlist moving on
     // now would go against the user's Next or Stop.) Its note still holds,
-    // unless the same file was asked for again: that try reports for itself.
+    // unless the same file was asked for again, before it failed or since
+    // (that try reports for itself, and may have played), or a fresh start
+    // came since (a new list, a row picked: forgetEarlierFailures()), whose
+    // files the note says nothing of.
+    quint64 loadedSince = 0;
+    if (const auto failing = m_failing.find(failure.path); failing != m_failing.end()) {
+        loadedSince = failing->lastLoad;
+        if (--failing->looks <= 0)
+            m_failing.erase(failing);
+    }
     const bool askedSince = !failure.ofNewest || m_nextLoadToken != failure.loads;
-    const bool replaced = askedSince || m_stops != failure.stops;
-    if (!(askedSince && m_lastRequested == failure.path))
+    const bool forgotten = failure.ofLoad < m_freshFrom;
+    const bool replaced = askedSince || m_stops != failure.stops || forgotten;
+    const bool askedAgain = (askedSince && m_lastRequested == failure.path) || loadedSince >= failure.loads;
+    if (!askedAgain && !forgotten)
         emit loadFailed(failure.path, describeLoadError(failure.path, failure.error, look));
     if (!replaced)
         emit endOfFile(EndReason::Error, failure.path);
+}
+
+void MpvPlayer::forgetEarlierFailures()
+{
+    m_freshFrom = m_nextLoadToken;
 }
 
 void MpvPlayer::stop()
