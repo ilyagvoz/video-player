@@ -1435,55 +1435,6 @@ private slots:
         QVERIFY(!cut.files && !cut.folders);
     }
 
-    void aWholeMusicLibraryIsRead()
-    {
-        // A music library laid out artist / album: 400 artists with 15
-        // albums each, 6,400 folders and 6,000 songs. All of it plays, read
-        // the way the window reads it (FolderScan), and nothing is said to
-        // be left out. (It once stopped after 5,000 folders: 4,687 songs.)
-        QTemporaryDir tmp;
-        QVERIFY(tmp.isValid());
-        const QString root = tmp.path() + QStringLiteral("/Music");
-        QStringList expected;
-        expected.reserve(6000);
-        for (int artist = 1; artist <= 400; ++artist) {
-            for (int album = 1; album <= 15; ++album) {
-                const QString dir = root + QStringLiteral("/Artist %1/Album %2").arg(artist).arg(album);
-                QVERIFY(QDir().mkpath(dir));
-                const QString song = dir + QStringLiteral("/01 Song.ogg");
-                QFile f(song);
-                QVERIFY(f.open(QIODevice::WriteOnly));
-                expected.append(song);
-            }
-        }
-        QCOMPARE(int(expected.size()), 6000);
-        const ScanResult got = scanInTheBackground({root});
-        QCOMPARE(int(got.files.size()), 6000);
-        QCOMPARE(got.files, expected);   // in order: Artist 2 before Artist 10
-        QVERIFY(!got.leftOut.any());
-    }
-
-    void aFolderOf25000FilesIsRead()
-    {
-        // 25,000 songs in one folder: all play (it once stopped at 20,000).
-        QTemporaryDir tmp;
-        QVERIFY(tmp.isValid());
-        const QString root = tmp.path() + QStringLiteral("/All");
-        QVERIFY(QDir().mkpath(root));
-        QStringList expected;
-        expected.reserve(25000);
-        for (int i = 1; i <= 25000; ++i) {
-            const QString song = root + QStringLiteral("/Track %1.mp3").arg(i);
-            QFile f(song);
-            QVERIFY(f.open(QIODevice::WriteOnly));
-            expected.append(song);
-        }
-        const ScanResult got = scanInTheBackground({root});
-        QCOMPARE(int(got.files.size()), 25000);
-        QCOMPARE(got.files, expected);
-        QVERIFY(!got.leftOut.any());
-    }
-
     void boundsReachedAreSaid()
     {
         // The bounds only stop a runaway walk (a whole drive), and when one

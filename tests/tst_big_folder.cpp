@@ -210,6 +210,20 @@ private:
     bool m_open = false;
 };
 
+/// Where the big trees of the library tests go: memory (/dev/shm) where
+/// Linux has it, as tens of thousands of files are made there in a moment
+/// rather than seconds; the system's temporary folder elsewhere. Read back
+/// right after they are made, they come from memory either way.
+QString fastTempTemplate()
+{
+#ifdef Q_OS_LINUX
+    const QFileInfo shm(QStringLiteral("/dev/shm"));
+    if (shm.isDir() && shm.isWritable())
+        return QStringLiteral("/dev/shm/tst_big_folder-XXXXXX");
+#endif
+    return QDir::tempPath() + QStringLiteral("/tst_big_folder-XXXXXX");
+}
+
 /// Makes the media file `path` (and its folder): a copy of a real clip, or
 /// an empty file.
 bool makeFile(const QString &path, const QString &copyOf = QString())
@@ -308,17 +322,27 @@ private slots:
         // albums each, 6,400 folders and 6,000 songs. The whole of it is
         // listed, held to the same bar. (It once stopped after 5,000
         // folders, at 4,687 songs, and said nothing.)
-        QTemporaryDir tmp;
+        QTemporaryDir tmp(fastTempTemplate());
         QVERIFY(tmp.isValid());
         const QString root = tmp.path() + QStringLiteral("/Music");
         QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QDir dir;
+        QVERIFY(dir.mkpath(root));
         for (int artist = 1; artist <= 400; ++artist) {
+            const QString artistDir = root + QStringLiteral("/Artist %1").arg(artist);
+            QVERIFY(dir.mkdir(artistDir));
             for (int album = 1; album <= 15; ++album) {
-                const QString song = root + QStringLiteral("/Artist %1/Album %2/01 Song.ogg").arg(artist).arg(album);
-                QVERIFY(makeFile(song, expected.isEmpty() ? kData + QStringLiteral("/clip_160x90.mp4") : QString()));
+                const QString albumDir = artistDir + QStringLiteral("/Album %1").arg(album);
+                QVERIFY(dir.mkdir(albumDir));
+                const QString song = albumDir + QStringLiteral("/01 Song.ogg");
+                QVERIFY(expected.isEmpty() ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song)
+                                           : bigfolder::touchFile(song));
                 expected.append(song);
             }
         }
+        report(QStringLiteral("made the library: %1 ms").arg(made.elapsed()));
         const Times t = measure([&] { m_window->openFiles({root}); }, expected);
         check(t, QStringLiteral("open, music library"), expected);
         QVERIFY(!shownMessage().contains(QLatin1String("left out")));
@@ -328,15 +352,19 @@ private slots:
     {
         // 25,000 songs in one folder: all are listed, held to the same bar.
         // (It once stopped at 20,000.)
-        QTemporaryDir tmp;
+        QTemporaryDir tmp(fastTempTemplate());
         QVERIFY(tmp.isValid());
         const QString root = tmp.path() + QStringLiteral("/All");
         QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QVERIFY(QDir().mkpath(root));
         for (int i = 1; i <= 25000; ++i) {
             const QString song = root + QStringLiteral("/Track %1.mp3").arg(i);
-            QVERIFY(makeFile(song, i == 1 ? kData + QStringLiteral("/clip_160x90.mp4") : QString()));
+            QVERIFY(i == 1 ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song) : bigfolder::touchFile(song));
             expected.append(song);
         }
+        report(QStringLiteral("made the folder: %1 ms").arg(made.elapsed()));
         const Times t = measure([&] { m_window->openFiles({root}); }, expected);
         check(t, QStringLiteral("open, 25,000 files"), expected);
         QVERIFY(!shownMessage().contains(QLatin1String("left out")));
