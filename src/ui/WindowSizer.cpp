@@ -160,7 +160,20 @@ void WindowSizer::keepOnScreen()
           here.geometry.width(), here.geometry.height(),
           placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
           placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
-    m_window->setGeometry(placed.geometry);   // the move saves it (rule 3)
+    if (!lost) {
+        // The screen got smaller under the window, perhaps only for a while
+        // (a resolution lowered for a game, a projector, a larger scaling):
+        // as at start-up (restore()), what was saved is the size the user
+        // chose, and it stays until they change the window. With the larger
+        // screen back, the next start opens at it again. A save still
+        // waiting is not written first: it is more likely the system's own
+        // move at the change (Windows moves a window whose scaling changed)
+        // than the user's, and would be saved at the new scaling.
+        m_keepSaved = true;
+        m_restoredGeometry = placed.geometry;
+        m_restoredMaximized = false;
+    }
+    m_window->setGeometry(placed.geometry);   // a lost window's new place is saved (rule 3)
 }
 
 bool WindowSizer::isNormal() const

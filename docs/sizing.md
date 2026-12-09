@@ -247,7 +247,9 @@ larger scaling (Windows keeps a window's logical size then, while the
 screen's shrinks), a smaller monitor in place of a larger one, or one of
 two monitors the window was stretched across unplugged. It is shrunk onto
 that screen, keeping its shape, as a start-up would do, instead of sticking
-out past the screen's edges with its controls out of sight. A window the
+out past the screen's edges with its controls out of sight; as at a
+start-up, the size the user chose stays the remembered one (below), so a
+screen that is smaller only for a while doesn't take it away. A window the
 user left hanging partly off an edge, title bar in reach, stays where it
 is, and so does one across two monitors side by side, wholly on them.
 Maximised and full-screen windows are left to the system, until they are
@@ -260,8 +262,12 @@ maximised, full screen or minimised).
 to adjust the saved placement (another scaling, other screens), the window
 saves nothing until it is moved, resized, maximised or fitted: a start at the
 old scaling, or with the old screens, gets the old placement back exactly,
-rather than a size rounded or shrunk at each start. (A window manager that
-nudges the window by a pixel or two doesn't count as a change.)
+rather than a size rounded or shrunk at each start. The same holds after a
+window was shrunk onto a screen that got smaller while the player ran: with
+the larger screen back, the next start opens at the size the user chose. (A
+window manager that nudges the window by a pixel or two doesn't count as a
+change.) A window moved because it was lost is different: its new place is
+saved.
 
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
 `window/` (x, y, width, height, frame margins, screen, scale, screenX,
@@ -357,8 +363,12 @@ macOS (`WindowSizer::setStateChangeTimeoutForTests()` makes confirmation
 slower than `kScreenSettleMs`); shrunk onto its monitor when that monitor is
 swapped for a smaller one while the player runs (Qt 6.4 on X11 doesn't
 report a monitor's new size when it is resized in place, so the test plugs
-a smaller one in over it and unplugs it), and left alone across both
-monitors; and Fit sized to the screen holding most of the window.
+a smaller one in over it and unplugs it), its title bar counted (a
+frame remembered from the last run stands in for the window manager's),
+the size the user chose still the remembered one when the larger monitor
+comes back, a change of theirs after the shrink remembered again, and left
+alone across both monitors; and Fit sized to the screen holding most of the
+window.
 
 ## Calling the rules directly
 

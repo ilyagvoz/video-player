@@ -1152,8 +1152,20 @@ void TestSizing::windowTooLargeAfterMonitorChange()
     QVERIFY(isWindowTooLarge(QRect(1950, 100, 1940, 700), shrunk));
     // Smaller than the screen, left hanging off its edge: the user's.
     QVERIFY(!isWindowTooLarge(QRect(3200, 100, 1000, 700), shrunk));
-    // Fitting it exactly: not too large.
+    // Fitting it exactly: not too large. Also when it hangs off an edge,
+    // just as wide (off the top) or just as tall (off the right) as the
+    // screen's available area.
     QVERIFY(!isWindowTooLarge(smaller.available, shrunk));
+    QVERIFY(!isWindowTooLarge(QRect(1920, -50, 1920, 600), shrunk));
+    QVERIFY(!isWindowTooLarge(QRect(3500, 0, 800, 1040), shrunk));
+    // The taskbar counts: taller than the area above it, though not than
+    // the whole screen, is too large.
+    QVERIFY(isWindowTooLarge(QRect(2000, 20, 1000, 1060), shrunk));
+
+    // Measured against the screen holding most of the window, not the
+    // primary one: on the larger second monitor, wider and taller than the
+    // laptop allows but within its own area, hanging off its right edge.
+    QVERIFY(!isWindowTooLarge(QRect(3000, 100, 2200, 1200), both));
 
     // Stretched across both monitors, wholly on them, wider than either:
     // the user's.

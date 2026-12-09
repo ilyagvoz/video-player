@@ -103,11 +103,12 @@ bool xrandr(const QStringList &args)
 }
 
 /// Saves a window placement as the player would have on its last run.
-void remember(const QRect &geometry, const QString &screen)
+void remember(const QRect &geometry, const QString &screen, const QMargins &frame = QMargins())
 {
     sizing::WindowPlacement p;
     p.geometry = geometry;
     p.screenName = screen;
+    p.frameMargins = frame;
     QSettings settings;
     sizing::savePlacement(settings, p);
 }
@@ -321,7 +322,8 @@ private slots:
     // a smaller one in its place: the window, mostly still on it and so not
     // lost, no longer fits it. It is shrunk onto it, keeping its shape, as
     // a start-up would do, rather than left sticking out past its edges
-    // with its controls out of sight. That place is the one remembered.
+    // with its controls out of sight. As at a start-up, the size the user
+    // chose stays the one remembered.
     void shrunkOntoItsMonitorWhenThatGetsSmaller()
     {
         const QRect saved(1650, 60, 1500, 1050);
@@ -343,7 +345,76 @@ private slots:
         // Mostly where it was: moved only as far as needed.
         QCOMPARE(m_window->x(), saved.x());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
-        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, m_window->geometry());
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+    }
+
+    // What counts is the client area with its title bar, as at start-up: a
+    // window whose client area alone would still fit the smaller monitor,
+    // but not with its title bar above it, is shrunk too.
+    void titleBarCountsWhenItsMonitorGetsSmaller()
+    {
+        // No window manager draws a frame here: the one remembered from the
+        // last run stands in for it (WindowSizer::marginsForFit()).
+        const QMargins frame(1, 20, 1, 5);
+        // 790 high, 810 with its title bar; Small is 800 high.
+        const QRect saved(1650, 100, 1000, 790);
+        remember(saved, kRight, frame);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(plugIn(kSmall, kSmallGeometry));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        const QRect clientAndTitle = m_window->geometry().adjusted(0, -frame.top(), 0, 0);
+        QVERIFY2(kSmallGeometry.contains(clientAndTitle), qPrintable(describe(m_window->geometry())));
+        QCOMPARE(m_window->height(), kSmallGeometry.height() - frame.top());
+    }
+
+    // A monitor smaller only for a while (a resolution lowered for a game
+    // or a projector, then raised again): the window is shrunk onto it, but
+    // the size the user chose stays the remembered one, as at start-up
+    // (WindowSizer::restore()). With the larger monitor back, the next start
+    // opens at that size again.
+    void rememberedSizeSurvivesAMonitorSmallerForAWhile()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(plugIn(kSmall, kSmallGeometry));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        STEP(checkOnScreen(kSmall));
+        const QRect shrunk = m_window->geometry();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+        // The larger monitor back, the smaller one gone: the window, on it
+        // and smaller than it, stays as it is...
+        STEP(plugIn(kRight, kRightGeometry));
+        STEP(unplug(kSmall));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->screenCheckPending(), 5000);
+        QCOMPARE(m_window->geometry(), shrunk);
+        // ...and quitting keeps the size the user chose.
+        m_window->close();
+        m_window.reset();
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+    }
+
+    // After such a shrink, a change the user makes is remembered as ever.
+    void aChangeAfterTheShrinkIsRemembered()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        remember(saved, kRight);
+        STEP(openWindow());
+        STEP(plugIn(kSmall, kSmallGeometry));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        const QRect chosen(1700, 100, 900, 600);
+        m_window->setGeometry(chosen);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), chosen, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, chosen);
     }
 
     // A window stretched across both monitors, wholly on them, is larger
