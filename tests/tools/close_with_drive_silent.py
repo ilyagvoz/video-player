@@ -237,7 +237,7 @@ def main():
     work = os.path.abspath(args.work)
     if args.stuck != "look":
         if not args.file:
-            ap.error("--file is needed, but with --stuck look")
+            ap.error("--file is needed with --stuck engine or count")
         problems = run_once(args, work)
         for p in problems:
             print("FAIL: " + p)
