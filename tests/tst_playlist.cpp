@@ -7,6 +7,7 @@
 #include "playlist/Playlist.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
@@ -31,9 +32,9 @@
 namespace {
 
 /// The reading thread's own time to hand over the first file of a folder of
-/// 25,000, as a share of the time the same thread takes, right after, to
-/// sort the same names with naturalLess() alone
-/// (firstFileOfAHugeFolderCostsLittleWork()).
+/// 25,000, past what a bare listing of the folder costs it, as a share of
+/// the time the same thread takes, right after, to sort the same names with
+/// naturalLess() alone (firstFileOfAHugeFolderCostsLittleWork()).
 constexpr double kHugeFolderFirstFileCpuShare = 1.0;
 
 /// Creates an empty file (and its folders) under `root`.
@@ -1614,12 +1615,25 @@ private slots:
         // enough to cover all three. So the scan is held to a yardstick
         // measured on the same thread right after it, which a slow spell
         // slows alike: sorting the same 25,000 names with naturalLess(), as
-        // the folder's names were sorted before. Reading the folder and
-        // sorting its names must cost less than that sort alone did. Here
-        // that share is about 0.45 (at most 0.8 beside heavy load), and
-        // with the old sort back, more than 1.2 every time.
+        // the folder's names were sorted before.
         //
-        // Linux only: CI's Debug build, which these figures are for.
+        // What is held to it is the scan's own work: its time less that of
+        // a bare listing of the folder, the cheaper of one right before it
+        // and one after the yardstick (Qt's directory iterator, and
+        // whether each entry is a visible file).
+        // That listing is the file system's and Qt's work, which every scan
+        // pays and no change of ours makes cheaper: about 40 ms here in a
+        // Debug and in a Release build alike, while the yardstick, our own
+        // code, takes 180 ms in Debug and 32 ms in Release. Held to the
+        // yardstick whole, the scan passed in Debug (0.5) and failed in
+        // every Release build (1.4-2.0), with its own work as cheap in both.
+        //
+        // The scan's own work must cost less than the sort alone did.
+        // Here that share is about 0.7 in a Release build and 0.35 in
+        // Debug (at most 0.75 and 0.45 beside heavy load), and with the old
+        // sort back, more than 1.4 in Release and 1.1 in Debug every time.
+        //
+        // Linux only: the thread's CPU time is measured there.
 #ifndef Q_OS_LINUX
         QSKIP("The thread's CPU time is measured on Linux only");
 #else
@@ -1640,7 +1654,24 @@ private slots:
         };
         double best = -1;
         QStringList rounds;
+        // The bare listing: what the file system and Qt charge for the
+        // folder, which the scan pays as well, before any work of ours.
+        const auto bareListingUs = [&] {
+            const qint64 start = cpuUs();
+            int listed = 0;
+            QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+            while (it.hasNext()) {
+                it.next();
+                const QFileInfo entry = it.fileInfo();
+                if (entry.isFile() && !entry.isHidden() && !entry.absoluteFilePath().isEmpty())
+                    ++listed;
+            }
+            const qint64 us = cpuUs() - start;
+            return listed == names.size() ? us : qint64(-1);
+        };
         for (int round = 0; round < 3; ++round) {
+            const qint64 listBeforeUs = bareListingUs();
+            QVERIFY(listBeforeUs >= 0);
             qint64 start = cpuUs();
             qint64 scanUs = -1;
             QString first;
@@ -1658,18 +1689,27 @@ private slots:
             const qint64 yardstickUs = std::max<qint64>(1, cpuUs() - start);
             QCOMPARE(sorted.first(), QStringLiteral("Track 1.mp3"));
 
-            const double share = double(scanUs) / double(yardstickUs);
+            // The listing is timed on both sides of the scan and the sort,
+            // and the cheaper time kept: a slow spell over one listing
+            // alone would take off more than the scan paid for its own, and
+            // let a costly scan through.
+            const qint64 listAfterUs = bareListingUs();
+            QVERIFY(listAfterUs >= 0);
+            const qint64 listUs = std::min(listBeforeUs, listAfterUs);
+
+            const double share = double(std::max<qint64>(0, scanUs - listUs)) / double(yardstickUs);
             best = best < 0 ? share : std::min(best, share);
-            rounds.append(QStringLiteral("%1 ms / %2 ms = %3")
-                              .arg(scanUs / 1000).arg(yardstickUs / 1000).arg(share, 0, 'f', 2));
+            rounds.append(QStringLiteral("(%1 ms - %2 ms) / %3 ms = %4")
+                              .arg(scanUs / 1000).arg(listUs / 1000).arg(yardstickUs / 1000).arg(share, 0, 'f', 2));
         }
         const QString detail = rounds.join(QStringLiteral("; "));
         if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))
-            qInfo("first of 25,000 files handed over after this share of a naturalLess() sort of the names: %s",
+            qInfo("first of 25,000 files handed over, less a bare listing, after this share of a naturalLess() "
+                  "sort of the names: %s",
                   qPrintable(detail));
         QVERIFY2(best < kHugeFolderFirstFileCpuShare,
-                 qPrintable(QStringLiteral("reading 25,000 files to the first one cost %1 of a naturalLess() sort "
-                                           "of their names at best (%2)")
+                 qPrintable(QStringLiteral("reading 25,000 files to the first one, less a bare listing of them, "
+                                           "cost %1 of a naturalLess() sort of their names at best (%2)")
                                 .arg(best, 0, 'f', 2).arg(detail)));
 #endif
     }
