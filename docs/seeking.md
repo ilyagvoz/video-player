@@ -196,6 +196,16 @@ and so is a length its header states. RealMedia with RealVideo, or with
 AC-3 sound alone, seeks, also with a stated hour, and FFmpeg's RealMedia with
 14.4 sound, alone too, is read with its times put right and seeks (above).
 
+The same old format holds other sound too: a bare .ra of RealAudio 2 to 5
+(header version 4 or 5) with 28.8, Cook, Sipro or ATRAC3 sound. Its sound
+gets times, so its clock runs and the length its header's bitrate gives
+shows, but FFmpeg can't seek in it either, and the app reads every file of
+the old format through a stream of its own that can't seek (`RealAudio1.h`):
+mpv answers any seek "Cannot seek in this stream". So a file read through
+that stream can't be seeked in, whatever its format says
+(`MpvPlayer::updateSeeking`): no seek bar to click, and Play after the end
+opens it again (`noise_ra288_v4.ra`, tst_player and tst_window).
+
 ## What stays slow
 
 An exact seek must decode every frame from the keyframe before the target.

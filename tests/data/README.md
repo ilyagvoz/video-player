@@ -128,6 +128,10 @@ ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a r
 # RealAudio 1.0 (".ra" 0xfd), which FFmpeg can't write: the frames of
 # tone_ra144.ra with the old header (make_tone_ra1.py), 6 s
 python3 make_tone_ra1.py tone_ra144.ra tone_ra144_v1.ra
+# A bare RealAudio 2 file (".ra" 0xfd, header version 4) with 28.8 sound,
+# which FFmpeg can decode but not write: 5.76 s of hiss, its frames made by
+# the script (make_noise_ra288.py), about 11 KB
+python3 make_noise_ra288.py noise_ra288_v4.ra
 # RealAudio 14.4 sound alone, a tone each second (400 Hz + 200 Hz a
 # second), 8 s, written to a pipe: its header states an hour, and FFmpeg
 # stamps all its sound 0:00 (Ra144TimeFix.h)
@@ -190,6 +194,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
+| noise_ra288_v4.ra | RealAudio's old format (".ra" 0xfd, version 4) with 28.8 sound, 5.76 s of hiss: its clock runs and its length shows, but it can't be seeked in; Play after its end plays it again (tst_player, tst_window). Made from nothing by make_noise_ra288.py, so no licence is owed. About 11 KB |
 | tone_ra144.ra, tone_ra144_piped.ra | RealAudio 14.4 sound alone in RealMedia, as FFmpeg writes it, 6 s: no length in its header, or (written to a pipe) an hour. Read with its times put right, it seeks and shows 6 s (tst_player) |
 | tone_steps_ra144_piped.rm | RealAudio 14.4 sound alone, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: skips land, each second's tone in place after them (tst_player, tst_window). About 13 KB |
 | rv10_ra144_piped.rm | RealVideo 160x96 + RealAudio 14.4, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: seeks and keeps its sound through a skip (tst_player, tst_window). About 66 KB |

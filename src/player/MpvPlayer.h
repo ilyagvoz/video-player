@@ -104,8 +104,9 @@ public:
     /// A seek asked for has not finished yet (mpv's playback-restart).
     bool isSeeking() const { return m_seeking; }
     /// The file playing now can be seeked in. False for formats where any
-    /// seek ends playback (medialength::seekingFor()); seeks asked for in
-    /// them are then not made. True until the file's format is known, a
+    /// seek ends playback (medialength::seekingFor()), and for a file read
+    /// through the app's stream that can't seek (RealAudio's old format, of
+    /// any sound; RealAudio1.h); seeks asked for in them are then not made. True until the file's format is known, a
     /// moment after it loads, and while nothing plays.
     bool canSeek() const { return m_seekSupport.canSeek; }
     /// position() follows playback. False for a file whose clock stands
@@ -343,6 +344,7 @@ private:
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
+    bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;

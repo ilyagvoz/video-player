@@ -1755,6 +1755,52 @@ private slots:
         QVERIFY2(std::abs(tone - firstTone) < 30, qPrintable(QStringLiteral("first %1 Hz, not %2").arg(tone).arg(firstTone)));
     }
 
+    // A bare RealAudio 2 file (".ra" 0xfd, header version 4) with 28.8
+    // sound (noise_ra288_v4.ra, 5.76 s): RealAudio's old format, which
+    // FFmpeg can't seek in, whatever its sound. Its header states a bitrate,
+    // so FFmpeg says its length, and its 28.8 sound gets times: its clock
+    // runs. But only 14.4 sound or an unknown length turned seeking off, so
+    // it was called seekable, and a skip, or Play after its end (a seek to
+    // the start), did nothing in the app's stream that can't seek
+    // (RealAudio1.h). A file read through that stream can't be seeked in.
+    void oldRealAudioOtherSoundCantSeek()
+    {
+        const QString path = media("noise_ra288_v4.ra");
+        QVERIFY(realaudio1::isOldFormatFile(path));
+        QCOMPARE(localstreams::routeFor(path).url, realaudio1::streamUrl(path));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("rm"), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-codec-name")).toString(),
+                                  QStringLiteral("ra_288"), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 5.76) < 0.05,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.3, kTimeoutMs);
+        QTest::qWait(200);   // settled: no later answer changes it
+        QVERIFY(!player.canSeek());
+        QVERIFY(player.clockRuns());   // its time goes on, unlike 14.4's
+        QVERIFY2(std::abs(player.duration() - 5.76) < 0.05, qPrintable(QString::number(player.duration())));
+
+        // A skip is not made, and the file plays on from where it was.
+        const double before = player.position();
+        player.seek(4.5);
+        QTest::qWait(300);
+        QVERIFY2(player.position() > before && player.position() < before + 1,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(before).arg(player.position())));
+        QVERIFY(!player.isSeeking() && ended.isEmpty());
+        // Four times normal speed: to the end sooner, the end the same.
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
     // Which RealMedia files get their 14.4 sound stamped: only those whose
     // 14.4 packets all say 0:00, with a picture or sound alone, and only
     // those packets' times change, to 20 ms a 20-byte frame.
