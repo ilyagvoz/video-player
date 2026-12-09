@@ -51,8 +51,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
    app also writes it to its log as `Can't play <file>: <reason>`); for the
    empty file the reason must say so. A file **cut off halfway**
    (an interrupted download) must play up to the cut and the app must say
-   that it ended early. A **one-frame** file is played at 1/25 speed, so
-   its single frame stays up long enough to be checked.
+   that it ended early. A **one-frame** file is shown for 2 s
+   (`image-display-duration=2`, the same on every mpv), so its single
+   frame stays up long enough to be checked.
 
    Two **controls** must fail every time: an all-black video (it must be
    caught by the window check) and a text file named `.mp4` (the app must

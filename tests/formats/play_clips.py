@@ -299,10 +299,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     for o in extra_opts:
         cmd += ["--mpv-option", o]
     if clip.get("one_frame"):
-        # A one-frame file is shown for one frame time (40 ms), then ends:
-        # too short to ask the app for a picture. At 1/25 speed the frame
-        # stays up for a second; what is drawn is unchanged.
-        cmd += ["--mpv-option", "speed=0.04"]
+        # mpv shows a file of one picture and no sound as a still image for
+        # image-display-duration, then ends. Its default is 1 s in mpv 0.37
+        # (Linux) but 5 s in the newer mpv of the Windows and Mac builds,
+        # which also divides it by the playback speed: the 1/25 speed this
+        # test once used kept the picture up for 125 s there, past the 60 s
+        # limit. Set it, so every mpv shows the picture for 2 s: long enough
+        # to ask the app for a picture of it, the same on every system.
+        cmd += ["--mpv-option", "image-display-duration=2"]
     cmd.append(path)
 
     r = {"name": name, "file": clip["file"], "kind": clip["kind"],
