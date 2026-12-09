@@ -104,11 +104,4 @@ jobs:
       - name: Test
         env:
           VP_REQUIRE_PIXELS: '1'
-          VP_BIG_FOLDER_REPORT: '1'   # TEMPORARY (measuring the slow-drive stall); removed before merge
         run: ctest --test-dir build --output-on-failure -j 12
-
-      # TEMPORARY, removed before merge: the slow-drive stall each check saw.
-      - name: Slow-drive stall report (temporary)
-        if: always()
-        run: |
-          grep -h -e 'slow drive' -e 'stopped answering' build/Testing/Temporary/LastTest.log || true
