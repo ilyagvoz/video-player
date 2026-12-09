@@ -1,4 +1,5 @@
 #include "instance/SingleInstance.h"
+#include "player/MediaLength.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 #include "ui/Notices.h"
@@ -13,6 +14,7 @@
 #include <QTextStream>
 #include <QSurfaceFormat>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -47,6 +49,22 @@ void useSettingsDirFromEnvironment()
     qInfo("Settings: kept in %s (VP_SETTINGS_DIR)", qPrintable(QDir::toNativeSeparators(path)));
 }
 
+/// VP_TEST_COUNT_PAUSE_US, for the checks that quit the app while it still
+/// counts a file's length (tests/tools/quit_during_count.py, run by ctest,
+/// the Mac build script and the PC check kit): each count waits this many
+/// microseconds at each step (an MP3 frame, an AVI chunk, a RealAudio
+/// packet, a Motion JPEG picture), as a big file on a slow drive would make
+/// it, so a small sample file counts for seconds on any computer. At most
+/// a second a step. Unset, as for everyone else, nothing changes.
+void useCountPauseFromEnvironment()
+{
+    const int us = qEnvironmentVariableIntValue("VP_TEST_COUNT_PAUSE_US");
+    if (us <= 0)
+        return;
+    medialength::setScanPauseForTests(std::min(us, 1000000));
+    qInfo("Length counts: %d us a step (VP_TEST_COUNT_PAUSE_US)", std::min(us, 1000000));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -65,6 +83,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("VideoPlayer"));
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
     useSettingsDirFromEnvironment();   // before anything reads a setting
+    useCountPauseFromEnvironment();
 
     // The look (docs/design.md): stylesheet and window icon, compiled in.
     QFile qss(QStringLiteral(":/style/style.qss"));

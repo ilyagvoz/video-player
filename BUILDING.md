@@ -133,7 +133,13 @@ With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
 itself plays a short clip with `--exit-on-end` and must exit with code 0. It
 opens a real window, so it needs a display (on Linux, run ctest under
 `xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
-teardown fault into a failure. CI runs it that way in its Linux job.
+teardown fault into a failure. CI runs it that way in its Linux job. With
+Python 3 it also runs `app_quit_during_count` (`tests/tools/quit_during_count.py`):
+the app quits while it still counts an MP3's length in the background (the
+count made slow on purpose with `VP_TEST_COUNT_PAUSE_US`, 23 s in full) and
+must exit within 5 s of the file's end, saying it stopped the count. The Mac
+build script runs the same script on the app from its disk image, and the PC
+check kit has the same step.
 
 More drive the real window. They need a display and OpenGL, so they are
 built only with `-DVP_UI_TESTS=ON`:

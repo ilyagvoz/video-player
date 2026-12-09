@@ -34,6 +34,9 @@
 #      times a 1-second ProRes clip in the app, twice, once more with
 #      hardware decoding off (GitHub's Mac took ~30 s to start one), and as
 #      a third file, to show whether the app remembered a failing decoder.
+#   8b. Quits the app while it still counts an MP3's length (made slow on
+#      purpose), and fails unless it exits within 5 s and says it stopped the
+#      count (tests/tools/quit_during_count.py).
 #   9. The window-size test (when the code has it) in real windows on this
 #      Mac's desktop; on a crash, the crash report and an lldb backtrace.
 #  10. 4K decoding (when the code has it): makes a 4K HEVC 10-bit and a 4K
@@ -604,6 +607,21 @@ prores_said() {
     echo "${decoder:-no decoder line}, $note"
 }
 
+# --- 8b. quitting while a file's length is still counted -----------------------------
+# The app from the .dmg's bundle plays an MP3 whose frames take 23 s to count
+# (VP_TEST_COUNT_PAUSE_US makes each of its 462 frames wait 50 ms, as a slow
+# drive would), the file ends after 5 s, and the app quits. It must exit
+# within 5 s of the file's end, with exit code 0, and say that it stopped the
+# count because the player closed. Before pull request #124 its exit waited
+# for the count (about 17 s here). tests/tools/quit_during_count.py does it
+# and explains the limit; Linux CI runs the same script (app_quit_during_count).
+QUIT_CLIP=tests/data/vbr_noxing.mp3
+quit_during_count() {
+    rm -rf "${BUILD:?}/quit-during-count"
+    "$(cat "$STATE/python")" -I "$(from_src tests/tools/quit_during_count.py)" --app "$(app_bin)" \
+        --file "$(from_src "$QUIT_CLIP")" --work "$BUILD/quit-during-count"
+}
+
 # --- 9. window-size test -------------------------------------------------------------
 # The window-size rules (kept size, Fit button) in real windows on this Mac's
 # desktop, with the menu bar and the Dock. It crashed once on GitHub's Mac
@@ -866,6 +884,14 @@ if [[ ${RESULTS[${#RESULTS[@]} - 1]} == PASS* && -s "$STATE/decoding" ]]; then
     else
         set_last "PASS: $hwtext; $times"
     fi
+fi
+
+# Only code that has the count's test pause (VP_TEST_COUNT_PAUSE_US): without
+# it the small sample counts too fast to quit during.
+if grep -q VP_TEST_COUNT_PAUSE_US "$SRC/src/main.cpp" 2>/dev/null; then
+    step "Quit at once while it still counts a file's length" quit_during_count check
+else
+    skip "Quit at once while it still counts a file's length" "not in this code yet: the quit-during-count pull request"
 fi
 
 if [[ -x "$BUILD/bin/tst_window_size" ]]; then
