@@ -429,7 +429,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 
 MpvPlayer::~MpvPlayer()
 {
-    // A Motion JPEG count still running stops at its next check (64 MB):
+    // A Motion JPEG count still running stops at its next check (the next
+    // picture, or 8 MB on):
     // the app's exit waits for it otherwise.
     m_liveGeneration->store(~quint64(0));
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
@@ -1019,10 +1020,12 @@ void MpvPlayer::applyDuration(double seconds)
     if (m_durationOverride >= 0) {
         // The file's own length is wrong (checkLength()). In raw Motion
         // JPEG mpv's is how far it has read: past an estimate, the
-        // estimate was short (the last picture read lasts 1/25 s).
-        if (m_durationEstimated && m_durationOverride > 0 && m_fileFormat == QLatin1String("mjpeg")
-            && seconds + 1 / medialength::kMotionJpegRate > m_durationOverride)
-            setDurationOverride(seconds + 1 / medialength::kMotionJpegRate);
+        // estimate was short; past a count, the file has grown since (a
+        // camera still writes it). The last picture read lasts 1/25 s.
+        const double read = seconds + 1 / medialength::kMotionJpegRate;
+        if (m_durationOverride > 0 && m_fileFormat == QLatin1String("mjpeg")
+            && read > m_durationOverride + 1e-6)
+            setDurationOverride(read);
         return;
     }
     if (m_fileWasLoaded && medialength::implausibleVideoLength(seconds, m_fileBytes)) {
@@ -1218,6 +1221,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             if (event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data)
                 format = QString::fromUtf8(*static_cast<char **>(prop->data));
             m_fileFormat = format;
+            if (format != QLatin1String("mjpeg") && localstreams::isMotionJpegFileName(m_currentFile)
+                && m_durationOverride == 0 && m_durationEstimated) {
+                // Named so, but not raw Motion JPEG (an AVI, say): its own
+                // length, asked for again, as at its load.
+                m_durationOverride = -1;
+                m_durationEstimated = false;
+                mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+            }
             updateSeeking();
             countFramesIfNeeded(format);
         }
@@ -1286,6 +1297,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_bitrateTimer->stop();
         m_durationOverride = -1;
         m_durationEstimated = false;
+        // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
+        // as mpv says it is how far it has read (1 s or so at the start).
+        // None until its pictures are counted (countFramesIfNeeded()); its
+        // format, a moment after it loads, says if it isn't one after all.
+        if (localstreams::isMotionJpegFileName(m_startedFile)) {
+            m_durationOverride = 0;
+            m_durationEstimated = true;
+        }
         m_fileBytes = 0;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();

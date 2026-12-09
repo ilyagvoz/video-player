@@ -261,8 +261,26 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
     if (!data)
         return std::nullopt;
     const qint64 size = file.size();
+    // The next picture's start, searched 8 MB at a time, asking `goOn`
+    // between: a stretch with no picture in it (zeros left on a damaged
+    // card, a recording cut short in a file made big ahead) takes a slow
+    // drive's time to read, too. Each next part starts 2 bytes back, so a
+    // start marker across the edge is found. -2: told to stop.
+    constexpr qint64 kPart = 8LL * 1024 * 1024;
+    const auto next = [&](qint64 from) -> qint64 {
+        for (;;) {
+            const qint64 until = std::min(size, from + kPart);
+            const qint64 at = nextPicture(data, from, until);
+            if (at >= 0 || until >= size)
+                return at;
+            if (goOn && !goOn())
+                return -2;
+            from = until - 2;
+        }
+    };
     double pictures = 0;
-    for (qint64 p = 0; p >= 0; p = nextPicture(data, pastHeader(data, p, size), size)) {
+    qint64 p = 0;
+    for (; p >= 0; p = next(pastHeader(data, p, size))) {
         ++pictures;
         // At each picture: on a slow drive reading its pages takes the
         // time, and the app's exit waits for this to stop.
@@ -271,6 +289,8 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
         if (const int pause = g_pauseEachPictureUs.load(); pause > 0)
             QThread::usleep(pause);
     }
+    if (p == -2)
+        return std::nullopt;
     return pictures;
 }
 

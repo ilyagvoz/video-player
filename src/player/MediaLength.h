@@ -36,7 +36,8 @@ constexpr double kMotionJpegRate = 25.0;
 /// cache, as long as the disk takes to read it otherwise. Pictures start
 /// with a JPEG start marker followed by another marker; one inside a
 /// picture's header (a thumbnail) isn't counted. Asks `goOn` at every
-/// picture, and stops (nothing) when it says no. Call it off the GUI thread.
+/// picture, and every 8 MB where there is none, and stops (nothing) when
+/// it says no. Call it off the GUI thread.
 /// Nothing if `path` doesn't start with a JPEG picture.
 std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
 
