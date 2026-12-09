@@ -1491,6 +1491,48 @@ private slots:
         QVERIFY(!time->text().contains(QStringLiteral("–")));
     }
 
+    void oldRealAudioOtherSoundPlaysAgainAfterItsEnd()
+    {
+        // A bare RealAudio 2 file with 28.8 sound (".ra" 0xfd, header
+        // version 4; 5.76 s): unlike 14.4, its clock runs and it states its
+        // length, but FFmpeg can't seek in it, nor can the app's stream it
+        // is read through (RealAudio1.h). Its seek bar took clicks that did
+        // nothing, and Play after its end, a seek to the start, left it
+        // there. Now the bar takes no click, the keys say why, its time
+        // shows, and Play after the end plays it again from its start.
+        MpvPlayer *player = m_window->player();
+        auto *controls = m_window->findChild<ControlBar *>();
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(controls && seek && time);
+        m_window->openFiles({data("noise_ra288_v4.ra")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->position() > 0.8, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->canSeek(), 3000);
+        QVERIFY(player->clockRuns());
+        QCOMPARE(seek->toolTip(), QStringLiteral("This file can't be skipped through"));
+        QVERIFY2(!time->text().contains(QStringLiteral("–")), qPrintable(time->text()));
+        m_window->showControls();
+        double before = player->position();
+        QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() * 9 / 10, seek->height() / 2));
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QCOMPARE(controls->message(), QStringLiteral("This file can't be skipped through"));
+        QTest::qWait(400);
+        QVERIFY2(!player->isPaused() && !player->isAtEnd() && player->position() > before + 0.1
+                     && player->position() < before + 1.5,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(before).arg(player->position())));
+        // To the end, then Play: the file plays again from its start.
+        setSpeed(player, 4);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->isPaused(), 10000);
+        setSpeed(player, 1);
+        QTest::keyClick(m_window.get(), Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isAtEnd() && player->position() > 0.2
+                                     && player->position() < 2.5,
+                                 10000);
+        before = player->position();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > before + 0.3, 5000);
+        QVERIFY(!player->canSeek());
+    }
+
     void soundAloneIn144SkipsWithTheArrowKeys()
     {
         // RealMedia with RealAudio 14.4 sound alone, as FFmpeg writes it (8 s,

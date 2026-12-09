@@ -84,4 +84,9 @@ QString streamUrl(const QString &path)
            + QString::fromLatin1(QUrl::toPercentEncoding(path));
 }
 
+bool isStreamUrl(const QString &url)
+{
+    return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
+}
+
 } // namespace realaudio1
