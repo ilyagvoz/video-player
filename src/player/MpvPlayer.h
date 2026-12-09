@@ -165,7 +165,7 @@ public:
     /// 0 (the default) waits for nothing.
     static void setReadDelayForTests(int ms);
     /// Tests: each look at a file that has loaded, on disk (whether it is
-    /// one, and its size: checkLength()), waits `ms` first, as on a network
+    /// still there, and its size: checkLength()), waits `ms` first, as on a network
     /// drive that is slow to answer, so a test can tell whether the window
     /// waits for that look. 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
@@ -292,7 +292,7 @@ private:
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
-    void checkLengthOfFile(qint64 bytes);
+    void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);

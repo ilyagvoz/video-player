@@ -2837,12 +2837,13 @@ private slots:
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
     }
 
-    // On a network drive, one look at a file on disk (is it one, its size)
-    // can take a second or more: a NAS whose disks are waking up, a share
-    // on slow Wi-Fi busy with the video's own data. The player looks at
-    // each file as it starts (checkLength()); the window's thread must not
-    // wait for that answer, and what needs it (counting an MP3's frames
-    // here) still follows once it comes.
+    // On a network drive, one look at a file on disk (its size) can take a
+    // second or more: a NAS whose disks are waking up, a share on slow
+    // Wi-Fi busy with the video's own data. The player looks at each file
+    // as it starts (checkLength()); the window's thread must not wait for
+    // that answer. Nor must what doesn't need it: counting an MP3's frames,
+    // and telling a file that can't be seeked in (raw H.264: a seek ends
+    // playback), which must hold from the start, before any seek is made.
     void aSlowLookAtTheDiskDoesNotHoldTheWindow()
     {
         constexpr int kLookMs = 1500;
@@ -2853,8 +2854,8 @@ private slots:
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         player.pause();
 
-        // The longest time the event loop didn't run, from the load until
-        // the frames are counted (well after the look has answered).
+        // The longest time the event loop didn't run, from each load until
+        // the look has surely answered.
         QElapsedTimer clock;
         qint64 last = 0;
         qint64 longest = 0;
@@ -2866,19 +2867,34 @@ private slots:
         });
         clock.start();
         tick.start();
+
         player.load(media("vbr_noxing.mp3"));
         QVERIFY(loaded.wait(kTimeoutMs));
-        const qint64 loadedAt = clock.elapsed();
+        qint64 loadedAt = clock.elapsed();
+        // Counted well before the look answers (a fast machine: about
+        // 50 ms after loading).
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.1,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
+        const qint64 countedMs = clock.elapsed() - loadedAt;
+
+        player.load(media("raw_160x90.h264"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        loadedAt = clock.elapsed();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        const qint64 noSeekMs = clock.elapsed() - loadedAt;
+        QTest::qWait(int(std::max<qint64>(0, kLookMs + 300 - (clock.elapsed() - loadedAt))));
+        QVERIFY(!player.canSeek());   // still, after the look answered
         tick.stop();
         longest = std::max(longest, clock.elapsed() - last);
+        player.stop();
+
         // A busy shared machine holds a thread back now and then; nowhere
         // near the look's 1.5 s.
         QVERIFY2(longest < 700, qPrintable(QStringLiteral("the window's thread stopped for %1 ms").arg(longest)));
-        // The count waited for the look: the length came after it.
-        QVERIFY2(clock.elapsed() - loadedAt >= kLookMs - 100,
-                 qPrintable(QStringLiteral("counted %1 ms after loading").arg(clock.elapsed() - loadedAt)));
+        QVERIFY2(countedMs < kLookMs - 500,
+                 qPrintable(QStringLiteral("the MP3 was counted %1 ms after loading").arg(countedMs)));
+        QVERIFY2(noSeekMs < kLookMs - 500,
+                 qPrintable(QStringLiteral("seeking was turned off %1 ms after loading").arg(noSeekMs)));
     }
 
     // An MP3's count asks to go on at every frame, and every 64 KB across

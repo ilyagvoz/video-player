@@ -67,13 +67,13 @@ constexpr quint64 kOtherReply = 1;
 // Seek commands carry this bit and a number of their own, so the reply to
 // the newest seek can be told from an older one's.
 constexpr quint64 kSeekReplyTag = quint64(1) << 61;
-// The reply to the file-format read that checkLengthOfFile() sends carries this
+// The reply to the file-format read that checkLength() sends carries this
 // bit and the file's generation, so a reply for a file already gone is
 // dropped.
 constexpr quint64 kFormatReplyTag = quint64(1) << 60;
 // The same for the read of a new file's length when it has loaded.
 constexpr quint64 kLengthReplyTag = quint64(1) << 59;
-// The same for the read of its tracks that checkLengthOfFile() sends.
+// The same for the read of its tracks that checkLength() sends.
 constexpr quint64 kTracksReplyTag = quint64(1) << 57;
 // The same for the read of the name mpv opened it by (a stream of the
 // app's own, LocalStreams.h).
@@ -1085,35 +1085,9 @@ void MpvPlayer::endSeek(bool landed)
 
 void MpvPlayer::checkLength()
 {
-    // Whether it is a file, and its size, are asked on a thread of their
-    // own: on a network drive each look at the disk is a round trip to the
-    // server, which a busy share, a slow Wi-Fi or a NAS whose disks are
-    // waking up stretches to a second or more, and the window must not
-    // stop answering at the start of every file. The rest follows once the
-    // disk has answered, if the same file still plays.
-    QPointer<MpvPlayer> self(this);
-    QObject *box = fileLookPostbox();
-    std::thread([self, box, path = m_currentFile, generation = m_fileGeneration] {
-        if (const int ms = g_fileLookDelayMs.load())
-            QThread::msleep(ms);
-        const QFileInfo info(path);
-        const qint64 bytes = info.isFile() ? info.size() : -1;   // -1: a URL, or gone
-        QMetaObject::invokeMethod(box, [self, generation, bytes] {
-            if (self && self->m_fileGeneration == generation && bytes >= 0)
-                self->checkLengthOfFile(bytes);
-        }, Qt::QueuedConnection);
-    }).detach();
-}
-
-void MpvPlayer::checkLengthOfFile(qint64 bytes)
-{
-    m_fileBytes = bytes;
+    if (m_currentFile.contains(QLatin1String("://")))
+        return;   // a URL: no file to count, and mpv knows how to seek it
     const quint64 generation = m_fileGeneration;
-    // An AVI that claims years: estimate from the bitrate until its frames
-    // are counted (PropDuration checks each length mpv reports; this
-    // catches the one it already has).
-    if (medialength::implausibleVideoLength(m_duration, m_fileBytes))
-        startLengthEstimate(m_duration);
     // MPEG audio and AVI: count the frames, off the GUI thread (milliseconds
     // for a song, well under a second for a file of gigabytes). A VBR MP3
     // without a length header, or an AVI whose header was never filled in,
@@ -1123,7 +1097,9 @@ void MpvPlayer::checkLengthOfFile(qint64 bytes)
     // mpv's core is busy starting the decoders and the video output, and a
     // plain read waits for it, freezing the window for 0.2-0.5 s at the
     // start of every file on a slow computer. The answer comes as an event
-    // (countFramesIfNeeded()).
+    // (countFramesIfNeeded()). It also says whether the file can be seeked
+    // in at all (medialength::seekingFor()), so it is asked at once, not
+    // after the look at the disk below.
     //
     // Its tracks first, the same way: a RealMedia file with RealAudio 14.4
     // sound alone can't be seeked in, whatever length it states
@@ -1134,6 +1110,34 @@ void MpvPlayer::checkLengthOfFile(qint64 bytes)
     mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
     mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+
+    // Its size, asked on a thread of its own: on a network drive each look
+    // at the disk is a round trip to the server, which a busy share, a slow
+    // Wi-Fi or a NAS whose disks are waking up stretches to a second or
+    // more, and the window must not stop answering at the start of every
+    // file. Used once it comes, if the same file still plays.
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    std::thread([self, box, path = m_currentFile, generation] {
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;   // -1: gone
+        QMetaObject::invokeMethod(box, [self, generation, bytes] {
+            if (self && self->m_fileGeneration == generation && bytes >= 0)
+                self->applyFileSize(bytes);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void MpvPlayer::applyFileSize(qint64 bytes)
+{
+    m_fileBytes = bytes;
+    // An AVI that claims years: estimate from the bitrate until its frames
+    // are counted (PropDuration checks each length mpv reports; this
+    // catches the one it already has).
+    if (medialength::implausibleVideoLength(m_duration, m_fileBytes))
+        startLengthEstimate(m_duration);
 }
 
 QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
