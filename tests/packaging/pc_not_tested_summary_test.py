@@ -422,7 +422,8 @@ def test_pc():
     m = re.search(r"^function Save-StepOutput\(.*?^\}$", text, re.M | re.S)
     sso = m.group(0) if m else ""
     expect("PC: Save-StepOutput keeps what Native kept of the step's programs: its first lines and its last ones",
-           "@($script:StepOutput) + @($script:StepTail)" in sso and "Set-Content -LiteralPath $path" in sso, sso)
+           "@($script:StepOutput) + @($script:StepTail)" in sso
+           and "Set-Content -LiteralPath $path -Encoding UTF8" in sso, sso)
 
     m = re.search(r"^    Step 'Window-size test on the desktop' -Check \{\n(.*?)^    \}\n(.*?)^\} else \{", text,
                   re.M | re.S)

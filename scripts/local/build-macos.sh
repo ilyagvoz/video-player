@@ -333,7 +333,7 @@ set_last() { RESULTS[${#RESULTS[@]} - 1]="$1"; }
 #       one line per test and reason: QtTest's "SKIP   :" lines (a skip in
 #       initTestCase means the whole test), a Python test's "SKIP:" lines,
 #       and the tests ctest itself didn't run (Skipped, Disabled), with the
-#       test's last output line as the reason;
+#       test's last output line as the reason (never a row of dashes);
 #   note: <test>: <line>
 #       how a test measured or pressed keys, when that can differ from Mac
 #       to Mac: its "Measuring ..." line (tst_hdr_colour: the screen's
@@ -386,7 +386,9 @@ notrun {
     s = tidy($0)
     if (s == "" || cur == "") next
     if (name == "" && !inout) next
-    if (s != "<end of output>") lastline[cur] = s
+    # A test that printed nothing has no reason: not the row of dashes that
+    # LastTest.log puts right under "Output:".
+    if (s != "<end of output>" && s !~ /^-+$/) lastline[cur] = s
     if (s ~ /^SKIP: /) { sub(/^SKIP: /, "", s); skipped(cur, "a part", s); next }
     if (s ~ /^(SKIP|QINFO) *: [^ ]+::[^ (]+\(/) {
         kind = s; sub(/ *:.*/, "", kind)

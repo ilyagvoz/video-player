@@ -60,7 +60,7 @@ def records(path):
     except OSError:
         return []
     text = data.decode("utf-8", errors="replace")
-    if text.startswith("﻿"):   # Windows PowerShell 5.1's UTF-8 files start with one
+    if text.startswith("\ufeff"):   # Windows PowerShell 5.1's UTF-8 files start with one
         text = text[1:]
     lines = text.split("\n")
     if lines and lines[-1] == "":

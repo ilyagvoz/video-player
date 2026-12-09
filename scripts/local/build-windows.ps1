@@ -989,7 +989,7 @@ function Get-TestNotes([string[]]$Files) {
     Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
     $why = 'no Python in deps\venv'
     try {
-        if (Test-Path $VenvPy) {
+        if (Test-Path -LiteralPath $VenvPy) {
             $said = @(& $VenvPy -I (Join-Path $PSScriptRoot 'test-notes.py') --out $out @Files 2>&1 | ForEach-Object { "$_" } |
                 Where-Object { $_ -and $_ -notmatch 'RemoteException$' })
             if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $out)) {
