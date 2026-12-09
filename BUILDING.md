@@ -137,7 +137,9 @@ teardown fault into a failure. CI runs it that way in its Linux job. With
 Python 3 it also runs `app_quit_during_count` (`tests/tools/quit_during_count.py`):
 the app quits while it still counts an MP3's length in the background (the
 count made slow on purpose with `VP_TEST_COUNT_PAUSE_US`, 23 s in full) and
-must exit within 5 s of the file's end, saying it stopped the count. The Mac
+must exit within 5 s of the file's end, saying it stopped the count. An app
+from before `VP_TEST_COUNT_PAUSE_US` (no "Length counts:" line) fails first
+as "too old for this step", not as a slow or broken quit. The Mac
 build script runs the same script on the app from its disk image, and the PC
 check kit has the same step.
 

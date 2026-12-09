@@ -615,6 +615,9 @@ prores_said() {
 # count because the player closed. Before pull request #124 its exit waited
 # for the count (about 17 s here). tests/tools/quit_during_count.py does it
 # and explains the limit; Linux CI runs the same script (app_quit_during_count).
+# An app from before pull request #134 (a stale bundle) has no such pause: the
+# script names that first ("this app is too old for this step"), before the
+# exit code and the timing, so such a run never reads as a broken quit.
 QUIT_CLIP=tests/data/vbr_noxing.mp3
 quit_during_count() {
     rm -rf "${BUILD:?}/quit-during-count"
