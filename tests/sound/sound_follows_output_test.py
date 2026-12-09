@@ -19,7 +19,9 @@ The clip's sound is a rising tone, 300 Hz at 0:00 and 40 Hz higher each
 second, so the pitch heard on an output says where in the film it is. After
 each move the film must have gone on from where it was (no restart to 0:00,
 no stall), and the sound may not have been silent on both outputs for longer
-than MAX_GAP_S.
+than MAX_GAP_S. Once the sound has arrived on an output it must play on
+there: a break of up to HOLD_GAP_S passes (a busy machine's sound server can
+miss a tenth of a second), a longer one fails (a pause, a mute, a stall).
 
 Needs pulseaudio, pactl and parec (Ubuntu: pulseaudio, pulseaudio-utils) and
 an X display for the app (ctest runs it under tests/tools/with-xvfb.sh).
@@ -55,6 +57,12 @@ START_WAIT_S = 15.0   # the app's start, the sound's first samples (CI load)
 MOVE_WAIT_S = 4.0     # for the sound to arrive at the new default output
 HOLD_S = 1.5          # how long it must then stay there, and only there
 MAX_GAP_S = 1.0       # the longest silence allowed on both outputs at a move
+# The longest break allowed once the sound has arrived on an output, while it
+# is held there. A starved sound server, on a machine busy with other work,
+# was seen to drop 80-95 ms; the player's own faults (a pause, a mute, a
+# sound restart, a stall) leave 0.3 s or more. Smaller than MAX_GAP_S, as no
+# move is going on then.
+HOLD_GAP_S = 0.2
 # Where the film is, by its pitch, against where it should be (where it was
 # plus the time since). A restart puts it seconds back, a stall falls behind
 # by the length of the stall; the pitch reading itself is good to about 0.2 s.
@@ -83,6 +91,17 @@ class Recorder:
             stdout=self.file, stderr=subprocess.DEVNULL, env=env)
         self.size = 0
         self.grew_at = time.monotonic()
+
+    def read_from(self, offset):
+        """The samples recorded from byte `offset` on, and where they end."""
+        size = os.path.getsize(self.path) & ~1
+        if size <= offset:
+            return array.array("h"), offset
+        with open(self.path, "rb") as f:
+            f.seek(offset)
+            data = f.read(size - offset)
+        data = data[: len(data) & ~1]
+        return array.array("h", data), offset + len(data)
 
     def newest(self):
         """The newest WINDOW_S of samples, or none if the recording stopped
@@ -117,23 +136,28 @@ def peak(samples):
 def pitch(samples):
     """The tone's frequency in Hz, from its rising crossings (with a dead
     band, so noise near zero counts for nothing): their number over the time
-    from the first to the last, so a window that the sound fills only in part
-    (it just arrived, or just left) still reads right. None if the sound
-    lasts too little of the window to tell."""
+    they span, leaving out any break in the sound (a span between two
+    crossings more than twice the usual one), so a window that the sound
+    fills only in part (it just arrived, just left, or broke off for a
+    moment) still reads right. None if the sound lasts too little of the
+    window to tell."""
     band = max(200, peak(samples) // 4)
-    first = last = None
-    crossings, state = 0, 0
+    rising = []
+    state = 0
     for i, x in enumerate(samples):
         if state <= 0 and x > band:
-            crossings += 1
+            rising.append(i)
             state = 1
-            first = i if first is None else first
-            last = i
         elif state >= 0 and x < -band:
             state = -1
-    if crossings < 10 or (last - first) < 0.1 * RATE:
+    spans = [b - a for a, b in zip(rising, rising[1:])]
+    if len(spans) < 9:
         return None
-    return (crossings - 1) / ((last - first) / RATE)
+    usual = sorted(spans)[len(spans) // 2]
+    spans = [d for d in spans if d <= 2 * usual]
+    if len(spans) < 9 or sum(spans) < 0.1 * RATE:
+        return None
+    return len(spans) / (sum(spans) / RATE)
 
 
 def film_position(samples):
@@ -303,22 +327,46 @@ class Run:
 
     def hold(self, sink, other, at, pos_at, what):
         """`sink` plays, alone, for HOLD_S, and the film goes on at its own
-        pace from (at, pos_at). Returns the newest (time, position)."""
+        pace from (at, pos_at), with no break in the sound longer than
+        HOLD_GAP_S. Returns the newest (time, position)."""
+        rec = self.recorders[sink]
+        offset = os.path.getsize(rec.path) & ~1
+        silent_run = longest = 0
         end = time.monotonic() + HOLD_S
         last = (at, pos_at)
-        while time.monotonic() < end:
+        bad_since = None
+        while True:
             self.check_app()
             time.sleep(0.1)
             now, seen = self.look()
-            p, pos = seen[sink]
-            if p < LOUD or pos is None:
-                raise Failure(f"{what}: the sound on '{sink}' stopped or broke off after it had arrived "
-                              f"(newest quarter second: peak {p}, " + ("no steady tone)" if p >= LOUD else "silent)"))
+            # Every sample the output got since the hold began: the longest
+            # run of silence in them is the longest break in the sound.
+            samples, offset = rec.read_from(offset)
+            for x in samples:
+                if -QUIET <= x <= QUIET:
+                    silent_run += 1
+                    longest = max(longest, silent_run)
+                else:
+                    silent_run = 0
+            if longest / RATE > HOLD_GAP_S:
+                raise Failure(f"{what}: the sound on '{sink}' broke off for {longest / RATE:.2f} s after "
+                              f"it had arrived (at most {HOLD_GAP_S} s)")
             if seen[other][0] > QUIET:
                 raise Failure(f"{what}: sound on '{other}' too (peak {seen[other][0]}), not only on '{sink}'")
+            p, pos = seen[sink]
+            if p < LOUD or pos is None:
+                # A short break can spoil one look or two; a longer one, or
+                # sound that isn't the film's tone, fails.
+                bad_since = now if bad_since is None else bad_since
+                if now - bad_since > HOLD_GAP_S + WINDOW_S:
+                    raise Failure(f"{what}: the sound on '{sink}' stopped or broke off after it had arrived "
+                                  f"(newest quarter second: peak {p}, " + ("no steady tone)" if p >= LOUD else "silent)"))
+                continue
+            bad_since = None
             self.check_pace(at, pos_at, now, pos, what)
             last = (now, pos)
-        return last
+            if now >= end:
+                return last
 
     def check_pace(self, at, pos_at, now, pos, what):
         expected = pos_at + (now - at)
@@ -403,8 +451,11 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the recordings and logs")
     ap.add_argument("--verbose", action="store_true", help="print every look at the outputs")
     ap.add_argument("--extra-mpv-option", action="append", default=[], metavar="NAME=VALUE",
-                    help="passed to the app as --mpv-option (to check the test fails, e.g. "
-                         "audio-device=pulse/speakers pins the sound to the speakers)")
+                    help="passed to the app as --mpv-option, to break the player on purpose "
+                         "(e.g. input-ipc-server=PATH, to pause or seek it from outside). "
+                         "audio-device=pulse/speakers does not pin the sound here: "
+                         "PulseAudio 16 moves a stream to the new default even when "
+                         "its device was named")
     args = ap.parse_args()
     args.extra_mpv_option = [x for o in args.extra_mpv_option for x in ("--mpv-option", o)]
 
