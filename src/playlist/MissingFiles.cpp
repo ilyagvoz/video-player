@@ -1,20 +1,31 @@
 #include "MissingFiles.h"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
+#include <QMetaObject>
+#include <QObject>
+#include <QPointer>
+
+#include <atomic>
+#include <thread>
 
 namespace missing {
 
 namespace {
+
+std::atomic<ExistsFunction> g_exists{nullptr};
 
 QString cleaned(const QString &path)
 {
     return QDir::cleanPath(QDir::fromNativeSeparators(path));
 }
 
-bool exists(const QString &folder)
+bool exists(const QString &path)
 {
-    return QFileInfo::exists(folder);
+    const ExistsFunction f = g_exists.load();
+    return f ? f(path) : QFileInfo::exists(path);
 }
 
 // The folder that holds `folder`, or empty at the top (/, E:/, //server/share).
@@ -22,6 +33,15 @@ QString parentOf(const QString &folder)
 {
     const QString up = cleaned(QFileInfo(folder).path());
     return up == folder ? QString() : up;
+}
+
+// Lives as long as the program, on the thread that first asked (the
+// window's): answers from the checking threads are handed to it, so none is
+// ever handed to an object that is being deleted.
+QObject *postbox()
+{
+    static QObject *box = new QObject;
+    return box;
 }
 
 } // namespace
@@ -59,6 +79,55 @@ bool isInside(const QString &path, const QString &folder)
     // "E:/" and "/" end in a slash already; other folders don't (cleanPath).
     const QString prefix = f.endsWith(QLatin1Char('/')) ? f : f + QLatin1Char('/');
     return p.size() > prefix.size() && p.startsWith(prefix, cs);
+}
+
+Run findRun(const QString &path, bool askPath, const QStringList &following, int lookAheadMs)
+{
+    Run run;
+    if (!isLocal(path))
+        return run;
+    run.gone = !askPath || !exists(path);
+    if (!run.gone)
+        return run;
+    // A folder above it that is gone (moved, or its drive removed): every
+    // file below it is gone too, and needs no question. Else only the file
+    // is gone: the files after it in its own folder, which has just
+    // answered, are asked about, for a moment at most.
+    const QString gone = goneFolder(path);
+    const QString folder = cleaned(QFileInfo(path).absolutePath());
+    QElapsedTimer clock;
+    clock.start();
+    for (const QString &next : following) {
+        bool nextGone = false;
+        if (!gone.isEmpty())
+            nextGone = isInside(next, gone);
+        else if (isLocal(next) && cleaned(QFileInfo(next).absolutePath()) == folder && clock.elapsed() < lookAheadMs)
+            nextGone = !exists(next);
+        if (!nextGone)
+            break;
+        ++run.following;
+    }
+    return run;
+}
+
+void checkLater(QObject *receiver, const QString &path, bool askPath, const QStringList &following,
+                int lookAheadMs, std::function<void(const Run &)> done)
+{
+    QObject *box = postbox();
+    QPointer<QObject> target(receiver);
+    std::thread([box, target = std::move(target), path, askPath, following, lookAheadMs,
+                 done = std::move(done)]() mutable {
+        const Run run = findRun(path, askPath, following, lookAheadMs);
+        QMetaObject::invokeMethod(box, [target = std::move(target), done = std::move(done), run] {
+            if (target)
+                done(run);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void setExistsForTest(ExistsFunction exists)
+{
+    g_exists.store(exists);
 }
 
 } // namespace missing

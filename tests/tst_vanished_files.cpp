@@ -26,24 +26,31 @@
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTest>
 #include <QTimer>
 
+#include <atomic>
 #include <memory>
+#include <thread>
 
 namespace {
 
@@ -138,6 +145,31 @@ QStringList makeClips(const QString &folder, int count)
         files.append(file);
     }
     return files;
+}
+
+/// A drive that doesn't answer (a network share that has just dropped):
+/// each question about a file or folder whose path has "Share" in it waits
+/// until the test lets it go (or 20 s), then says it isn't there. It notes
+/// whether it was asked on the window's thread, which would freeze the
+/// window for as long as the drive takes.
+std::atomic<int> g_heldQuestions{0};
+std::atomic<int> g_onWindowThread{0};
+std::atomic<bool> g_letGo{false};
+std::atomic<int> g_waiting{0};   // questions held now
+bool stalledShareExists(const QString &path)
+{
+    if (!path.contains(QStringLiteral("Share")))
+        return QFileInfo::exists(path);
+    if (QThread::currentThread() == QCoreApplication::instance()->thread())
+        ++g_onWindowThread;
+    ++g_heldQuestions;
+    ++g_waiting;
+    QElapsedTimer clock;
+    clock.start();
+    while (!g_letGo && clock.elapsed() < 20000)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    --g_waiting;
+    return QFileInfo::exists(path);
 }
 
 bool truncateTo(const QString &path, qint64 bytes)
@@ -334,6 +366,66 @@ private slots:
         QVERIFY(m_window->playlist()->failureOf(again).isEmpty());
     }
 
+    // The share a folder is on has dropped, and the disk doesn't answer
+    // questions about it for a while. Those questions are never asked on the
+    // window's thread: the window goes on (its timers run) while they wait,
+    // and the list goes on once they are answered.
+    void stalledDriveDoesntHoldTheWindow()
+    {
+        STEP(newDir());
+        const QString share = m_dir->path() + QStringLiteral("/Share");
+        QVERIFY(QDir().mkpath(share));
+        QVERIFY(copy(QStringLiteral("clip_30s.mp4"), share + QStringLiteral("/000 playing.mp4")));
+        const QStringList gone = makeClips(share, 20);
+        QCOMPARE(gone.size(), 20);
+        const QString disk = m_dir->path() + QStringLiteral("/Disk");
+        QVERIFY(QDir().mkpath(disk));
+        QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), disk + QStringLiteral("/stays.mp4")));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        Watch watch(m_window.get());
+        m_window->openFiles({share, disk});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 22, 15000);
+
+        QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
+        g_heldQuestions = 0;
+        g_onWindowThread = 0;
+        g_letGo = false;
+        missing::setExistsForTest(&stalledShareExists);
+        const auto restore = qScopeGuard([] {
+            g_letGo = true;
+            missing::setExistsForTest(nullptr);
+        });
+        player->seekTo(28.0, true);
+        // The share is asked about once its first file after the one playing
+        // fails...
+        QTRY_VERIFY_WITH_TIMEOUT(g_heldQuestions > 0, 30000);
+        // ...and while that question waits, the window goes on: its timers
+        // run, and nothing else is tried.
+        bool ran = false;
+        QTimer::singleShot(0, this, [&ran] { ran = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(ran, 5000);
+        QVERIFY2(g_waiting > 0, "the question was answered before the window was seen to go on");
+        QCOMPARE(g_onWindowThread.load(), 0);
+        QCOMPARE(loaded.count(), 1);
+        QCOMPARE(failed.count(), 1);
+        // The drive answers: the list goes on, past the rest of the share.
+        g_letGo = true;
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 30000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("stays.mp4"));
+        QCOMPARE(g_onWindowThread.load(), 0);
+        QCOMPARE(failed.count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        watch.look();
+        QVERIFY2(watch.sawNote(QStringLiteral("Can't play 001.mp4 or 19 more: they are no longer there")),
+                 qPrintable(watch.allNotes()));
+        STEP(checkCalm(watch));
+    }
+
     // Many files of a folder that stays are deleted while the list plays
     // (watched episodes cleared out): they are passed over at once too,
     // after one try, and the file after them plays.
@@ -363,10 +455,10 @@ private slots:
         QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("999 stays.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         watch.look();
-        // The window asks the disk about the files after it for 20 ms at
-        // most at a time (about 1 ms for these 200 on an idle machine), so on
-        // a machine that busy it may leave a few more runs to mpv; never one
-        // per file, as before (200 tries).
+        // The disk is asked about the files after it for 250 ms at most at a
+        // time (about 1 ms for these 200 on an idle machine), so on a very
+        // busy machine a few more runs may be left to mpv; never one per
+        // file, as before (200 tries).
         QVERIFY2(failed.count() >= 1 && failed.count() <= 5,
                  qPrintable(QStringLiteral("%1 deleted files were tried").arg(failed.count())));
         QCOMPARE(names(failed).first(), QStringLiteral("001.mp4"));
@@ -380,9 +472,21 @@ private slots:
     // The drive goes away while a file on it plays: mpv's data ends early.
     // The note says the file is no longer there, not that it is an
     // unfinished download; the rest of that drive is passed over without a
-    // try; the next file elsewhere plays.
+    // try; the next file elsewhere plays. When mpv's word that the data
+    // ended early comes only after the end (it hands out its log after its
+    // other news, so on a busy computer it can), the file it stopped in
+    // isn't named, but the rest of the drive still goes in one step after
+    // one try, and nothing is called cut short.
+    void driveGoesWhileAFilePlays_data()
+    {
+        QTest::addColumn<bool>("wordLate");
+        QTest::newRow("mpv says the data ended") << false;
+        QTest::newRow("mpv's word comes too late") << true;
+    }
+
     void driveGoesWhileAFilePlays()
     {
+        QFETCH(bool, wordLate);
         STEP(newDir());
         const QString stick = m_dir->path() + QStringLiteral("/Stick");
         QVERIFY(QDir().mkpath(stick));
@@ -404,6 +508,7 @@ private slots:
         QSignalSpy failed(player, &MpvPlayer::loadFailed);
         QSignalSpy ended(player, &MpvPlayer::endOfFile);
         QSignalSpy incomplete(player, &MpvPlayer::fileIncomplete);
+        player->missCutWordsForTests(wordLate);
         Watch watch(m_window.get());
         // Paused as it starts, so it has read only its start when the drive goes.
         QObject scope;
@@ -427,19 +532,27 @@ private slots:
         QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("4 stays.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
         watch.look();
-        // It stopped short, as mpv reads a drive that went away...
-        QCOMPARE(incomplete.count(), 1);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
-        // ...and is said to be gone, with the two after it, not "cut short".
-        QVERIFY2(watch.sawNote(QStringLiteral("1 playing.mp4 stopped, and 2 more were skipped: they are no longer there")),
-                 qPrintable(watch.allNotes()));
         QVERIFY2(!watch.sawNote(QStringLiteral("cut short")), qPrintable(watch.allNotes()));
-        // No try of the files on the drive that went away.
-        QVERIFY2(failed.isEmpty(), qPrintable(names(failed).join(QStringLiteral(", "))));
-        QCOMPARE(m_window->playlist()->failureOf(stick + QStringLiteral("/1 playing.mp4")),
-                 QStringLiteral("it stopped: the file is no longer there"));
         QCOMPARE(m_window->playlist()->failureOf(stick + QStringLiteral("/3 after.mp4")),
                  QStringLiteral("the file is no longer there"));
+        // On a busy computer mpv's word can come late in the row that
+        // doesn't hold it back too: then that row is checked as the other.
+        if (!wordLate && incomplete.count() == 1) {
+            // It stopped short, as mpv reads a drive that went away, and is
+            // said to be gone, with the two after it, which aren't tried.
+            QVERIFY2(watch.sawNote(QStringLiteral("1 playing.mp4 stopped, and 2 more were skipped: they are no longer there")),
+                     qPrintable(watch.allNotes()));
+            QVERIFY2(failed.isEmpty(), qPrintable(names(failed).join(QStringLiteral(", "))));
+            QCOMPARE(m_window->playlist()->failureOf(stick + QStringLiteral("/1 playing.mp4")),
+                     QStringLiteral("it stopped: the file is no longer there"));
+        } else {
+            // The next file is tried, once, and the one after it goes with it.
+            QCOMPARE(incomplete.count(), 0);
+            QVERIFY2(watch.sawNote(QStringLiteral("Can't play 2 next.mp4 or 1 more: they are no longer there")),
+                     qPrintable(watch.allNotes()));
+            QCOMPARE(names(failed), QStringList{QStringLiteral("2 next.mp4")});
+        }
         STEP(checkCalm(watch));
     }
 

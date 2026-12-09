@@ -368,6 +368,45 @@ private slots:
         QVERIFY(missing::goneFolder(QString()).isEmpty());
     }
 
+    // How far a run of gone files reaches, as the window asks it.
+    void findRunStopsAtTheFirstFileThatIsThere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = QDir::cleanPath(dir.path());
+        QVERIFY(QDir().mkpath(root + "/Stays"));
+        QFile there(root + "/Stays/04.mp4");
+        QVERIFY(there.open(QIODevice::WriteOnly));
+        there.close();
+        // Only files deleted: the next ones of its folder are asked about,
+        // up to the first that is there.
+        missing::Run run = missing::findRun(root + "/Stays/01.mp4", true,
+                                            {root + "/Stays/02.mp4", root + "/Stays/03.mp4", root + "/Stays/04.mp4",
+                                             root + "/Stays/05.mp4"},
+                                            1000);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 2);
+        // Another folder is left to mpv, even if its files are gone.
+        run = missing::findRun(root + "/Stays/01.mp4", true, {root + "/Elsewhere/02.mp4"}, 1000);
+        QCOMPARE(run.following, 0);
+        // A folder gone: all below it, subfolders too, by name alone, up to
+        // a file elsewhere.
+        run = missing::findRun(root + "/Stick/S1/01.mp4", false,
+                               {root + "/Stick/S1/02.mp4", root + "/Stick/S2/01.mp4", root + "/Stays/04.mp4",
+                                root + "/Stick/S2/02.mp4"},
+                               1000);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 2);
+        // The file is there after all (a file cut short, not a drive gone).
+        run = missing::findRun(root + "/Stays/04.mp4", true, {root + "/Stays/05.mp4"}, 1000);
+        QVERIFY(!run.gone);
+        QCOMPARE(run.following, 0);
+        // No time to ask: nothing more is passed over.
+        run = missing::findRun(root + "/Stays/01.mp4", true, {root + "/Stays/02.mp4"}, 0);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 0);
+    }
+
     void isInsideGoesByNameAlone()
     {
         QVERIFY(missing::isInside("/media/stick/a.mp4", "/media/stick"));

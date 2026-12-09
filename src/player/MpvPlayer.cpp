@@ -697,12 +697,17 @@ QString MpvPlayer::pathForMpv(const QString &path, bool forWindows)
     return path;   // relative: mpv makes it whole itself
 }
 
+QString MpvPlayer::goneReason()
+{
+    return tr("the file is no longer there");
+}
+
 QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
 {
     const QFileInfo info(path);
     if (!path.contains(QLatin1String("://"))) {
         if (!info.exists())
-            return tr("the file is no longer there");
+            return goneReason();
         if (info.isFile() && !info.isReadable())
             return tr("there is no permission to read the file");
         if (info.isFile() && info.size() == 0)
@@ -1581,7 +1586,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // FFmpeg's MP4 reader: "stream 0, offset 0x9543: partial file";
         // mpv's Matroska reader: "mkv metadata beyond end of file -
         // incomplete file?".
-        if (std::strstr(msg->text, "partial file") || std::strstr(msg->text, "incomplete file"))
+        if (!m_missCutWords && (std::strstr(msg->text, "partial file") || std::strstr(msg->text, "incomplete file")))
             m_fileCutShort = true;
         // mpv dropped the seek it took last: a stream it can't seek in to
         // there (a live stream, a pipe). No playback-restart follows; the

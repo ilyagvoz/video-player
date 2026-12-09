@@ -179,6 +179,11 @@ public:
     /// are passed on, in order, when the hold ends; those of a file that
     /// has ended are dropped as the next one starts.
     void holdPlaybackRestartsForTests(bool hold);
+    /// Tests: mpv's word that a file is cut short ("partial file") is not
+    /// heard, as when it comes only after the file has ended (mpv hands
+    /// out its log after its other news, so on a busy computer it can,
+    /// and then fileIncomplete() isn't sent).
+    void missCutWordsForTests(bool miss) { m_missCutWords = miss; }
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -227,6 +232,8 @@ public:
     /// a MIDI file that is damaged or whose instrument sounds are missing,
     /// not a media file or damaged.
     static QString describeLoadError(const QString &path, int mpvError);
+    /// describeLoadError()'s words for a local file that is not there.
+    static QString goneReason();
 
     /// The name mpv is given for the local file `path`. On Windows
     /// (`forWindows`) a path of 248 characters or more gets the "\\?\"
@@ -415,6 +422,8 @@ private:
     // holdPlaybackRestartsForTests(): restarts held back.
     bool m_holdRestarts = false;
     int m_heldRestarts = 0;
+    // missCutWordsForTests()
+    bool m_missCutWords = false;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;
