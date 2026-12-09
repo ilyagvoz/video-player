@@ -6,6 +6,7 @@
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
+#include "player/WindowsPaths.h"
 
 #include <QDir>
 #include <QFile>
@@ -69,6 +70,46 @@ long fakeCaseQuery(const QString &path)
 {
     fakeAsked << path;
     return fakeAnswer;
+}
+
+// A stand-in for Windows opening a file by name (windowspaths::FinalPathQuery),
+// as strict as a real Windows PC without long paths turned on: a name of
+// 260 characters or more (MAX_PATH with its ending zero) is refused unless
+// it has the "\\?\" prefix, and a prefixed name is refused unless it is
+// whole, with backslashes and no "." or "..", since Windows takes it as it
+// is. Wine doesn't refuse long names, so a run there can't show this. Keeps
+// each name it was asked about. Answers as GetFinalPathNameByHandleW does
+// ("\\?\C:\..." or "\\?\UNC\server\share\..."): with `strictOnSystem`
+// Windows's own answer (windowspaths::systemFinalPath()), else the name
+// itself, prefixed.
+QStringList strictAsked;
+bool strictOnSystem = false;
+
+// strictOpen() asks the real system while one of these lives, and goes
+// back to its own answers when it ends, also when a check fails midway.
+struct StrictOnSystem
+{
+    StrictOnSystem() { strictOnSystem = true; }
+    ~StrictOnSystem() { strictOnSystem = false; }
+    StrictOnSystem(const StrictOnSystem &) = delete;
+    StrictOnSystem &operator=(const StrictOnSystem &) = delete;
+};
+QString strictOpen(const QString &name)
+{
+    strictAsked << name;
+    const bool prefixed = name.startsWith(QLatin1String("\\\\?\\"));
+    if (!prefixed && name.size() >= 260)
+        return {};   // ERROR_PATH_NOT_FOUND / ERROR_FILENAME_EXCED_RANGE
+    if (prefixed && (name.contains(QLatin1Char('/')) || name.contains(QLatin1String("\\..\\"))
+                     || name.contains(QLatin1String("\\.\\")) || name.size() < 7))
+        return {};
+    if (strictOnSystem)
+        return windowspaths::systemFinalPath(name);
+    if (prefixed)
+        return name;
+    if (name.startsWith(QLatin1String("\\\\")))
+        return QLatin1String("\\\\?\\UNC\\") + name.mid(2);
+    return QLatin1String("\\\\?\\") + name;
 }
 
 [[maybe_unused]] bool writeFile(const QString &path)   // unused on Windows
@@ -506,6 +547,113 @@ private slots:
 #else
         QCOMPARE(hwdecmemory::mac::caseSensitivity(QDir::tempPath()), -1L);
         QSKIP("macOS only: the Mac branch isn't built here");
+#endif
+    }
+
+    // On Windows a file is named by the path the system gives for the open
+    // file (windowspaths::finalPath()). It is opened by its long-path form,
+    // so a path of 260 characters or more is found too, where plain
+    // CreateFileW refuses it; shorter paths go as before. Runs everywhere,
+    // with a stand-in as strict as a real PC.
+    void windowsFinalPathOpensLongPaths()
+    {
+        using windowspaths::finalPath;
+        const QString dir = QStringLiteral("C:/Users/me/Videos/Ünï ✨ ") + QString(120, QLatin1Char('x'))
+                            + QLatin1Char('/') + QString(120, QLatin1Char('y'));
+        const QString film = dir + QStringLiteral("/Film #1.mp4");
+        QVERIFY(film.size() > 260);
+        QString winFilm = film;
+        winFilm.replace(QLatin1Char('/'), QLatin1Char('\\'));
+
+        strictAsked.clear();
+        QCOMPARE(finalPath(film, &strictOpen), film);
+        QCOMPARE(strictAsked, QStringList{QStringLiteral("\\\\?\\") + winFilm});
+        // Backslashes, "." and ".." in what it is given: the same file.
+        QCOMPARE(finalPath(winFilm, &strictOpen), film);
+        QCOMPARE(finalPath(dir + QStringLiteral("/sub/../Film #1.mp4"), &strictOpen), film);
+        QCOMPARE(finalPath(dir + QStringLiteral("/./Film #1.mp4"), &strictOpen), film);
+        // Already a device path.
+        QCOMPARE(finalPath(QStringLiteral("\\\\?\\") + winFilm, &strictOpen), film);
+        // Just at the limit: 260 characters.
+        const QString at260 = QStringLiteral("C:/") + QString(253, QLatin1Char('z')) + QStringLiteral(".mp4");
+        QCOMPARE(at260.size(), 260);
+        QCOMPARE(finalPath(at260, &strictOpen), at260);
+        // A long path on a network share.
+        const QString share = QStringLiteral("//server/share/") + QString(150, QLatin1Char('s'))
+                              + QLatin1Char('/') + QString(150, QLatin1Char('t')) + QStringLiteral("/a.mp4");
+        strictAsked.clear();
+        QCOMPARE(finalPath(share, &strictOpen), share);
+        QCOMPARE(strictAsked.size(), 1);
+        QVERIFY2(strictAsked.first().startsWith(QLatin1String("\\\\?\\UNC\\server\\share\\")),
+                 qPrintable(strictAsked.first()));
+
+        // Short paths are asked about as before: backslashes, no prefix.
+        strictAsked.clear();
+        QCOMPARE(finalPath(QStringLiteral("C:/Users/me/Videos/Café #1.mp4"), &strictOpen),
+                 QStringLiteral("C:/Users/me/Videos/Café #1.mp4"));
+        QCOMPARE(strictAsked, QStringList{QStringLiteral("C:\\Users\\me\\Videos\\Café #1.mp4")});
+        QCOMPARE(finalPath(QStringLiteral("//server/share/a.mp4"), &strictOpen),
+                 QStringLiteral("//server/share/a.mp4"));
+        QCOMPARE(strictAsked.last(), QStringLiteral("\\\\server\\share\\a.mp4"));
+
+        // A file that can't be opened has no such path.
+        QCOMPARE(finalPath(film, [](const QString &) { return QString(); }), QString());
+#ifndef Q_OS_WIN
+        QCOMPARE(windowspaths::systemFinalPath(QStringLiteral("C:\\a.mp4")), QString());
+#endif
+    }
+
+    // On Windows only: the file's id really goes through finalPath() with
+    // the long-path form, on a real file whose path is over 260 characters,
+    // with the strict stand-in in front of the real system. Fails if
+    // localFileKey() leaves it out or asks for the long file without the
+    // prefix (a real PC refuses that; Wine doesn't, hence the stand-in).
+    void windowsFileKeyFindsLongPaths()
+    {
+#ifdef Q_OS_WIN
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString folder = dir.path();
+        for (int i = 0; folder.size() < 300; ++i)
+            folder += QLatin1Char('/') + QString::number(i) + QStringLiteral(" Ünï ✨ ")
+                      + QString(90, QLatin1Char('d'));
+        QVERIFY(QDir().mkpath(folder));
+        const QString film = folder + QStringLiteral("/Damaged #1.mp4");
+        const QString shortFilm = dir.filePath(QStringLiteral("Short #1.mp4"));
+        QVERIFY(film.size() > 300);
+        for (const QString &f : {film, shortFilm}) {
+            QFile file(f);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("not really a film");
+        }
+        const StrictOnSystem onSystem;
+        // A short path: the system's own answer, through the stand-in.
+        const QString shortAnswer = windowspaths::finalPath(shortFilm, &strictOpen);
+        QVERIFY2(!shortAnswer.isEmpty(), "the system didn't give the path of a short one");
+        QCOMPARE(hwdecmemory::localFileKey(shortFilm, &hwdecmemory::mac::caseSensitivity, &strictOpen),
+                 shortAnswer.toCaseFolded());
+        // The long one: asked for by its long-path form.
+        strictAsked.clear();
+        const QString key = hwdecmemory::localFileKey(film, &hwdecmemory::mac::caseSensitivity, &strictOpen);
+        QCOMPARE(strictAsked.size(), 1);
+        QVERIFY2(strictAsked.first().startsWith(QLatin1String("\\\\?\\")), qPrintable(strictAsked.first()));
+        const QString answered = windowspaths::finalPath(film, &strictOpen);
+        // Wine (9.0) opens the long file, but its GetFinalPathNameByHandleW
+        // can't give a path over MAX_PATH (ERROR_MORE_DATA, whatever the
+        // buffer); Windows itself can. There the id falls back to the real
+        // path, as for a file that can't be opened.
+        const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+        if (answered.isEmpty() && wine) {
+            qInfo("Wine gives no final path over MAX_PATH: the id uses the real path");
+            QCOMPARE(key, QFileInfo(film).canonicalFilePath().toCaseFolded());
+        } else {
+            QVERIFY2(!answered.isEmpty(), "the system didn't give the path of the long one");
+            QCOMPARE(key, answered.toCaseFolded());
+        }
+        QCOMPARE(key, hwdecmemory::localFileKey(film));
+        QCOMPARE(hwdecmemory::fileId(film), hwdecmemory::fileId(QUrl::fromLocalFile(film).toString()));
+#else
+        QSKIP("Windows only: the Windows branch isn't built here");
 #endif
     }
 

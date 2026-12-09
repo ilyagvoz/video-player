@@ -40,6 +40,8 @@ add_library(vp_core_parts OBJECT
     player/RealMediaIndex.h
     player/WavHeaderFix.cpp
     player/WavHeaderFix.h
+    player/WindowsPaths.cpp
+    player/WindowsPaths.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp

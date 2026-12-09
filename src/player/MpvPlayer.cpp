@@ -8,6 +8,7 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/WavHeaderFix.h"
+#include "player/WindowsPaths.h"
 #include "player/PlaybackPolicy.h"
 
 #include <mpv/client.h>
@@ -748,27 +749,7 @@ void MpvPlayer::load(const QString &path)
 
 QString MpvPlayer::pathForMpv(const QString &path, bool forWindows)
 {
-    // 260 (MAX_PATH) less room for a file name of 8.3 characters: the
-    // longest folder path Windows takes without the prefix.
-    constexpr qsizetype kLongPath = 248;
-    if (!forWindows || path.size() < kLongPath || path.contains(QLatin1String("://")))
-        return path;
-    // The prefix takes a whole path with backslashes and nothing for
-    // Windows to clean up: no "/", ".." or ".". (Done by hand, not with
-    // QDir::toNativeSeparators(), so it is the same when tested on Linux.)
-    QString p = path;
-    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    if (p.startsWith(QLatin1String("//?/")) || p.startsWith(QLatin1String("//./")))
-        return p.replace(QLatin1Char('/'), QLatin1Char('\\'));   // already a device path
-    if (p.startsWith(QLatin1String("//"))) {                    // \\server\share\...
-        QString rest = QDir::cleanPath(p.mid(1));                 // /server/share/...
-        return QLatin1String("\\\\?\\UNC") + rest.replace(QLatin1Char('/'), QLatin1Char('\\'));
-    }
-    if (p.size() >= 3 && p.at(0).isLetter() && p.at(1) == QLatin1Char(':') && p.at(2) == QLatin1Char('/')) {
-        QString whole = QDir::cleanPath(p);                       // C:/...
-        return QLatin1String("\\\\?\\") + whole.replace(QLatin1Char('/'), QLatin1Char('\\'));
-    }
-    return path;   // relative: mpv makes it whole itself
+    return forWindows ? windowspaths::longPathForm(path) : path;
 }
 
 QString MpvPlayer::goneReason()
