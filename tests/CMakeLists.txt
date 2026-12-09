@@ -36,6 +36,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(vp_silent_drive PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
+# A crash report that shows the thread that crashed (tests/CrashReport.cpp):
+# linked into every Qt Test program on Linux. On a crash in any thread it
+# prints that thread's own stack from inside it, then, where gdb is
+# installed, stops the whole program and has gdb print every thread. Qt's own
+# report starts gdb while the other threads run on, so it could show where
+# the main thread had got to instead. Nothing runs until a test crashes.
+set(VP_CRASH_REPORT "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(vp_crash_report OBJECT CrashReport.cpp)
+    set(VP_CRASH_REPORT vp_crash_report)
+endif()
+
 # vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
 # vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
@@ -46,7 +58,7 @@ function(vp_add_test name)
         set(core vp_core)
     endif()
     add_executable(${name} ${name}.cpp)
-    target_link_libraries(${name} PRIVATE ${core} Qt6::Test)
+    target_link_libraries(${name} PRIVATE ${core} Qt6::Test ${VP_CRASH_REPORT})
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
@@ -295,7 +307,7 @@ if(VP_UI_TESTS)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
                  tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
-        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
+        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test ${VP_CRASH_REPORT})
         # The app's stylesheet and icons, so the window looks as it does in the app.
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
@@ -344,7 +356,7 @@ if(VP_UI_TESTS)
     # where the reads stop.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(tst_closing tst_closing.cpp SlowDrive.cpp)
-        target_link_libraries(tst_closing PRIVATE vp_ui Qt6::Test ${CMAKE_DL_LIBS})
+        target_link_libraries(tst_closing PRIVATE vp_ui Qt6::Test ${CMAKE_DL_LIBS} ${VP_CRASH_REPORT})
         set_target_properties(tst_closing PROPERTIES ENABLE_EXPORTS ON)   # SlowDrive.h
         set_target_properties(tst_closing PROPERTIES AUTORCC ON)
         target_sources(tst_closing PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
@@ -470,7 +482,7 @@ if(VP_UI_TESTS)
         VP_APP_PATH="${VP_TEST_DATA_DRIVE}$<TARGET_FILE:VideoPlayer>")
 
     add_executable(tst_launch tst_launch.cpp)
-    target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)
+    target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test ${VP_CRASH_REPORT})
     add_dependencies(tst_launch VideoPlayer)
     target_compile_definitions(tst_launch PRIVATE
         VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
@@ -507,4 +519,14 @@ if(VP_TEST_OWN_DISPLAY)
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
 else()
     set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
+endif()
+
+# A test whose program printed a crash report fails, whatever its exit code:
+# a thread that ends the program at the moment of a crash can otherwise leave
+# exit code 0 (tests/CrashReport.cpp). Only Linux test programs print it.
+if(VP_CRASH_REPORT)
+    get_property(vp_all_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS vp_all_tests)
+        set_property(TEST ${test} APPEND PROPERTY FAIL_REGULAR_EXPRESSION "=== Crash report: signal")
+    endforeach()
 endif()
