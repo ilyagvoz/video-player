@@ -161,6 +161,18 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   or mpv's reading passes grows; a seek past the true end ends the file,
   as at the end of any file.
 
+Each of these counts reads about the whole file, which on a slow drive (a
+network share, an old USB stick) takes as long as the drive takes to read
+it: at 10 MB/s, 14 s for a 2-hour MP3, 37 s for a 390 MB AVI, 10 s for a
+96 MB RealAudio file. The app's exit waits for a count still running, so
+each one stops when the player closes or the next file starts: it asks at
+every frame, chunk, packet or picture, every 64 KB across damage in an
+MP3 and every 2 MB across a stretch with no picture in Motion JPEG. On
+such a drive the app then quits within half a second during any of them
+(it waited 6-34 s for these three before). `tst_player`'s
+`lengthScanStopsWithThePlayer` and `motionJpegCountStopsWithThePlayer`
+slow each count down with a pause at each step to show it.
+
 ## A seek that can't be made
 
 A live stream, or a file read from a pipe, can be seeked only within what
