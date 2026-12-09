@@ -749,7 +749,11 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const bool earlierFirst = (m_scan && m_scan->added == 0) || ahead > 0 || m_waitingForMore;
     bool started = false;
     const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst);
-    if (!started && earlierFirst && nothingLoaded() && !m_heldStart.isValid())
+    // The start waits for what was opened before (playHeldStart()). Files
+    // that go in right above the held one take its place: a late look at
+    // the disk may answer after one opened later (fewer files to look at),
+    // and the first opened, still to come, goes in above them all.
+    if (!started && earlierFirst && nothingLoaded() && (!m_heldStart.isValid() || before == m_heldStart))
         m_heldStart = QPersistentModelIndex(m_playlist->index(first));
     // "Play now" goes right after the playing file, ahead of anything still
     // to come, as it does once a folder's first files show.
