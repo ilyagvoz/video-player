@@ -819,7 +819,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
                          bool *started, bool idleStarts)
 {
     if (replace) {
-        m_anyFailed = false;
+        startAfresh();
         m_playlist->setFiles(files);
         playCurrent();
         if (started)
@@ -834,7 +834,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
     const int first = m_playlist->insert(insertRow, files);
     const bool start = (nothingPlaying && idleStarts) || playNow;
     if (start) {
-        m_anyFailed = false;
+        startAfresh();
         m_playlist->setCurrentIndex(first);
         playCurrent();
     } else if (announce) {
@@ -974,7 +974,7 @@ void MainWindow::playHeldStart()
         return;
     const int row = m_heldStart.row();
     m_heldStart = QPersistentModelIndex();
-    m_anyFailed = false;
+    startAfresh();
     m_playlist->setCurrentIndex(row);
     playCurrent();
 }
@@ -1135,7 +1135,7 @@ void MainWindow::togglePlayPause()
         showOpenDialog();
         return;
     }
-    m_anyFailed = false;
+    startAfresh();
     m_playlist->setCurrentIndex(0);
     playCurrent();
 }
@@ -1195,7 +1195,7 @@ void MainWindow::playFromStart()
 void MainWindow::playRow(int row)
 {
     if (m_playlist->setCurrentIndex(row)) {
-        m_anyFailed = false;
+        startAfresh();
         playCurrent();
     }
 }
@@ -1410,7 +1410,7 @@ void MainWindow::undoClear()
     m_playlist->setCurrentIndex(std::max(0, cleared.current));
     if (!cleared.loaded)
         return;
-    m_anyFailed = false;
+    startAfresh();
     playCurrent();
     // Set after playCurrent(), which drops any earlier way back: this one is
     // for the load it has just asked for.
@@ -1600,6 +1600,12 @@ void MainWindow::showCutShort(const QString &path)
                                "(an unfinished download or copy?)")
                                 .arg(QFileInfo(path).fileName()));
     qWarning("Ended early, the file is cut short: %s", qPrintable(path));
+}
+
+void MainWindow::startAfresh()
+{
+    m_anyFailed = false;
+    m_player->forgetEarlierFailures();
 }
 
 void MainWindow::checkGone(const QString &path, bool whilePlaying)
