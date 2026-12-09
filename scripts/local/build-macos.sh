@@ -67,7 +67,10 @@
 #
 # The summary is saved to dist/local-build-summary.txt: under each FAIL line,
 # one to three "why:" lines from that step's own output say why it failed
-# (scripts/local/failure-causes.txt).
+# (scripts/local/failure-causes.txt). Under the test steps, "not tested:"
+# lines name each test that didn't run on this Mac, and why (a step can pass
+# with some not run: those were not tested), and "note:" lines say how a
+# test measured or pressed keys.
 # Everything it downloads or builds stays in this folder (deps/, build/,
 # stage/, work/, dist/). The log is saved to dist/local-build-log.txt.
 set -uo pipefail
@@ -151,6 +154,7 @@ STEPS=()
 RESULTS=()
 OUTPUTS=()  # a failed step's output file, else empty
 CODES=()    # a failed step's exit code, else empty
+NOTES=()    # a step's "not tested:" and "note:" lines (test_notes), else empty
 FAILED=0    # any step or check failed: the verdict is FAIL
 BLOCKED=0   # a build step failed: later steps can't run
 STARTED_ALL=$SECONDS
@@ -322,6 +326,90 @@ skip() {   # skip "<name>" "<why>": recorded as NOT RUN when blocked
 }
 set_last() { RESULTS[${#RESULTS[@]} - 1]="$1"; }
 
+# test_notes <ctest log> <ctest output>  or  test_notes <output> --name <test>:
+# the lines that the summary shows under a test step, so that a test that
+# didn't run reads "not tested", never as a pass:
+#   not tested: <test>: <part>, <part> (<why>)
+#       one line per test and reason: QtTest's "SKIP   :" lines (a skip in
+#       initTestCase means the whole test), a Python test's "SKIP:" lines,
+#       and the tests ctest itself didn't run (Skipped, Disabled), with the
+#       test's last output line as the reason;
+#   note: <test>: <line>
+#       how a test measured or pressed keys, when that can differ from Mac
+#       to Mac: its "Measuring ..." line (tst_hdr_colour: the screen's
+#       pixels, or mpv's own without Screen Recording access) and its
+#       "Keys: ..." line (tst_seek, tst_window_size: made active by macOS,
+#       or in Qt alone; tests/KeysActive.h).
+# The ctest log is ctest's own Testing/Temporary/LastTest.log, which keeps
+# every test's whole output, a passed one's too; each block names its test
+# ("3/45 Test: tst_seek"). The ctest output is what ctest printed, for its
+# "The following tests did not run:" list. With --name, <output> is one test
+# program's own output. Each line is cut to 300 characters. Plain POSIX awk:
+# macOS's awk is not GNU awk.
+test_notes() {
+    local name=""
+    [[ ${2:-} == --name ]] && { name="$3"; set -- "$1"; }
+    [[ -f $1 ]] || return 0
+    awk -v name="$name" "$NOTES_AWK" "$@" 2>/dev/null
+}
+NOTES_AWK='
+function cut(s) { return length(s) > 300 ? substr(s, 1, 297) "..." : s }
+function tidy(s) { gsub(/\r/, "", s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
+function skipped(test, part, why,   k) {
+    if (why == "") why = "no reason given"
+    k = test SUBSEP why
+    if (!(k in parts)) { order[++n] = k; tests[k] = test; whys[k] = why; parts[k] = "" }
+    if ((k SUBSEP part) in rows) { rows[k SUBSEP part]++; return }
+    rows[k SUBSEP part] = 1
+    seq[k, ++cnt[k]] = part
+}
+function note(test, line,   k) {
+    k = test SUBSEP line
+    if (k in noted) return
+    noted[k] = 1; notes[++m] = "note: " test ": " line
+}
+BEGIN { cur = name }
+name == "" && /^[0-9]+\/[0-9]+ Test: / { cur = $0; sub(/^[0-9]+\/[0-9]+ Test: /, "", cur); cur = tidy(cur); inout = 0; next }
+name == "" && /^Output:/ { inout = 1; next }
+name == "" && /^<end of output>/ { inout = 0; next }
+name == "" && /^The following tests did not run:/ { notrun = 1; next }
+notrun {
+    if ($0 !~ /^[ \t]+[0-9]+ - .* \([A-Za-z ]+\)[ \t\r]*$/) { notrun = 0; next }
+    t = tidy($0); sub(/^[0-9]+ - /, "", t)
+    how = t; sub(/^.* \(/, "", how); sub(/\)$/, "", how)
+    sub(/ \([A-Za-z ]+\)$/, "", t)
+    why = (t in lastline) ? lastline[t] : ""
+    skipped(t, "the whole test, " tolower(how) " by ctest", why)
+    next
+}
+{
+    s = tidy($0)
+    if (s == "" || cur == "") next
+    if (name == "" && !inout) next
+    if (s != "<end of output>") lastline[cur] = s
+    if (s ~ /^SKIP: /) { sub(/^SKIP: /, "", s); skipped(cur, "a part", s); next }
+    if (s ~ /^(SKIP|QINFO) *: [^ ]+::[^ (]+\(/) {
+        kind = s; sub(/ *:.*/, "", kind)
+        rest = s; sub(/^[A-Z]+ *: [^ ]+::/, "", rest)
+        fn = rest; sub(/\(.*/, "", fn)
+        msg = rest; i = index(msg, ") ")
+        msg = i ? substr(msg, i + 2) : ""
+        if (kind == "SKIP") skipped(cur, fn == "initTestCase" ? "the whole test" : fn, msg)
+        else if (msg ~ /^(Measuring |Keys: )/) note(cur, msg)
+    }
+}
+END {
+    for (i = 1; i <= n; i++) {
+        k = order[i]; line = ""
+        for (j = 1; j <= cnt[k]; j++) {
+            p = seq[k, j]; r = rows[k SUBSEP p]
+            line = line (j > 1 ? ", " : "") p (r > 1 ? " (" r " rows)" : "")
+        }
+        print cut("not tested: " tests[k] ": " line " (" whys[k] ")")
+    }
+    for (i = 1; i <= m; i++) print cut(notes[i])
+}'
+
 # A file of the code being built, else this checkout's copy.
 from_src() { if [[ -e "$SRC/$1" ]]; then echo "$SRC/$1"; else echo "$ROOT/$1"; fi; }
 
@@ -469,7 +557,14 @@ configure() {
 build() { with_brew; "$VENV/bin/cmake" --build "$BUILD"; }
 # tst_window depends on keyboard focus, so it runs on Linux only (as in CI);
 # the window-size test has its own step.
-run_tests() { with_brew; "$VENV/bin/ctest" --test-dir "$BUILD" --output-on-failure -E '^tst_window'; }
+# ctest's own log (LastTest.log) and what it printed are kept for the
+# summary's "not tested:" and "note:" lines (test_notes); an old log is
+# deleted first, so it can never stand in for this run's.
+run_tests() {
+    with_brew
+    rm -f "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt"
+    "$VENV/bin/ctest" --test-dir "$BUILD" --output-on-failure -E '^tst_window' 2>&1 | tee "$STATE/ctest-output.txt"
+}
 
 # --- 6. .dmg -------------------------------------------------------------------------
 make_dmg() {
@@ -636,7 +731,9 @@ window_size() {
     echo "${C_YELLOW}Windows open, play short clips and resize themselves for about half a minute.${C_OFF}"
     echo "${C_YELLOW}Please don't touch the mouse or keyboard until it ends.${C_OFF}"
     started="$(date +%s)"
-    VP_REQUIRE_PIXELS=1 QTEST_FUNCTION_TIMEOUT=60000 "$bin" || status=$?
+    # Its output is kept for the summary's "not tested:" lines (test_notes).
+    rm -f "$STATE/window-size-output.txt"
+    VP_REQUIRE_PIXELS=1 QTEST_FUNCTION_TIMEOUT=60000 "$bin" 2>&1 | tee "$STATE/window-size-output.txt" || status=$?
     [[ $status -eq 0 ]] && return 0
     echo "error: tst_window_size exited with code $status"
     sleep 5   # macOS writes its crash report shortly after
@@ -867,6 +964,12 @@ step "Build" build
 # permission box left unanswered, a busy machine) must not stop the disk
 # image, the smoke test and the other checks from running.
 step "Tests (ctest)" run_tests check
+# Whatever it gave: each test that didn't run, and why, as "not tested:".
+# tst_window never runs here (run_tests leaves it out), so it is named too.
+if [[ ${RESULTS[${#RESULTS[@]} - 1]} != "NOT RUN" ]]; then
+    NOTES[${#STEPS[@]} - 1]="$(printf '%s\n' "not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)"
+        test_notes "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt")"
+fi
 
 if [[ -x "$SRC/packaging/macos/make-dmg.sh" && -f "$SRC/cmake/Packaging.cmake" ]]; then
     step "Make the .dmg" make_dmg
@@ -899,6 +1002,8 @@ fi
 
 if [[ -x "$BUILD/bin/tst_window_size" ]]; then
     step "Window-size test on the desktop" window_size check
+    [[ ${RESULTS[${#RESULTS[@]} - 1]} == "NOT RUN" ]] || \
+        NOTES[${#STEPS[@]} - 1]="$(test_notes "$STATE/window-size-output.txt" --name tst_window_size)"
 else
     skip "Window-size test on the desktop" "not in this code yet: the window-size pull request"
 fi
@@ -935,6 +1040,11 @@ why_lines() {
 }
 WHY=()
 for i in "${!STEPS[@]}"; do WHY[$i]="$(why_lines "$i")"; done
+# note_lines <i>: step i's "not tested:" and "note:" lines (test_notes),
+# indented like the why: lines. UNTESTED: some test didn't run.
+note_lines() { [[ -n ${NOTES[$1]:-} ]] && printf '%s\n' "${NOTES[$1]}" | sed 's/^/    /'; return 0; }
+UNTESTED=0
+for i in "${!STEPS[@]}"; do [[ ${NOTES[$i]:-} == *"not tested: "* ]] && UNTESTED=1; done
 
 printf '\n%s=== Summary%s\n' "$C_CYAN" "$C_OFF"
 w=0
@@ -944,6 +1054,7 @@ for i in "${!STEPS[@]}"; do
     case "$r" in PASS*) c=$C_GREEN ;; FAIL*) c=$C_RED ;; *) c=$C_YELLOW ;; esac
     printf '  %s%-*s  %s%s\n' "$c" "$w" "${STEPS[$i]}" "$r" "$C_OFF"
     [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}" | sed 's/^/  /'
+    [[ -n ${NOTES[$i]:-} ]] && note_lines "$i" | sed 's/^/  /'
 done
 echo "  Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
 dmgs=("$DIST"/VideoPlayer-*-macos.dmg)
@@ -952,11 +1063,13 @@ echo "  Log:        $LOG"
 echo
 verdict=PASS; [[ $FAILED == 1 ]] && verdict=FAIL
 if [[ $FAILED == 1 ]]; then echo "${C_RED}FAIL${C_OFF}"; else echo "${C_GREEN}PASS${C_OFF}"; fi
+[[ $UNTESTED == 1 ]] && echo "${C_YELLOW}Some tests did not run on this Mac: see the \"not tested:\" lines above. They were not tested, not passed.${C_OFF}"
 
 # The same summary in a small text file, to paste into a message.
 SUMMARY="$DIST/local-build-summary.txt"
 {
     echo "Video Player local build: $verdict"
+    [[ $UNTESTED == 1 ]] && echo "Some tests did not run on this Mac: see the \"not tested:\" lines below. They were not tested, not passed."
     echo "macOS: $(sw_vers -productVersion) ($(uname -m)), $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
     if [[ -n $BRANCH ]]; then
         echo "Code: branch $BRANCH, $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
@@ -968,6 +1081,7 @@ SUMMARY="$DIST/local-build-summary.txt"
     for i in "${!STEPS[@]}"; do
         printf '%-*s  %s\n' "$w" "${STEPS[$i]}" "${RESULTS[$i]}"
         [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}"
+        note_lines "$i"
     done
     echo "Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
 } > "$SUMMARY"

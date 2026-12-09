@@ -198,6 +198,18 @@ installs a test copy in a temporary folder, which it deletes.
 - **SKIPPED** means the code doesn't have that test yet (for example, before
   the window-size or format test is merged), or a tool for it is missing; the
   line says which. It doesn't make the run fail.
+- On the Mac, under **Tests (ctest)** and **Window-size test on the desktop**,
+  a line `not tested:` names each test that didn't run on this Mac and why
+  (for example `tst_window`, which needs the keyboard's focus and runs on
+  Linux only). A step can say PASS while some of its tests didn't run: those
+  were not tested, not passed. When any test didn't run, the summary's second
+  line says so. A line `note:` says how a test measured or pressed keys: the
+  HDR colour test measures the screen's pixels, or mpv's own picture when
+  Terminal has no Screen Recording access; the key tests say whether macOS
+  brought their window to the front or, when Terminal stayed in front, the
+  window was made active inside the player alone (the keys then still go
+  through the player's own shortcuts; pressing an arrow key in the installed
+  player shows that macOS hands it the keys).
 - The Mac summary has a line **Decoding** that says whether an ordinary
   H.264 video was decoded by the Mac's hardware (normal on every Mac that runs
   macOS 13) and gives four times for a 1-second ProRes video: the first

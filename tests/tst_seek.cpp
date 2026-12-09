@@ -16,6 +16,7 @@
 // Needs a display and OpenGL (-DVP_UI_TESTS=ON; under xvfb-run on Linux).
 // Sound goes nowhere (ao=null).
 
+#include "KeysActive.h"
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
@@ -256,11 +257,11 @@ private:
     QSlider *m_bar = nullptr;
     QList<Result> m_results;
     bool m_measureOnly = false;
-    // The window became the active one, so its keys (menu shortcuts) work.
-    // On a Mac desktop, started from Terminal, macOS may not activate the
-    // test program (activation is the system's call since macOS 14); the
-    // key tests then skip, as tst_window_size's does, and the mouse tests
-    // run on. Everywhere else a window that won't become active fails.
+    // The window is the one keys go to, so its menu shortcuts work: made
+    // active by the system, or, on a Mac desktop where macOS keeps Terminal
+    // in front, in Qt alone (KeysActive.h). Only if neither works (a Mac)
+    // do the key tests skip; the mouse tests run on. Everywhere else a
+    // window that won't become active fails.
     bool m_active = false;
 
     bool openFile(const QString &path)
@@ -270,11 +271,16 @@ private:
         for (const QString &kv : qEnvironmentVariable("VP_SEEK_MPV").split(QLatin1Char(' '), Qt::SkipEmptyParts))
             m_window->player()->setMpvProperty(kv.section(QLatin1Char('='), 0, 0), kv.section(QLatin1Char('='), 1));
         m_window->resize(960, 600);
+        keysactive::prepare(m_window.get());
         m_window->show();
         if (!QTest::qWaitForWindowExposed(m_window.get()))
             return false;
-        m_window->activateWindow();
-        m_active = QTest::qWaitForWindowActive(m_window.get());
+        const keysactive::How how = keysactive::activate(m_window.get());
+        m_active = how != keysactive::How::None;
+        // Asked to take a Mac's way (tst_seek_keys_without_system): it must
+        // be that way, or the run shows nothing about it.
+        if (keysactive::withoutSystem() && how != keysactive::How::QtOnly)
+            return false;
 #ifndef Q_OS_MACOS
         if (!m_active)
             return false;
@@ -725,8 +731,10 @@ private slots:
 
     void measure()
     {
+        // A tool, not a test: with nothing to measure it does nothing (no
+        // skip, so a run's list of tests that didn't run names only tests).
         if (!m_measureOnly)
-            VP_SKIP("set VP_SEEK_FILES to measure files");
+            return;
         for (const QString &path : qEnvironmentVariable("VP_SEEK_FILES").split(QLatin1Char(','), Qt::SkipEmptyParts))
             runAll(path);
     }
