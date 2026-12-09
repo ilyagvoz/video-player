@@ -138,10 +138,15 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(installer_file_types PROPERTIES TIMEOUT 60)
     # The Mac app's self-containment check (packaging/macos/check-bundle-libs.py)
     # on Mach-O files written by the test: fails on a library outside the
-    # app, a missing one, an rpath outside, a library copied twice.
-    add_test(NAME mac_bundle_libs
-             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
-    set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+    # app, a missing one, an rpath outside, a library copied twice. Not on
+    # Windows (the owner's PC run): its stand-in for Apple's install_name_tool
+    # is a shell script, and it runs bash -n on the Mac scripts, neither of
+    # which Windows can start. Linux CI and the Mac run it.
+    if(NOT WIN32)
+        add_test(NAME mac_bundle_libs
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
+        set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+    endif()
     # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
     # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
     # merged Path starts with the copy Windows gives programs. Text only.
@@ -151,10 +156,14 @@ if(Python3_Interpreter_FOUND)
     # Two guards of the Mac build script (scripts/local/build-macos.sh), run
     # under bash with stand-ins for the Mac's tools: the restart out of
     # Rosetta (once, options intact, never on an Intel Mac), and the FFmpeg
-    # source checked by SHA-256 before any Homebrew install.
-    add_test(NAME mac_build_script_guards
-             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/build_macos_guards_test.py")
-    set_tests_properties(mac_build_script_guards PROPERTIES TIMEOUT 60)
+    # source checked by SHA-256 before any Homebrew install. Not on Windows:
+    # its stand-ins are shell scripts for a Mac (where Git's bash is on the
+    # PATH, it would try them there).
+    if(NOT WIN32)
+        add_test(NAME mac_build_script_guards
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/build_macos_guards_test.py")
+        set_tests_properties(mac_build_script_guards PROPERTIES TIMEOUT 60)
+    endif()
     # Every FAIL line of the local build summaries (build-macos.sh,
     # build-windows.ps1) carries "why:" lines from the failed step's own
     # output: the Mac script's code run under bash (also as bash 3.2, and
