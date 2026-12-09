@@ -910,16 +910,12 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
     QString text;
     if (leftOut.files) {
         const QString n = locale.toString(added);
-        text = name.isEmpty() ? tr("Added the first %1 files. The rest were left out: %1 is the most added at once")
-                                    .arg(n)
-                              : tr("Added the first %1 files of %2. The rest were left out: %1 is the most added at once")
-                                    .arg(n, name);
+        text = name.isEmpty() ? tr("Added %1 files, the most at once. The rest were left out").arg(n)
+                              : tr("Added %1 files of %2, the most at once. The rest were left out").arg(n, name);
     } else if (leftOut.folders) {
         const QString n = locale.toString(media::scanFolderLimit());
-        text = name.isEmpty()
-                   ? tr("Read the first %1 folders. The rest were left out: %1 is the most read at once").arg(n)
-                   : tr("Read the first %1 folders of %2. The rest were left out: %1 is the most read at once")
-                         .arg(n, name);
+        text = name.isEmpty() ? tr("Read %1 folders, the most at once. The rest were left out").arg(n)
+                              : tr("Read %1 folders of %2, the most at once. The rest were left out").arg(n, name);
     } else {
         const QString n = locale.toString(media::kMaxFolderDepth);
         text = name.isEmpty() ? tr("Folders more than %1 levels deep were left out").arg(n)
