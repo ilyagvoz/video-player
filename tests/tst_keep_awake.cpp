@@ -306,6 +306,78 @@ private slots:
                                                           "picture: it waited for mpv").arg(longest)));
     }
 
+    // An answer about the picture that comes only after its file has gone, or
+    // after it was stopped, is dropped (KeepAwake::readPicture()). The answers
+    // are held back (MpvPlayer::holdReadAnswersForTests()), as mpv can be that
+    // late on a busy computer: the film's answer ("a moving picture") comes
+    // only once a song (with a cover) has started after it, or right as the
+    // film is stopped, before a song starts. Either way it must not keep the
+    // screen on, not even for a moment, while the song plays. Each row fails
+    // if its half of the check is taken out: the file's generation, or idle.
+    void lateAnswerForAFileGoneIsDropped_data()
+    {
+        QTest::addColumn<bool>("stopFirst");
+        QTest::newRow("a song next") << false;
+        QTest::newRow("stopped, then a song") << true;
+    }
+    void lateAnswerForAFileGoneIsDropped()
+    {
+        QFETCH(bool, stopFirst);
+        Watched w;
+        const auto undo = qScopeGuard([&] { w.player->holdReadAnswersForTests(false); });
+        w.player->holdReadAnswersForTests(true);
+
+        // The film plays; its answer waits, so the screen isn't held yet.
+        w.player->load(media("clip_30s.mp4"));
+        w.player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(w.playing("clip_30s.mp4") && w.player->heldReadAnswersForTests() >= 1,
+                                 kTimeoutMs);
+        QVERIFY(!w.awake->isHeld());
+
+        if (stopFirst) {
+            // The film's answer comes as the player reports it has stopped,
+            // right after the watcher's own slot (slots run in the order
+            // they were connected), while the film's picture size is still
+            // reported (mpv drops it a moment later). The watcher asks again
+            // when the size goes: that answer is held back until the song
+            // has started, so it can't put things right before then.
+            bool sizeAtStop = false;
+            const QMetaObject::Connection atStop =
+                connect(w.player.get(), &MpvPlayer::idleChanged, this, [&](bool idle) {
+                    if (idle && w.player->heldReadAnswersForTests() > 0) {
+                        sizeAtStop = w.player->videoSize().isValid();
+                        w.player->passReadAnswersForTests();
+                    }
+                });
+            // Only this stop: sizeAtStop is gone after this block.
+            const auto disconnectAtStop = qScopeGuard([&] { disconnect(atStop); });
+            w.player->stop();
+            QTRY_VERIFY_WITH_TIMEOUT(w.player->isIdle() && !w.player->videoSize().isValid(), kTimeoutMs);
+            QVERIFY(!w.awake->isHeld());
+            QVERIFY2(!w.awake->state().movingPicture,
+                     "the answer about the film, come after it stopped, counts as a moving picture");
+            if (!sizeAtStop)
+                qInfo("the film's picture size was gone at the stop: the check on stopping is not put to the test");
+        }
+
+        // The song starts and plays; the film's answer (and the song's own,
+        // if still held) comes only now, the film's first. Its cover is a
+        // picture, so the song has a picture size, as the film had.
+        w.player->load(media("tone_cover.m4a"));
+        w.player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(w.playing("tone_cover.m4a"), kTimeoutMs);
+        QVERIFY2(!w.awake->isHeld() && w.requests->holds == 0,
+                 "the screen was kept on as the song started, by the answer about the film before it");
+        w.player->holdReadAnswersForTests(false);
+        QTest::qWait(200);
+
+        QVERIFY2(w.requests->holds == 0,
+                 "the screen was kept on during the song by the answer about the film before it");
+        QVERIFY(!w.awake->isHeld());
+        QVERIFY(!w.awake->state().movingPicture);
+        QVERIFY(!w.requests->outOfTurn);
+    }
+
     // The end: held on the last frame (as the last file of a list is), and
     // played to its end with nothing after it.
     void endLetsGo()

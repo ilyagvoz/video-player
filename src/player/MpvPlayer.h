@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <vector>
 
 class QTimer;
 
@@ -163,6 +164,15 @@ public:
     /// can tell whether a part of the app reads that way at such a moment.
     /// 0 (the default) waits for nothing.
     static void setReadDelayForTests(int ms);
+    /// Tests: while held, the answers to readMpvProperty() wait here, in the
+    /// order mpv sent them, and are passed on (still unless their `context`
+    /// is gone) when the hold ends, or by passReadAnswersForTests(), which
+    /// keeps holding the answers after them: so a test can have an answer
+    /// arrive after the next file has started, or at a moment of its
+    /// choice. heldReadAnswersForTests() counts those waiting.
+    void holdReadAnswersForTests(bool hold);
+    void passReadAnswersForTests();
+    int heldReadAnswersForTests() const { return int(m_heldReadAnswers.size()); }
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -382,6 +392,9 @@ private:
     };
     std::map<quint64, PendingRead> m_reads;
     quint64 m_lastRead = 0;
+    // holdReadAnswersForTests(): answers held back, with their values.
+    bool m_holdReadAnswers = false;
+    std::vector<std::pair<PendingRead, QVariant>> m_heldReadAnswers;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;
