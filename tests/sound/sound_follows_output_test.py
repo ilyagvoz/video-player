@@ -171,6 +171,11 @@ class Run:
             "PIPEWIRE_REMOTE": os.path.join(self.runtime, "no-pipewire"),
         })
         self.env.pop("PULSE_SINK", None)
+        # A Wayland display named relative to the runtime folder ("wayland-0")
+        # is looked for in it: keep pointing at the desktop's own.
+        wayland = os.environ.get("WAYLAND_DISPLAY", "")
+        if wayland and not os.path.isabs(wayland) and os.environ.get("XDG_RUNTIME_DIR"):
+            self.env["WAYLAND_DISPLAY"] = os.path.join(os.environ["XDG_RUNTIME_DIR"], wayland)
         self.server = None
         self.server_log = None
         self.app = None
