@@ -13,6 +13,21 @@
 namespace medialength {
 
 namespace {
+std::atomic<int> g_scanPauseUs{0};
+} // namespace
+
+void setScanPauseForTests(int microseconds)
+{
+    g_scanPauseUs.store(microseconds);
+}
+
+void pauseForTests()
+{
+    if (const int pause = g_scanPauseUs.load(std::memory_order_relaxed); pause > 0)
+        QThread::usleep(pause);
+}
+
+namespace {
 
 // Bitrates in kbit/s by [MPEG-1?][layer 1..3][index].
 constexpr std::array<std::array<std::array<int, 16>, 3>, 2> kBitrates{{
@@ -61,17 +76,30 @@ Frame parseHeader(const uchar *h)
 
 } // namespace
 
-std::optional<double> scanMpegAudio(const QString &path)
+std::optional<double> scanMpegAudio(const QString &path, const std::function<bool()> &goOn)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return std::nullopt;
     const qint64 size = file.size();
-    uchar *data = file.map(0, size);
+    const uchar *data = file.map(0, size);
     QByteArray buffer;
     if (!data) {
-        buffer = file.readAll();
-        data = reinterpret_cast<uchar *>(buffer.data());
+        // Where it can't be mapped: read whole, 1 MB at a time, asking
+        // between (on a slow drive each takes a tenth of a second or more).
+        constexpr qint64 kPart = 1024 * 1024;
+        buffer.reserve(size);
+        while (buffer.size() < size) {
+            if (goOn && !goOn())
+                return std::nullopt;
+            const QByteArray part = file.read(std::min(kPart, size - buffer.size()));
+            if (part.isEmpty())
+                break;
+            buffer += part;
+        }
+        if (buffer.size() != size)
+            return std::nullopt;
+        data = reinterpret_cast<const uchar *>(buffer.constData());
     }
     qint64 pos = 0;
     // An ID3v2 tag first (its size is "syncsafe": 7 bits a byte).
@@ -79,10 +107,20 @@ std::optional<double> scanMpegAudio(const QString &path)
         pos = 10 + ((qint64(data[6] & 0x7F) << 21) | ((data[7] & 0x7F) << 14) | ((data[8] & 0x7F) << 7)
                     | (data[9] & 0x7F)) + ((data[5] & 0x10) ? 10 : 0);
 
+    // Asked at every frame, and every 64 KB of bytes that are none (a long
+    // stretch of damage, a big tag or picture): on a slow drive reading
+    // their pages takes the time.
+    constexpr qint64 kAskEvery = 64 * 1024;
+    qint64 askAt = pos + kAskEvery;
     double seconds = 0;
     qint64 frames = 0;
     int skipped = 0;
     while (pos + 4 <= size) {
+        if (goOn && pos >= askAt) {
+            if (!goOn())
+                return std::nullopt;
+            askAt = pos + kAskEvery;
+        }
         const Frame f = parseHeader(data + pos);
         // A frame counts if the next one follows it (or the file ends),
         // so stray 0xFF bytes in a tag or in damage don't.
@@ -92,6 +130,10 @@ std::optional<double> scanMpegAudio(const QString &path)
             seconds += double(f.samples) / f.sampleRate;
             ++frames;
             pos += f.bytes;
+            if (goOn && !goOn())
+                return std::nullopt;
+            askAt = pos + kAskEvery;
+            pauseForTests();
             continue;
         }
         if (pos + 3 <= size && std::memcmp(data + pos, "TAG", 3) == 0 && size - pos == 128)
@@ -106,7 +148,7 @@ std::optional<double> scanMpegAudio(const QString &path)
     return seconds;
 }
 
-std::optional<double> scanAvi(const QString &path)
+std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
@@ -141,6 +183,11 @@ std::optional<double> scanAvi(const QString &path)
     qint64 frames = 0;
     qint64 pos = 12;
     while (const uchar *c = at(pos, 12 <= size - pos ? 12 : 8)) {
+        // At every chunk: on a slow drive reading each one's header takes
+        // the time, as the chunks follow close on each other.
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
         const quint32 bytes = u32(c + 4);
         if (is(c, "RIFF") || is(c, "LIST")) {
             if (size - pos >= 12 && is(c + 8, "strl"))
@@ -219,6 +266,24 @@ qint64 pastHeader(const uchar *data, qint64 at, qint64 size)
     return std::min(p, size);
 }
 
+// nextPicture(), searched kMotionJpegSearchPart at a time, asking `goOn`
+// between: a stretch with no picture in it (zeros left on a damaged card, a
+// recording cut short in a file made big ahead) takes a slow drive's time
+// to read, too. Each next part starts 2 bytes back, so a start marker
+// across the edge is found. -2: told to stop.
+qint64 nextPictureAsking(const uchar *data, qint64 from, qint64 until, const std::function<bool()> &goOn)
+{
+    for (;;) {
+        const qint64 end = std::min(until, from + kMotionJpegSearchPart);
+        const qint64 at = nextPicture(data, from, end);
+        if (at >= 0 || end >= until)
+            return at;
+        if (goOn && !goOn())
+            return -2;
+        from = end - 2;
+    }
+}
+
 } // namespace
 
 namespace {
@@ -244,15 +309,6 @@ const uchar *openMotionJpeg(QFile &file, QByteArray &buffer, qint64 readUpTo)
 
 } // namespace
 
-namespace {
-std::atomic<int> g_pauseEachPictureUs{0};
-} // namespace
-
-void setMotionJpegCountPauseForTests(int microseconds)
-{
-    g_pauseEachPictureUs.store(microseconds);
-}
-
 std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn)
 {
     QFile file(path);
@@ -261,33 +317,15 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
     if (!data)
         return std::nullopt;
     const qint64 size = file.size();
-    // The next picture's start, searched 8 MB at a time, asking `goOn`
-    // between: a stretch with no picture in it (zeros left on a damaged
-    // card, a recording cut short in a file made big ahead) takes a slow
-    // drive's time to read, too. Each next part starts 2 bytes back, so a
-    // start marker across the edge is found. -2: told to stop.
-    constexpr qint64 kPart = 8LL * 1024 * 1024;
-    const auto next = [&](qint64 from) -> qint64 {
-        for (;;) {
-            const qint64 until = std::min(size, from + kPart);
-            const qint64 at = nextPicture(data, from, until);
-            if (at >= 0 || until >= size)
-                return at;
-            if (goOn && !goOn())
-                return -2;
-            from = until - 2;
-        }
-    };
     double pictures = 0;
     qint64 p = 0;
-    for (; p >= 0; p = next(pastHeader(data, p, size))) {
+    for (; p >= 0; p = nextPictureAsking(data, pastHeader(data, p, size), size, goOn)) {
         ++pictures;
         // At each picture: on a slow drive reading its pages takes the
         // time, and the app's exit waits for this to stop.
         if (goOn && !goOn())
             return std::nullopt;
-        if (const int pause = g_pauseEachPictureUs.load(); pause > 0)
-            QThread::usleep(pause);
+        pauseForTests();
     }
     if (p == -2)
         return std::nullopt;
@@ -320,13 +358,18 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
         if (goOn && !goOn())
             return std::nullopt;
         const qint64 place = size / kPlaces * i;
-        qint64 p = nextPicture(data, place, std::min(size, place + kLookFor));
+        // Up to 16 MB of damage is searched: in parts, asking between.
+        qint64 p = nextPictureAsking(data, place, std::min(size, place + kLookFor), goOn);
         if (p >= 0)
-            p = nextPicture(data, pastHeader(data, p, size), std::min(size, p + kLookFor));
+            p = nextPictureAsking(data, pastHeader(data, p, size), std::min(size, p + kLookFor), goOn);
+        if (p == -2)
+            return std::nullopt;
         qint64 bytes = 0;
         int pictures = 0;
         for (; p >= 0 && pictures < kPicturesEach; ++pictures) {
-            const qint64 next = nextPicture(data, pastHeader(data, p, size), std::min(size, p + kLookFor));
+            const qint64 next = nextPictureAsking(data, pastHeader(data, p, size), std::min(size, p + kLookFor), goOn);
+            if (next == -2)
+                return std::nullopt;
             if (next < 0)
                 break;
             bytes += next - p;
