@@ -1970,6 +1970,55 @@ private slots:
         QCOMPARE(m_window->playlist()->current(), song);
     }
 
+    void nothingWaitingStartsAfterThePersonsOwnStop_data()
+    {
+        QTest::addColumn<bool>("next");   // Next pressed, or B's row picked
+        QTest::newRow("a row picked") << false;
+        QTest::newRow("Next pressed") << true;
+    }
+
+    void nothingWaitingStartsAfterThePersonsOwnStop()
+    {
+        // A and B are in the list, stopped. From a drive that hangs, the
+        // subtitles of a show are added, then a song from the local disk:
+        // the song waits for the subtitles, opened first. Meanwhile the
+        // person plays B (picks its row, or presses Next) and stops it.
+        // Once the drive says the subtitles have nothing to play, nothing
+        // starts: the song stopped waiting when B played.
+        REQUIRE_SLOW_DRIVE();
+        QFETCH(bool, next);
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString subtitles = share.path() + QStringLiteral("/Show/Show S01E01.srt");
+        QVERIFY(makeFile(subtitles));
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        m_window->addFiles({subtitles});
+        m_window->addFiles({song});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, b, song}));
+        QCOMPARE(m_window->player()->requestedFile(), a);   // the song waits
+        if (next)
+            m_window->playNext();
+        else
+            m_window->playRow(1);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        slowdrive::reset();
+        QTest::qWait(200);
+        QCOMPARE(m_window->player()->requestedFile(), b);
+        QVERIFY(m_window->player()->isIdle());
+    }
+
     void undoAfterTheSlowDriveAnsweredWhileClearedBringsTheFilmBack()
     {
         // As above, but the drive answers between the Clear and the Undo:

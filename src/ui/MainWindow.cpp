@@ -1483,6 +1483,10 @@ void MainWindow::playCurrent()
     m_goneCheckPath.clear();
     m_goneCheckWaits = false;
     m_waitingForMore = false;
+    // Something plays now (a row picked, Play, Next, a new list): files that
+    // were waiting to start no longer do, so none starts by itself later,
+    // after the person's own Stop.
+    m_heldStarts.clear();
     // Another file asked for (Next pressed before the file Undo brought back
     // had loaded): Undo's way back is for that file's own load, so a late
     // report that it loaded must not seek this one.
