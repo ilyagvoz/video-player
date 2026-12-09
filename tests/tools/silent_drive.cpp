@@ -87,6 +87,8 @@ bool isSilent(int fd, off_t *after)
     const char *path = std::getenv("VP_SILENT_FILE");
     if (!path || !*path)
         return false;
+    dev_t dev;
+    ino_t ino;
     {
         const std::lock_guard<std::mutex> lock(g_lock);
         if (g_path != path) {
@@ -104,9 +106,11 @@ bool isSilent(int fd, off_t *after)
         if (!g_found)
             return false;
         *after = g_after;
+        dev = g_dev;   // read under the lock: another thread may change them
+        ino = g_ino;
     }
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != g_dev || st.st_ino != g_ino)
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != dev || st.st_ino != ino)
         return false;
     if (const char *only = std::getenv("VP_SILENT_THREAD"); only && *only) {
         char name[64] = {};
