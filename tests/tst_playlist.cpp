@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <random>
 
 #ifdef Q_OS_LINUX
 #include <ctime>
@@ -1384,6 +1385,32 @@ private slots:
         }
     }
 
+    void namesOfTheSameNumberKeepAFixedOrder()
+    {
+        // "Track 1", "Track 01" and "Track 001" are the same number and the
+        // same letters: naturalSortKey() can't tell them apart, and the
+        // plain text decides ("001" before "01" before "1"), as in
+        // naturalCompare(). A folder of them read from the disk, created in
+        // a shuffled order, plays in that one order.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/Same";
+        QVERIFY(QDir().mkpath(root));
+        QStringList names;
+        for (int n = 1; n <= 300; ++n) {
+            for (const char *pad : {"", "0", "00"})
+                names.append(QStringLiteral("Track %1%2.mp3").arg(QLatin1String(pad)).arg(n));
+        }
+        QStringList shuffled = names;
+        std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937(20261209));
+        for (const QString &name : shuffled)
+            touch(root, name);
+        QStringList expected = names;
+        std::sort(expected.begin(), expected.end(), media::naturalLess);
+        QCOMPARE(expected.mid(0, 4), QStringList({"Track 001.mp3", "Track 01.mp3", "Track 1.mp3", "Track 002.mp3"}));
+        QCOMPARE(relative(root, media::expandPaths({root})), expected);
+    }
+
     void firstFileOfAHugeFolderCostsLittleWork()
     {
         // The first file of a folder of 25,000 can play only once all of
@@ -1393,8 +1420,11 @@ private slots:
         // played (tst_big_folder's openAFolderOf25000Files). Now about
         // 0.1 s. Counted as the thread's own CPU time, which a busy machine
         // hardly changes, so this fails on the slow sort, not on a slow
-        // machine. Linux only: CI's Debug build, which these figures are
-        // for.
+        // machine. Hardly: cache misses, page faults and kernel time can
+        // only add to it, and beside heavy load one scan in about a hundred
+        // came to just over the bar. So the best of three scans counts:
+        // the old sort's work (0.33-0.45 s) is in every one of them. Linux
+        // only: CI's Debug build, which these figures are for.
 #ifndef Q_OS_LINUX
         QSKIP("The thread's CPU time is measured on Linux only");
 #else
@@ -1410,21 +1440,29 @@ private slots:
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
             return qint64(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
         };
-        const qint64 start = cpuMs();
-        qint64 firstAt = -1;
-        QString first;
-        media::scanPaths({root}, [&](const QStringList &files) {
-            if (firstAt < 0) {
-                firstAt = cpuMs() - start;
-                first = files.first();
-            }
-        }, [&] { return firstAt < 0; }, media::scanFileLimit(), media::scanFolderLimit());
-        QCOMPARE(first, root + "/Track 1.mp3");
+        qint64 best = -1;
+        QStringList times;
+        for (int round = 0; round < 3; ++round) {
+            const qint64 start = cpuMs();
+            qint64 firstAt = -1;
+            QString first;
+            media::scanPaths({root}, [&](const QStringList &files) {
+                if (firstAt < 0) {
+                    firstAt = cpuMs() - start;
+                    first = files.first();
+                }
+            }, [&] { return firstAt < 0; }, media::scanFileLimit(), media::scanFolderLimit());
+            QCOMPARE(first, root + "/Track 1.mp3");
+            best = best < 0 ? firstAt : std::min(best, firstAt);
+            times.append(QString::number(firstAt));
+        }
         if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))
-            qInfo("first of 25,000 files handed over after %lld ms of the thread's own time", firstAt);
-        QVERIFY2(firstAt < kHugeFolderFirstFileCpuMs,
-                 qPrintable(QStringLiteral("the first of 25,000 files took %1 ms of the reading thread's own time")
-                                .arg(firstAt)));
+            qInfo("first of 25,000 files handed over after %s ms of the thread's own time",
+                  qPrintable(times.join(QStringLiteral(", "))));
+        QVERIFY2(best < kHugeFolderFirstFileCpuMs,
+                 qPrintable(QStringLiteral("the first of 25,000 files took %1 ms of the reading thread's own time "
+                                           "at best (%2 ms)")
+                                .arg(best).arg(times.join(QStringLiteral(", ")))));
 #endif
     }
 
