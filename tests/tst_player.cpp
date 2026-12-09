@@ -3101,7 +3101,10 @@ private slots:
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0, kTimeoutMs);
+        // Counted, not mpv's own length: until its format is known, that is
+        // how far mpv has read (1 s or so), and a seek stops there.
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
         player.seekTo(45, true);
         QTRY_VERIFY2_WITH_TIMEOUT(ended.count() > 0
                                       || (!player.isSeeking() && std::abs(player.shownPosition() - 29.96) < 0.005),
