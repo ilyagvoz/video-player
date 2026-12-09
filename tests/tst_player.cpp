@@ -47,6 +47,7 @@
 #endif
 
 #include <atomic>
+#include <mutex>
 
 namespace {
 QString media(const char *name)
@@ -62,6 +63,64 @@ void showLog(MpvPlayer &player)
         qInfo("mpv %s: %s", qPrintable(level), qPrintable(text));
     });
 }
+
+// While it lives, writes `more` to the end of the file at `path` as soon as
+// a count of a raw Motion JPEG file's pictures, or the estimate of their
+// number, has opened it (medialength::setOpenedHookForTests()), as a camera
+// that still records the file writes on meanwhile. Other files are left
+// alone. times(): how often it has written.
+class GrowWhenOpened
+{
+public:
+    GrowWhenOpened(const QString &path, const QByteArray &more)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(state().mutex);
+            state().path = QFileInfo(path).absoluteFilePath();
+            state().more = more;
+            state().times = 0;
+        }
+        medialength::setOpenedHookForTests(&grow);
+    }
+    ~GrowWhenOpened()
+    {
+        medialength::setOpenedHookForTests(nullptr);
+        const std::lock_guard<std::mutex> lock(state().mutex);
+        state().path.clear();
+    }
+    GrowWhenOpened(const GrowWhenOpened &) = delete;
+    GrowWhenOpened &operator=(const GrowWhenOpened &) = delete;
+
+    int times() const
+    {
+        const std::lock_guard<std::mutex> lock(state().mutex);
+        return state().times;
+    }
+
+private:
+    struct State
+    {
+        std::mutex mutex;
+        QString path;
+        QByteArray more;
+        int times = 0;
+    };
+    static State &state()
+    {
+        static State s;
+        return s;
+    }
+    // On the thread that counts.
+    static void grow(const QString &path)
+    {
+        const std::lock_guard<std::mutex> lock(state().mutex);
+        if (state().path.isEmpty() || QFileInfo(path).absoluteFilePath() != state().path)
+            return;
+        QFile f(path);
+        if (f.open(QIODevice::Append) && f.write(state().more) == state().more.size())
+            ++state().times;
+    }
+};
 
 // Writes a song (a quiet 440 Hz tone, mono 16-bit PCM WAV at
 // 8 kHz) of `seconds` to `path`: long enough for 5-second jumps, with no
@@ -4026,6 +4085,75 @@ private slots:
         player.seekTo(10.4, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.shownPosition() - 10.4) < 0.005, qPrintable(QString::number(player.shownPosition())));
+        QCOMPARE(ended.count(), 0);
+        player.stop();
+    }
+
+    // A raw Motion JPEG file that a camera still writes grows while its
+    // pictures are counted, or their number estimated: what was written
+    // after the file was opened isn't looked at (mpv's length grows past
+    // the count as it reads on: rawMotionJpegStillBeingWrittenGrows()).
+    // The count used to search up to the file's new size, past the part of
+    // it that it had mapped, and the app crashed (SIGSEGV) now and then
+    // when it opened a file still being written. Here 4 MB is written the
+    // moment the count opens a 650 KB file.
+    void motionJpegCountOfAFileStillBeingWritten()
+    {
+        const QByteArray big = picture("jpeg_160x90.mjpeg");
+        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, big.repeated(250)));
+        {
+            GrowWhenOpened grow(path, small.repeated(8000));
+            QCOMPARE(medialength::countMotionJpeg(path), std::optional<double>(250));
+            QCOMPARE(grow.times(), 1);
+        }
+        QVERIFY(writeFile(path, big.repeated(250)));
+        {
+            GrowWhenOpened grow(path, small.repeated(8000));
+            const std::optional<double> estimate = medialength::estimateMotionJpeg(path);
+            QCOMPARE(grow.times(), 1);
+            QVERIFY(estimate);
+            QVERIFY2(std::abs(*estimate - 250) < 250 * 0.02, qPrintable(QString::number(*estimate)));
+        }
+    }
+
+    // The same in the player, whose count runs on a thread of its own: the
+    // file it plays grows by 320 s the moment the count opens it. The count
+    // says what the file held then (10 s), and the file plays on past it.
+    void motionJpegWrittenOnAsItIsCountedPlaysOn()
+    {
+        const QByteArray big = picture("jpeg_160x90.mjpeg");
+        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, big.repeated(250)));   // 10 s so far
+        GrowWhenOpened grow(path, small.repeated(8000));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QList<double> lengths;
+        connect(&player, &MpvPlayer::durationChanged, this, [&](double s) { lengths << s; });
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::any_of(lengths.cbegin(), lengths.cend(),
+                                              [](double s) { return std::abs(s - 10.0) < 0.001; }),
+                                  "the count of what the file held when it was opened", kTimeoutMs);
+        QCOMPARE(grow.times(), 1);
+        player.seekTo(9.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 10.5, kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > player.position(),
+                                  qPrintable(QStringLiteral("%1 s at %2 s").arg(player.duration()).arg(player.position())),
+                                  kTimeoutMs);
+        QCOMPARE(player.videoSize(), QSize(64, 36));
         QCOMPARE(ended.count(), 0);
         player.stop();
     }

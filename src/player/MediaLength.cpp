@@ -28,6 +28,15 @@ void pauseForTests()
 }
 
 namespace {
+std::atomic<void (*)(const QString &)> g_openedHook{nullptr};
+} // namespace
+
+void setOpenedHookForTests(void (*hook)(const QString &path))
+{
+    g_openedHook.store(hook);
+}
+
+namespace {
 
 // Bitrates in kbit/s by [MPEG-1?][layer 1..3][index].
 constexpr std::array<std::array<std::array<int, 16>, 3>, 2> kBitrates{{
@@ -289,22 +298,38 @@ qint64 nextPictureAsking(const uchar *data, qint64 from, qint64 until, const std
 namespace {
 
 // The file mapped (only the pages looked at are read), or, where it can't
-// be, read whole up to `readUpTo` bytes. Null if neither, or if it doesn't
-// start with a JPEG picture.
-const uchar *openMotionJpeg(QFile &file, QByteArray &buffer, qint64 readUpTo)
+// be, read whole up to `readUpTo` bytes; `size` is set to the bytes that
+// the answer holds. Null if neither, or if it doesn't start with a JPEG
+// picture.
+//
+// A file that a camera still writes grows meanwhile: what it held when it
+// was opened is all that is looked at, never the file's size asked again
+// later. The bytes past those that were mapped aren't there to read (the
+// app crashed on them, SIGSEGV), and what is written after the count isn't
+// in it anyway: mpv's own length grows past it as mpv reads on (MpvPlayer).
+const uchar *openMotionJpeg(QFile &file, QByteArray &buffer, qint64 readUpTo, qint64 &size)
 {
-    if (!file.open(QIODevice::ReadOnly) || file.size() < 4)
+    size = 0;
+    if (!file.open(QIODevice::ReadOnly))
         return nullptr;
-    const uchar *data = file.map(0, file.size());
+    const qint64 bytes = file.size();
+    if (bytes < 4)
+        return nullptr;
+    const uchar *data = file.map(0, bytes);
+    if (const auto hook = g_openedHook.load())
+        hook(file.fileName());
     if (!data) {
-        if (file.size() > readUpTo)
+        if (bytes > readUpTo)
             return nullptr;
-        buffer = file.readAll();
-        if (buffer.size() != file.size())
+        buffer = file.read(bytes);
+        if (buffer.size() != bytes)
             return nullptr;
         data = reinterpret_cast<const uchar *>(buffer.constData());
     }
-    return nextPicture(data, 0, 3) == 0 ? data : nullptr;
+    if (nextPicture(data, 0, 3) != 0)
+        return nullptr;
+    size = bytes;
+    return data;
 }
 
 } // namespace
@@ -313,10 +338,10 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
 {
     QFile file(path);
     QByteArray buffer;
-    const uchar *data = openMotionJpeg(file, buffer, kMotionJpegQuickCountBytes);
+    qint64 size = 0;
+    const uchar *data = openMotionJpeg(file, buffer, kMotionJpegQuickCountBytes, size);
     if (!data)
         return std::nullopt;
-    const qint64 size = file.size();
     double pictures = 0;
     qint64 p = 0;
     for (; p >= 0; p = nextPictureAsking(data, pastHeader(data, p, size), size, goOn)) {
@@ -336,10 +361,10 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
 {
     QFile file(path);
     QByteArray buffer;
-    const uchar *data = openMotionJpeg(file, buffer, kMotionJpegQuickCountBytes);
+    qint64 size = 0;
+    const uchar *data = openMotionJpeg(file, buffer, kMotionJpegQuickCountBytes, size);
     if (!data)
         return std::nullopt;
-    const qint64 size = file.size();
     // At each of 256 places spread evenly over the bytes, the pictures a
     // byte holds there: from the first picture that starts after the
     // place, the next two pictures over the bytes they take (a picture's
