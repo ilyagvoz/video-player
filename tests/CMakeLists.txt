@@ -34,6 +34,17 @@ set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(vp_silent_drive MODULE tools/silent_drive.cpp)
     target_link_libraries(vp_silent_drive PRIVATE ${CMAKE_DL_LIBS})
+    # The stand-in itself: a waiting look goes on once the "server answers
+    # again" file exists, also when that file lies in the folder whose
+    # looks wait (it crashed there once). Well under 1 s.
+    add_executable(silent_release_probe tools/silent_release_probe.cpp)
+    find_package(Threads REQUIRED)
+    target_link_libraries(silent_release_probe PRIVATE Threads::Threads)
+    add_dependencies(silent_release_probe vp_silent_drive)
+    add_test(NAME silent_drive_release_in_looks
+             COMMAND $<TARGET_FILE:silent_release_probe> "${CMAKE_CURRENT_BINARY_DIR}/silent-release-probe")
+    set_tests_properties(silent_drive_release_in_looks PROPERTIES TIMEOUT 30
+        ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:vp_silent_drive>")
 endif()
 
 # A crash report that shows the thread that crashed (tests/CrashReport.cpp):
@@ -206,10 +217,12 @@ if(VP_APP_QUIT_TEST)
     # client did (16-57 s on a stand-in share). The third: only the count of
     # an MP3's length is stuck (reads from Qt's thread pool alone wait), and
     # the quit must not wait for it either (~QApplication would). The
-    # fourth: a file on the share fails to open and only the player's look
-    # at why is stuck (src/player/DiskLooks.h): the quit must end by the
-    # quick exit, not run the rest of its teardown beside that look. About
-    # 3 s each.
+    # fourth: only one of the app's looks at a file on the share is stuck
+    # (src/player/DiskLooks.h), each kind in turn, one app run each: why a
+    # file failed to open, a film's size, whether a file is gone, how the
+    # app's streams read it. The quit must end by the quick exit, not run
+    # the rest of its teardown beside that look: a kind the app's end
+    # doesn't count fails its row. About 3 s each, the fourth about 6 s.
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(vp_silent_app
             ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
@@ -228,9 +241,13 @@ if(VP_APP_QUIT_TEST)
         # Its proof is the quick exit's own line (without it the app ends at
         # once anyway, beside the stuck look); 3 s, as its last wait takes
         # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
-        # starved computer).
+        # starved computer). One test, its four kinds in turn: one display,
+        # and no four tests at once on CI's few cores.
         add_test(NAME app_quit_with_look_stuck
                  COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
+                         --looks failed,size,gone,route
+                         --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
+                         --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
         set_tests_properties(app_close_with_drive_silent app_quit_with_drive_silent app_quit_with_count_stuck
                              app_quit_with_look_stuck PROPERTIES TIMEOUT 120)

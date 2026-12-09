@@ -13,8 +13,10 @@
 //   VP_SILENT_AFTER    the byte from which reads wait (default 0)
 //   VP_SILENT_MARKER   a file created when the first read starts to wait, so
 //                      a test knows the reader is stuck now
-//   VP_SILENT_RELEASE  a file whose existence lets waiting reads go on (the
-//                      server answers again); unset: they wait for ever
+//   VP_SILENT_RELEASE  a file whose existence lets waiting reads and looks
+//                      go on (the server answers again); unset: they wait
+//                      for ever. It may lie in the VP_SILENT_LOOKS folder:
+//                      this library's own look for it never waits
 //   VP_SILENT_THREAD   only reads from threads whose name has this in it
 //                      wait (e.g. "pooled": Qt's thread pool, where the app
 //                      counts a file's length); unset: every thread's
@@ -144,8 +146,13 @@ bool isSilent(int fd, off_t *after)
 
 bool released()
 {
+    // The C library's own: this library's access() waits for a path under
+    // VP_SILENT_LOOKS, by asking released(), which would ask again, and
+    // again, until the stack runs out, were the file in that folder
+    // (tools/silent_release_probe.cpp).
+    static const auto realAccess = realFn<int (*)(const char *, int)>("access");
     const char *path = std::getenv("VP_SILENT_RELEASE");
-    return path && *path && access(path, F_OK) == 0;
+    return path && *path && realAccess(path, F_OK) == 0;
 }
 
 // The server doesn't answer: wait until it does (released()), or for ever.
