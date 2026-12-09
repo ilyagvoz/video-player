@@ -14,12 +14,14 @@
 #include <algorithm>
 #include <memory>
 
-#if defined(Q_OS_WIN)
+// The system's own request is checked on each system (the guards are the
+// compiler's own names, which moc sees as the compiler does).
+#if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
 #  define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0
 #  include <CoreFoundation/CoreFoundation.h>
 #  include <IOKit/pwr_mgt/IOPMLib.h>
@@ -91,7 +93,7 @@ struct Watched
     }
 };
 
-#if defined(VP_HAVE_QTDBUS) && !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+#if defined(VP_HAVE_QTDBUS)
 // A screen saver as the desktop has it, on the test's own session bus.
 class FakeScreenSaver : public QObject, protected QDBusContext
 {
@@ -364,7 +366,7 @@ private slots:
 
     // --- the system's own request ------------------------------------------
 
-#if defined(Q_OS_WIN)
+#if defined(_WIN32)
     // SetThreadExecutionState gives back the state it replaces: setting the
     // held state again shows what was in force, and changes nothing.
     void windowsKeepsTheDisplayOn()
@@ -386,7 +388,7 @@ private slots:
         backend.reset();   // let go when it goes
         QCOMPARE(inForce(), EXECUTION_STATE(ES_CONTINUOUS));
     }
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
     // The assertions macOS lists for this process (as `pmset -g assertions`
     // shows them) that keep the display from sleeping.
     static int displayAssertions()

@@ -68,7 +68,7 @@ private:
 #elif defined(Q_OS_MACOS)
 
 // An IOKit power assertion, as Apple's own players take: the display doesn't
-// dim or sleep while it is held, and so the Mac doesn't idle-sleep either.
+// dim or sleep while it is held (as mpv's own Mac window asks).
 // `pmset -g assertions` lists it while it is held.
 class MacBackend final : public Backend
 {
@@ -84,7 +84,7 @@ public:
             return;
         IOPMAssertionID id = kIOPMNullAssertionID;
         const IOReturn result = IOPMAssertionCreateWithName(
-            kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
+            kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
             CFSTR("Video Player is playing a video"), &id);
         if (result == kIOReturnSuccess)
             m_id = id;
