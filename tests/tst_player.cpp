@@ -2861,6 +2861,27 @@ private slots:
         QCOMPARE(asked, 462 + 11);
     }
 
+    // An MP3's count asks to go on at every frame. Told to stop at a frame
+    // partway, it gives no length at all: what it had counted so far would
+    // be too short. (The test above stops it in damage, a different ask.)
+    void mpegAudioScanStoppedGivesNoLength()
+    {
+        const QString path = media("vbr_noxing.mp3");
+        int asked = 0;
+        const std::optional<double> whole = medialength::scanMpegAudio(path, [&] { return ++asked > 0; });
+        QVERIFY2(whole && std::abs(*whole - 12.0) < 0.1, qPrintable(QString::number(whole.value_or(-1))));
+        const int all = asked;
+        QCOMPARE(all, 462);   // one ask a frame, none for damage
+        // Stopped halfway through the frames: no further asks, no length.
+        asked = 0;
+        QVERIFY(!medialength::scanMpegAudio(path, [&] { return ++asked <= all / 2; }));
+        QCOMPARE(asked, all / 2 + 1);
+        // Stopped at the very last ask: still no length.
+        asked = 0;
+        QVERIFY(!medialength::scanMpegAudio(path, [&] { return ++asked < all; }));
+        QCOMPARE(asked, all);
+    }
+
     // An AVI written to a pipe never gets its header filled in: it claims
     // 2^30 frames, and FFmpeg says 76 minutes for this 12 s file. The
     // player counts its frames.
