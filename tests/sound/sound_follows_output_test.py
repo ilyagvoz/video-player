@@ -106,6 +106,7 @@ class Recorder:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
         self.file.close()
 
 
@@ -171,7 +172,9 @@ class Run:
         })
         self.env.pop("PULSE_SINK", None)
         self.server = None
+        self.server_log = None
         self.app = None
+        self.app_log = None
         self.recorders = {}
         self.headphones_module = None
         self.samples = []   # (time, peak on speakers, peak on headphones)
@@ -194,6 +197,7 @@ class Run:
         # of a monitor (the test's own) would move with it.
         server_env = dict(self.env)
         server_env.pop("PULSE_SERVER", None)
+        self.server_log = open(os.path.join(self.tmp, "pulseaudio.log"), "wb")
         self.server = subprocess.Popen(
             [self.tools["pulseaudio"], "-n", "--daemonize=no", "--exit-idle-time=-1",
              "--disallow-exit", "--use-pid-file=no", "--log-target=stderr", "--log-level=notice",
@@ -202,8 +206,7 @@ class Run:
              "-L", "module-null-source source_name=mic",
              "-L", "module-stream-restore",
              "-L", "module-default-device-restore"],
-            env=server_env, stdout=subprocess.DEVNULL,
-            stderr=open(os.path.join(self.tmp, "pulseaudio.log"), "wb"))
+            env=server_env, stdout=subprocess.DEVNULL, stderr=self.server_log)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if self.server.poll() is not None:
@@ -375,6 +378,10 @@ class Run:
                 self.server.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.server.kill()
+                self.server.wait()
+        for f in (self.app_log, self.server_log):
+            if f:
+                f.close()
 
     def show_logs(self):
         for name in ("app.log", "pulseaudio.log"):
