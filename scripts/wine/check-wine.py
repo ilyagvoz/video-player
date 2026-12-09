@@ -29,7 +29,7 @@ Phases (in this order; --phases picks some):
              open window plays them; the registry's open command, run as
              Explorer runs it, does the same for a file with an odd name
              (accents, Japanese, emoji, # & %); then an emoji-named file plays
-             in 20 fresh starts, with the machine's colour emoji font in place
+             in 40 fresh starts, with the machine's colour emoji font in place
              (scripts/wine/qt-patches)
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
@@ -790,16 +790,22 @@ def phase_open(a):
     check_emoji_starts(a, exe, outdir)
 
 
-def check_emoji_starts(a, exe, outdir, starts=20):
+def check_emoji_starts(a, exe, outdir, starts=40):
     """Qt 6.4.2's GDI font code read outline metrics that GDI never gave for
     a colour bitmap emoji font such as Noto Color Emoji, which Wine offers
     from the machine's fonts, and crashed in about half of the starts that
     drew an emoji (scripts/wine/qt-patches). The crash needs a fresh start,
     a straight one (no console), and such a font: so many starts, each
-    playing one emoji-named file to its end."""
+    playing one emoji-named file to its end. Unpatched, it crashed at start 8
+    and 11 of 20; at a 5 % crash rate 20 starts miss it about a third of the
+    time, 40 about one time in eight. Each start takes about 3.5 s."""
     colour = sh("fc-list", ":color=true", "--format", "%{family[0]}\n")
     if not colour:
-        note("no colour emoji font on this machine: emoji-named starts not checked")
+        # Without such a font the crash can't happen, so passing would prove
+        # nothing: a failure, not a skip (build-and-test.sh installs
+        # fonts-noto-color-emoji).
+        log(False, f"an emoji-named file plays in {starts} fresh starts, with a colour emoji font in place",
+            "no colour emoji font visible (fc-list :color=true is empty): install fonts-noto-color-emoji")
         return
     name = "Ünïcødé ✨ 🎬.mp4"
     f = os.path.join(outdir, "emoji-starts", name)
