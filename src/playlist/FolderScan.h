@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MediaFiles.h"
+
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
@@ -53,6 +55,11 @@ public:
     /// What was asked for, as given.
     QStringList paths() const { return m_paths; }
 
+    /// What the reading left out because it reached its bounds
+    /// (media::kMaxFiles, media::kMaxFolders, media::kMaxFolderDepth). Set
+    /// by the time finished() is sent.
+    media::LeftOut leftOut() const { return m_leftOut; }
+
 signals:
     /// The next files of the list (never empty).
     void filesFound(const QStringList &files);
@@ -80,6 +87,7 @@ private:
     std::shared_ptr<Shared> m_shared = std::make_shared<Shared>();
     QPointer<QThread> m_thread;   // deletes itself once it has ended
     bool m_running = false;
+    media::LeftOut m_leftOut;
     QTimer *m_batchTimer;         // sends what waits, 100 ms after the last batch
     bool m_sentAny = false;       // the first batch went out
     QElapsedTimer m_sinceSent;    // since the last batch (or the start)

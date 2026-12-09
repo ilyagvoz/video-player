@@ -9,8 +9,12 @@
 #             same, read on a thread of its own for big folders
 #   instance/ SingleInstance - one window for all opens: a later start hands
 #             its files to the running app (local socket / named pipe)
+#   power/    KeepAwake - the screen stays on while a video plays
+#             (docs/keep-awake.md)
 # ---------------------------------------------------------------------------
 add_library(vp_core STATIC
+    player/LocalStreams.cpp
+    player/LocalStreams.h
     player/MediaLength.cpp
     player/MediaLength.h
     player/MidiStream.cpp
@@ -19,6 +23,14 @@ add_library(vp_core STATIC
     player/MpvPlayer.h
     player/PlaybackPolicy.cpp
     player/PlaybackPolicy.h
+    player/Ra144TimeFix.cpp
+    player/Ra144TimeFix.h
+    player/RealAudio1.cpp
+    player/RealAudio1.h
+    player/RealMediaIndex.cpp
+    player/RealMediaIndex.h
+    player/WavHeaderFix.cpp
+    player/WavHeaderFix.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp
@@ -31,12 +43,28 @@ add_library(vp_core STATIC
     playlist/FolderScan.h
     instance/SingleInstance.cpp
     instance/SingleInstance.h
+    power/KeepAwake.cpp
+    power/KeepAwake.h
+    power/SystemKeepAwake.cpp
 )
 target_include_directories(vp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
 if(WIN32)
     # SingleInstance checks which account the running player belongs to.
     target_link_libraries(vp_core PRIVATE advapi32)
+endif()
+# The screen stays on while a video plays (power/SystemKeepAwake.cpp): an
+# IOKit power assertion on macOS; on Linux the desktop's screen saver over
+# D-Bus, where Qt has its D-Bus module (else nothing is asked). Windows needs
+# only kernel32.
+if(APPLE)
+    target_link_libraries(vp_core PRIVATE "-framework IOKit" "-framework CoreFoundation")
+elseif(NOT WIN32)
+    find_package(Qt6 QUIET COMPONENTS DBus)
+    if(TARGET Qt6::DBus)
+        target_link_libraries(vp_core PRIVATE Qt6::DBus)
+        target_compile_definitions(vp_core PRIVATE VP_HAVE_QTDBUS)
+    endif()
 endif()
 
 # The General MIDI instrument set that MIDI files play with

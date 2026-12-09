@@ -3,18 +3,81 @@
 // gets mpv's simple drawing mode. No media or display needed, except the last
 // test, which checks the options reach a real (headless) libmpv.
 
+#include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimeZone>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrl>
 
 #include <mpv/client.h>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+
+#include <string>
+#endif
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
+
 using namespace playback;
+using Outcome = HwdecFailureDetector::Outcome;
+
+namespace {
+
+enum Decoder { Fails, Works, Software };
+
+// Plays files as the app does: a fresh detector per file, mpv's log line for
+// a failed hardware frame, mpv's hwdec-current, then hwdecmemory::record()
+// with the file's id. The settings file is the only thing kept between plays,
+// as between two starts of the app.
+struct Plays
+{
+    QTemporaryDir dir;
+    QSettings s{dir.filePath(QStringLiteral("t.ini")), QSettings::IniFormat};
+    QString version = QStringLiteral("0.1.0");
+    const QDateTime t0 = QDateTime(QDate(2026, 12, 6), QTime(6, 0), QTimeZone::utc());
+
+    hwdecmemory::Result play(const QString &path, Decoder decoder, int day,
+                             const QString &codec = QStringLiteral("h264"))
+    {
+        HwdecFailureDetector d;
+        d.fileStarted();
+        if (decoder == Fails)
+            d.logLine(QStringLiteral("vd"), QStringLiteral("Error while decoding frame (hardware decoding)!"));
+        const Outcome o = d.hwdecReported(decoder == Works ? QStringLiteral("vaapi") : QStringLiteral("no"));
+        return hwdecmemory::record(s, o, codec, hwdecmemory::fileId(path), version, t0.addDays(day));
+    }
+
+    // What the app's next start would leave out of hardware decoding.
+    QStringList remembered(int day) { return hwdecmemory::load(s, version, t0.addDays(day)); }
+};
+
+// A stand-in for the disk's answer about case (hwdecmemory::mac::CaseQuery):
+// says `fakeAnswer` and keeps each path it was asked about.
+long fakeAnswer = 0;
+QStringList fakeAsked;
+long fakeCaseQuery(const QString &path)
+{
+    fakeAsked << path;
+    return fakeAnswer;
+}
+
+[[maybe_unused]] bool writeFile(const QString &path)   // unused on Windows
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write("not really a film") > 0;
+}
+
+} // namespace
 
 class TestPlayback : public QObject
 {
@@ -101,18 +164,18 @@ private slots:
         d.logLine(QStringLiteral("ffmpeg/video"),
                   QStringLiteral("prores: vt decoder cb: output image buffer is null: -19092, reconfig 1"));
         d.logLine(QStringLiteral("vd"), QStringLiteral("Error while decoding frame (hardware decoding)!"));
-        QVERIFY(d.hwdecReported(QStringLiteral("no")));
-        QVERIFY(!d.hwdecReported(QStringLiteral("no")));   // once per file
+        QCOMPARE(d.hwdecReported(QStringLiteral("no")), Outcome::HardwareFailed);
+        QCOMPARE(d.hwdecReported(QStringLiteral("no")), Outcome::None);   // once per file
     }
 
     void detectorIgnoresWorkingHardware()
     {
         HwdecFailureDetector d;
         d.fileStarted();
-        QVERIFY(!d.hwdecReported(QStringLiteral("videotoolbox")));
+        QCOMPARE(d.hwdecReported(QStringLiteral("videotoolbox")), Outcome::HardwareWorked);
         // A damaged frame later in the file is not the decoder's fault.
         d.logLine(QStringLiteral("vd"), QStringLiteral("Error while decoding frame (hardware decoding)!"));
-        QVERIFY(!d.hwdecReported(QStringLiteral("no")));
+        QCOMPARE(d.hwdecReported(QStringLiteral("no")), Outcome::None);
     }
 
     void detectorIgnoresSoftwareWithoutHardwareError()
@@ -120,7 +183,7 @@ private slots:
         HwdecFailureDetector d;
         d.fileStarted();   // e.g. VP8: no hardware decoder, or hwdec=no
         d.logLine(QStringLiteral("vd"), QStringLiteral("Error while decoding frame!"));
-        QVERIFY(!d.hwdecReported(QStringLiteral("no")));
+        QCOMPARE(d.hwdecReported(QStringLiteral("no")), Outcome::None);
     }
 
     void detectorAcceptsAnotherHardwareDecoder()
@@ -128,17 +191,335 @@ private slots:
         HwdecFailureDetector d;   // Windows: d3d11va fails, nvdec works
         d.fileStarted();
         d.logLine(QStringLiteral("vd"), QStringLiteral("Error while decoding frame (hardware decoding)!"));
-        QVERIFY(!d.hwdecReported(QStringLiteral("nvdec")));
+        QCOMPARE(d.hwdecReported(QStringLiteral("nvdec")), Outcome::HardwareWorked);
     }
 
     void detectorResetsPerFile()
     {
         HwdecFailureDetector d;
-        QVERIFY(!d.hwdecReported(QStringLiteral("no")));   // before any file
+        QCOMPARE(d.hwdecReported(QStringLiteral("no")), Outcome::None);   // before any file
         d.fileStarted();
         d.logLine(QStringLiteral("vd"), QStringLiteral("Error while decoding frame (hardware decoding)!"));
         d.fileStarted();   // that file was replaced before its first frame
-        QVERIFY(!d.hwdecReported(QStringLiteral("no")));
+        QCOMPARE(d.hwdecReported(QStringLiteral("no")), Outcome::None);
+    }
+
+    // --- one damaged file against a broken decoder (hwdecmemory::record) ---
+    // Each play goes through the detector with mpv's own log line, as in the
+    // app (MpvPlayer::onHwdecCurrent), then into the settings.
+
+    // One damaged file, opened again and again over days (and the app
+    // restarted in between: the settings are the only memory), never sends
+    // its codec to software. Each time, that file itself plays in software.
+    void damagedFileAloneNeverRemembered()
+    {
+        Plays p;
+        for (int day = 0; day < 5; ++day) {
+            QCOMPARE(p.play(QStringLiteral("/films/damaged.mp4"), Fails, day),
+                     hwdecmemory::Result::FirstFailure);
+            QCOMPARE(p.remembered(day), QStringList());
+        }
+    }
+
+    // A broken decoder fails on every file: the second, different file sends
+    // the codec to software, and the app's next start leaves it out.
+    void brokenDecoderRememberedOnSecondFile()
+    {
+        Plays p;
+        QCOMPARE(p.play(QStringLiteral("/films/a.mp4"), Fails, 0), hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.remembered(0), QStringList());
+        QCOMPARE(p.play(QStringLiteral("/films/b.mp4"), Fails, 1), hwdecmemory::Result::Remembered);
+        QCOMPARE(p.remembered(1), QStringList{QStringLiteral("h264")});
+        // The lone failure it started from is gone: no second trip later.
+        QVERIFY(!hwdecmemory::anySuspect(p.s));
+        // Still for 14 days from the second failure, as before.
+        QCOMPARE(p.remembered(1 + hwdecmemory::kRememberDays - 1), QStringList{QStringLiteral("h264")});
+        QCOMPARE(p.remembered(1 + hwdecmemory::kRememberDays), QStringList());
+    }
+
+    // A file the hardware decoder showed fine in between: the earlier
+    // failure was that file's, so it is forgotten, and a later damaged file
+    // starts again from one.
+    void hardwareSuccessForgetsLoneFailure()
+    {
+        Plays p;
+        QCOMPARE(p.play(QStringLiteral("/films/damaged.mp4"), Fails, 0), hwdecmemory::Result::FirstFailure);
+        QVERIFY(hwdecmemory::anySuspect(p.s));
+        QCOMPARE(p.play(QStringLiteral("/films/good.mp4"), Works, 0), hwdecmemory::Result::Cleared);
+        QVERIFY(!hwdecmemory::anySuspect(p.s));
+        QCOMPARE(p.play(QStringLiteral("/films/other-damaged.mp4"), Fails, 1),
+                 hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.remembered(1), QStringList());
+        // A success with nothing on record writes nothing.
+        QCOMPARE(p.play(QStringLiteral("/films/good.mp4"), Works, 1), hwdecmemory::Result::Cleared);
+        QCOMPARE(p.play(QStringLiteral("/films/good.mp4"), Works, 1), hwdecmemory::Result::Nothing);
+    }
+
+    // Codecs are counted apart: an H.264 failure and an HEVC failure are
+    // one each, and a file with no hardware decoder at all counts for nothing.
+    void failuresCountPerCodec()
+    {
+        Plays p;
+        QCOMPARE(p.play(QStringLiteral("/films/a.mp4"), Fails, 0, QStringLiteral("h264")),
+                 hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.play(QStringLiteral("/films/b.mkv"), Fails, 0, QStringLiteral("hevc")),
+                 hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.play(QStringLiteral("/films/c.webm"), Software, 0, QStringLiteral("vp8")),
+                 hwdecmemory::Result::Nothing);
+        QCOMPARE(p.remembered(0), QStringList());
+        QCOMPARE(p.play(QStringLiteral("/films/d.mkv"), Fails, 0, QStringLiteral("hevc")),
+                 hwdecmemory::Result::Remembered);
+        QCOMPARE(p.remembered(0), QStringList{QStringLiteral("hevc")});
+    }
+
+    // A lone failure keeps the same rules as a remembered codec: 14 days,
+    // and only for the app version that saw it.
+    void loneFailureExpires()
+    {
+        Plays p;
+        QCOMPARE(p.play(QStringLiteral("/films/a.mp4"), Fails, 0), hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.play(QStringLiteral("/films/b.mp4"), Fails, hwdecmemory::kRememberDays),
+                 hwdecmemory::Result::FirstFailure);
+        p.version = QStringLiteral("0.2.0");
+        QCOMPARE(p.play(QStringLiteral("/films/c.mp4"), Fails, hwdecmemory::kRememberDays),
+                 hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.remembered(hwdecmemory::kRememberDays), QStringList());
+    }
+
+    void fileIdsTellFilesApart()
+    {
+        const QString a = hwdecmemory::fileId(QStringLiteral("/films/a.mp4"));
+        QCOMPARE(a, hwdecmemory::fileId(QStringLiteral("/films/a.mp4")));
+        QVERIFY(a != hwdecmemory::fileId(QStringLiteral("/films/b.mp4")));
+        QVERIFY(!a.contains(QLatin1Char(' ')) && !a.isEmpty());
+        QVERIFY(!a.contains(QStringLiteral("films")));   // no file names in the settings
+    }
+
+    // One file reached by another spelling of its path is still one file:
+    // a damaged file opened through a link must not count as the second
+    // failure. A copy is a second file (the Mac check relies on that).
+    void fileIdsSameFileByAnyPath()
+    {
+        QTemporaryDir dir;
+        const QString films = dir.filePath(QStringLiteral("films"));
+        QVERIFY(QDir().mkpath(films));
+        const QString a = films + QStringLiteral("/Damaged.mp4");
+        const QString copy = films + QStringLiteral("/Copy.mp4");
+        for (const QString &f : {a, copy}) {
+            QFile file(f);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("not really a film");
+        }
+        const QString id = hwdecmemory::fileId(a);
+        QCOMPARE(hwdecmemory::fileId(films + QStringLiteral("/../films/./Damaged.mp4")), id);
+        QCOMPARE(hwdecmemory::fileId(QUrl::fromLocalFile(a).toString()), id);
+        QVERIFY(hwdecmemory::fileId(copy) != id);
+        // A URL is taken as written.
+        QVERIFY(hwdecmemory::fileId(QStringLiteral("https://example.com/Damaged.mp4"))
+                != hwdecmemory::fileId(QStringLiteral("https://example.com/damaged.mp4")));
+#ifdef Q_OS_UNIX
+        // A symbolic link to the file, and the file through a linked folder.
+        const QString link = dir.filePath(QStringLiteral("link.mp4"));
+        const QString shortcut = dir.filePath(QStringLiteral("shortcut"));
+        QVERIFY(QFile::link(a, link));
+        QVERIFY(QFile::link(films, shortcut));
+        QCOMPARE(hwdecmemory::fileId(link), id);
+        QCOMPARE(hwdecmemory::fileId(shortcut + QStringLiteral("/Damaged.mp4")), id);
+        QCOMPARE(hwdecmemory::fileId(QUrl::fromLocalFile(link).toString()), id);
+
+        // The rule end to end: the file fails, then fails again through the
+        // link (no second file yet), then a different file fails.
+        Plays p;
+        QCOMPARE(p.play(a, Fails, 0), hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.play(link, Fails, 1), hwdecmemory::Result::FirstFailure);
+        QCOMPARE(p.remembered(1), QStringList());
+        QCOMPARE(p.play(copy, Fails, 2), hwdecmemory::Result::Remembered);
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        // Their usual disks ignore case (a Mac disk formatted case-sensitive
+        // has no such second spelling, so there is nothing to compare, and
+        // there the app keeps case).
+        for (const QString &other : {films + QStringLiteral("/DAMAGED.MP4"),
+                                     dir.filePath(QStringLiteral("FILMS/damaged.mp4"))}) {
+            if (QFileInfo::exists(other))
+                QCOMPARE(hwdecmemory::fileId(other), id);
+            else
+                qInfo("case-sensitive disk: %s is no file", qPrintable(other));
+        }
+#else
+        QVERIFY(hwdecmemory::fileId(films + QStringLiteral("/DAMAGED.MP4")) != id);
+#endif
+#ifdef Q_OS_WIN
+        // Its 8.3 short name, where the disk keeps them.
+        std::wstring shortName(MAX_PATH + 1, L'\0');
+        const DWORD n = GetShortPathNameW(QDir::toNativeSeparators(a).toStdWString().c_str(), shortName.data(),
+                                          DWORD(shortName.size()));
+        if (n > 0 && n < shortName.size()) {
+            const QString shortPath = QString::fromWCharArray(shortName.data(), int(n));
+            qInfo("short name: %s", qPrintable(shortPath));
+            QCOMPARE(hwdecmemory::fileId(shortPath), id);
+        }
+#endif
+    }
+
+    // The macOS rule on its own, on every computer, with each answer a Mac
+    // disk can give: one Unicode form and case-folded, unless the disk keeps
+    // case. (On a usual Mac disk the real-path lookup already gives back the
+    // stored capitals and accents, so the test above can't see this rule.)
+    void macPathKeyFoldsUnlessDiskKeepsCase()
+    {
+        // "Café" with the accent as a second character (NFD, as old Mac
+        // disks store it) and as one character (NFC).
+        const QString nfd = QStringLiteral("/Films/Cafe\u0301 DAMAGED.mp4");
+        const QString nfc = QStringLiteral("/Films/Caf\u00e9 DAMAGED.mp4");
+        const QString folded = QStringLiteral("/films/caf\u00e9 damaged.mp4");
+        QVERIFY(nfd != nfc);
+        for (const long answer : {0L, -1L}) {   // ignores case; can't tell
+            QCOMPARE(hwdecmemory::mac::pathKey(nfd, answer), folded);
+            QCOMPARE(hwdecmemory::mac::pathKey(nfc, answer), folded);
+            QCOMPARE(hwdecmemory::mac::pathKey(folded, answer), folded);
+        }
+        // A case-sensitive disk: the path exactly as given.
+        QCOMPARE(hwdecmemory::mac::pathKey(nfd, 1), nfd);
+        QCOMPARE(hwdecmemory::mac::pathKey(nfc, 1), nfc);
+        QCOMPARE(hwdecmemory::mac::pathKey(folded, 1), folded);
+    }
+
+    // The macOS step asks the disk about the path as the system spells it,
+    // before any folding, and follows the answer.
+    void macKeyAsksTheDiskAboutTheRealPath()
+    {
+        const QString path = QStringLiteral("/Films/Cafe\u0301 DAMAGED.mp4");   // no such file
+        const QString folded = QStringLiteral("/films/caf\u00e9 damaged.mp4");
+        const struct { long answer; QString key; } cases[] = {{1, path}, {0, folded}, {-1, folded}};
+        for (const auto &c : cases) {
+            fakeAnswer = c.answer;
+            fakeAsked.clear();
+            QCOMPARE(hwdecmemory::mac::key(path, &fakeCaseQuery), c.key);
+            QCOMPARE(fakeAsked, QStringList{path});
+        }
+    }
+
+    // A path through the Mac's own way to its data disk
+    // (/System/Volumes/Data/Users/... for /Users/...) is the usual path when
+    // both are the very same file, and only then. Here two folders stand in
+    // for the two roots, and a hard link for the second way to one file.
+    void macDataVolumePathIsTheSameFile()
+    {
+#ifdef Q_OS_UNIX
+        using hwdecmemory::mac::withoutDataVolume;
+        QTemporaryDir dir;
+        const QString top = QFileInfo(dir.path()).canonicalFilePath();
+        const QString data = top + QStringLiteral("/Data");
+        const QString root = top + QStringLiteral("/root");
+        QVERIFY(QDir().mkpath(data + QStringLiteral("/Users/me")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/Users/me")));
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/DataX/Users/me")));
+        const QString same = QStringLiteral("/Users/me/Damaged.mp4");
+        const QString other = QStringLiteral("/Users/me/Copy.mp4");
+        const QString alone = QStringLiteral("/Users/me/Alone.mp4");
+        QVERIFY(writeFile(data + same));
+        QVERIFY(::link(QFile::encodeName(data + same).constData(), QFile::encodeName(root + same).constData()) == 0);
+        QVERIFY(writeFile(data + other));
+        QVERIFY(writeFile(root + other));   // same name, another file
+        QVERIFY(writeFile(data + alone));
+        QVERIFY(writeFile(top + QStringLiteral("/DataX") + same));
+        // A folder whose name only starts like the data folder's.
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/rootX/Users/me")));
+        QVERIFY(::link(QFile::encodeName(top + QStringLiteral("/DataX") + same).constData(),
+                       QFile::encodeName(top + QStringLiteral("/rootX") + same).constData()) == 0);
+
+        QCOMPARE(withoutDataVolume(data + same, data, root), root + same);
+        QCOMPARE(withoutDataVolume(data + other, data, root), data + other);
+        QCOMPARE(withoutDataVolume(data + alone, data, root), data + alone);
+        QCOMPARE(withoutDataVolume(data + QStringLiteral("/Users/me/Gone.mp4"), data, root),
+                 data + QStringLiteral("/Users/me/Gone.mp4"));
+        QCOMPARE(withoutDataVolume(top + QStringLiteral("/DataX") + same, data, root),
+                 top + QStringLiteral("/DataX") + same);   // only the whole folder name
+        QCOMPARE(withoutDataVolume(root + same, data, root), root + same);
+        // Nothing to do on this computer's own paths (no such data folder
+        // here, or the path isn't under it).
+        QCOMPARE(withoutDataVolume(data + same), data + same);
+#else
+        QSKIP("needs hard links and file numbers; only macOS calls it");
+#endif
+    }
+
+    // On a Mac only: the app's real path through the Mac branch, with the
+    // real disk's answer. Fails if that branch is left out, asks nothing,
+    // ignores the answer, or doesn't fold a name the disk can't vouch for.
+    void macFileKeyGoesThroughTheMacBranch()
+    {
+#ifdef Q_OS_MACOS
+        QTemporaryDir dir;
+        const QString films = dir.filePath(QStringLiteral("films"));
+        QVERIFY(QDir().mkpath(films));
+        const QString a = films + QStringLiteral("/Damaged Cafe\u0301.mp4");
+        QVERIFY(writeFile(a));
+        const QString canonical = QFileInfo(a).canonicalFilePath();
+        QVERIFY(!canonical.isEmpty());
+
+        // The real disk answers (0: ignores case, the usual Mac disk; 1:
+        // formatted case-sensitive), and can't for a file that isn't there.
+        const long answer = hwdecmemory::mac::caseSensitivity(canonical);
+        qInfo("this Mac's disk %s case", answer == 1 ? "keeps" : answer == 0 ? "ignores" : "can't tell");
+        QVERIFY2(answer == 0 || answer == 1, qPrintable(QString::number(answer)));
+        QCOMPARE(hwdecmemory::mac::caseSensitivity(films + QStringLiteral("/Gone.mp4")), -1L);
+
+        // The app's key is the Mac step's, folded unless the disk keeps case.
+        const QString key = hwdecmemory::localFileKey(a);
+        QCOMPARE(key, hwdecmemory::mac::key(canonical, &hwdecmemory::mac::caseSensitivity));
+        QCOMPARE(key, answer == 1 ? canonical
+                                  : canonical.normalized(QString::NormalizationForm_C).toCaseFolded());
+        // It asks the disk about the real path, and follows the answer,
+        // whichever kind of disk this Mac has.
+        const struct { long answer; QString key; } cases[] = {
+            {1, canonical},
+            {0, canonical.normalized(QString::NormalizationForm_C).toCaseFolded()},
+            {-1, canonical.normalized(QString::NormalizationForm_C).toCaseFolded()}};
+        for (const auto &c : cases) {
+            fakeAnswer = c.answer;
+            fakeAsked.clear();
+            QCOMPARE(hwdecmemory::localFileKey(a, &fakeCaseQuery), c.key);
+            QCOMPARE(hwdecmemory::localFileKey(QUrl::fromLocalFile(a).toLocalFile(), &fakeCaseQuery), c.key);
+            QCOMPARE(fakeAsked, (QStringList{canonical, canonical}));
+        }
+
+        // A file that is gone gets no help from the real-path lookup: only
+        // the Mac branch makes these two spellings one file.
+        const QString gone = films + QStringLiteral("/GONE Cafe\u0301.MP4");
+        const QString goneOther = films + QStringLiteral("/gone caf\u00e9.mp4");
+        QVERIFY(!QFileInfo::exists(gone) && !QFileInfo::exists(goneOther));
+        QCOMPARE(hwdecmemory::localFileKey(gone),
+                 QDir::cleanPath(gone).normalized(QString::NormalizationForm_C).toCaseFolded());
+        QCOMPARE(hwdecmemory::fileId(gone), hwdecmemory::fileId(goneOther));
+
+        // The same file through the system's path to the data disk (macOS
+        // 10.15 and later).
+        const QString viaData = QStringLiteral("/System/Volumes/Data") + canonical;
+        if (QFileInfo::exists(viaData)) {
+            QCOMPARE(hwdecmemory::fileId(viaData), hwdecmemory::fileId(a));
+            QCOMPARE(hwdecmemory::fileId(QUrl::fromLocalFile(viaData).toString()), hwdecmemory::fileId(a));
+        } else {
+            qInfo("no %s here: nothing to compare", qPrintable(viaData));
+        }
+#else
+        QCOMPARE(hwdecmemory::mac::caseSensitivity(QDir::tempPath()), -1L);
+        QSKIP("macOS only: the Mac branch isn't built here");
+#endif
+    }
+
+    // The list the app kept before this rule (one failure was enough, maybe
+    // one damaged file) is dropped: those codecs try hardware again.
+    void oldOneFailureListDropped()
+    {
+        QTemporaryDir dir;
+        QSettings s(dir.filePath(QStringLiteral("t.ini")), QSettings::IniFormat);
+        const QDateTime now = QDateTime(QDate(2026, 12, 6), QTime(6, 0), QTimeZone::utc());
+        s.setValue(QLatin1String(hwdecmemory::kLegacyGroup) + QStringLiteral("/h264"),
+                   QStringLiteral("2026-12-06T00:00:00Z 0.1.0"));
+        QVERIFY(hwdecmemory::load(s, QStringLiteral("0.1.0"), now).isEmpty());
+        QVERIFY(!s.childGroups().contains(QLatin1String(hwdecmemory::kLegacyGroup)));
     }
 
     void memoryRoundTripAndExpiry()
@@ -170,15 +551,28 @@ private slots:
     {
         QTemporaryDir dir;
         QSettings s(dir.filePath(QStringLiteral("t.ini")), QSettings::IniFormat);
-        s.setValue(QStringLiteral("hwdecFailed/h264"), QStringLiteral("not a date"));
-        s.setValue(QStringLiteral("hwdecFailed/vp9"), 42);
+        const QString group = QLatin1String(hwdecmemory::kSettingsGroup) + QLatin1Char('/');
+        s.setValue(group + QStringLiteral("h264"), QStringLiteral("not a date"));
+        s.setValue(group + QStringLiteral("vp9"), 42);
         // From the future (clock was wrong): not trusted.
-        s.setValue(QStringLiteral("hwdecFailed/av1"), QStringLiteral("2030-01-01T00:00:00Z 0.1.0"));
+        s.setValue(group + QStringLiteral("av1"), QStringLiteral("2030-01-01T00:00:00Z 0.1.0"));
+        // Lone failures likewise.
+        const QString suspects = QLatin1String(hwdecmemory::kSuspectGroup) + QLatin1Char('/');
+        s.setValue(suspects + QStringLiteral("hevc"), QStringLiteral("2030-01-01T00:00:00Z 0.1.0 abc"));
+        s.setValue(suspects + QStringLiteral("vp9"), QStringLiteral("junk"));
         const QDateTime now = QDateTime(QDate(2026, 12, 6), QTime(6, 0), QTimeZone::utc());
         QVERIFY(hwdecmemory::load(s, QStringLiteral("0.1.0"), now).isEmpty());
         hwdecmemory::remember(s, QString(), QStringLiteral("0.1.0"), now);
         hwdecmemory::remember(s, QStringLiteral("a/b"), QStringLiteral("0.1.0"), now);
         QVERIFY(hwdecmemory::load(s, QStringLiteral("0.1.0"), now).isEmpty());
+        QVERIFY(!hwdecmemory::anySuspect(s));
+        // A future-dated lone failure is no first failure: the next one is.
+        QCOMPARE(hwdecmemory::record(s, Outcome::HardwareFailed, QStringLiteral("hevc"),
+                                     hwdecmemory::fileId(QStringLiteral("/x.mkv")), QStringLiteral("0.1.0"), now),
+                 hwdecmemory::Result::FirstFailure);
+        QCOMPARE(hwdecmemory::record(s, Outcome::HardwareFailed, QStringLiteral("a/b"),
+                                     hwdecmemory::fileId(QStringLiteral("/y.mkv")), QStringLiteral("0.1.0"), now),
+                 hwdecmemory::Result::Nothing);
     }
 
     // The options reach libmpv (Render mode needs no window until a file
@@ -186,10 +580,8 @@ private slots:
     // left out of hwdec-codecs.
     void renderPlayerSetsOptions()
     {
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_playback"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_playback"));
         {
             MpvPlayer player(MpvPlayer::Mode::Render);
             // A string list in mpv 0.36 and later, a string before.
@@ -220,7 +612,23 @@ private slots:
             QVERIFY2(!codecs.contains(QStringLiteral("h264")), qPrintable(codecs.join(',')));
             QVERIFY(codecs.contains(QStringLiteral("hevc")));
         }
-        QSettings().clear();
+
+        // An entry of the old one-failure list (maybe one damaged file) no
+        // longer keeps a codec from hardware, and is deleted.
+        settings.clear();
+        settings.setValue(QLatin1String(hwdecmemory::kLegacyGroup) + QStringLiteral("/hevc"),
+                          QDateTime::currentDateTimeUtc().toString(Qt::ISODate) + QLatin1Char(' ')
+                              + QCoreApplication::applicationVersion());
+        settings.sync();
+        {
+            MpvPlayer player(MpvPlayer::Mode::Render);
+            QVERIFY(player.hwdecFailedCodecs().isEmpty());
+            QVERIFY(player.getMpvProperty(QStringLiteral("hwdec-codecs")).toString()
+                        .split(QLatin1Char(',')).contains(QStringLiteral("hevc")));
+        }
+        settings.sync();
+        QVERIFY(!settings.childGroups().contains(QLatin1String(hwdecmemory::kLegacyGroup)));
+        ownsettings::remove();
     }
 };
 

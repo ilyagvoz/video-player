@@ -5,10 +5,13 @@
 #   packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg [--min-macos 13.0]
 #
 # Steps: rename the bundle to "Video Player.app", check that it needs nothing
-# outside itself and the system and runs on the promised macOS version,
-# sign it ad hoc (Apple Silicon runs only signed code; this is not a
-# Developer ID signature, see README "First launch"), and build the .dmg
-# with a link to /Applications.
+# outside itself and the system (check-bundle-libs.py: every library path,
+# @rpath included, resolves inside the app or to macOS, and no library is in
+# it twice) and runs on the promised macOS version, sign it ad hoc (Apple
+# Silicon runs only signed code; this is not a Developer ID signature, see
+# README "First launch"), and build the .dmg with a link to /Applications.
+#
+# VP_PYTHON: the Python 3 to run the check with (default: python3).
 set -euo pipefail
 
 STAGE="${1:?usage: make-dmg.sh <install-prefix> <out.dmg> [--min-macos X]}"
@@ -34,6 +37,14 @@ APP="$STAGE/$APP_NAME"
 
 echo "== bundle contents"
 find "$APP/Contents" -maxdepth 2 | sed "s|$STAGE/||" | sort
+echo
+echo "== libraries: everything the app loads is inside it or part of macOS"
+# Removes LC_RPATH entries that point outside the app (a build folder,
+# Homebrew), then resolves every library path the way dyld does. Fails,
+# naming each file, on anything that would load from outside the app.
+# The signing below comes after, as removing an entry breaks a signature.
+"${VP_PYTHON:-python3}" -I "$HERE/check-bundle-libs.py" "$APP" --fix-rpaths
+
 echo
 echo "== libraries and minimum macOS"
 if [[ -n "$MIN_MACOS" ]]; then

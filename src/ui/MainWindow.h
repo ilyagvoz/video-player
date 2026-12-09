@@ -25,6 +25,7 @@ class QMenu;
 class QPropertyAnimation;
 class QTimer;
 class WindowSizer;
+class KeepAwake;
 
 /// The player window (docs/design.md, 3).
 ///
@@ -54,6 +55,8 @@ public:
     ControlBar *controls() const { return m_controls; }
     PlaylistPanel *playlistPanel() const { return m_panel; }
     WindowSizer *sizer() const { return m_sizer; }
+    /// Keeps the screen on while a video plays (power/KeepAwake.h).
+    KeepAwake *keepAwake() const { return m_keepAwake; }
     DropZone *dropZone() const { return m_dropZone; }
 
     /// Shows the window at its remembered size and place, maximised if it
@@ -74,6 +77,12 @@ public:
     /// The Open and Add dialogs' filters: "Video and audio files" (the
     /// folder reader's extensions) first, then "All files".
     static QString mediaDialogFilters();
+
+    /// The message that says what a reading left out at its bounds
+    /// (reportLeftOut()): what was left out first, so a narrow window that
+    /// can't show it all still shows that; `name` (the folder opened, may be
+    /// empty) last, where the bar shortens it. `added`: the files added.
+    static QString leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added);
 
     /// For automated tests (--test-hooks): a test client connected to mpv's
     /// IPC can send `script-message vp-test-grab <file.png>`, and the app
@@ -101,6 +110,16 @@ public:
     /// read; their files join the playlist as they are found.
     bool isReadingFolders() const { return m_scan.has_value() || !m_queue.empty(); }
 
+    /// Files opened from outside (ExternalOpen) are on their way: they wait
+    /// a moment for the rest of their batch. Meanwhile an empty window shows
+    /// black, not its invitation to open files: the person has just opened
+    /// one. When the batch is opened (false) and its files are still to
+    /// come (a folder or many files being read, or files kept until the
+    /// video surface is ready), the black stays until the first file is
+    /// asked for, or until nothing more comes (then the invitation, or the
+    /// "nothing to play" message, shows as for any open).
+    void setFilesOnTheWay(bool onTheWay);
+
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
     /// their media files, recursively) and starts playing the first one.
@@ -120,6 +139,10 @@ public slots:
     /// item.
     void playPrevious();
     void playRow(int row);
+    /// The file playing now, from its start, playing (Play after the end,
+    /// Previous): a seek to 0, or in a file that can't be seeked in, the
+    /// file opened again.
+    void playFromStart();
     void seekBy(double seconds);
     /// 0..100; remembered for the next start.
     void setVolumeLevel(double volume);
@@ -224,6 +247,10 @@ private:
     void updateBusyCursor();
     /// Says nothing could be played from `asked`.
     void reportNothingToPlay(const QStringList &asked);
+    /// Says what the reading of `asked` left out at its bounds (very rare:
+    /// media::kMaxFiles files or media::kMaxFolders folders at once), so
+    /// nothing is cut off without a word.
+    void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
@@ -245,6 +272,12 @@ private:
     bool nothingLoaded() const;
     /// The last file has ended and waits on its last frame.
     bool listFinished() const;
+    /// Files opened are still to come: a folder (or many files) being read,
+    /// or files kept until the video surface is ready.
+    bool filesStillComing() const { return isReadingFolders() || !m_pendingPaths.isEmpty(); }
+    /// The black after a batch from outside ends once a file is asked for or
+    /// nothing more comes: shows what is right then (a no-op otherwise).
+    void endOutsideWaitIfDone();
     void onMouseMoved(const QPoint &globalPos);
 
     MpvPlayer *m_player;
@@ -256,6 +289,7 @@ private:
     PlaylistPanel *m_panel;
     DropZone *m_dropZone;
     WindowSizer *m_sizer = nullptr;
+    KeepAwake *m_keepAwake = nullptr;
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click
@@ -306,6 +340,10 @@ private:
     QPersistentModelIndex m_heldStart;
 
     QStringList m_pendingPaths;   // opened before the video surface was ready
+    bool m_filesOnTheWay = false; // setFilesOnTheWay()
+    // A batch from outside is opened, and its files are still to come
+    // (setFilesOnTheWay()): black, until a file is asked for or none comes.
+    bool m_outsideStillComing = false;
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
@@ -330,7 +368,6 @@ private:
         std::vector<Resume> resume;
     };
     ClearedList m_cleared;
-    QTimer *m_undoTimer;          // Undo is offered this long
     double m_resumeAt = -1;       // seek here once m_resumePath loads (Undo)
     QString m_resumePath;
 };

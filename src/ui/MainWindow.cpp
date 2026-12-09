@@ -3,6 +3,7 @@
 #include "player/MpvVideoWidget.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
+#include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
@@ -24,6 +25,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QIcon>
 #include <QImage>
+#include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -52,6 +54,8 @@ constexpr double kLongSeek = 30.0;
 constexpr int kSeekBurstMs = 200;
 // The burst is over when no seek key came for this long: land exactly.
 constexpr int kSeekSettleMs = 250;
+// How long "This file can't be skipped through" shows after a seek key.
+constexpr int kCantSeekMessageMs = 2500;
 const char kVolumeKey[] = "playback/volume";
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
@@ -66,11 +70,6 @@ QStringList localPaths(const QMimeData *mime)
             paths.append(QFileInfo(url.toLocalFile()).absoluteFilePath());
     }
     return paths;
-}
-
-bool containsFolder(const QStringList &paths)
-{
-    return std::any_of(paths.cbegin(), paths.cend(), [](const QString &p) { return QFileInfo(p).isDir(); });
 }
 
 // A few files are quick to look at even on a network drive.
@@ -112,8 +111,9 @@ MainWindow::MainWindow(QWidget *parent)
     , m_saveVolumeTimer(new QTimer(this))
     , m_fadeEffect(new QGraphicsOpacityEffect(m_controls))
     , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", this))
-    , m_undoTimer(new QTimer(this))
 {
+    // The screen stays on while a video plays, and sleeps as usual else.
+    m_keepAwake = new KeepAwake(m_player, {}, this);
     setAcceptDrops(true);
     // The window carries the app's icon itself, so its dialogs show it (the
     // About box's picture is its window's icon). On Windows and Linux this
@@ -211,8 +211,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_panel, &PlaylistPanel::addRequested, this, &MainWindow::showAddDialog);
     connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
     connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
-    m_undoTimer->setSingleShot(true);
-    connect(m_undoTimer, &QTimer::timeout, this, [this] {
+    // The bar's timer alone ends the offer, so the button and Ctrl+Z go
+    // together: two timers of the same length can end a few hundred ms
+    // apart (Qt lets a timer this long fire up to 5 % early or late).
+    connect(m_controls, &ControlBar::undoExpired, this, [this] {
         m_cleared = {};
         m_actUndo->setEnabled(false);
     });
@@ -270,6 +272,9 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
     connect(m_player, &MpvPlayer::positionChanged, m_controls, &ControlBar::setPosition);
+    connect(m_player, &MpvPlayer::seekingChanged, this, [this] {
+        m_controls->setSeekable(m_player->canSeek(), m_player->clockRuns());
+    });
     connect(m_player, &MpvPlayer::volumeChanged, m_controls, &ControlBar::setVolume);
     connect(m_player, &MpvPlayer::mutedChanged, m_controls, &ControlBar::setMuted);
     connect(m_player, &MpvPlayer::mutedChanged, m_actMute, &QAction::setChecked);
@@ -328,6 +333,8 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // The screen may sleep again at once, before the waits below.
+    m_keepAwake->shutDown();
     // A folder being read stops between two entries: let its thread end
     // before the app's own objects go (a drive that hangs is not waited for
     // longer than this).
@@ -528,6 +535,26 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
         addPaths(paths, false, -1, true, order);
 }
 
+void MainWindow::setFilesOnTheWay(bool onTheWay)
+{
+    if (m_filesOnTheWay == onTheWay)
+        return;
+    m_filesOnTheWay = onTheWay;
+    // The batch was just opened, and its files are still to come (a folder
+    // is read first; or the video surface isn't ready): nothing is asked
+    // for yet, so keep the black rather than flash the invitation to open
+    // files until the first one starts.
+    if (!onTheWay)
+        m_outsideStillComing = nothingLoaded() && filesStillComing();
+    updatePictureState();
+}
+
+void MainWindow::endOutsideWaitIfDone()
+{
+    if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
+        updatePictureState();
+}
+
 void MainWindow::bringToFront()
 {
     if (!isVisible())
@@ -580,11 +607,14 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
         return;
     }
     runRequest(request);
+    // A drop or open that replaced a folder still being read, and has
+    // nothing to play: the black of an open from outside ends.
+    endOutsideWaitIfDone();
 }
 
 bool MainWindow::isQuick(const AddRequest &request)
 {
-    return request.skip == 0 && request.paths.size() <= kQuickItems && !containsFolder(request.paths);
+    return request.skip == 0 && request.paths.size() <= kQuickItems && !media::needsReading(request.paths);
 }
 
 bool MainWindow::replacePending() const
@@ -594,8 +624,8 @@ bool MainWindow::replacePending() const
 
 void MainWindow::runRequest(const AddRequest &request)
 {
-    // A few files: added at once. Folders, and many files (a whole folder
-    // selected and dragged), are read on a thread of their own so the
+    // A few files: added at once. Folders, playlists, and many files (a
+    // whole folder selected and dragged), are read on a thread of their own so the
     // window keeps answering; their files join the list as they are found
     // and the first plays at once.
     if (isQuick(request)) {
@@ -806,7 +836,9 @@ void MainWindow::onScanFinished()
     m_scan.reset();
     job.scan->deleteLater();
 
-    if (job.added == 0)
+    if (job.scan->leftOut().any())
+        reportLeftOut(job.request.paths, job.scan->leftOut(), job.added);
+    else if (job.added == 0)
         reportNothingToPlay(job.request.paths);
     else if (!job.playing)
         m_controls->showMessage(job.added == 1 ? tr("Added 1 file to the playlist")
@@ -819,6 +851,8 @@ void MainWindow::onScanFinished()
         advanceOrFinish();
     }
     playHeldStart();
+    // All read: if nothing of an open from outside plays, its black ends.
+    endOutsideWaitIfDone();
 }
 
 void MainWindow::playHeldStart()
@@ -865,6 +899,41 @@ void MainWindow::updateBusyCursor()
         QApplication::restoreOverrideCursor();
 }
 
+void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added)
+{
+    // The folder's name when one folder was opened ("Music"), else no name.
+    QString name;
+    if (asked.size() == 1) {
+        QString first = asked.first();
+        if (const QUrl url(first); url.isLocalFile())
+            first = url.toLocalFile();
+        const QFileInfo one(first);
+        if (one.isDir())
+            name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
+    }
+    const QString text = leftOutMessage(name, leftOut, added);
+    // Longer than other messages: it says something is missing.
+    m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
+}
+
+QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added)
+{
+    const QLocale locale;
+    if (leftOut.files) {
+        const QString n = locale.toString(added);
+        return name.isEmpty() ? tr("Some files were left out: added the first %1").arg(n)
+                              : tr("Some files were left out: added the first %1 of %2").arg(n, name);
+    }
+    if (leftOut.folders) {
+        const QString n = locale.toString(media::scanFolderLimit());
+        return name.isEmpty() ? tr("Some folders were left out: read the first %1").arg(n)
+                              : tr("Some folders were left out: read the first %1 of %2").arg(n, name);
+    }
+    const QString n = locale.toString(media::kMaxFolderDepth);
+    return name.isEmpty() ? tr("Some folders were left out: more than %1 levels deep").arg(n)
+                          : tr("Some folders were left out: more than %1 levels deep in %2").arg(n, name);
+}
+
 void MainWindow::reportNothingToPlay(const QStringList &asked)
 {
     QString first = asked.first();
@@ -907,7 +976,12 @@ void MainWindow::showOpenDialog()
         dir = QFileInfo(m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, mediaDialogFilters(),
                                                             nullptr, QFileDialog::HideNameFilterDetails);
-    openDropped(files);   // the dialog gives the order of clicks
+    // Several picked files play in name order, first by name first, as a
+    // drop of the same files does: the system windows hand them over in an
+    // order of their own (Windows can put the file clicked last first),
+    // so the order of the clicks is lost anyway. Cancel hands over none:
+    // nothing changes.
+    openDropped(files);
 }
 
 void MainWindow::showOpenFolderDialog()
@@ -943,8 +1017,7 @@ void MainWindow::togglePlayPause()
             && m_player->duration() - m_player->position() < kEndSlack);
     if (!m_player->isIdle() && atEnd) {
         // The last file ended and waits on its last frame: play it again.
-        m_player->seek(0);
-        m_player->play();
+        playFromStart();
         return;
     }
     if (!nothingLoaded()) {
@@ -977,24 +1050,41 @@ void MainWindow::playPrevious()
         // The list has finished on the last file's last frame: Previous
         // plays the file before it at once, as it would have while that
         // file played its last seconds. A single file plays again.
-        if (m_playlist->previous()) {
+        if (m_playlist->previous())
             playCurrent();
-        } else {
-            m_player->seek(0);
-            m_player->play();
-        }
+        else
+            playFromStart();
         return;
     }
     if (loaded && m_player->position() > kRestartThreshold) {
-        m_player->seek(0);
+        if (m_player->canSeek())
+            m_player->seek(0);
+        else
+            playFromStart();
         return;
     }
     if (m_playlist->previous()) {
         playCurrent();
         return;
     }
-    if (loaded)
+    if (loaded) {
+        if (m_player->canSeek())
+            m_player->seek(0);
+        else
+            playFromStart();
+    }
+}
+
+void MainWindow::playFromStart()
+{
+    if (m_player->canSeek()) {
         m_player->seek(0);
+        m_player->play();
+        return;
+    }
+    // In a file that can't be seeked in, a seek to the start would end it
+    // (MpvPlayer::canSeek()): open it again.
+    playCurrent();
 }
 
 void MainWindow::playRow(int row)
@@ -1009,6 +1099,12 @@ void MainWindow::seekBy(double seconds)
 {
     if (m_player->isIdle())
         return;
+    if (!m_player->canSeek()) {
+        // Any seek would end playback in this file: it plays on, and says why.
+        m_controls->showMessage(tr("This file can't be skipped through"), kCantSeekMessageMs);
+        showControls();
+        return;
+    }
     // Exact, so 5 seconds is 5 seconds: a keyframe seek can jump 10 s or
     // more on ordinary movie files, or not move at all. But a key held down
     // repeats every 30-90 ms, faster than an exact seek can finish on big
@@ -1119,6 +1215,9 @@ void MainWindow::clearPlaylist()
         resume.push_back(r);
     }
     stopScans();
+    // A folder opened from outside cleared before its first file: no more
+    // black.
+    endOutsideWaitIfDone();
     if (m_playlist->isEmpty())
         return;
     const bool loaded = !nothingLoaded();
@@ -1133,7 +1232,6 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
-    m_undoTimer->start(uitiming::ms(ControlBar::kUndoMs));
 }
 
 void MainWindow::undoClear()
@@ -1141,7 +1239,6 @@ void MainWindow::undoClear()
     if (m_cleared.files.isEmpty())
         return;
     const ClearedList cleared = std::exchange(m_cleared, {});
-    m_undoTimer->stop();
     m_actUndo->setEnabled(false);
     m_controls->hideUndo();
     // Whatever was opened since goes after the list that comes back.
@@ -1405,7 +1502,17 @@ void MainWindow::updatePictureState()
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
-    if (nothingLoaded()) {
+    // The black after a batch from outside lasts until a file is asked for
+    // (then a file starting keeps it), or until nothing more is to come.
+    if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
+        m_outsideStillComing = false;
+    if (nothingLoaded() && (m_filesOnTheWay || m_outsideStillComing)) {
+        // Files opened from outside wait a moment for the rest of their
+        // batch (ExternalOpen), or a folder of them is still being read:
+        // black, as while a file starts, rather than a moment of "Drop
+        // videos here" right after a double-click.
+        m_empty->hide();
+    } else if (nothingLoaded()) {
         m_empty->showWelcome();
         m_empty->show();
     } else if (m_player->isIdle()) {

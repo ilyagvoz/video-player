@@ -9,6 +9,7 @@
 #include <QTimer>
 
 class MpvPlayer;
+class QScreen;
 class QWidget;
 
 /// Applies the window-size rules (docs/sizing.md) to the real window, so
@@ -22,6 +23,13 @@ class QWidget;
 ///  3. Every size and position the user gives the window is remembered, and
 ///     restore() puts it back at the next start (clamped onto the screens).
 ///  4. After fit() the fitted size is the remembered one.
+///
+/// When the monitors change while it runs (one unplugged, a resolution
+/// lowered), a window left mostly off the screens, or with its title bar out
+/// of reach, is brought back onto a screen the way restore() would place it
+/// (sizing::isWindowLost()). A maximised, full-screen or minimised window is
+/// checked when it becomes normal again: the system puts back the place it
+/// had, which may be on the monitor that went.
 ///
 /// It watches the window's own events (move, resize, state changes, close)
 /// to remember the placement, so MainWindow needs no code for that.
@@ -50,6 +58,14 @@ public:
     /// After a Fit that followed leaving full screen or maximised, how long
     /// before checking that the system kept the size (fit()).
     static constexpr int kVerifyDelayMs = 400;
+    /// After the monitors change, how long to wait for the system to finish
+    /// (it reports a change in several steps, and Windows and macOS move
+    /// windows off a removed monitor themselves) before checking that the
+    /// window is still on a screen.
+    static constexpr int kScreenSettleMs = 300;
+    /// How long after a Fit the video area is compared with the size asked
+    /// for (a warning in the log if the window system made another).
+    static constexpr int kSettleCheckMs = 1000;
     /// How long a state change the program asked for (full screen, maximised,
     /// normal) may take before it counts as done anyway: the window system
     /// reports most changes, but not all (Windows, leaving full screen; Linux
@@ -71,7 +87,10 @@ public:
     /// without a picture. From maximised or full screen the window goes back
     /// to normal first, and is fitted once the system has got there. If the
     /// video changes meanwhile, the Fit is dropped (a new file never resizes
-    /// the window).
+    /// the window). Pressed while the next file is starting, before mpv has
+    /// said how large its picture is, it waits for that and fits the new
+    /// file's picture, not the last one's (MpvPlayer::isVideoSizeSettled()),
+    /// unless yet another file is opened first.
     void fit();
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
@@ -84,6 +103,14 @@ public:
     bool stateChangePending() const { return m_stateUnconfirmed; }
     bool checkAfterFitPending() const { return m_verifyTimer.isActive(); }
     bool savePending() const { return m_saveTimer.isActive(); }
+    /// True while a check after a monitor change waits for kScreenSettleMs.
+    bool screenCheckPending() const { return m_screensTimer.isActive(); }
+    /// For tests only: how long a state change the program asked for may
+    /// take, in place of kStateChangeTimeoutMs, for changes asked for from
+    /// now on. On Linux without a window manager the timeout is what
+    /// confirms a change, so a test can make confirmation slower than the
+    /// check after a monitor change, as macOS's animations are.
+    void setStateChangeTimeoutForTests(int ms) { m_stateTimeout.setInterval(ms); }
 
     /// Writes a placement change that is still waiting for kSaveDelayMs.
     /// Call before the window is destroyed.
@@ -116,6 +143,9 @@ private:
     void confirmState(const char *how);
     void save();
     void checkFramebuffer();
+    void watchScreen(QScreen *screen);
+    void keepOnScreen();
+    void applySteppedMinimum();
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
@@ -130,15 +160,29 @@ private:
     QTimer m_saveTimer;
     QTimer m_stateTimeout;      // ends an unconfirmed state change
     QTimer m_verifyTimer;       // checks a Fit once the platform has applied it
+    QTimer m_screensTimer;      // checks the window is on a screen after the monitors change
     QElapsedTimer m_waitingSince;   // a Fit waiting for the window to be normal
 
+    QSize m_minimumWanted;      // the window's own minimum size (MainWindow's)
     QMargins m_margins;         // frame margins last measured while normal
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
+    // The window's state as its last WindowStateChange event gave it. The
+    // widget records a state the program asks for before it tells anyone;
+    // macOS can report reaching it in between (onSystemStateReported()).
+    Qt::WindowStates m_widgetState;
+    bool m_reportedEarly = false;        // such a report came
+    Qt::WindowStates m_reportedEarlyState;
     bool m_restoredMaximized = false;
+    // restore() adjusted the saved placement (another scaling, other
+    // screens): keep the saved one until the window leaves m_restoredGeometry.
+    bool m_keepSaved = false;
+    QRect m_restoredGeometry;
     bool m_maximizedBeforeFullScreen = false;
     bool m_fitPending = false;
+    bool m_fitWhenSettled = false;   // Fit pressed while the next file starts
+    quint64 m_fitWhenSettledLoad = 0;   // ... for the file of this MpvPlayer::loadSerial()
     bool m_fitRetried = false;
     bool m_checkFramebuffer = false;
     QSize m_fitVideo;           // the video Fit was pressed for

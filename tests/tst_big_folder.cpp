@@ -1,13 +1,17 @@
 // Opening a big folder: 2,000 files in subfolders, with the other things
 // such folders hold (tests/BigFolder.h). Times how long it takes until the
 // list shows and the first file plays, and how long the window stops
-// answering meanwhile. Fails on a clear slowdown; the limits leave room for
-// a slow CI machine.
+// answering meanwhile and for half a second after the reading ends. Holds
+// each open and drop to the owner's bar: the first file plays within 2 s,
+// and the window never stops answering for more than 0.25 s at a time (it
+// takes about 0.1 s and 0.08 s here).
 //
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
 // to print the times.
 
+#include "DragPoint.h"
+#include "OwnSettings.h"
 #include "BigFolder.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
@@ -19,6 +23,7 @@
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/WindowSizer.h"
 
 #include <QApplication>
 #include <QFile>
@@ -207,6 +212,20 @@ private:
     bool m_open = false;
 };
 
+/// Where the big trees of the library tests go: memory (/dev/shm) where
+/// Linux has it, as tens of thousands of files are made there in a moment
+/// rather than seconds; the system's temporary folder elsewhere. Read back
+/// right after they are made, they come from memory either way.
+QString fastTempTemplate()
+{
+#ifdef Q_OS_LINUX
+    const QFileInfo shm(QStringLiteral("/dev/shm"));
+    if (shm.isDir() && shm.isWritable())
+        return QStringLiteral("/dev/shm/tst_big_folder-XXXXXX");
+#endif
+    return QDir::tempPath() + QStringLiteral("/tst_big_folder-XXXXXX");
+}
+
 /// Makes the media file `path` (and its folder): a copy of a real clip, or
 /// an empty file.
 bool makeFile(const QString &path, const QString &copyOf = QString())
@@ -214,6 +233,10 @@ bool makeFile(const QString &path, const QString &copyOf = QString())
     QDir().mkpath(QFileInfo(path).absolutePath());
     return copyOf.isEmpty() ? bigfolder::touchFile(path) : QFile::copy(copyOf, path);
 }
+
+// The owner's bar for opening or dropping a big folder.
+constexpr qint64 kFirstFileMs = 2000;   // the first file plays within this
+constexpr qint64 kStallMs = 250;        // the window never stops answering longer
 
 struct Times
 {
@@ -231,6 +254,11 @@ class TestBigFolder : public QObject
 {
     Q_OBJECT
 private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
     void initTestCase()
     {
 #ifdef Q_OS_MACOS
@@ -239,10 +267,8 @@ private slots:
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
 #endif
-        QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("VideoPlayerTest"));
-        QCoreApplication::setApplicationName(QStringLiteral("tst_big_folder"));
-        QSettings().clear();
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_big_folder"));
 
         QVERIFY(m_dir.isValid());
         QElapsedTimer made;
@@ -284,12 +310,161 @@ private slots:
             QMimeData mime;
             mime.setUrls({QUrl::fromLocalFile(m_tree.root)});
             const QPoint pos(m_window->width() / 2, m_window->height() / 2);
-            QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(m_window.get(), &enter);
             QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(m_window.get(), &drop);
         });
         check(t, QStringLiteral("drop"));
+    }
+
+    void openAWholeMusicLibrary()
+    {
+        // A music library laid out artist / album: 400 artists with 15
+        // albums each, 6,400 folders and 6,000 songs. The whole of it is
+        // listed, held to the same bar. (It once stopped after 5,000
+        // folders, at 4,687 songs, and said nothing.)
+        QTemporaryDir tmp(fastTempTemplate());
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Music");
+        QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QDir dir;
+        QVERIFY(dir.mkpath(root));
+        for (int artist = 1; artist <= 400; ++artist) {
+            const QString artistDir = root + QStringLiteral("/Artist %1").arg(artist);
+            QVERIFY(dir.mkdir(artistDir));
+            for (int album = 1; album <= 15; ++album) {
+                const QString albumDir = artistDir + QStringLiteral("/Album %1").arg(album);
+                QVERIFY(dir.mkdir(albumDir));
+                const QString song = albumDir + QStringLiteral("/01 Song.ogg");
+                QVERIFY(expected.isEmpty() ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song)
+                                           : bigfolder::touchFile(song));
+                expected.append(song);
+            }
+        }
+        report(QStringLiteral("made the library: %1 ms").arg(made.elapsed()));
+        const Times t = measure([&] { m_window->openFiles({root}); }, expected);
+        check(t, QStringLiteral("open, music library"), expected);
+        QVERIFY(!shownMessage().contains(QLatin1String("left out")));
+    }
+
+    void openAFolderOf25000Files()
+    {
+        // 25,000 songs in one folder: all are listed, held to the same bar.
+        // (It once stopped at 20,000.)
+        QTemporaryDir tmp(fastTempTemplate());
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/All");
+        QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QVERIFY(QDir().mkpath(root));
+        for (int i = 1; i <= 25000; ++i) {
+            const QString song = root + QStringLiteral("/Track %1.mp3").arg(i);
+            QVERIFY(i == 1 ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song) : bigfolder::touchFile(song));
+            expected.append(song);
+        }
+        report(QStringLiteral("made the folder: %1 ms").arg(made.elapsed()));
+        const Times t = measure([&] { m_window->openFiles({root}); }, expected);
+        check(t, QStringLiteral("open, 25,000 files"), expected);
+        QVERIFY(!shownMessage().contains(QLatin1String("left out")));
+    }
+
+    void aBoundReachedIsSaid()
+    {
+        // The bounds (200,000 files, 50,000 folders) only stop a runaway
+        // walk, such as a whole drive dropped by mistake. When one is
+        // reached the window says what was left out. Here the bounds are
+        // set low, so a small folder reaches them.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString many = tmp.path() + QStringLiteral("/Many Songs");
+        QVERIFY(makeFile(many + QStringLiteral("/song 1.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 30; ++i)
+            QVERIFY(makeFile(many + QStringLiteral("/song %1.mp4").arg(i)));
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        m_window->openFiles({many});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->count(), 20);
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Some files were left out: added the first 20 of Many Songs"));
+        // And it shows whole in a window of the default size.
+        QTRY_COMPARE(m_window->controls()->shownMessage(), shownMessage());
+
+        // Too many folders: the top one and two albums are read.
+        const QString lib = tmp.path() + QStringLiteral("/Lib");
+        QVERIFY(makeFile(lib + QStringLiteral("/Album 1/song.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 5; ++i)
+            QVERIFY(makeFile(lib + QStringLiteral("/Album %1/song.mp4").arg(i)));
+        media::setScanLimitsForTests(0, 3);
+        m_window->openFiles({lib});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 2, 10000);
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Some folders were left out: read the first 3 of Lib"));
+    }
+
+    void limitReachedExactlyIsNotSaid()
+    {
+        // The limit reached exactly, then an empty folder: nothing was left
+        // out, and nothing is said of it (it once was).
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const QString exact = tmp.path() + QStringLiteral("/Exactly");
+        QVERIFY(makeFile(exact + QStringLiteral("/song 1.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 20; ++i)
+            QVERIFY(makeFile(exact + QStringLiteral("/song %1.mp4").arg(i)));
+        QVERIFY(QDir().mkpath(exact + QStringLiteral("/Empty")));
+        media::setScanLimitsForTests(20, 0);
+        m_window->openFiles({exact});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 20, 10000);
+        QTest::qWait(200);
+        QVERIFY2(!shownMessage().contains(QLatin1String("left out")), qPrintable(shownMessage()));
+    }
+
+    void leftOutMessageFitsTheFirstWindow()
+    {
+        // What was left out comes first and shows whole in a window of the
+        // first-run size, for the biggest numbers the bounds give: with a
+        // folder name of 8 letters all of it shows (once "The rest were
+        // left out", at its end, was cut off); with a long name only the
+        // name is shortened, in its middle.
+        m_window->resize(WindowSizer::kDefaultSize);
+        QTRY_COMPARE(m_window->size(), WindowSizer::kDefaultSize);
+        ControlBar *bar = m_window->controls();
+        media::LeftOut files;
+        files.files = true;
+        media::LeftOut folders;
+        folders.folders = true;
+        media::LeftOut deep;
+        deep.deep = true;
+        const QString longName = QStringLiteral("My Whole Music Collection From Every Old Drive");
+        for (const media::LeftOut &kind : {files, folders, deep}) {
+            for (const QString &name : {QStringLiteral("Over200k"), QStringLiteral("ManyFolders"), longName}) {
+                const QString text = MainWindow::leftOutMessage(name, kind, media::kMaxFiles);
+                QVERIFY(text.startsWith(QLatin1String("Some ")));
+                QVERIFY(text.contains(QLatin1String(" left out: ")));
+                QVERIFY(text.endsWith(name));
+                bar->showMessage(text, 2 * ControlBar::kMessageMs, name);
+                QCoreApplication::processEvents();
+                const QString shown = bar->shownMessage();
+                if (name != longName) {
+                    QVERIFY2(shown == text, qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+                } else {
+                    // All but the name whole, and a few letters of it.
+                    const QString before = text.chopped(name.size());
+                    QVERIFY2(shown.startsWith(before) && shown.contains(QChar(0x2026))
+                                 && shown.size() >= before.size() + ControlBar::kNameLetters,
+                             qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+                }
+            }
+            // With no name (several things opened at once) too.
+            const QString text = MainWindow::leftOutMessage(QString(), kind, media::kMaxFiles);
+            bar->showMessage(text, 2 * ControlBar::kMessageMs);
+            QCoreApplication::processEvents();
+            QVERIFY2(bar->shownMessage() == text, qPrintable(bar->shownMessage()));
+        }
     }
 
     void bigFolderOnASlowDrive()
@@ -308,12 +483,10 @@ private slots:
         // or more; read in the background, it stops for a few ms at a time
         // (adding rows, starting the file): under 100 ms even beside full
         // CPU load on 2 cores, once the waits for a CPU are left out (with
-        // them, up to ~370 ms there). 400 ms leaves room for a slow CI
-        // machine.
-        QVERIFY2(t.longestStall < 400,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms while the folder was read "
-                                           "(%2 ms with waits for a CPU)")
-                                .arg(t.longestStall).arg(t.longestStallWall)));
+        // them, up to ~150 ms there). check() holds it to the owner's bar,
+        // kStallMs. (It once saw 439 ms on GitHub: the window waited for mpv
+        // to answer a property read as the first file started, 0.2-0.5 s on
+        // a busy machine. MpvPlayer now asks without waiting.)
     }
 
     void clearWhileReadingStopsIt()
@@ -436,7 +609,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.first()));
-        QVERIFY(loads.onlyOnce(m_tree.expected.first()));   // ~1 s after Undo by now: rarely waits
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.first(), LoadsSince::kQuietMs));
     }
 
     void playingGoesOnWhenTheListRanOutWhileReading()
@@ -592,7 +765,7 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + otherFiles);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.at(0)));
-        QVERIFY(loads.onlyOnce(m_tree.expected.at(0), LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.at(0)));
         QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), m_tree.expected.at(0)));
     }
 
@@ -624,7 +797,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
         QVERIFY(loadedFirst(loads.spy(), a));
-        QVERIFY(loads.onlyOnce(a, LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(a));
         QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), a));
     }
 
@@ -663,7 +836,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
-        QVERIFY(loads.onlyOnce(a, LoadsSince::kNoWait));
+        QVERIFY(loads.onlyOnceAfterReading(a));
         QCOMPARE(player->currentFile(), a);
     }
 
@@ -1024,7 +1197,12 @@ private slots:
     }
 
 private:
-    Times measure(const std::function<void()> &act)
+    /// The message the bar has to say, whole (it may show it shortened).
+    QString shownMessage() const { return m_window->controls()->message(); }
+
+    Times measure(const std::function<void()> &act) { return measure(act, m_tree.expected); }
+
+    Times measure(const std::function<void()> &act, const QStringList &expected)
     {
         Times t;
         Playlist *list = m_window->playlist();
@@ -1033,7 +1211,7 @@ private:
         QElapsedTimer clock;
         bool loaded = false;
         auto conn = connect(player, &MpvPlayer::fileLoaded, this, [&] {
-            if (player->currentFile() == m_tree.expected.first() && t.playing < 0)
+            if (player->currentFile() == expected.first() && t.playing < 0)
                 t.playing = clock.elapsed();
             loaded = true;
         });
@@ -1041,7 +1219,7 @@ private:
             const int n = list->count();
             if (n > 0 && t.firstRow < 0)
                 t.firstRow = clock.elapsed();
-            if (n >= int(m_tree.expected.size()) && t.allRows < 0)
+            if (n >= int(expected.size()) && t.allRows < 0)
                 t.allRows = clock.elapsed();
         };
         auto rows = connect(list, &Playlist::rowsInserted, this, look);
@@ -1057,6 +1235,14 @@ private:
         while ((t.allRows < 0 || t.playing < 0) && limit.elapsed() < 60000)
             QTest::qWait(5);
         look();
+        // Keep watching a little past the end of the reading: a freeze the
+        // end of a reading leaves behind (work it queues, or the first file
+        // settling) is as bad for the viewer as one during it. Then one last
+        // reading, so a freeze still going on now counts too.
+        while (m_window->isReadingFolders() && limit.elapsed() < 60000)
+            QTest::qWait(5);
+        QTest::qWait(500);
+        stall.tick();
         stall.stop();
         t.longestStall = stall.longest();
         t.longestStallWall = stall.longestWall();
@@ -1066,22 +1252,34 @@ private:
         return t;
     }
 
-    void check(const Times &t, const QString &how)
+    void check(const Times &t, const QString &how) { check(t, how, m_tree.expected); }
+
+    void check(const Times &t, const QString &how, const QStringList &expected)
     {
         report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6 ms, "
                               "longest the window stopped answering %7 ms (%8 ms with waits for a CPU)")
-                   .arg(how).arg(t.call).arg(t.firstRow).arg(m_tree.expected.size()).arg(t.allRows)
+                   .arg(how).arg(t.call).arg(t.firstRow).arg(expected.size()).arg(t.allRows)
                    .arg(t.playing).arg(t.longestStall).arg(t.longestStallWall));
         // The whole list, in natural order, and the first file plays.
-        QCOMPARE(m_window->playlist()->files(), m_tree.expected);
+        QCOMPARE(m_window->playlist()->files(), expected);
         QVERIFY2(t.playing >= 0, "the first file never played");
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
-        // Generous limits, for a slow CI machine; on a laptop each takes a
-        // small fraction (VP_BIG_FOLDER_REPORT=1 prints them).
-        QVERIFY2(t.call < 500, "opening blocked the window");
+        // The owner's bar (kFirstFileMs, kStallMs). Here the first file
+        // plays after about 0.05 s and the window stops for 0.08 s at most,
+        // also beside full CPU load (most of it in the half second after the
+        // reading ends), so a miss is a real slowdown,
+        // not a slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). The waits
+        // for a CPU are left out of the stall (StallMeter): they are the
+        // machine's, not the app's.
+        QVERIFY2(t.call < kStallMs, qPrintable(QStringLiteral("the %1 call itself took %2 ms").arg(how).arg(t.call)));
+        QVERIFY2(t.playing < kFirstFileMs,
+                 qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
+        QVERIFY2(t.longestStall < kStallMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU) "
+                                           "while the folder was read or just after (%3)")
+                                .arg(t.longestStall).arg(t.longestStallWall).arg(how)));
         QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
-        QVERIFY2(t.playing < 10000, "the first file took more than 10 s to start");
     }
 
     /// A drop from a file manager over the playing video, at `x` of its
@@ -1094,7 +1292,7 @@ private:
             urls.append(QUrl::fromLocalFile(p));
         mime.setUrls(urls);
         const QPoint pos(int(m_window->width() * x), m_window->height() / 2);
-        QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &enter);
         QVERIFY(enter.isAccepted());
         QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);

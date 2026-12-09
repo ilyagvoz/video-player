@@ -32,12 +32,26 @@ function(vp_add_test name)
     add_executable(${name} ${name}.cpp)
     target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
-    add_test(NAME ${name} COMMAND ${name})
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
-    set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
-        TIMEOUT 300)
+    # tst_player (about 37 s, mostly real-time waits for playback) runs as
+    # VP_TEST_SHARDS processes, as the long window tests do below.
+    if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
+        foreach(i RANGE 1 ${VP_TEST_SHARDS})
+            set(test "${name}_${i}of${VP_TEST_SHARDS}")
+            add_test(NAME ${test}
+                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
+                             ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+                TIMEOUT 300 COST 100)
+        endforeach()
+    else()
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+            TIMEOUT 300)
+    endif()
     vp_copy_mpv_runtime(${name})
     vp_copy_soundfont(${name})
 endfunction()
@@ -47,6 +61,25 @@ vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
+vp_add_test(tst_keep_awake) # the screen stays on while a video plays (src/power/KeepAwake.h)
+if(APPLE)
+    target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
+elseif(NOT WIN32 AND TARGET Qt6::DBus)
+    # Linux: the request to the desktop's screen saver, against a stand-in on
+    # a session bus of the test's own (dbus-run-session), never the
+    # desktop's own bus. VP_DBUS_TEST turns those test functions on.
+    target_link_libraries(tst_keep_awake PRIVATE Qt6::DBus)
+    target_compile_definitions(tst_keep_awake PRIVATE VP_HAVE_QTDBUS)
+    find_program(VP_DBUS_RUN_SESSION dbus-run-session)
+    if(VP_DBUS_RUN_SESSION)
+        add_test(NAME tst_keep_awake_dbus
+                 COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_keep_awake>
+                         dbusAsksTheScreenSaver dbusWithoutScreenSaverIsHarmless)
+        set_tests_properties(tst_keep_awake_dbus PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000;VP_DBUS_TEST=1"
+            TIMEOUT 120)
+    endif()
+endif()
 
 # What the Windows installer and the macOS Info.plist register for opening
 # files ("Open with", no takeover of defaults, uninstall cleanup), checked on
@@ -57,12 +90,54 @@ if(Python3_Interpreter_FOUND)
              COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_file_types.py"
                      --cmake "${CMAKE_COMMAND}" --work "${CMAKE_CURRENT_BINARY_DIR}/file-types")
     set_tests_properties(installer_file_types PROPERTIES TIMEOUT 60)
+    # The Mac app's self-containment check (packaging/macos/check-bundle-libs.py)
+    # on Mach-O files written by the test: fails on a library outside the
+    # app, a missing one, an rpath outside, a library copied twice.
+    add_test(NAME mac_bundle_libs
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
+    set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+    # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
+    # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
+    # merged Path starts with the copy Windows gives programs. Text only.
+    add_test(NAME windows_env_merge
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_env_merge.py")
+    set_tests_properties(windows_env_merge PROPERTIES TIMEOUT 60)
+    # Two guards of the Mac build script (scripts/local/build-macos.sh), run
+    # under bash with stand-ins for the Mac's tools: the restart out of
+    # Rosetta (once, options intact, never on an Intel Mac), and the FFmpeg
+    # source checked by SHA-256 before any Homebrew install.
+    add_test(NAME mac_build_script_guards
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/build_macos_guards_test.py")
+    set_tests_properties(mac_build_script_guards PROPERTIES TIMEOUT 60)
+    # Every FAIL line of the local build summaries (build-macos.sh,
+    # build-windows.ps1) carries "why:" lines from the failed step's own
+    # output: the Mac script's code run under bash (also as bash 3.2, and
+    # with each awk found), the PC script by reading.
+    add_test(NAME local_build_failure_causes
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/failure_causes_test.py")
+    # About 13 s, mostly the guarded script's own waits (a 5 s hold among
+    # them), with little CPU: started among the first, so it doesn't end
+    # after the window tests.
+    set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60 COST 100)
+    # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
+    # could make no clip measured nothing and must not pass.
+    add_test(NAME measure_decoding_verdict
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
+    set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # The display launcher (tests/tools/with-xvfb.sh), with a stand-in Xvfb
+    # that fails: it prints Xvfb's own error output, tries the start once
+    # more, and stops a hung Xvfb. About 5 s, mostly waiting.
+    if(VP_TEST_OWN_DISPLAY)
+        add_test(NAME display_launcher_start
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/with_xvfb_start_test.py")
+        set_tests_properties(display_launcher_start PROPERTIES TIMEOUT 120)
+    endif()
 endif()
 
 # backgroundScanGivesTheSameListInBatches expects the window's thread to take
 # the first files before the background scan ends. Beside the window tests
-# (ctest -j on CI's 2 cores) it once didn't, so it runs alone.
-set_tests_properties(tst_playlist PROPERTIES RUN_SERIAL TRUE)
+# (ctest -j on CI's 2 cores) it once didn't, so it runs without them (see
+# vp_quiet_tests at the end of this file).
 
 # The whole app on a short clip: it must play it, quit on its own and exit 0.
 # A crash or Qt assert during teardown (exit 134 or similar) fails it. Opens a
@@ -102,12 +177,25 @@ endif()
 #   tst_big_folder   big folders open in order without freezing the window
 #   tst_open_files   files from Finder (open events), from later starts of
 #                    the app and from the launch itself (src/ui/ExternalOpen)
+#   tst_screens      the remembered window and Fit with two monitors, one
+#                    unplugged before start or while running (Linux: needs
+#                    VP_TEST_OWN_DISPLAY for its two-monitor display)
+#   tst_odd_names    files and folders with odd names (accents, Asian
+#                    scripts, emoji, # % & ' ; [ ], a path over 260
+#                    characters) open, play and list in order from every
+#                    way in: dialog, drop, command line, second start
+#   tst_mixed_folder a folder of videos, songs, cover art and bad files
+#                    plays to its end in a window that keeps its size
+#   tst_hdr_colour   phone HDR video (HLG, HDR10, Dolby Vision 8.4) shows
+#                    natural colour on an ordinary screen, measured in the
+#                    window's pixels (tests/data/make_hdr_clips.py)
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
+                 tst_mixed_folder tst_hdr_colour)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test)
         # The app's stylesheet and icons, so the window looks as it does in the app.
@@ -120,7 +208,9 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run.
-        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^tst_window")
+        # tst_seek too (about 19 s alone): its shares run beside each other,
+        # but not beside the busy tests (vp_quiet_tests below).
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
                 add_test(NAME ${test}
@@ -141,11 +231,118 @@ if(VP_UI_TESTS)
         vp_copy_soundfont(${name})
     endforeach()
 
+    # The window-size rules at display scaling: 125 % and 150 % (common on
+    # Windows laptops), 175 %, and 200 % (a Retina Mac). A few cases each:
+    # Fit leaves no bar, checked on the screen's own pixels (also for phone
+    # video turned by its metadata, and at 150 %, where the window manager
+    # sizes windows in 2 px steps, for a list of turned, plain and
+    # non-square-pixel video: about 11 s more); the fitted size
+    # comes back after a restart; and a restart at another scaling keeps the
+    # physical size. Under openbox, if installed, so a window manager's
+    # resize steps apply as on a Linux desktop (VP_XVFB_WM).
+    # Without openbox they still run, on the bare display (with-xvfb.sh says
+    # so in the test's output), which checks the same rules without a window
+    # manager's resize steps; this line says so in the configure log too.
+    if(VP_TEST_OWN_DISPLAY)
+        find_program(VP_OPENBOX_PROGRAM openbox)
+        if(NOT VP_OPENBOX_PROGRAM)
+            message(STATUS "tst_window_size_at_*x: openbox not found, so they run without a window manager (install openbox)")
+        endif()
+    endif()
+    foreach(scale 1.25 1.5 1.75 2)
+        set(test "tst_window_size_at_${scale}x")
+        set(extra "")
+        if(scale STREQUAL "1.5")
+            set(extra playlistOfTurnedAndPlainVideo)
+        endif()
+        add_test(NAME ${test}
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                         $<TARGET_FILE:tst_window_size>
+                         "fitGivesABarFreeWindow:2.39:1 film" "fitGivesABarFreeWindow:portrait phone video"
+                         "fitGivesABarFreeWindow:phone video, turned 270 degrees" ${extra}
+                         fitIsRememberedAcrossRestarts restoreAtAnotherScalingKeepsPhysicalSize)
+        set_tests_properties(${test} PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox"
+            TIMEOUT 120 COST 50)
+    endforeach()
+    # The 150 % one is the longest (about 20 s, mostly waiting): started
+    # among the first, so it doesn't end long after the others.
+    set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
+
+    # tst_mixed_folder checks that the window keeps its size through every
+    # file, so it runs under openbox, if installed, as a desktop would
+    # (VP_XVFB_WM): a window manager is what could move or resize it.
+    set_tests_properties(tst_mixed_folder PROPERTIES
+        ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox")
+
     # tst_seek times how fast the picture follows keys and drags, and waits
     # a fixed 300 ms after a key is let go for the app's last exact seek
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
-    # seek came late every time, so it runs alone (about 22 s).
-    set_tests_properties(tst_seek PROPERTIES RUN_SERIAL TRUE)
+    # seek came late every time, so it runs without them (vp_quiet_tests).
+
+    # tst_screens plays the window manager's part (maximised, then normal
+    # again, as a user's click on the title bar does) by setting the window's
+    # _NET_WM_STATE itself, with libxcb, which Qt's own X11 support uses
+    # (and libmpv-dev brings its headers).
+    if(UNIX AND NOT APPLE)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(VP_XCB QUIET IMPORTED_TARGET xcb)
+        endif()
+        if(VP_XCB_FOUND)
+            target_link_libraries(tst_screens PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_screens PRIVATE VP_HAVE_XCB=1)
+        endif()
+    endif()
+
+    # tst_screens needs two monitors: on Linux CI one virtual display split
+    # into a 1600x1000 primary and a 1600x1200 monitor on its right, which the
+    # test unplugs and plugs back in. The monitor tool is the build's own
+    # vp_xrandr (tests/tools/vp_xrandr.cpp: xrandr's three monitor commands
+    # over libxcb), so no xrandr program (x11-xserver-utils) is needed; without
+    # libxcb, the xrandr program if there is one. With either, the test must
+    # not skip there (VP_REQUIRE_SCREENS). With neither, it skips and says
+    # why. Run by hand without its own display, it skips unless the screens
+    # match.
+    if(VP_XCB_FOUND)
+        add_executable(vp_xrandr tools/vp_xrandr.cpp)
+        target_link_libraries(vp_xrandr PRIVATE PkgConfig::VP_XCB)
+        set_target_properties(vp_xrandr PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+        add_dependencies(tst_screens vp_xrandr)
+        set(vp_xrandr_env "VP_XRANDR=$<TARGET_FILE:vp_xrandr>")
+        set(vp_screens_tool ON)
+    else()
+        set(vp_xrandr_env "")
+        find_program(VP_XRANDR_PROGRAM xrandr)
+        set(vp_screens_tool OFF)
+        if(VP_XRANDR_PROGRAM)
+            set(vp_screens_tool ON)
+        endif()
+    endif()
+    if(VP_TEST_OWN_DISPLAY)
+        set(vp_screens_env
+            "QTEST_FUNCTION_TIMEOUT=240000"
+            "VP_XVFB_SCREEN=3200x1200x24"
+            "VP_XVFB_MONITORS=Left:1600x1000+0+0 Right:1600x1200+1600+0")
+        if(vp_screens_tool)
+            list(APPEND vp_screens_env "VP_REQUIRE_SCREENS=1")
+        else()
+            message(STATUS "tst_screens: no libxcb and no xrandr, so it will skip (install x11-xserver-utils)")
+        endif()
+        if(vp_xrandr_env)
+            list(APPEND vp_screens_env "${vp_xrandr_env}")
+        endif()
+        set_tests_properties(tst_screens PROPERTIES ENVIRONMENT "${vp_screens_env}")
+    elseif(vp_xrandr_env)
+        set_tests_properties(tst_screens PROPERTIES ENVIRONMENT
+            "QTEST_FUNCTION_TIMEOUT=240000;${vp_xrandr_env}")
+    endif()
+
+    # tst_odd_names also starts the app itself, as Explorer does. Under Wine
+    # its path needs Wine's drive letter, as the test data's does.
+    add_dependencies(tst_odd_names VideoPlayer)
+    target_compile_definitions(tst_odd_names PRIVATE
+        VP_APP_PATH="${VP_TEST_DATA_DRIVE}$<TARGET_FILE:VideoPlayer>")
 
     add_executable(tst_launch tst_launch.cpp)
     target_link_libraries(tst_launch PRIVATE Qt6::Core Qt6::Test)
@@ -158,5 +355,31 @@ if(VP_UI_TESTS)
     # CI's 2 cores) a hand-over once came too late for that, so it runs alone.
     set_tests_properties(tst_launch PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
-        TIMEOUT 300 RUN_SERIAL TRUE)
+        TIMEOUT 300)
+endif()
+
+# The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must
+# not run beside the busy window tests, which keep every core of a CI machine
+# at work. With a display of their own each (Linux CI), they run together,
+# after every other test has ended (DEPENDS orders them; it doesn't need the
+# others to pass): they leave most of the machine idle, as they did one after
+# another, but no longer wait for each other. Otherwise (one shared display,
+# or a desktop) each still runs alone.
+set(vp_quiet_tests tst_playlist)
+if(VP_UI_TESTS)
+    if(VP_TEST_SHARDS GREATER 1)
+        foreach(i RANGE 1 ${VP_TEST_SHARDS})
+            list(APPEND vp_quiet_tests "tst_seek_${i}of${VP_TEST_SHARDS}")
+        endforeach()
+    else()
+        list(APPEND vp_quiet_tests tst_seek)
+    endif()
+    list(APPEND vp_quiet_tests tst_launch)
+endif()
+if(VP_TEST_OWN_DISPLAY)
+    get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests})
+    set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
+else()
+    set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
 endif()

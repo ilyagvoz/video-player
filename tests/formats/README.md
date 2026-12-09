@@ -20,8 +20,21 @@ same scripts run on the owner's own computers (see "Run it yourself").
    (below). It also turns on the app's mpv IPC
    (`--mpv-option input-ipc-server=…`) to watch the app's own player.
 3. **Check.** A file passes when all of these hold:
-   - the app played it to the end by itself (exit code 0, mpv reported end
-     of file) and at least 75% of its length was seen playing;
+   - the app played it to the end by itself (exit code 0) and at least 75%
+     of its length played. A **video** file must be seen playing that far:
+     the position is the last frame's, which mpv reports before the end
+     (81–98% of every sample clip, also on a busy machine). An
+     **audio-only** file passes that way too, or when mpv reported
+     the end of the file after at least that much playing time (real time
+     from the first position seen until the app quit). Its position alone
+     can stop short: mpv reports the end while the last audio is still
+     queued and plays it out before the app quits (most of a 1 s WavPack
+     clip, whose blocks are 0.5 s long). mpv's end report alone is not
+     enough either: a player that stops early also reports it, and then its
+     playing time is too short. That playing time runs until the app quit,
+     so it counts the quit too (about 0.2 s): on video, with the picture
+     requests, that was 0.2–0.45 s, enough for a 1 s video stopped at 50–70%
+     to pass, which is why video goes by its position alone;
    - an audio decoder ran (when the file has sound);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
@@ -86,7 +99,7 @@ small, so they add about 45 s to the run):
 | HEVC 10-bit HLG and HDR10 in MP4; VP9 10-bit, AV1 in WebM; AV1 10-bit | FLAC 24-bit 192 kHz, ALAC 24-bit 96 kHz | MKV named .mp4, MP3 named .wav (must play) |
 | H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV and MP4 cut off halfway (play to the cut, say "ended early") |
 | VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index, MP4 with its first 4 KB destroyed, empty file (refused with a message) |
-| DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1, MIDI (played by the app's own synthesizer) | |
+| DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1, MIDI (played by the app's own synthesizer), tracker music (.mod, through libopenmpt; written byte by byte, as FFmpeg can't make one) | |
 | Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4 |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
 
@@ -102,7 +115,14 @@ libmpv doesn't have: the app plays MIDI notes with its own
 ## Run it yourself
 
 ```sh
+python3 tests/formats/generate_clips.py --check-encoders      # does this ffmpeg have every encoder?
 python3 tests/formats/generate_clips.py /tmp/clips            # needs ffmpeg
+#   macOS: Homebrew's plain ffmpeg has no Vorbis, Theora or Speex encoder;
+#   use ffmpeg-full:  --ffmpeg "$(brew --prefix ffmpeg-full)/bin/ffmpeg"
+#   (scripts/local/build-macos.sh finds, installs or builds one by itself)
+#   Windows: winget's Gyan.FFmpeg has them all; scripts/local/build-windows.ps1
+#   uses the first FFmpeg that passes this check (VP_FFMPEG, the PATH, winget's)
+#   and stops with the fix if none does
 pip install pillow
 python3 tests/formats/play_clips.py --app build/bin/VideoPlayer \
     --clips /tmp/clips --out /tmp/results --label "my machine"
@@ -124,9 +144,17 @@ picture of the whole screen per video clip.
 - With `ao=null` and mpv's default 0.4 s of audio buffering, mpv reports the
   end of an audio file while its last 0.4 s is still queued; the app then
   quits, so the last position seen is short of the end. The script shrinks
-  the buffers (`ao-null-buffer`, `audio-buffer`) and counts mpv's own
-  end-of-file report as proof of reaching the end. This is a test-only
-  effect: in normal use mpv plays out the buffer.
+  the buffers (`ao-null-buffer`, `audio-buffer`, with 64-sample bursts so an
+  8 kHz file is not cut) and counts mpv's own end-of-file report as proof of
+  reaching the end, when the playing time until the app quit also covers 75%
+  of the clip. This is a test-only effect: in normal use mpv plays out the
+  buffer. With large audio blocks (WavPack's are 0.5 s) the last position
+  seen stays near a quarter of a 1 s clip, so the end-of-file report decides;
+  the script keeps the events mpv sent before the app closed the connection,
+  even those behind the last reply. `force_end_race.py` forces that race
+  (no pause between requests) and, with `--mpv-option length=0.4`, a player
+  that stops early but still reports the end: the first must pass, the
+  second fail, on audio and on video clips.
 - The CI machine has no GPU: Linux uses Mesa's software OpenGL on Xvfb,
   where mpv's full renderer draws some clips black or only partly though
   they decode fine, so the CI run uses mpv's `gpu-dumb-mode=yes`, which draws

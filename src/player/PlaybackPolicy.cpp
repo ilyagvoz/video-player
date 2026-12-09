@@ -1,6 +1,23 @@
 #include "PlaybackPolicy.h"
 
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QSettings>
+#include <QUrl>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+
+#include <string>
+#endif
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
+#ifdef Q_OS_MACOS
+#include <unistd.h>
+#endif
 
 namespace playback {
 
@@ -77,13 +94,15 @@ void HwdecFailureDetector::logLine(const QString &prefix, const QString &text)
         m_sawHardwareError = true;
 }
 
-bool HwdecFailureDetector::hwdecReported(const QString &hwdecCurrent)
+HwdecFailureDetector::Outcome HwdecFailureDetector::hwdecReported(const QString &hwdecCurrent)
 {
     if (m_decided)
-        return false;
+        return Outcome::None;
     m_decided = true;
     const bool software = hwdecCurrent.isEmpty() || hwdecCurrent == QLatin1String("no");
-    return software && m_sawHardwareError;
+    if (!software)
+        return Outcome::HardwareWorked;
+    return m_sawHardwareError ? Outcome::HardwareFailed : Outcome::None;
 }
 
 // --- hwdecmemory ---------------------------------------------------------------
@@ -91,19 +110,22 @@ bool HwdecFailureDetector::hwdecReported(const QString &hwdecCurrent)
 namespace hwdecmemory {
 
 namespace {
-// Each entry: key = codec, value = "<ISO date, UTC> <app version>".
+// A remembered codec: key = codec, value = "<ISO date, UTC> <app version>".
+// A suspect adds " <fileId>" to that value.
 struct Entry
 {
     QDateTime since;
     QString version;
+    QString file;   // suspects only
 };
 
 Entry parse(const QString &value)
 {
-    const qsizetype space = value.indexOf(QLatin1Char(' '));
-    if (space <= 0)
+    // Split on single spaces: the version may be empty (a test build).
+    const QStringList parts = value.split(QLatin1Char(' '));
+    if (parts.size() < 2 || parts.at(0).isEmpty())
         return {};
-    return {QDateTime::fromString(value.left(space), Qt::ISODate), value.mid(space + 1)};
+    return {QDateTime::fromString(parts.at(0), Qt::ISODate), parts.at(1), parts.value(2)};
 }
 
 bool stillValid(const Entry &e, const QString &appVersion, const QDateTime &now)
@@ -111,34 +133,219 @@ bool stillValid(const Entry &e, const QString &appVersion, const QDateTime &now)
     return e.since.isValid() && e.version == appVersion && e.since <= now
         && e.since.addDays(kRememberDays) > now;
 }
-} // namespace
 
-QStringList load(QSettings &settings, const QString &appVersion, const QDateTime &now)
+bool usableCodec(const QString &codec)
 {
-    QStringList codecs;
+    return !codec.isEmpty() && !codec.contains(QLatin1Char('/')) && !codec.contains(QLatin1Char('\\'));
+}
+
+QString stamp(const QString &appVersion, const QDateTime &now)
+{
+    return now.toUTC().toString(Qt::ISODate) + QLatin1Char(' ') + appVersion;
+}
+
+// Keeps the valid entries of `group`, deletes the rest; returns the kept keys.
+QStringList prune(QSettings &settings, const char *group, const QString &appVersion,
+                  const QDateTime &now)
+{
+    QStringList kept;
     QStringList stale;
-    settings.beginGroup(QLatin1String(kSettingsGroup));
+    settings.beginGroup(QLatin1String(group));
     for (const QString &codec : settings.childKeys()) {
         if (stillValid(parse(settings.value(codec).toString()), appVersion, now))
-            codecs.append(codec);
+            kept.append(codec);
         else
             stale.append(codec);
     }
     for (const QString &codec : stale)
         settings.remove(codec);
     settings.endGroup();
-    codecs.sort();
-    return codecs;
+    kept.sort();
+    return kept;
+}
+} // namespace
+
+QStringList load(QSettings &settings, const QString &appVersion, const QDateTime &now)
+{
+    if (settings.childGroups().contains(QLatin1String(kLegacyGroup)))
+        settings.remove(QLatin1String(kLegacyGroup));
+    prune(settings, kSuspectGroup, appVersion, now);
+    return prune(settings, kSettingsGroup, appVersion, now);
 }
 
 void remember(QSettings &settings, const QString &codec, const QString &appVersion,
               const QDateTime &now)
 {
-    if (codec.isEmpty() || codec.contains(QLatin1Char('/')) || codec.contains(QLatin1Char('\\')))
+    if (!usableCodec(codec))
         return;
     settings.beginGroup(QLatin1String(kSettingsGroup));
-    settings.setValue(codec, now.toUTC().toString(Qt::ISODate) + QLatin1Char(' ') + appVersion);
+    settings.setValue(codec, stamp(appVersion, now));
     settings.endGroup();
+}
+
+bool anySuspect(QSettings &settings)
+{
+    settings.beginGroup(QLatin1String(kSuspectGroup));
+    const bool any = !settings.childKeys().isEmpty();
+    settings.endGroup();
+    return any;
+}
+
+namespace {
+
+#ifdef Q_OS_WIN
+// The path Windows itself gives for the open file: links and junctions
+// resolved, long names (not 8.3 ones) in their real case, a mapped network
+// drive as its \\server\share path. Empty if the file can't be opened.
+QString windowsFinalPath(const QString &path)
+{
+    const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+    // No access asked for: only the name is read. FILE_FLAG_BACKUP_SEMANTICS
+    // also opens a folder.
+    const HANDLE h = CreateFileW(native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return {};
+    std::wstring buf(MAX_PATH + 1, L'\0');
+    const DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    DWORD n = GetFinalPathNameByHandleW(h, buf.data(), DWORD(buf.size()), flags);
+    if (n >= buf.size()) {   // too long for the buffer: n is the size needed
+        buf.resize(n + 1);
+        n = GetFinalPathNameByHandleW(h, buf.data(), DWORD(buf.size()), flags);
+    }
+    CloseHandle(h);
+    if (n == 0 || n >= buf.size())
+        return {};
+    QString result = QString::fromWCharArray(buf.data(), int(n));
+    if (result.startsWith(QLatin1String("\\\\?\\UNC\\")))
+        result = QLatin1String("\\\\") + result.mid(8);
+    else if (result.startsWith(QLatin1String("\\\\?\\")))
+        result = result.mid(4);
+    return QDir::fromNativeSeparators(result);
+}
+#endif
+
+} // namespace
+
+namespace mac {
+
+long caseSensitivity(const QString &path)
+{
+#ifdef Q_OS_MACOS
+    // _PC_CASE_SENSITIVE is Darwin's own name (in <unistd.h>): 1 on a
+    // case-sensitive disk, 0 on one that ignores case. No #ifdef around it:
+    // a Mac build without it must fail, not quietly stop asking.
+    return pathconf(QFile::encodeName(path).constData(), _PC_CASE_SENSITIVE);
+#else
+    Q_UNUSED(path);
+    return -1;
+#endif
+}
+
+QString pathKey(const QString &canonicalPath, long caseSensitive)
+{
+    // The usual Mac disks ignore case and the Unicode form of a name (an
+    // accented letter as one character or two). A disk formatted
+    // case-sensitive keeps both apart: there "a.mp4" and "A.mp4" can be two
+    // files. Unknown (the file is gone): as the usual disks.
+    if (caseSensitive != 1)
+        return canonicalPath.normalized(QString::NormalizationForm_C).toCaseFolded();
+    return canonicalPath;
+}
+
+QString withoutDataVolume(const QString &canonicalPath, const QString &dataRoot, const QString &root)
+{
+#ifdef Q_OS_UNIX
+    const QString prefix = dataRoot + QLatin1Char('/');
+    if (!canonicalPath.startsWith(prefix))
+        return canonicalPath;
+    const QString shorter = root + canonicalPath.mid(dataRoot.size());
+    struct stat viaData;
+    struct stat viaRoot;
+    if (::stat(QFile::encodeName(canonicalPath).constData(), &viaData) != 0
+        || ::stat(QFile::encodeName(shorter).constData(), &viaRoot) != 0)
+        return canonicalPath;   // gone, or no such shorter path
+    if (viaData.st_dev != viaRoot.st_dev || viaData.st_ino != viaRoot.st_ino)
+        return canonicalPath;   // another file of the same name
+    return shorter;
+#else
+    Q_UNUSED(dataRoot);
+    Q_UNUSED(root);
+    return canonicalPath;
+#endif
+}
+
+QString key(const QString &canonicalPath, CaseQuery askCase)
+{
+    const QString path = withoutDataVolume(canonicalPath);
+    return pathKey(path, askCase(path));
+}
+
+} // namespace mac
+
+// One spelling for every path that reaches the same local file.
+QString localFileKey(const QString &path, mac::CaseQuery askCase)
+{
+    const QFileInfo info(path);
+    QString canonical;
+#ifdef Q_OS_WIN
+    canonical = windowsFinalPath(info.absoluteFilePath());
+#endif
+    if (canonical.isEmpty())
+        canonical = info.canonicalFilePath();
+    if (canonical.isEmpty())   // gone since it was opened: the cleaned path
+        canonical = QDir::cleanPath(info.absoluteFilePath());
+#if defined(Q_OS_WIN)
+    // Its disks ignore case.
+    canonical = canonical.toCaseFolded();
+#elif defined(Q_OS_MACOS)
+    canonical = mac::key(canonical, askCase);
+#endif
+#ifndef Q_OS_MACOS
+    Q_UNUSED(askCase);
+#endif
+    return canonical;
+}
+
+QString fileId(const QString &path)
+{
+    // The same test for "a URL, not a file" as the playlist's.
+    const QUrl url(path);
+    QString key = path;
+    if (url.isLocalFile())
+        key = localFileKey(url.toLocalFile());
+    else if (!(url.isValid() && url.scheme().size() > 1))
+        key = localFileKey(path);
+    return QString::fromLatin1(
+        QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
+
+Result record(QSettings &settings, HwdecFailureDetector::Outcome outcome, const QString &codec,
+              const QString &file, const QString &appVersion, const QDateTime &now)
+{
+    using Outcome = HwdecFailureDetector::Outcome;
+    if (outcome == Outcome::None || !usableCodec(codec))
+        return Result::Nothing;
+
+    const QString key = QLatin1String(kSuspectGroup) + QLatin1Char('/') + codec;
+    if (outcome == Outcome::HardwareWorked) {
+        if (!settings.contains(key))
+            return Result::Nothing;   // the usual case: no write at all
+        settings.remove(key);
+        return Result::Cleared;
+    }
+
+    // Outcome::HardwareFailed
+    const Entry suspect = parse(settings.value(key).toString());
+    if (stillValid(suspect, appVersion, now) && !suspect.file.isEmpty()) {
+        if (suspect.file == file)
+            return Result::FirstFailure;   // the same file again: still one file
+        settings.remove(key);
+        remember(settings, codec, appVersion, now);
+        return Result::Remembered;
+    }
+    settings.setValue(key, stamp(appVersion, now) + QLatin1Char(' ') + file);
+    return Result::FirstFailure;
 }
 
 } // namespace hwdecmemory

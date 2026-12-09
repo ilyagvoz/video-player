@@ -87,7 +87,12 @@ always reach the window's shortcuts.
 
 In a narrow window the least needed controls go first: the volume slider,
 then the time, Fit, mute, the playlist button and fullscreen (each has a
-key). **Play, previous and next always stay**; the window is never narrower
+key). The volume slider also goes as soon as it would leave the label by the
+clock too little room to read ("2 of 8", or six letters of a single file's
+name): what plays matters more, and the Up and Down keys and the mute button
+stand in for it. The label shows readable text or nothing: never a lone "…",
+and the place in the list whole or not at all. **Play, previous and next
+always stay**; the window is never narrower
 than they need, and when the playlist panel would leave them too little room
 the bar keeps the full width and the panel stops above it.
 
@@ -204,7 +209,21 @@ listing; hidden files and folders (and, on every system, names starting
 with a dot), folders reached twice through a link (a loop included) and
 folders more than 64 levels down are skipped.
 A 2,000-file folder takes about 20 ms on a local disk; `tests/tst_big_folder`
-times it, and the same folder on a simulated slow drive.
+times it, and the same folder on a simulated slow drive, a music library
+laid out artist / album (6,400 folders, 6,000 songs, about 0.1 s) and one
+folder of 25,000 files (about 0.3 s, as the whole folder is listed before
+its first file is known).
+
+One open or drop adds at most 200,000 files and reads at most 50,000
+folders (`media::kMaxFiles`, `media::kMaxFolders`): far past real
+libraries, they only stop a runaway walk such as a whole drive dropped by
+mistake. Nothing is cut off without a word: when a bound is reached, or
+folders more than 64 levels down are skipped, the message line says so
+for 12 s, what was left out first, e.g. "Some files were left out: added
+the first 200,000 of Music" (a long folder name is shortened in its
+middle; the rest always shows whole in the first-run window). It says so
+only when a file was really left out: reached exactly, with nothing more
+to add after it (an empty folder, say), it says nothing.
 
 ## 5. Empty state
 

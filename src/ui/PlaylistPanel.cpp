@@ -12,6 +12,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -78,6 +79,25 @@ QIcon failedIcon()
     return icon;
 }
 
+/// A selected row keeps its own text colour: the playing file's orange (and
+/// an unplayable file's dimmed grey) used to turn white once its row was
+/// clicked, so the file that plays no longer stood out (the first-use walk
+/// of 7 December).
+class RowColourDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        const QVariant foreground = index.data(Qt::ForegroundRole);
+        if (foreground.canConvert<QBrush>())
+            option->palette.setBrush(QPalette::HighlightedText, qvariant_cast<QBrush>(foreground));
+    }
+};
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -87,6 +107,7 @@ PlaylistView::PlaylistView(QWidget *parent)
     : QListView(parent)
 {
     setObjectName(QStringLiteral("PlaylistView"));
+    setItemDelegate(new RowColourDelegate(this));
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setDragEnabled(true);

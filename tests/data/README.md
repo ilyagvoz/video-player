@@ -86,6 +86,10 @@ ffmpeg -display_rotation 180 -i color_160x90.mp4 -c copy color_160x90_rotated180
 ffmpeg -f lavfi -i "$C:size=720x480:rate=5:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
 ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
 ffmpeg -display_rotation 90 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated90.mp4
+# 4:3 PAL DVD (16:15 pixels, shown 768x576) and HDV camcorder video (1440x1080
+# with 4:3 pixels, shown 1920x1080)
+ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
+ffmpeg -f lavfi -i "$C:size=1440x1080:rate=5:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
 
 # The picture changes size part-way: one H.264 stream in MPEG-TS, 2 s at
 # 640x360, then 20 s at 480x360 (long, so a test sees the second size).
@@ -106,6 +110,53 @@ ffmpeg -i tone.mp3 -i cover_sq.png -map 0 -map 1 -c copy -id3v2_version 3 \
        -disposition:v attached_pic tone_cover.mp3
 ffmpeg -i tone.m4a -i cover_43.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.m4a
 ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.flac
+
+# Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
+# stream with no length, 10 s; a Flash .swf whose length grows as it plays,
+# 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
+# seek in it as it is (its clock stands still), but the app reads it with
+# its sound's times put right (Ra144TimeFix.h), and it seeks
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=10" \
+       -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -f h264 raw_160x90.h264
+ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=10" \
+       -f lavfi -i "sine=frequency=440:sample_rate=11025:duration=10" \
+       -c:v flv -q:v 31 -c:a libmp3lame -b:a 8k -ac 1 -f swf -shortest flash_160x96.swf
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a real_144 tone_ra144.ra
+# The same written to a pipe, as a stream recorder writes it: its header
+# states an hour
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a real_144 -f rm - > tone_ra144_piped.ra
+# RealAudio 1.0 (".ra" 0xfd), which FFmpeg can't write: the frames of
+# tone_ra144.ra with the old header (make_tone_ra1.py), 6 s
+python3 make_tone_ra1.py tone_ra144.ra tone_ra144_v1.ra
+# A bare RealAudio 2 file (".ra" 0xfd, header version 4) with 28.8 sound,
+# which FFmpeg can decode but not write: 5.76 s of hiss, its frames made by
+# the script (make_noise_ra288.py), about 11 KB
+python3 make_noise_ra288.py noise_ra288_v4.ra
+# RealAudio 14.4 sound alone, a tone each second (400 Hz + 200 Hz a
+# second), 8 s, written to a pipe: its header states an hour, and FFmpeg
+# stamps all its sound 0:00 (Ra144TimeFix.h)
+ffmpeg -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
+       -c:a real_144 -ac 1 -f rm - > tone_steps_ra144_piped.rm
+# RealVideo with RealAudio 14.4 sound, a tone each second (400 Hz + 200 Hz
+# a second, as tst_player's stepTone()), 8 s, written to a pipe: its header
+# states an hour, and FFmpeg stamps all its sound 0:00 (Ra144TimeFix.h)
+ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
+       -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
+       -c:v rv10 -b:v 20k -g 10 -c:a real_144 -ac 1 -shortest -f rm - > rv10_ra144_piped.rm
+# The same picture with AC-3 sound, 32 kHz: FFmpeg writes it with no index
+# (RealMediaIndex.h), and its own search for a place in it can run off the
+# end (skips to 4.5, 5.5 and 6.5 s, FFmpeg 6.1)
+ffmpeg -f lavfi -i "testsrc2=size=160x96:rate=10:duration=8" \
+       -f lavfi -i "aevalsrc='0.4*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
+       -c:v rv10 -b:v 20k -g 10 -c:a ac3 -b:a 32k -ac 1 -shortest -f rm - > rv10_ac3_piped.rm
+
+# One JPEG picture each, as raw Motion JPEG (tst_player repeats it into a
+# 1 s .mjpeg): 2.6 KB, which FFmpeg takes for a JPEG picture, and 0.5 KB,
+# in which FFmpeg finds no format
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" -frames:v 1 \
+       -c:v mjpeg -q:v 10 -pix_fmt yuvj420p -f mjpeg jpeg_160x90.mjpeg
+ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
+       -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -f mjpeg jpeg_64x36.mjpeg
 ```
 
 | File | Content |
@@ -133,9 +184,23 @@ ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attach
 | color_720x480_widepixels.mp4 | 16:9 DVD: 720x480 with 32:27 pixels, shown 853x480 |
 | color_720x576_widepixels.mp4 | 16:9 PAL DVD: 720x576 with 64:45 pixels, shown 1024x576 |
 | color_720x480_widepixels_rotated90.mp4 | wide pixels and turned 90°, shown 480x853 |
+| color_720x576_43pixels.mp4 | 4:3 PAL DVD: 720x576 with 16:15 pixels, shown 768x576 |
+| color_1440x1080_anamorphic.mp4 | HDV camcorder: 1440x1080 with 4:3 pixels, shown 1920x1080 |
 | color_640x360_then_480x360.ts | MPEG-TS whose picture changes from 640x360 to 480x360 after 2 s |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
+| tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
+| raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
+| noise_ra288_v4.ra | RealAudio's old format (".ra" 0xfd, version 4) with 28.8 sound, 5.76 s of hiss: its clock runs and its length shows, but it can't be seeked in; Play after its end plays it again (tst_player, tst_window). Made from nothing by make_noise_ra288.py, so no licence is owed. About 11 KB |
+| tone_ra144.ra, tone_ra144_piped.ra | RealAudio 14.4 sound alone in RealMedia, as FFmpeg writes it, 6 s: no length in its header, or (written to a pipe) an hour. Read with its times put right, it seeks and shows 6 s (tst_player) |
+| tone_steps_ra144_piped.rm | RealAudio 14.4 sound alone, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: skips land, each second's tone in place after them (tst_player, tst_window). About 13 KB |
+| rv10_ra144_piped.rm | RealVideo 160x96 + RealAudio 14.4, 8 s, a different tone each second, header states an hour, all sound stamped 0:00 by FFmpeg: seeks and keeps its sound through a skip (tst_player, tst_window). About 66 KB |
+| rv10_ac3_piped.rm | RealVideo 160x96 + AC-3, 8 s, header states an hour, no index: skips land among the packets mpv has read, not by FFmpeg's search (tst_player). About 87 KB |
+| jpeg_160x90.mjpeg, jpeg_64x36.mjpeg | one JPEG picture each (2.6 KB and 0.5 KB), as raw Motion JPEG: repeated into a 1 s .mjpeg, every picture plays; mixed into 30 s files, the length is counted or estimated, and a seek lands on the right picture (tst_player) |
+| hdr_sdr_control.mp4 | H.264 320x180, 1 s: a 5x3 grid of flat patches (black, greys, white, colours, skin) with known colours (tst_hdr_colour). Written by `python3 -I make_hdr_clips.py .` |
+| hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
+| hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
+| hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |

@@ -30,6 +30,18 @@ struct WindowPlacement
     /// The window was maximised: restore the geometry, then maximise.
     /// (Full screen is not restored; the window comes back at its normal size.)
     bool maximized = false;
+    /// That screen's device pixel ratio when saved (1.25 at 125 % scaling);
+    /// 0 if unknown (saved by an older version). restorePlacement() keeps the
+    /// window's physical size when the screen's scaling has changed since.
+    qreal scale = 0.0;
+    /// That screen's top-left corner (QScreen::geometry().topLeft()) when
+    /// saved, if known (`hasScreenOrigin`). Global coordinates start at the
+    /// primary screen's corner (on macOS the display with the menu bar), so
+    /// they all shift when another screen becomes the primary one: a laptop
+    /// closed with an external display (clamshell), the menu bar dragged to
+    /// another display. followedScreen() moves the window with its screen.
+    QPoint screenOrigin;
+    bool hasScreenOrigin = false;
 
     bool isValid() const { return geometry.isValid(); }
     QRect frameGeometry() const { return geometry.marginsAdded(frameMargins); }
@@ -57,6 +69,26 @@ struct RestoredPlacement
 /// start, or saved without them). Windows' is about 31 px, macOS's 28 pt.
 constexpr int kAssumedTitleBarHeight = 40;
 
+/// `saved` as it is at the screens' scaling now. If the screen it was saved
+/// on (by name) now has another device pixel ratio, the window keeps its
+/// physical size and its physical place on that screen: logical sizes,
+/// position and frame margins are multiplied by the old ratio over the new
+/// one. A window that filled half of a screen at 125 % fills half of it at
+/// 150 % too, instead of growing by a fifth. Unchanged if the scale is not
+/// known, the screen is gone, or its ratio is the same.
+WindowPlacement rescaledPlacement(const WindowPlacement &saved, const Screens &screens);
+
+/// `saved` moved by as much as its screen's corner has moved since, so it
+/// comes back at the same place on the same screen. Global coordinates are
+/// counted from the primary screen's corner: when another screen becomes the
+/// primary one (on a Mac, closing the laptop with an external display
+/// attached, or dragging the menu bar to another display in the display
+/// settings), every screen's position changes, and so do the screens'
+/// positions when they are rearranged. Unchanged if the origin was not saved
+/// (older versions), no screen or several have the saved name (two monitors
+/// of one model), or that screen has not moved.
+WindowPlacement followedScreen(const WindowPlacement &saved, const Screens &screens);
+
 /// Rule 3: where the window goes at start-up. Only the client area and title
 /// bar count as the window here (visiblePart()), so side and bottom borders
 /// may reach past a screen's edge, as for a window Windows snapped.
@@ -72,12 +104,30 @@ constexpr int kAssumedTitleBarHeight = 40;
 ///   needed to lie inside the available area; otherwise it is centred there.
 /// - With no valid saved placement (first start, unreadable settings), a
 ///   window of `defaultSize` is centred on the primary screen.
+/// - All of this after followedScreen() and rescaledPlacement(): the window
+///   follows its screen if that screen's position changed, and a change of
+///   scaling keeps the physical size.
 ///
 /// Known limit: on Windows with monitors at different scaling, Qt's logical
 /// coordinates leave a gap between those screens, so a window spanning them
 /// is moved wholly onto one at the next start.
 RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &screens,
                                    const QSize &defaultSize, const QSize &minimumSize = QSize());
+
+/// Rule 3 while the player runs: after the monitors changed (one unplugged,
+/// its resolution lowered, the screens rearranged), is the window lost? True
+/// when less than half of `visible` (the window as the user sees it, see
+/// visiblePart()) lies on the screens' available areas, or when less than
+/// kGrabbableTitleBar pixels of its top strip (`titleBarHeight` high, at
+/// least 1 px) do, so the title bar can't be grabbed to drag it back. A
+/// window the user left hanging partly off a screen edge is not lost.
+/// Windows and macOS move windows off a monitor that goes away themselves;
+/// X11 window managers may not. False without screens.
+bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens);
+
+/// How much of the title bar must stay on a screen to grab it: this many
+/// pixels across, or its whole width if narrower.
+constexpr int kGrabbableTitleBar = 100;
 
 /// Settings keys live under this group ("window/x", "window/width", ...).
 inline constexpr char kSettingsGroup[] = "window";

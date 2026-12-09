@@ -13,7 +13,17 @@ class SeekSlider : public JumpSlider
 public:
     explicit SeekSlider(QWidget *parent = nullptr);
 
+    /// False for a file that can't be seeked in: the bar still shows how far
+    /// playback is (its played part in grey, no handle), but a click or a
+    /// drag does nothing, and hovering says why.
+    void setSeekable(bool seekable);
+    bool isSeekable() const { return m_seekable; }
+
 protected:
+    void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+
+private:
+    bool m_seekable = true;
 };

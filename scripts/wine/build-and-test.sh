@@ -2,8 +2,8 @@
 # One command on a Linux machine (Ubuntu 24.04, x86-64): builds Video Player
 # for 64-bit Windows, makes the Windows installer with Inno Setup under Wine,
 # then, under Wine, installs it silently, runs the unit tests and the
-# big-folder window test, plays the format test's sample clips with the
-# installed app, checks the window-size and Fit rules, checks that the size
+# big-folder, odd-names and HDR colour window tests, plays the format test's
+# sample clips with the installed app, checks the window-size and Fit rules, checks that the size
 # comes back after a restart, and uninstalls. Prints PASS/FAIL per check and the time of every step.
 #
 #   scripts/wine/build-and-test.sh            # everything
@@ -202,7 +202,8 @@ app() {
     # VP_QT_DEPLOY=OFF: there is no windeployqt here; stage() copies Qt.
     # --no-zstd: Ubuntu's rcc compresses with zstd, which this Qt can't read.
     # VP_UI_TESTS=ON: the window tests are built too (the owner's Windows
-    # source build runs them), and check-wine.py runs the big-folder test;
+    # source build runs them), and check-wine.py runs the big-folder,
+    # odd-names and HDR colour tests;
     # VP_TEST_DATA_DRIVE=Z: gives the tests their data path with Wine's drive
     # letter, as a real Windows path has one (tests/CMakeLists.txt).
     cmake -G Ninja -S "$REPO" -B "$BUILD" \

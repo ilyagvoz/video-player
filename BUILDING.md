@@ -118,6 +118,12 @@ Linux is built for quick checks; Windows and macOS are the targets.
   the macOS Info.plist register, generated as a Windows or macOS build
   would (`cmake/FileTypes.cmake`): every format of the format test under
   "Open with", no default app taken over, everything removed on uninstall.
+- `tst_keep_awake`: the screen stays on while a video plays and sleeps
+  again on pause, stop, the end, a failed file, sound alone and close
+  (`src/power`, [docs/keep-awake.md](docs/keep-awake.md)), on a real
+  headless player, plus the system's own record of the request on Windows
+  and macOS. On Linux `tst_keep_awake_dbus` checks the D-Bus screen-saver
+  calls against a stand-in on a bus of its own (needs `dbus-run-session`).
 - `tst_playback`: how a decoder and drawing mode are chosen
   (`src/player/PlaybackPolicy.h`): the hardware-decoder failure detector on
   the log GitHub's Mac produced, the remembered-codec list and its expiry,
@@ -205,6 +211,10 @@ QT_SCALE_FACTOR=1.5 xvfb-run -a -s "-screen 0 1920x1080x24" \
   sh -c 'openbox --sm-disable & sleep 2; exec ./build/bin/tst_window_size'
 ```
 
+With `-DVP_TEST_OWN_DISPLAY=ON`, ctest does this itself for a few cases at
+125, 150, 175 and 200 % (`tst_window_size_at_1.25x` to `_at_2x`, under
+openbox if it is installed, checking the screen's own pixels): what CI runs.
+
 On Windows and macOS, `tst_window_size` runs on the real desktop (title bar,
 taskbar or Dock): `ctest --test-dir build -V -R tst_window_size`.
 `tst_window` depends on keyboard focus and is meant for Linux.
@@ -289,11 +299,22 @@ virtual Macs failed every ProRes frame, and each failure cost about 2 s. So:
   frames again in software, so nothing is lost.
 - On macOS only VideoToolbox's direct mode is tried: its copy mode runs the
   same decoder and fails the same way.
-- A codec whose hardware decoder failed before showing a single frame is
-  remembered (settings group `hwdecFailed`) and decoded in software at once
-  for 14 days, or until the app version changes; then hardware is tried
-  again. The app logs a line when it remembers one. A damaged frame in the
-  middle of a file never counts.
+- A codec whose hardware decoder failed before showing a single frame on
+  **two different files** is remembered (settings group
+  `hwdecSoftwareOnly`) and decoded in software at once for 14 days, or
+  until the app version changes; then hardware is tried again. One failure
+  alone is only noted (group `hwdecSuspect`, the file kept as a short hash,
+  not its name): a damaged file fails its first frame just as a broken
+  decoder does, so one bad file must not slow every later film of its
+  format. A file is known by its real path (links followed, case ignored
+  on Windows and on a Mac disk that ignores case, and on Windows long names
+  and a network drive's share path), so the same file opened another way is not a second file;
+  a copy is. A file of that codec that the hardware decoder shows fine
+  forgets the note. Each file that fails still plays, in software. The app
+  logs a line for each failure and when it remembers a codec. A damaged
+  frame in the middle of a file never counts. The list kept before this
+  rule (group `hwdecFailed`, where one failure was enough) is deleted at
+  start.
 
 What these settings give with the app's drawing path (mpv's render API on
 the app's own OpenGL context), from mpv's source:
