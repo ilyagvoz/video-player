@@ -374,10 +374,10 @@ constexpr qint64 kStallMs = 250;        // the window never stops answering long
 // waits for the helpers that draw the video, which on a busy machine wait
 // for a CPU themselves. That is the owner's bar for big folders (kStallMs,
 // 0.25 s). The most seen was 0.17 s beside the whole test suite or a CPU
-// hog, and 0.16 s on GitHub's machine. A window that waited for a drive
-// that hangs (kHeldLookMs), kept asking a slow one in a loop for a film's
-// first look, or did 0.15 s of its own work after its 0.1 s wait, stops
-// longer than that.
+// hog, and 0.16 s in three runs of the whole suite on GitHub's machine. A
+// window that waited for a drive that hangs (kHeldLookMs), kept asking a
+// slow one in a loop for a film's first look, or did 0.15 s of its own work
+// after its 0.1 s wait, stops longer than that.
 constexpr int kSlowLookMs = 300;
 constexpr qint64 kNetworkStallMs = 200;
 constexpr qint64 kNetworkBusyMs = kStallMs;
