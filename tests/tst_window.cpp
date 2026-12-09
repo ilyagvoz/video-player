@@ -14,6 +14,7 @@
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
+#include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/MainWindow.h"
@@ -60,6 +61,24 @@ QString data(const char *name)
 {
     return kData + QLatin1Char('/') + QLatin1String(name);
 }
+
+/// The window's requests to keep the screen on (power/KeepAwake.h), asked
+/// of this stand-in instead of the system: counted, never sent.
+struct ScreenRequests
+{
+    int held = 0;
+    bool outOfTurn = false;   // held twice, or let go of when not held
+};
+class StandInScreenRequest final : public keepawake::Backend
+{
+public:
+    explicit StandInScreenRequest(std::shared_ptr<ScreenRequests> r) : m_r(std::move(r)) {}
+    void hold() override { m_r->outOfTurn |= (++m_r->held != 1); }
+    void release() override { m_r->outOfTurn |= (--m_r->held != 0); }
+
+private:
+    std::shared_ptr<ScreenRequests> m_r;
+};
 
 /// Sends `paths` to `target` as a drag and drop from a file manager, at
 /// `where` (-1, -1: the middle; over a video, that is "Add to playlist").
@@ -345,6 +364,8 @@ private slots:
 
         // Settings of this process alone, in a test folder (OwnSettings.h).
         ownsettings::use(QStringLiteral("tst_window"));
+        // The screen is kept on by the stand-in alone, never the system.
+        keepawake::setBackendFactoryForTests([r = m_screen] { return std::make_unique<StandInScreenRequest>(r); });
 
         // A folder as a user would have it: out of order names, a subfolder,
         // and files that are not media.
@@ -451,6 +472,53 @@ private slots:
         m_window->togglePlayPause();
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && player->position() < 1.5 && !player->isAtEnd(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);   // and ends held again
+    }
+
+    // The screen stays on while a video plays in the window, and may sleep
+    // when it is paused, while a song plays, and once the window is closed.
+    void screenStaysOnWhileAVideoPlays()
+    {
+        MpvPlayer *player = m_window->player();
+        KeepAwake *awake = m_window->keepAwake();
+        QVERIFY(awake);
+        QCOMPARE(m_screen->held, 0);
+        m_window->openFiles({data("clip_30s.mp4"), data("tone.opus")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->isVideoSizeSettled() && player->position() > 0.2, 10000);
+        if (!m_hasVideo) {
+            // No picture can be shown here: it plays as sound alone.
+            QVERIFY(!awake->isHeld());
+            VP_SKIP("No OpenGL video here: the rest needs a picture");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(awake->isHeld(), 5000);
+        QCOMPARE(m_screen->held, 1);
+
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !awake->isHeld(), 5000);
+        QCOMPARE(m_screen->held, 0);
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && awake->isHeld(), 5000);
+
+        // The next file is a song (2 s, played at a quarter speed): let go
+        // while it still plays, as it is sound alone, not at its end.
+        setSpeed(player, 0.25);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == QLatin1String("tone.opus")
+                                     && player->isVideoSizeSettled(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!awake->isHeld(), 5000);
+        QCOMPARE(m_screen->held, 0);
+        QVERIFY2(!player->isIdle() && !player->isPaused() && !player->isAtEnd() && player->position() < 1.8,
+                 qPrintable(QStringLiteral("let go only at %1 s of the song").arg(player->position())));
+        setSpeed(player, 1);
+        // And back to the film.
+        m_window->playPrevious();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == QLatin1String("clip_30s.mp4")
+                                     && awake->isHeld(), 10000);
+        QCOMPARE(m_screen->held, 1);
+
+        // Closed while it plays.
+        m_window.reset();
+        QCOMPARE(m_screen->held, 0);
+        QVERIFY(!m_screen->outOfTurn);
     }
 
     void seekingPastTheEndHolds()
@@ -2286,6 +2354,7 @@ private:
     QString m_show;
     std::unique_ptr<MainWindow> m_window;
     bool m_hasVideo = false;
+    std::shared_ptr<ScreenRequests> m_screen = std::make_shared<ScreenRequests>();
 };
 
 QTEST_MAIN(TestWindow)

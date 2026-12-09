@@ -25,6 +25,7 @@ class QMenu;
 class QPropertyAnimation;
 class QTimer;
 class WindowSizer;
+class KeepAwake;
 
 /// The player window (docs/design.md, 3).
 ///
@@ -54,6 +55,8 @@ public:
     ControlBar *controls() const { return m_controls; }
     PlaylistPanel *playlistPanel() const { return m_panel; }
     WindowSizer *sizer() const { return m_sizer; }
+    /// Keeps the screen on while a video plays (power/KeepAwake.h).
+    KeepAwake *keepAwake() const { return m_keepAwake; }
     DropZone *dropZone() const { return m_dropZone; }
 
     /// Shows the window at its remembered size and place, maximised if it
@@ -286,6 +289,7 @@ private:
     PlaylistPanel *m_panel;
     DropZone *m_dropZone;
     WindowSizer *m_sizer = nullptr;
+    KeepAwake *m_keepAwake = nullptr;
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click

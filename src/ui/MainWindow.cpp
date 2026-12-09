@@ -3,6 +3,7 @@
 #include "player/MpvVideoWidget.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
+#include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
@@ -111,6 +112,8 @@ MainWindow::MainWindow(QWidget *parent)
     , m_fadeEffect(new QGraphicsOpacityEffect(m_controls))
     , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", this))
 {
+    // The screen stays on while a video plays, and sleeps as usual else.
+    m_keepAwake = new KeepAwake(m_player, {}, this);
     setAcceptDrops(true);
     // The window carries the app's icon itself, so its dialogs show it (the
     // About box's picture is its window's icon). On Windows and Linux this
@@ -330,6 +333,8 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // The screen may sleep again at once, before the waits below.
+    m_keepAwake->shutDown();
     // A folder being read stops between two entries: let its thread end
     // before the app's own objects go (a drive that hangs is not waited for
     // longer than this).

@@ -118,6 +118,12 @@ Linux is built for quick checks; Windows and macOS are the targets.
   the macOS Info.plist register, generated as a Windows or macOS build
   would (`cmake/FileTypes.cmake`): every format of the format test under
   "Open with", no default app taken over, everything removed on uninstall.
+- `tst_keep_awake`: the screen stays on while a video plays and sleeps
+  again on pause, stop, the end, a failed file, sound alone and close
+  (`src/power`, [docs/keep-awake.md](docs/keep-awake.md)), on a real
+  headless player, plus the system's own record of the request on Windows
+  and macOS. On Linux `tst_keep_awake_dbus` checks the D-Bus screen-saver
+  calls against a stand-in on a bus of its own (needs `dbus-run-session`).
 - `tst_playback`: how a decoder and drawing mode are chosen
   (`src/player/PlaybackPolicy.h`): the hardware-decoder failure detector on
   the log GitHub's Mac produced, the remembered-codec list and its expiry,

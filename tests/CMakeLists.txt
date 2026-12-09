@@ -61,6 +61,25 @@ vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
+vp_add_test(tst_keep_awake) # the screen stays on while a video plays (src/power/KeepAwake.h)
+if(APPLE)
+    target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
+elseif(NOT WIN32 AND TARGET Qt6::DBus)
+    # Linux: the request to the desktop's screen saver, against a stand-in on
+    # a session bus of the test's own (dbus-run-session), never the
+    # desktop's own bus. VP_DBUS_TEST turns those test functions on.
+    target_link_libraries(tst_keep_awake PRIVATE Qt6::DBus)
+    target_compile_definitions(tst_keep_awake PRIVATE VP_HAVE_QTDBUS)
+    find_program(VP_DBUS_RUN_SESSION dbus-run-session)
+    if(VP_DBUS_RUN_SESSION)
+        add_test(NAME tst_keep_awake_dbus
+                 COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_keep_awake>
+                         dbusAsksTheScreenSaver dbusWithoutScreenSaverIsHarmless)
+        set_tests_properties(tst_keep_awake_dbus PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000;VP_DBUS_TEST=1"
+            TIMEOUT 120)
+    endif()
+endif()
 
 # What the Windows installer and the macOS Info.plist register for opening
 # files ("Open with", no takeover of defaults, uninstall cleanup), checked on
