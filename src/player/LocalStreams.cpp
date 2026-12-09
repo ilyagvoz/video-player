@@ -9,6 +9,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
@@ -42,7 +43,8 @@ constexpr char kWholeFileReadahead[] = "86400";
 // opened as it is without a look inside.
 bool mayGoThroughAStream(const QString &path)
 {
-    return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path);
+    return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
+           || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0;
 }
 
 } // namespace
@@ -69,7 +71,61 @@ Route routeFor(const QString &path)
         // to read the whole file ahead, its 1 s ahead never reached.)
         route.readWhole = !route.url.isEmpty() || rmindex::lacksIndexFile(path);
     }
+    if (isMotionJpegFileName(path) && isRawMotionJpeg(path))
+        route.lavfFormat = QStringLiteral("mjpeg");
+    if (QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0 && isSoundOnlyRoq(path))
+        route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
     return route;
+}
+
+bool isMotionJpegFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("mjpeg") || suffix == QLatin1String("mjpg");
+}
+
+bool isSoundOnlyRoq(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // The file's header: chunk 0x1084, size 0xffffffff, frames a second.
+    const QByteArray head = file.read(8);
+    if (head.size() < 8 || !head.startsWith(QByteArray("\x84\x10\xff\xff\xff\xff", 6)))
+        return false;
+    // Then chunks of an id (2 bytes), a size (4) and an argument (2), all
+    // little-endian: sound is 0x1020 (mono) or 0x1021 (stereo); a picture
+    // starts with its size (0x1001) before its first frame. The first 16
+    // chunks, or all of a shorter file, must all be sound.
+    const auto le = [](const QByteArray &b, int at, int bytes) {
+        quint32 v = 0;
+        for (int i = bytes - 1; i >= 0; --i)
+            v = v << 8 | quint8(b[at + i]);
+        return v;
+    };
+    int sound = 0;
+    for (qint64 at = 8; sound < 16; ++sound) {
+        if (!file.seek(at))
+            return false;
+        const QByteArray chunk = file.read(8);
+        if (chunk.isEmpty())
+            break;   // the end of the file
+        if (chunk.size() < 8)
+            return false;
+        const quint32 id = le(chunk, 0, 2);
+        if (id != 0x1020 && id != 0x1021)
+            return false;
+        at += 8 + qint64(le(chunk, 2, 4));
+    }
+    return sound > 0;
+}
+
+bool isRawMotionJpeg(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    return file.read(3) == QByteArray("\xff\xd8\xff", 3);
 }
 
 // On Windows not with QFile's own open, which shares only read and write
@@ -198,6 +254,9 @@ void OnLoad::run()
                     if (!route.url.isEmpty())
                         mpv_set_property_string(m_client, "stream-open-filename", route.url.toUtf8().constData());
                     // For this file only: mpv sets them back when the file ends.
+                    if (!route.lavfFormat.isEmpty())
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-format",
+                                                route.lavfFormat.toUtf8().constData());
                     if (route.readWhole) {
                         mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
                                                 kWholeFileReadahead);

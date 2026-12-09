@@ -25,6 +25,8 @@ struct mpv_handle;
 /// end, and can't seek: mpv then calls the file not seekable and seeks in
 /// it no more (medialength::seekingFor() already keeps the app from seeking
 /// in it: its clock stands still). The file on disk is never changed.
+/// RoQ game files with sound alone go through the same stream, for the same
+/// reason (LocalStreams.h, isSoundOnlyRoq()).
 namespace realaudio1 {
 
 /// True if `file` (open, any position) starts with ".ra" 0xfd: RealAudio's

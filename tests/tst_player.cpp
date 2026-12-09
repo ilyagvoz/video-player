@@ -2828,7 +2828,7 @@ private slots:
     void fileThatCantSeekPlaysOnThroughASeek()
     {
         using medialength::seekingFor;
-        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq"}) {
+        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "mjpeg", "swf", "roq"}) {
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 0).canSeek, format);
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 12.5).canSeek, format);   // an estimate
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).clockRuns, format);
@@ -2883,6 +2883,163 @@ private slots:
                                  kTimeoutMs);
         QVERIFY(changed.count() >= 2);
         player.stop();
+    }
+
+    // Raw Motion JPEG (.mjpeg, .mjpg: JPEG pictures one after another, as
+    // webcams and IP cameras save them) plays every picture. FFmpeg takes
+    // such a file for one JPEG picture when its pictures are over about
+    // 2 KB, and a newer mpv than Ubuntu's 0.37 (Windows' and the Mac's
+    // libmpv) then showed the first picture alone and ended; with smaller
+    // pictures no mpv opened it at all. Read with FFmpeg's raw Motion JPEG
+    // reader, chosen as mpv opens the file (LocalStreams.h,
+    // isRawMotionJpeg()), it is a video of 25 pictures a second.
+    void rawMotionJpegPlaysEveryPicture_data()
+    {
+        QTest::addColumn<QString>("picture");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("2.6 KB pictures, .mjpeg") << QStringLiteral("jpeg_160x90.mjpeg") << QStringLiteral("camera.mjpeg");
+        QTest::newRow("0.5 KB pictures, .MJPG") << QStringLiteral("jpeg_64x36.mjpeg") << QStringLiteral("camera.MJPG");
+    }
+
+    void rawMotionJpegPlaysEveryPicture()
+    {
+        QFETCH(QString, picture);
+        QFETCH(QString, name);
+        QFile one(media(picture.toUtf8().constData()));
+        QVERIFY(one.open(QIODevice::ReadOnly));
+        const QByteArray jpeg = one.readAll();
+        QVERIFY(jpeg.startsWith("\xff\xd8\xff"));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            for (int i = 0; i < 25; ++i)   // 1 s
+                QCOMPARE(f.write(jpeg), jpeg.size());
+        }
+        QVERIFY(localstreams::isMotionJpegFileName(path));
+        QVERIFY(localstreams::isRawMotionJpeg(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.lavfFormat, QStringLiteral("mjpeg"));
+        QVERIFY(route.url.isEmpty());
+        QVERIFY(!route.readWhole);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        double furthest = -1;
+        connect(&player, &MpvPlayer::positionChanged, this, [&](double s) { furthest = std::max(furthest, s); });
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("mjpeg"), kTimeoutMs);
+        // FFmpeg can't seek in raw MJPEG under either name: the seek bar
+        // leaves it playing (medialength::seekingFor()).
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // The last picture shows at 0.96 s.
+        QVERIFY2(furthest > 0.85, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
+    }
+
+    // A file named .mjpeg that isn't raw Motion JPEG (here an AVI) keeps
+    // FFmpeg's own guess, and other names aren't looked into.
+    void motionJpegNameAloneChangesNothing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString avi = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(QFile::copy(media("noindex.avi"), avi));
+        QVERIFY(localstreams::isMotionJpegFileName(avi));
+        QVERIFY(!localstreams::isRawMotionJpeg(avi));
+        QVERIFY(localstreams::routeFor(avi).lavfFormat.isEmpty());
+        const QString jpg = dir.filePath(QStringLiteral("picture.jpg"));
+        QVERIFY(QFile::copy(media("jpeg_160x90.mjpeg"), jpg));
+        QVERIFY(!localstreams::isMotionJpegFileName(jpg));
+        QVERIFY(localstreams::routeFor(jpg).lavfFormat.isEmpty());
+        QVERIFY(!localstreams::isRawMotionJpeg(dir.filePath(QStringLiteral("missing.mjpeg"))));
+    }
+
+    // An id RoQ file (the game video format) with sound alone plays whole.
+    // FFmpeg can't seek in RoQ, and a newer mpv than Ubuntu's 0.37 (Windows'
+    // and the Mac's libmpv) seeks to the start as it turns the sound on: the
+    // seek failed and dropped the first sound chunk, which FFmpeg had read
+    // to tell the format (0.27 s; under Wine, and with mpv 0.42.0 and
+    // FFmpeg 8.0 as the Mac build has them). Read through the app's stream
+    // that can't seek (LocalStreams.h, isSoundOnlyRoq()), mpv makes no such
+    // seek. The sound goes to a file as fast as mpv decodes it.
+    void soundOnlyRoqPlaysToItsEnd()
+    {
+        // 1 s of 22050 Hz mono sound as FFmpeg writes it: a first chunk of
+        // 5880 samples, then 22 of 735 (a byte a sample; 0, no change, is
+        // silence).
+        const auto chunk = [](quint16 id, quint32 size, quint16 arg) {
+            QByteArray c;
+            for (int i = 0; i < 2; ++i)
+                c.append(char(id >> (8 * i)));
+            for (int i = 0; i < 4; ++i)
+                c.append(char(size >> (8 * i)));
+            for (int i = 0; i < 2; ++i)
+                c.append(char(arg >> (8 * i)));
+            return c + QByteArray(int(size), '\0');
+        };
+        const QByteArray header("\x84\x10\xff\xff\xff\xff\x1e\x00", 8);   // 30 frames a second
+        QByteArray roq = header + chunk(0x1020, 5880, 0);
+        for (int i = 0; i < 22; ++i)
+            roq += chunk(0x1020, 735, 0);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("sound.roq"));
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(roq) == roq.size());
+        }
+        QVERIFY(localstreams::isSoundOnlyRoq(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.url, realaudio1::streamUrl(path));
+        QVERIFY(!route.readWhole);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                          {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+        }
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // All of it. mpv's sound output may still be writing the last of it
+        // when the file has ended.
+        const auto heardSeconds = [&] { return QFileInfo(out).size() / 2 / 8000.0; };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(heardSeconds() - 1.0) < 0.05,
+                                  qPrintable(QStringLiteral("heard %1 s of 1").arg(heardSeconds())), 3000);
+
+        // A RoQ file with a picture (its size chunk first, 0x1001) is played
+        // as it is: mpv makes no such seek in it. So is one that isn't RoQ.
+        const QString video = dir.filePath(QStringLiteral("video.roq"));
+        {
+            QFile f(video);
+            const QByteArray v = header + chunk(0x1001, 8, 0) + chunk(0x1020, 735, 0);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(v) == v.size());
+        }
+        QVERIFY(!localstreams::isSoundOnlyRoq(video));
+        QVERIFY(localstreams::routeFor(video).url.isEmpty());
+        const QString other = dir.filePath(QStringLiteral("other.roq"));
+        QVERIFY(QFile::copy(media("tone.mp3"), other));
+        QVERIFY(!localstreams::isSoundOnlyRoq(other));
+        QVERIFY(localstreams::routeFor(other).url.isEmpty());
     }
 
     void volumeAndMute()
