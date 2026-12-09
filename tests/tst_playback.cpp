@@ -625,10 +625,10 @@ private slots:
         // The long one: asked for by its long-path form.
         strictAsked.clear();
         const QString key = hwdecmemory::localFileKey(film, &hwdecmemory::mac::caseSensitivity, &strictOpen);
+        QCOMPARE(strictAsked.size(), 1);
+        QVERIFY2(strictAsked.first().startsWith(QLatin1String("\\\\?\\")), qPrintable(strictAsked.first()));
         const QString answered = windowspaths::finalPath(film, &strictOpen);
         strictOnSystem = false;
-        QVERIFY(!strictAsked.isEmpty());
-        QVERIFY2(strictAsked.first().startsWith(QLatin1String("\\\\?\\")), qPrintable(strictAsked.first()));
         // Wine (9.0) opens the long file, but its GetFinalPathNameByHandleW
         // can't give a path over MAX_PATH (ERROR_MORE_DATA, whatever the
         // buffer); Windows itself can. There the id falls back to the real
