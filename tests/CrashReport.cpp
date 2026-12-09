@@ -33,6 +33,8 @@
 //      still end the program first, under ctest too in the moment before
 //      the stop: ctest then fails the test on the report's first line
 //      (FAIL_REGULAR_EXPRESSION, tests/CMakeLists.txt).
+//      Without gdb (GitHub's Ubuntu runner has none), addr2line names the
+//      frames in the program's own file with function, file and line.
 //   3. Ends the program with the same signal, as it would have ended without
 //      this report (exit status and core dump, where enabled, unchanged).
 //
@@ -56,6 +58,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <sys/prctl.h>
@@ -69,6 +72,9 @@ constexpr int kSignals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
 
 char gdbPath[PATH_MAX];
 char timeoutPath[PATH_MAX];
+char addr2linePath[PATH_MAX];
+char exePath[PATH_MAX];        // this program's file, for addr2line
+const void *exeBase = nullptr; // where it is loaded
 int devNull = -1;         // /dev/null, opened at load for gdb's input
 bool stopForGdb = true;   // false when the program leads its process group (see above)
 std::atomic<bool> reporting { false };
@@ -245,6 +251,53 @@ void endWith(int sig)
     ::raise(sig);
 }
 
+// Where gdb is missing (GitHub's Ubuntu runner has none): names the frames
+// in this program's own file (the test and the app code linked into it,
+// which have no exported names) with file and line, by addr2line, which
+// comes with the compiler. Runs in a child; gives it 20 s at most.
+void nameOwnFrames(void *const *frames, int count)
+{
+    if (!addr2linePath[0] || !exePath[0] || !exeBase)
+        return;
+    static char offsets[64][24];
+    const char *argv[8 + 64] = { addr2linePath, "-C", "-f", "-i", "-p", "-e", exePath };
+    int argc = 7;
+    for (int i = 0; i < count && i < 64; ++i) {
+        Dl_info where;
+        if (::dladdr(frames[i], &where) == 0 || where.dli_fbase != exeBase)
+            continue;
+        // A return address points after its call: step back into it, as
+        // gdb does, so the line is the call's own.
+        const auto offset = reinterpret_cast<unsigned long long>(frames[i])
+                - reinterpret_cast<unsigned long long>(exeBase) - (i > 0 ? 1 : 0);
+        offsets[i][0] = '0';
+        offsets[i][1] = 'x';
+        number(offset, offsets[i] + 2, 16);
+        argv[argc++] = offsets[i];
+    }
+    if (argc == 7)
+        return;
+    argv[argc] = nullptr;
+    say("--- Those frames in this program, named by addr2line (innermost first) ---\n");
+    const pid_t child = ::_Fork();
+    if (child == 0) {
+        if (devNull >= 0)
+            ::dup2(devNull, STDIN_FILENO);
+        ::dup2(STDERR_FILENO, STDOUT_FILENO);
+        sigset_t none;
+        sigemptyset(&none);
+        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        ::alarm(20);
+        ::execv(argv[0], const_cast<char *const *>(argv));
+        _exit(127);
+    }
+    if (child > 0) {
+        int status = 0;
+        while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
+}
+
 void onCrash(int sig, siginfo_t *info, void *)
 {
     const pid_t tid = static_cast<pid_t>(::syscall(SYS_gettid));
@@ -307,9 +360,10 @@ void onCrash(int sig, siginfo_t *info, void *)
     if (gdbPath[0]) {
         gdbReport(pid, tid);
     } else {
-        say("(No gdb on this machine. Each line above is module(function+offset) or\n"
-            " module(+offset); `addr2line -Cfipe MODULE OFFSET` names the function and line.\n"
-            " With gdb installed, this report also stops the program and shows every thread.)\n");
+        nameOwnFrames(frames, count);
+        say("(No gdb on this machine: with gdb installed, this report also stops the\n"
+            " program and shows every thread's stack. A module(+offset) frame above is\n"
+            " named by `addr2line -Cfipe MODULE OFFSET` on the same build.)\n");
     }
     say("=== End of crash report ===\n");
 
@@ -339,8 +393,15 @@ struct Install
         // Qt's own handler would start gdb first and let the threads run on.
         ::setenv("QTEST_DISABLE_STACK_DUMP", "1", 0);
 
-        if (findOnPath("gdb", gdbPath))
+        if (findOnPath("gdb", gdbPath)) {
             findOnPath("timeout", timeoutPath);
+        } else if (findOnPath("addr2line", addr2linePath)) {
+            const ssize_t n = ::readlink("/proc/self/exe", exePath, sizeof(exePath) - 1);
+            exePath[n > 0 ? n : 0] = '\0';
+            Dl_info self;
+            if (::dladdr(reinterpret_cast<void *>(&onCrash), &self) != 0)
+                exeBase = self.dli_fbase;
+        }
         stopForGdb = ::getpgrp() != ::getpid();
         devNull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
         std::atexit(waitForReport);

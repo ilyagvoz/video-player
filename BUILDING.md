@@ -294,9 +294,11 @@ take about a second, 30 s at most). Under ctest or a script the whole
 program is stopped for them, so no thread moves on, and let go afterwards.
 Run by hand from an interactive shell it is not stopped (the shell would
 report it as "Stopped"): the other threads may run on while gdb starts, but
-none can end the program before the report does. Without gdb,
-`addr2line -Cfipe MODULE OFFSET` names a `module(+offset)` frame, using the
-same build. Either way the program then ends with the crash's own signal,
+none can end the program before the report does. Without gdb (GitHub's
+Ubuntu runner has none), the report names the crashing thread's frames in
+the test program's own file (the test and the app code linked into it) with
+function, file and line, by `addr2line`, which comes with the compiler; for
+a library frame, `addr2line -Cfipe MODULE OFFSET` on the same build. Either way the program then ends with the crash's own signal,
 as before (exit status, ctest's result, and a core dump where enabled).
 
 Set the environment variable `VP_CRASH_REPORT=0` when running a test to
