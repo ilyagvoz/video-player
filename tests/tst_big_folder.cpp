@@ -277,6 +277,34 @@ private slots:
         QVERIFY(m_tree.ok);
         report(QStringLiteral("made the folder: %1 media files, %2 other entries, %3 ms")
                    .arg(m_tree.expected.size()).arg(m_tree.otherEntries).arg(made.elapsed()));
+
+        // The first picture a process draws has the graphics driver build
+        // the player's shaders, on the window's thread: with software
+        // OpenGL, 70-90 ms more on an idle machine and well over 100 ms
+        // more on a busy one, like GitHub's, where the first case here
+        // twice stopped the window for 266-276 ms. The driver keeps them
+        // on disk for every later window. That is not the reading of a
+        // folder, which these cases hold to the owner's bar (kStallMs), so
+        // a clip of the folder's kind is drawn first, in a window of its
+        // own.
+        QElapsedTimer warm;
+        warm.start();
+        {
+            MainWindow window;
+            window.player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            window.player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            auto *video = window.findChild<MpvVideoWidget *>();
+            QVERIFY(video);
+            QTRY_VERIFY_WITH_TIMEOUT(video->isReady() || video->hasFailed(), 10000);
+            window.openFiles({kData + QStringLiteral("/clip_160x90.mp4")});
+            MpvPlayer *player = window.player();
+            QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->position() > 0.2, 10000);
+        }
+        ownsettings::remove();
+        ownsettings::use(QStringLiteral("tst_big_folder"));
+        report(QStringLiteral("drew a first picture: %1 ms").arg(warm.elapsed()));
     }
 
     void init()
