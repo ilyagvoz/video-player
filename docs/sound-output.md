@@ -105,5 +105,5 @@ Details of the set-up, learned the hard way:
   desktop's PipeWire or PulseAudio is neither used nor touched.
 
 It needs `pulseaudio` and `pulseaudio-utils` and a display; without them it
-reports itself skipped. CI's package list ([ci.md](ci.md)) has neither, so on
-GitHub it is skipped for now.
+reports itself skipped. CI's package list ([ci.md](ci.md)) installs both,
+so it runs on GitHub.
