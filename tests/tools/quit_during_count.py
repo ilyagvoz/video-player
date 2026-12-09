@@ -31,6 +31,14 @@ passes when:
 With the stop broken, the exit waits about 17 s for the count, and the
 "stopped" line is missing.
 
+An app from before pull request #134 has no VP_TEST_COUNT_PAUSE_US: it counts
+this small file at full speed, so there is no count left to stop at the
+quit, and the check says nothing about its quit. Its output has its own
+"mpv: " lines but no "Length counts:" line, and the check names that first,
+before the exit code, the timing and the frame count, so such a run never
+reads as a broken quit (nor passes). An app whose own lines don't reach the
+output at all gets its own message, after the exit code and the timing.
+
 The limit: with the stop working, the app exits 0.05-0.3 s after the file's
 end on Linux (Xvfb) and under Wine; the count's own stop takes at most one
 50-ms step; under heavy load the exit took up to 1.7 s. 5 s leaves room for
@@ -85,6 +93,8 @@ def main():
     ap.add_argument("--windows-paths", action="store_true")
     ap.add_argument("--no-app-output", action="store_true")
     a = ap.parse_args()
+    if a.pause_us <= 0:
+        ap.error("--pause-us must be above 0: without the pause the count is too quick to quit during")
 
     shutil.rmtree(a.work, ignore_errors=True)
     os.makedirs(a.work)
@@ -152,6 +162,14 @@ def main():
         if any(k in line for k in ("stopped counting", "counting the length", "its frames last", "Length counts:")):
             print("  app: " + line.strip())
     print("The file ended %.1f s after the start; the app exited %.2f s later, exit code %d." % (started, took, rc))
+    has_pause = "Length counts:" in text
+    # First: an app too old for this step (its own lines are there, but not
+    # the pause's), whatever its exit and timing say.
+    if not a.no_app_output and not has_pause and "mpv: " in text:
+        return fail(a, "this app is too old for this step, so this run says nothing about quitting: its output has "
+                       "no \"Length counts:\" line (VP_TEST_COUNT_PAUSE_US, pull request #134), so it counted this "
+                       "small file too fast to quit during it. Use an app built from the same code as this check",
+                    out, mpv_log)
     if rc != 0:
         return fail(a, "the app exited with code %d" % rc, out, mpv_log)
     if took > a.limit:
@@ -161,9 +179,10 @@ def main():
         return fail(a, "the app finished counting the frames before it quit, so the quit stopped no count", out,
                     mpv_log)
     if not a.no_app_output:
-        if "Length counts:" not in text:
-            return fail(a, "the app did not take VP_TEST_COUNT_PAUSE_US (no \"Length counts:\" line): this "
-                           "build has no such hook, so its count was too quick to test", out, mpv_log)
+        if not has_pause:
+            return fail(a, "none of the app's own lines (\"Length counts:\", \"mpv: ...\") reached its output, so "
+                           "the check can't tell whether it counted or stopped the count (QT_FORCE_STDERR_LOGGING=1 "
+                           "should send them there)", out, mpv_log)
         if "mpv: counting the length of" not in text:
             return fail(a, "the app had not started counting the file's length when it quit (no \"mpv: counting "
                            "the length of\" line; a computer this busy delays it)", out, mpv_log)
