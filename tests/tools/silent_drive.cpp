@@ -85,6 +85,13 @@ PreadFn realPread64()
     return fn;
 }
 
+// The C library's own `name`, past this library's.
+template <typename F>
+F realFn(const char *name)
+{
+    return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
+}
+
 // Whether this thread's reads and looks wait (VP_SILENT_THREAD).
 bool onSilentThread()
 {
@@ -109,8 +116,11 @@ bool isSilent(int fd, off_t *after)
     {
         const std::lock_guard<std::mutex> lock(g_lock);
         if (g_path != path) {
+            // The C library's own: this library's stat() may wait
+            // (VP_SILENT_LOOKS), and take g_lock, held here.
+            static const auto realStat = realFn<int (*)(const char *, struct stat *)>("stat");
             struct stat st;
-            g_found = stat(path, &st) == 0;
+            g_found = realStat(path, &st) == 0;
             if (!g_found)
                 return false;   // looked at again next time
             g_path = path;
@@ -199,12 +209,6 @@ void silentLook(const char *path)
     if (!onSilentThread())
         return;
     waitForServer(std::string("looks under ") + folder);
-}
-
-template <typename F>
-F realFn(const char *name)
-{
-    return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
 }
 
 } // namespace
