@@ -380,6 +380,7 @@ private:
     bool m_paused = false;
     bool m_idle = true;
     bool m_atEnd = false;
+    bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
     double m_duration = 0.0;
     double m_position = 0.0;   // mpv's time-pos
