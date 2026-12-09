@@ -14,6 +14,7 @@
 // environment (as on CI), a machine where mpv draws nothing fails instead of
 // skipping the pixel checks.
 
+#include "KeysActive.h"
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
@@ -487,8 +488,8 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("color_3840x2160.mp4", {3840, 2160}));
-        m_window->activateWindow();
-        if (!QTest::qWaitForWindowActive(m_window.get()))
+        // By the system, else on a Mac in Qt alone (KeysActive.h).
+        if (keysactive::activate(m_window.get()) == keysactive::How::None)
             VP_SKIP("The window can't be made active here, so window shortcuts don't fire");
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         QTest::keyClick(m_window.get(), Qt::Key_W);   // Fit's key (F is fullscreen)
