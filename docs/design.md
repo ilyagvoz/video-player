@@ -240,7 +240,10 @@ the drive went, and the note says "2.mp4 stopped: the file is no longer
 there", not that it is cut short. (mpv hands out its log after its other
 news, so on a busy computer its word that the data ended early can come
 after the end; then the file that stopped isn't named, and the note is
-about the next ones: "Can't play 2.mp4 or 1 more".) A gone file plays again once it is back.
+about the next ones: "Can't play 2.mp4 or 1 more". The same for a
+transport stream, of which mpv never says so.) Rows added, removed or
+dragged while the answer is out don't stop the list: it goes on from
+where the file is then. A gone file plays again once it is back.
 `tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state

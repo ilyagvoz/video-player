@@ -314,6 +314,7 @@ private slots:
     // film is stopped, before a song starts. Either way it must not keep the
     // screen on, not even for a moment, while the song plays. Each row fails
     // if its half of the check is taken out: the file's generation, or idle.
+    // The holding needs a test build (MpvPlayer.h, vp_add_test's HOOKS).
     void lateAnswerForAFileGoneIsDropped_data()
     {
         QTest::addColumn<bool>("stopFirst");
@@ -341,23 +342,32 @@ private slots:
             // reported (mpv drops it a moment later). The watcher asks again
             // when the size goes: that answer is held back until the song
             // has started, so it can't put things right before then.
+            // The row fails if the answer wasn't passed at the stop, or the
+            // size was gone by then: a moving picture needs a picture size
+            // (KeepAwake::readPicture()), so the answer would count as none
+            // with or without the check on stopping, and the row would test
+            // nothing.
+            bool passedAtStop = false;
             bool sizeAtStop = false;
             const QMetaObject::Connection atStop =
                 connect(w.player.get(), &MpvPlayer::idleChanged, this, [&](bool idle) {
                     if (idle && w.player->heldReadAnswersForTests() > 0) {
+                        passedAtStop = true;
                         sizeAtStop = w.player->videoSize().isValid();
                         w.player->passReadAnswersForTests();
                     }
                 });
-            // Only this stop: sizeAtStop is gone after this block.
+            // Only this stop: passedAtStop and sizeAtStop are gone after this block.
             const auto disconnectAtStop = qScopeGuard([&] { disconnect(atStop); });
             w.player->stop();
             QTRY_VERIFY_WITH_TIMEOUT(w.player->isIdle() && !w.player->videoSize().isValid(), kTimeoutMs);
             QVERIFY(!w.awake->isHeld());
             QVERIFY2(!w.awake->state().movingPicture,
                      "the answer about the film, come after it stopped, counts as a moving picture");
-            if (!sizeAtStop)
-                qInfo("the film's picture size was gone at the stop: the check on stopping is not put to the test");
+            QVERIFY2(passedAtStop, "no answer about the film was waiting when it stopped: the check on stopping "
+                                   "was not put to the test");
+            QVERIFY2(sizeAtStop, "the film's picture size was gone when it stopped: the check on stopping "
+                                 "was not put to the test");
         }
 
         // The song starts and plays; the film's answer (and the song's own,

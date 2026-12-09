@@ -1493,19 +1493,25 @@ void MainWindow::checkGone(const QString &path, bool whilePlaying)
     m_goneCheckWaits = false;
     const QStringList following = m_playlist->files().mid(row + 1);
     missing::checkLater(this, path, whilePlaying, following, kGoneLookAheadMs,
-                        [this, check, row, path, whilePlaying, following](const missing::Run &run) {
+                        [this, check, path, whilePlaying, following](const missing::Run &run) {
                             if (check == m_goneCheck)
-                                onGoneChecked(row, path, whilePlaying, following.mid(0, run.following), run);
+                                onGoneChecked(path, whilePlaying, following.mid(0, run.following), run);
                         });
 }
 
-void MainWindow::onGoneChecked(int row, const QString &path, bool whilePlaying, const QStringList &goneAfter,
+void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QStringList &goneAfter,
                                const missing::Run &run)
 {
     const bool advance = std::exchange(m_goneCheckWaits, false);
     m_goneCheckPath.clear();
-    if (m_playlist->currentIndex() != row || m_playlist->current() != path)
-        return;   // the list has changed meanwhile
+    // Another entry is current now (the list was replaced or cleared): the
+    // file's end says nothing of it, as onEndOfFile() would say.
+    if (m_playlist->current() != path)
+        return;
+    // Rows above it may have been added, removed or moved meanwhile (the
+    // answer can take a dropped share's network timeout): it is where it
+    // is now. The files after it are those that still follow it.
+    const int row = m_playlist->currentIndex();
     const QString name = QFileInfo(path).fileName();
     if (whilePlaying && !run.gone)
         showCutShort(path);

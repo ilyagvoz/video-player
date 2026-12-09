@@ -156,17 +156,24 @@ std::atomic<int> g_heldQuestions{0};
 std::atomic<int> g_onWindowThread{0};
 std::atomic<bool> g_letGo{false};
 std::atomic<int> g_waiting{0};   // questions held now
+// Each check asks on a thread of its own; checks are let go in the order
+// they first asked, up to this many (or all, with g_letGo).
+std::atomic<int> g_checksAsking{0};
+std::atomic<int> g_checksLetGo{0};
 bool stalledShareExists(const QString &path)
 {
     if (!path.contains(QStringLiteral("Share")))
         return QFileInfo::exists(path);
     if (QThread::currentThread() == QCoreApplication::instance()->thread())
         ++g_onWindowThread;
+    thread_local int check = 0;
+    if (check == 0)
+        check = ++g_checksAsking;
     ++g_heldQuestions;
     ++g_waiting;
     QElapsedTimer clock;
     clock.start();
-    while (!g_letGo && clock.elapsed() < 20000)
+    while (!g_letGo && check > g_checksLetGo && clock.elapsed() < 20000)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     --g_waiting;
     return QFileInfo::exists(path);
@@ -210,6 +217,8 @@ private slots:
 
     void cleanup()
     {
+        g_letGo = true;   // holdTheShare()
+        missing::setExistsForTest(nullptr);
         m_window.reset();
         m_dir.reset();
     }
@@ -392,14 +401,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 22, 15000);
 
         QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
-        g_heldQuestions = 0;
-        g_onWindowThread = 0;
-        g_letGo = false;
-        missing::setExistsForTest(&stalledShareExists);
-        const auto restore = qScopeGuard([] {
-            g_letGo = true;
-            missing::setExistsForTest(nullptr);
-        });
+        STEP(holdTheShare());
         player->seekTo(28.0, true);
         // The share is asked about once its first file after the one playing
         // fails...
@@ -472,25 +474,34 @@ private slots:
     // The drive goes away while a file on it plays: mpv's data ends early.
     // The note says the file is no longer there, not that it is an
     // unfinished download; the rest of that drive is passed over without a
-    // try; the next file elsewhere plays. When mpv's word that the data
-    // ended early comes only after the end (it hands out its log after its
-    // other news, so on a busy computer it can), the file it stopped in
-    // isn't named, but the rest of the drive still goes in one step after
-    // one try, and nothing is called cut short.
+    // try; the next file elsewhere plays. mpv says the data ended early for
+    // an MP4 ("partial file"), but not for a transport stream (TV
+    // recordings), whose data can end anywhere; and mpv hands out its log
+    // after its other news, so on a busy computer its word can come after
+    // the end. Without it, the file it stopped in isn't named, but the rest
+    // of the drive still goes in one step after one try, and nothing is
+    // called cut short.
     void driveGoesWhileAFilePlays_data()
     {
-        QTest::addColumn<bool>("wordLate");
-        QTest::newRow("mpv says the data ended") << false;
-        QTest::newRow("mpv's word comes too late") << true;
+        QTest::addColumn<QString>("clip");
+        QTest::addColumn<int>("cutAt");        // bytes left of it
+        QTest::addColumn<bool>("mpvSaysSo");   // mpv's word that its data ended early
+        // 16 KB of 64: about 6 s in. 40 KB of 157: about 6 s in.
+        QTest::newRow("MP4: mpv says the data ended") << QStringLiteral("clip_30s.mp4") << 16 * 1024 << true;
+        QTest::newRow("transport stream: mpv says nothing") << QStringLiteral("seek_gop10s.ts") << 40 * 1024
+                                                           << false;
     }
 
     void driveGoesWhileAFilePlays()
     {
-        QFETCH(bool, wordLate);
+        QFETCH(QString, clip);
+        QFETCH(int, cutAt);
+        QFETCH(bool, mpvSaysSo);
+        const QString playing = QStringLiteral("1 playing.") + QFileInfo(clip).suffix();
         STEP(newDir());
         const QString stick = m_dir->path() + QStringLiteral("/Stick");
         QVERIFY(QDir().mkpath(stick));
-        QVERIFY(copy(QStringLiteral("clip_30s.mp4"), stick + QStringLiteral("/1 playing.mp4")));
+        QVERIFY(copy(clip, stick + QLatin1Char('/') + playing));
         QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), stick + QStringLiteral("/2 next.mp4")));
         QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), stick + QStringLiteral("/3 after.mp4")));
         const QString disk = m_dir->path() + QStringLiteral("/Disk");
@@ -508,24 +519,22 @@ private slots:
         QSignalSpy failed(player, &MpvPlayer::loadFailed);
         QSignalSpy ended(player, &MpvPlayer::endOfFile);
         QSignalSpy incomplete(player, &MpvPlayer::fileIncomplete);
-        player->missCutWordsForTests(wordLate);
         Watch watch(m_window.get());
         // Paused as it starts, so it has read only its start when the drive goes.
         QObject scope;
-        connect(player, &MpvPlayer::fileLoaded, &scope, [player](const QString &path) {
-            if (path.endsWith(QStringLiteral("1 playing.mp4")))
+        connect(player, &MpvPlayer::fileLoaded, &scope, [player, playing](const QString &path) {
+            if (path.endsWith(playing))
                 player->pause();
         });
-        m_window->openFiles({stick + QStringLiteral("/1 playing.mp4"), stick + QStringLiteral("/2 next.mp4"),
+        m_window->openFiles({stick + QLatin1Char('/') + playing, stick + QStringLiteral("/2 next.mp4"),
                              stick + QStringLiteral("/3 after.mp4"), disk + QStringLiteral("/4 stays.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
         QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
         QTest::qWait(300);
-        // The drive goes: what is not read yet can't be (the data ends at
-        // 16 KB of 64, about 6 s in), and its path is gone.
+        // The drive goes: what is not read yet can't be, and its path is gone.
         const QString away = m_dir->path() + QStringLiteral("/Stick, unplugged");
         QVERIFY(QDir().rename(stick, away));
-        QVERIFY(truncateTo(away + QStringLiteral("/1 playing.mp4"), 16 * 1024));
+        QVERIFY(truncateTo(away + QLatin1Char('/') + playing, cutAt));
         player->play();
 
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 30000);
@@ -536,24 +545,143 @@ private slots:
         QVERIFY2(!watch.sawNote(QStringLiteral("cut short")), qPrintable(watch.allNotes()));
         QCOMPARE(m_window->playlist()->failureOf(stick + QStringLiteral("/3 after.mp4")),
                  QStringLiteral("the file is no longer there"));
-        // On a busy computer mpv's word can come late in the row that
-        // doesn't hold it back too: then that row is checked as the other.
-        if (!wordLate && incomplete.count() == 1) {
+        if (!mpvSaysSo)
+            QCOMPARE(incomplete.count(), 0);
+        // On a busy computer mpv's word can come late for the MP4 too: then
+        // that row is checked as the other.
+        if (incomplete.count() == 1) {
             // It stopped short, as mpv reads a drive that went away, and is
             // said to be gone, with the two after it, which aren't tried.
-            QVERIFY2(watch.sawNote(QStringLiteral("1 playing.mp4 stopped, and 2 more were skipped: they are no longer there")),
+            QVERIFY2(watch.sawNote(playing + QStringLiteral(" stopped, and 2 more were skipped: they are no longer there")),
                      qPrintable(watch.allNotes()));
             QVERIFY2(failed.isEmpty(), qPrintable(names(failed).join(QStringLiteral(", "))));
-            QCOMPARE(m_window->playlist()->failureOf(stick + QStringLiteral("/1 playing.mp4")),
+            QCOMPARE(m_window->playlist()->failureOf(stick + QLatin1Char('/') + playing),
                      QStringLiteral("it stopped: the file is no longer there"));
         } else {
             // The next file is tried, once, and the one after it goes with it.
-            QCOMPARE(incomplete.count(), 0);
             QVERIFY2(watch.sawNote(QStringLiteral("Can't play 2 next.mp4 or 1 more: they are no longer there")),
                      qPrintable(watch.allNotes()));
             QCOMPARE(names(failed), QStringList{QStringLiteral("2 next.mp4")});
         }
         STEP(checkCalm(watch));
+    }
+
+    // The list is edited while the window waits for the share's answer
+    // (which can take a dropped share's network timeout): a file added
+    // above the current one, a row above it removed, the current row
+    // dragged to the top, or a file added right after it. Once the answer
+    // comes, the list goes on by itself, from where the file is now: past
+    // the gone files that still follow it, after one try, or to the file
+    // that follows it now.
+    void listEditedWhileCheckWaits_data()
+    {
+        QTest::addColumn<int>("edit");
+        QTest::addColumn<QString>("playsNext");
+        QTest::addColumn<int>("tries");   // of gone files, in all
+        QTest::newRow("file added above") << 0 << QStringLiteral("stays.mp4") << 1;
+        QTest::newRow("row above removed") << 1 << QStringLiteral("stays.mp4") << 1;
+        QTest::newRow("current row dragged to the top") << 2 << QStringLiteral("above.mp4") << 1;
+        QTest::newRow("file added right after it") << 3 << QStringLiteral("added.mp4") << 1;
+        QTest::newRow("no edit") << 4 << QStringLiteral("stays.mp4") << 1;
+    }
+
+    void listEditedWhileCheckWaits()
+    {
+        QFETCH(int, edit);
+        QFETCH(QString, playsNext);
+        QFETCH(int, tries);
+        STEP(newDir());
+        const QString share = m_dir->path() + QStringLiteral("/Share");
+        QVERIFY(QDir().mkpath(share));
+        QVERIFY(copy(QStringLiteral("clip_30s.mp4"), share + QStringLiteral("/000 playing.mp4")));
+        QCOMPARE(makeClips(share, 20).size(), 20);
+        const QString disk = m_dir->path() + QStringLiteral("/Disk");
+        QVERIFY(QDir().mkpath(disk));
+        QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), disk + QStringLiteral("/above.mp4")));
+        QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), disk + QStringLiteral("/added.mp4")));
+        QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), disk + QStringLiteral("/stays.mp4")));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        Playlist *list = m_window->playlist();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        // above.mp4, 000 playing.mp4, 001.mp4 to 020.mp4, stays.mp4
+        m_window->openFiles({disk + QStringLiteral("/above.mp4"), share, disk + QStringLiteral("/stays.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 23, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 15000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("000 playing.mp4"));
+
+        QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
+        STEP(holdTheShare());
+        player->seekTo(28.0, true);
+        // 001.mp4 fails, and the list waits for the share's answer.
+        QTRY_VERIFY_WITH_TIMEOUT(g_heldQuestions > 0, 30000);
+        QCOMPARE(list->current(), share + QStringLiteral("/001.mp4"));
+        const int row = list->currentIndex();
+        QCOMPARE(row, 2);
+        if (edit == 0)
+            list->insert(0, {disk + QStringLiteral("/stays.mp4")});
+        else if (edit == 1)
+            list->remove({0});
+        else if (edit == 2)
+            list->move({row}, 0);
+        else if (edit == 3)
+            list->insert(row + 1, {disk + QStringLiteral("/added.mp4")});
+        QCOMPARE(list->current(), share + QStringLiteral("/001.mp4"));
+        g_letGo = true;
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 20000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), playsNext);
+        QCOMPARE(failed.count(), tries);
+    }
+
+    // An answer that comes after the list has moved on is left out, also
+    // while the list waits for a newer one: Next was pressed while the
+    // share's answer about 001.mp4 was out, 002.mp4 failed too, and the
+    // answer about 001.mp4 comes first. The list goes on once the answer
+    // about 002.mp4 comes, past the rest of the share.
+    void oldAnswerIsLeftOut()
+    {
+        STEP(newDir());
+        const QString share = m_dir->path() + QStringLiteral("/Share");
+        QVERIFY(QDir().mkpath(share));
+        QVERIFY(copy(QStringLiteral("clip_30s.mp4"), share + QStringLiteral("/000 playing.mp4")));
+        QCOMPARE(makeClips(share, 20).size(), 20);
+        const QString disk = m_dir->path() + QStringLiteral("/Disk");
+        QVERIFY(QDir().mkpath(disk));
+        QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), disk + QStringLiteral("/stays.mp4")));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        Playlist *list = m_window->playlist();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        m_window->openFiles({share, disk + QStringLiteral("/stays.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 22, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+
+        QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
+        STEP(holdTheShare());
+        player->seekTo(28.0, true);
+        QTRY_COMPARE_WITH_TIMEOUT(g_checksAsking.load(), 1, 30000);   // about 001.mp4
+        QCOMPARE(failed.count(), 1);
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 15000);
+        QCOMPARE(list->current(), share + QStringLiteral("/002.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(g_checksAsking.load(), 2, 15000);   // about 002.mp4
+        // The answer about 001.mp4 comes, and is left out: nothing moves.
+        g_checksLetGo = 1;
+        QTRY_VERIFY_WITH_TIMEOUT(g_waiting == 1, 15000);
+        QTest::qWait(500);
+        QCOMPARE(list->current(), share + QStringLiteral("/002.mp4"));
+        QCOMPARE(loaded.count(), 1);
+        // The answer about 002.mp4: the list goes on, past the rest.
+        g_checksLetGo = 2;
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 20000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("stays.mp4"));
+        QCOMPARE(failed.count(), 2);
     }
 
     // A file cut short that is still there keeps its own note: it is an
@@ -586,6 +714,18 @@ private slots:
     }
 
 private:
+    // The share's questions wait from now on (stalledShareExists()), until
+    // the test lets them go; they are let go when the test function ends.
+    void holdTheShare()
+    {
+        g_heldQuestions = 0;
+        g_onWindowThread = 0;
+        g_checksAsking = 0;
+        g_checksLetGo = 0;
+        g_letGo = false;
+        missing::setExistsForTest(&stalledShareExists);
+    }
+
     void newDir()
     {
         m_dir = std::make_unique<QTemporaryDir>();

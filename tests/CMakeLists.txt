@@ -28,9 +28,17 @@ endif()
 # they still run every function. 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
+# vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
+# vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "HOOKS" "" "")
+    if(arg_HOOKS)
+        set(core vp_core_test_hooks)
+    else()
+        set(core vp_core)
+    endif()
     add_executable(${name} ${name}.cpp)
-    target_link_libraries(${name} PRIVATE vp_core Qt6::Test)
+    target_link_libraries(${name} PRIVATE ${core} Qt6::Test)
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
@@ -56,12 +64,12 @@ function(vp_add_test name)
     vp_copy_soundfont(${name})
 endfunction()
 
-vp_add_test(tst_player)     # MpvPlayer against real files, headless
+vp_add_test(tst_player HOOKS)   # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
-vp_add_test(tst_keep_awake) # the screen stays on while a video plays (src/power/KeepAwake.h)
+vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(NOT WIN32 AND TARGET Qt6::DBus)
@@ -150,6 +158,22 @@ if(VP_APP_QUIT_TEST)
     # Settings of its own (VP_SETTINGS_DIR), never the person's.
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
         ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings")
+
+    # The whole app quits at once while it still counts an MP3's length
+    # (each frame made slow with VP_TEST_COUNT_PAUSE_US: 23 s in full); with
+    # the stop broken, its exit waits ~17 s for the count. The same script
+    # runs in the Mac build script's step of the same name; the PC check
+    # kit has its twin. About 6 s. (Python 3: found above.)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME app_quit_during_count
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/quit_during_count.py"
+                         --app $<TARGET_FILE:VideoPlayer>
+                         --file "${VP_TEST_DATA_DIR}/vbr_noxing.mp3"
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-during-count"
+                         --mpv-option gpu-dumb-mode=yes)
+        set_tests_properties(app_quit_during_count PROPERTIES TIMEOUT 120)
+    endif()
 
     # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
     # a 10-bit HEVC clip, the kind 4K films are: it must play to the end and

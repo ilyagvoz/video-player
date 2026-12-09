@@ -271,7 +271,7 @@ private:
     /// The answer: the note, the marks, and, if the list waited for it
     /// (onEndOfFile()), the files after it that are gone (`goneAfter`, if
     /// they still follow it) passed over at once.
-    void onGoneChecked(int row, const QString &path, bool whilePlaying, const QStringList &goneAfter,
+    void onGoneChecked(const QString &path, bool whilePlaying, const QStringList &goneAfter,
                        const missing::Run &run);
     void onCurrentRemoved();
     void updateTitle();

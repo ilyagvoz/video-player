@@ -172,18 +172,18 @@ public:
     /// choice. heldReadAnswersForTests() counts those waiting.
     void holdReadAnswersForTests(bool hold);
     void passReadAnswersForTests();
-    int heldReadAnswersForTests() const { return int(m_heldReadAnswers.size()); }
+    int heldReadAnswersForTests() const;
     /// Tests: while held, mpv's playback-restarts (a file's first picture
     /// shown, a seek done) wait here, unread, as if mpv hadn't sent them
     /// (a file whose first picture never comes, from a stalled drive), and
     /// are passed on, in order, when the hold ends; those of a file that
     /// has ended are dropped as the next one starts.
     void holdPlaybackRestartsForTests(bool hold);
-    /// Tests: mpv's word that a file is cut short ("partial file") is not
-    /// heard, as when it comes only after the file has ended (mpv hands
-    /// out its log after its other news, so on a busy computer it can,
-    /// and then fileIncomplete() isn't sent).
-    void missCutWordsForTests(bool miss) { m_missCutWords = miss; }
+    /// Test builds only: the four functions above (holdReadAnswersForTests()
+    /// to holdPlaybackRestartsForTests()) are compiled only into
+    /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
+    /// links with vp_add_test(... HOOKS). The app links vp_core, which has
+    /// none of them, so a call from the app fails to link.
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -416,14 +416,6 @@ private:
     };
     std::map<quint64, PendingRead> m_reads;
     quint64 m_lastRead = 0;
-    // holdReadAnswersForTests(): answers held back, with their values.
-    bool m_holdReadAnswers = false;
-    std::vector<std::pair<PendingRead, QVariant>> m_heldReadAnswers;
-    // holdPlaybackRestartsForTests(): restarts held back.
-    bool m_holdRestarts = false;
-    int m_heldRestarts = 0;
-    // missCutWordsForTests()
-    bool m_missCutWords = false;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;
