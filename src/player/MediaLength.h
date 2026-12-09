@@ -71,9 +71,17 @@ void setScanPauseForTests(int microseconds);
 void pauseForTests();
 
 /// For tests: called with the file's path, on the thread that counts, right
-/// after countMotionJpeg() or estimateMotionJpeg() has opened the file, so
-/// a test can write more to it then, as a camera that still records it
+/// after countMotionJpeg(), estimateMotionJpeg(), scanMpegAudio() or
+/// scanAvi() has opened the file and taken its size, before it reads any of
+/// it, so a test can write more to it then, as a camera that still records
+/// it does, or cut it shorter, as one that starts again under the same name
 /// does. Null, the default, calls nothing.
+///
+/// What a count looks at is what the file held when it was opened: what is
+/// written after isn't counted. A file cut shorter meanwhile gives nothing
+/// (the count is of no file there is now), and never crashes the app: the
+/// counts read the file a window at a time, and map none of it (a mapped
+/// page that the file no longer holds is a SIGBUS on Linux and macOS).
 void setOpenedHookForTests(void (*hook)(const QString &path));
 
 /// A raw Motion JPEG file up to this size is counted at once; a bigger one
