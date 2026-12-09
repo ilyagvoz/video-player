@@ -3185,6 +3185,80 @@ private slots:
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
     }
 
+    // A seek asked for as a raw Motion JPEG file opens, before mpv has shown
+    // its first picture (the way back after Undo seeks then; on a busy
+    // computer, so can a key pressed at once), goes once it has. FFmpeg's
+    // decoder takes a first picture well under the file's first in height
+    // for one field of interlaced video: in a file of 160x90 then 64x36
+    // pictures, a seek among the small ones then showed them at 64x72, with
+    // every other one failing ("No JPEG data found in image"), and a seek to
+    // the last one ended the file with an error. mpv itself waits for a
+    // first picture only within 0.3 s of its last seek, so the file opens a
+    // second time, later than that; and mpv reads all of it before it plays
+    // (cache, demuxer-cache-wait), so the seek is asked for well before the
+    // first picture each time.
+    void rawMotionJpegSeekBeforeTheFirstPicture()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        // 1 s of 160x90 pictures, then 600 s of 64x36 ones (7.5 MB).
+        QVERIFY(writeFile(path, motionJpeg({{picture("jpeg_160x90.mjpeg"), 25},
+                                            {picture("jpeg_64x36.mjpeg"), 15000}})));
+
+        for (const double to : {300.0, 700.0}) {   // among the small pictures; past the end
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+            player.setMpvProperty(QStringLiteral("demuxer-cache-wait"), true);
+            int failed = 0;
+            connect(&player, &MpvPlayer::logMessage, this, [&](const QString &, const QString &text) {
+                if (text.contains(QLatin1String("No JPEG data found")))
+                    ++failed;
+            });
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            player.pause();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+            QTest::qWait(400);
+
+            // Opened again, with a seek at once, as MainWindow::onFileLoaded() does.
+            QList<double> restartsAt;   // where the picture is at each playback-restart
+            connect(&player, &MpvPlayer::playbackRestarted, this, [&] { restartsAt << player.shownPosition(); });
+            bool asked = false;
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] {
+                player.seekTo(to, true);
+                asked = true;
+            });
+            loaded.clear();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QVERIFY(asked);
+            ended.clear();   // the first time's (stopped)
+            QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty() || (!restartsAt.isEmpty() && !player.isSeeking()), kTimeoutMs);
+            QVERIFY2(!restartsAt.isEmpty() && restartsAt.first() < 0.05,
+                     qPrintable(QStringLiteral("to %1 s: mpv seeked before it showed the first picture (at %2 s)")
+                                    .arg(to)
+                                    .arg(restartsAt.isEmpty() ? -1 : restartsAt.first())));
+            if (to < 600) {
+                QVERIFY2(std::abs(player.shownPosition() - to) < 0.005,
+                         qPrintable(QStringLiteral("to %1 s: at %2 s").arg(to).arg(player.shownPosition())));
+                QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(64, 36), kTimeoutMs);
+                QCOMPARE(ended.count(), 0);
+            } else {
+                // The last picture shows, or the file ends there (as at the end of any file).
+                QVERIFY2(!ended.isEmpty() || std::abs(player.shownPosition() - 600.96) < 0.005,
+                         qPrintable(QStringLiteral("to %1 s: at %2 s").arg(to).arg(player.shownPosition())));
+                player.play();
+                QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+                QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            }
+            QVERIFY2(failed == 0, qPrintable(QStringLiteral("to %1 s: %2 pictures failed").arg(to).arg(failed)));
+        }
+    }
+
     // Closed while it still counts a big raw Motion JPEG file's pictures
     // (on a slow drive, seconds or more), the player stops the count: the
     // app's exit waits for it otherwise, as QCoreApplication waits for the

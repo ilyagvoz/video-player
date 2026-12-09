@@ -773,6 +773,33 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     m_lastSeekWasKeyframe = !exact;
     m_lateRetries = 0;
 
+    // Raw Motion JPEG whose first picture mpv hasn't shown yet: the seek
+    // goes once it has (MPV_EVENT_PLAYBACK_RESTART). FFmpeg's decoder
+    // takes a first picture well under the height of the file's first one
+    // (the size the file was opened with) for one field of interlaced
+    // video: in a camera file whose pictures get smaller part way, a seek
+    // there as it opens (the way back after Undo, or a quick key on a busy
+    // computer) showed every other picture, at twice its height, with the
+    // others failing ("No JPEG data found in image"), and a seek to its last
+    // picture ended it with an error. mpv itself waits for the first picture
+    // only within 0.3 s of its last seek.
+    //
+    // Nothing is sent meanwhile: a number of its own, and not taken, so a
+    // late reply to the last file's seek doesn't end this one (or start
+    // checkSeekIgnored(), which would send it early).
+    if (m_seekWaitsForFirstPicture) {
+        m_seeking = true;
+        m_seekExact = exact;
+        m_seekPending = true;
+        m_pendingTarget = target;
+        m_pendingExact = exact;
+        ++m_seekSerial;
+        m_seekTaken = false;
+        qCDebug(lcSeek, "[%05lld] waits for the file's first picture", seekLogClock());
+        emit positionChanged(position());
+        return;
+    }
+
     // A keyframe seek shows its picture soon: wait for it, so a burst of
     // seeks shows pictures as it goes instead of each one cancelling the
     // last before anything is drawn (mpv itself only does this for its own
@@ -1171,6 +1198,7 @@ void MpvPlayer::resetSeeking()
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;
+    m_seekWaitsForFirstPicture = false;
 }
 
 void MpvPlayer::setVolume(double volume)
@@ -1364,9 +1392,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // as mpv says it is how far it has read (1 s or so at the start).
         // None until its pictures are counted (countFramesIfNeeded()); its
         // format, a moment after it loads, says if it isn't one after all.
+        // And a seek waits for its first picture (seekTo()).
         if (localstreams::isMotionJpegFileName(m_startedFile)) {
             m_durationOverride = 0;
             m_durationEstimated = true;
+            m_seekWaitsForFirstPicture = true;
         }
         m_fileBytes = 0;
         m_fileFormat.clear();
@@ -1472,6 +1502,21 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (!m_videoSizeSettled && !m_starting) {
             m_videoParamsReads = 0;
             readVideoParams();
+        }
+        // A raw Motion JPEG file's first picture is shown: a seek asked for
+        // meanwhile goes now (seekTo()), to the place asked for, within the
+        // length known by now. Its own playback-restart comes after mpv's
+        // reply to it, so this one doesn't end it (onSeekDone()).
+        if (m_seekWaitsForFirstPicture) {
+            m_seekWaitsForFirstPicture = false;
+            if (m_seekPending) {
+                qCDebug(lcSeek, "[%05lld] the file's first picture is shown: the waiting seek goes", seekLogClock());
+                m_seekPending = false;
+                m_seeking = false;
+                seekTo(m_pendingTarget, m_pendingExact);
+                if (!m_seeking)
+                    emit positionChanged(position());   // not made (the file can't be seeked in)
+            }
         }
         onSeekDone();
         emit playbackRestarted();

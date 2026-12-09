@@ -335,6 +335,10 @@ private:
     bool m_seekTaken = true;         // mpv has replied to the newest one
     bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
     bool m_seekForward = true;       // the way the newest seek moves
+    // A raw Motion JPEG file (.mjpeg/.mjpg) has started, and mpv hasn't
+    // shown its first picture yet: a seek waits for it, as the pending one
+    // (seekTo()), and goes with the first playback-restart.
+    bool m_seekWaitsForFirstPicture = false;
     // An exact seek landed while paused on sound alone (no picture, or a
     // still one like a cover), and nothing has played since. mpv's time-pos
     // there reads short of where the seek went by the sound output's buffer
