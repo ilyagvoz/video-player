@@ -429,6 +429,9 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 
 MpvPlayer::~MpvPlayer()
 {
+    // A Motion JPEG count still running stops at its next check (64 MB):
+    // the app's exit waits for it otherwise.
+    m_liveGeneration->store(~quint64(0));
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
     if (m_localStreams) {
         // A file mpv holds while its header is checked (on a stalled drive
