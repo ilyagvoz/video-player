@@ -226,6 +226,13 @@ installs a test copy in a temporary folder, which it deletes.
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger
   attach); type it, or press Cancel, and only the backtrace is missing.
+- On the PC, under **Tests (ctest)** and **Window-size test on the desktop**,
+  a line `not tested:` names each test that didn't run on this PC and why
+  (for example `tst_window`, which needs the keyboard's focus and runs on
+  Linux only, or a test that ctest skipped). A step can say PASS while some
+  of its tests didn't run: those were not tested, not passed. When any test
+  didn't run, the summary's second line says so. A line `note:` says how a
+  test measured or pressed keys.
 
 ## Building a branch that isn't merged yet
 
