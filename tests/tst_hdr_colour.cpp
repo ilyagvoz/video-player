@@ -36,6 +36,16 @@
 //
 // Needs a display and OpenGL, like tst_window_size (opt-in: -DVP_UI_TESTS=ON).
 // With VP_REQUIRE_PIXELS=1 (CI), a machine where mpv draws nothing fails.
+//
+// Where the pixels come from: the screen, where the system allows it. macOS
+// gives a program the screen's pixels only with Screen Recording access for
+// the app that started it (Terminal, on the owner's Mac run, which must not
+// change that setting): without it a screen grab holds the desktop picture,
+// not the window, and the first one asks for that access. There, as with
+// VP_HDR_GRAB=framebuffer anywhere, the test measures the picture mpv drew
+// in the window's video area instead (what tst_window_size reads too): the
+// same tone mapping, before the system's colour management, which a Mac's
+// SDR control is not judged against anyway.
 
 #include "OwnSettings.h"
 #include "Skip.h"
@@ -58,6 +68,12 @@
 #include <array>
 #include <cmath>
 #include <memory>
+
+#ifdef Q_OS_MACOS
+// CoreGraphics (CGWindow.h, macOS 10.15+): whether this process may read the
+// screen's pixels, without asking for it (CGRequestScreenCaptureAccess asks).
+extern "C" bool CGPreflightScreenCaptureAccess(void);
+#endif
 
 namespace {
 
@@ -285,6 +301,16 @@ private slots:
         // is clear sooner.
         uitiming::setScaleForTests(0.25);
 
+        // The screen's pixels, or mpv's own (see the top of this file).
+#ifdef Q_OS_MACOS
+        m_fromScreen = CGPreflightScreenCaptureAccess();
+#endif
+        if (qEnvironmentVariable("VP_HDR_GRAB") == QLatin1String("framebuffer"))
+            m_fromScreen = false;
+        qInfo("Measuring %s", m_fromScreen ? "the window's pixels on the screen"
+                                           : "the picture mpv drew in the window (no screen grab: VP_HDR_GRAB, "
+                                             "or no Screen Recording access on this Mac)");
+
         // The HDR pictures are compared with the SDR picture as this screen
         // shows it, measured the same way. On Linux and Windows a screen
         // grab gives the window's own pixels, so that is the picture the
@@ -444,25 +470,29 @@ private:
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 10000);
 
         // The pointer off the window, so the controls fade and leave the
-        // whole picture in view.
-        const QRect frame = m_window->frameGeometry();
-        const QRect screen = m_window->screen()->geometry();
-        for (const QPoint &corner : {screen.bottomRight(), screen.topLeft(), screen.bottomLeft(), screen.topRight()}) {
-            if (!frame.contains(corner)) {
-                QCursor::setPos(m_window->screen(), corner);
-                break;
+        // whole picture in view. (mpv's own picture has no controls on it:
+        // then the pointer stays where it is.)
+        if (m_fromScreen) {
+            const QRect frame = m_window->frameGeometry();
+            const QRect screen = m_window->screen()->geometry();
+            for (const QPoint &corner : {screen.bottomRight(), screen.topLeft(), screen.bottomLeft(), screen.topRight()}) {
+                if (!frame.contains(corner)) {
+                    QCursor::setPos(m_window->screen(), corner);
+                    break;
+                }
             }
+            QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 6000);
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 6000);
         // The fade itself, and a few rounds of the clip, so the new file's
         // picture is up and mpv's measure of its brightness (HDR peak
         // detection) has settled.
         QTest::qWait(1500);
 
         // The picture as the screen shows it: the window's pixels from the
-        // display, not mpv's own framebuffer.
+        // display; else mpv's own framebuffer, the video area alone.
         const qreal dpr = m_window->devicePixelRatioF();
-        const QRect videoArea((QPointF(m_video->mapTo(m_window.get(), QPoint(0, 0))) * dpr).toPoint(),
+        const QRect videoArea(m_fromScreen ? (QPointF(m_video->mapTo(m_window.get(), QPoint(0, 0))) * dpr).toPoint()
+                                           : QPoint(0, 0),
                               (QSizeF(m_video->size()) * dpr).toSize());
         // mpv fits the 16:9 picture in the middle of its area.
         const QSize pictureSize = QSize(320, 180).scaled(videoArea.size(), Qt::KeepAspectRatio);
@@ -470,8 +500,11 @@ private:
                                 + QPoint((videoArea.width() - pictureSize.width()) / 2,
                                          (videoArea.height() - pictureSize.height()) / 2),
                             pictureSize);
-        const QImage img = m_window->screen()->grabWindow(m_window->winId()).toImage().convertToFormat(QImage::Format_RGB32);
-        QVERIFY2(img.rect().contains(picture), "the window's picture is not on the screen");
+        const QImage img = (m_fromScreen ? m_window->screen()->grabWindow(m_window->winId()).toImage()
+                                         : m_video->grabFramebuffer())
+                               .convertToFormat(QImage::Format_RGB32);
+        QVERIFY2(img.rect().contains(picture), m_fromScreen ? "the window's picture is not on the screen"
+                                                            : "the picture is not in mpv's framebuffer");
         m = measure(img, picture, reference);
         if (m.lab[White].L < 5 && m.lab[Peak].L < 5) {
             // Nothing drawn at all (no picture is that dark in its whites).
@@ -515,6 +548,7 @@ private:
     std::unique_ptr<MainWindow> m_window;
     MpvVideoWidget *m_video = nullptr;
     bool m_stopped = false;
+    bool m_fromScreen = true;               // measure the screen's pixels (else mpv's framebuffer)
     Picture m_reference = meantPicture();   // the SDR picture as this screen shows it
     Measured m_sdrAsMeant;                  // ... against the picture the clip holds
 };
