@@ -1031,29 +1031,35 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
         player->pause();
         QTRY_VERIFY(player->isPaused());
+        // QTest::keyClick() takes only keys with a letter; these have none.
+        // The same way into Qt as a key press, shortcuts first.
+        const auto key = [this](Qt::Key code) {
+            QTest::sendKeyEvent(QTest::Press, m_window.get(), code, QString(), Qt::NoModifier);
+            QTest::sendKeyEvent(QTest::Release, m_window.get(), code, QString(), Qt::NoModifier);
+        };
 
-        QTest::keyClick(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        key(Qt::Key_MediaTogglePlayPause);
         QTRY_VERIFY(!player->isPaused());
-        QTest::keyClick(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        key(Qt::Key_MediaTogglePlayPause);
         QTRY_VERIFY(player->isPaused());
 
         // Pause while paused, and Play while playing, change nothing. (A
         // wrong toggle shows within this wait: mpv answers a pause in a few
         // milliseconds.)
-        QTest::keyClick(m_window.get(), Qt::Key_MediaPause);
+        key(Qt::Key_MediaPause);
         QTest::qWait(400);
         QVERIFY(player->isPaused());
-        QTest::keyClick(m_window.get(), Qt::Key_MediaPlay);
+        key(Qt::Key_MediaPlay);
         QTRY_VERIFY(!player->isPaused());
-        QTest::keyClick(m_window.get(), Qt::Key_MediaPlay);
+        key(Qt::Key_MediaPlay);
         QTest::qWait(400);
         QVERIFY(!player->isPaused());
-        QTest::keyClick(m_window.get(), Qt::Key_MediaPause);
+        key(Qt::Key_MediaPause);
         QTRY_VERIFY(player->isPaused());
 
-        QTest::keyClick(m_window.get(), Qt::Key_MediaNext);
+        key(Qt::Key_MediaNext);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
-        QTest::keyClick(m_window.get(), Qt::Key_MediaPrevious);
+        key(Qt::Key_MediaPrevious);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
     }
 
