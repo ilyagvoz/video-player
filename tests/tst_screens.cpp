@@ -417,6 +417,38 @@ private slots:
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry, chosen);
     }
 
+    // The same, for a window that started maximised and was then made
+    // normal by the user: the shrink must not count as a change of theirs
+    // (WindowSizer::keepOnScreen() forgets that it started maximised), so
+    // the size they chose stays the remembered one.
+    void startedMaximisedThenNormalKeepsSizeOnAShrink()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        {
+            sizing::WindowPlacement p;
+            p.geometry = saved;
+            p.screenName = kRight;
+            p.maximized = true;
+            QSettings settings;
+            sizing::savePlacement(settings, p);
+        }
+        STEP(openWindow());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            m_window->windowState() == Qt::WindowMaximized && !m_window->sizer()->stateChangePending(), 5000);
+        m_window->showNormal();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            m_window->windowState() == Qt::WindowNoState && !m_window->sizer()->stateChangePending(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), saved, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending() && !m_window->sizer()->screenCheckPending(), 5000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).maximized, false);
+        STEP(plugIn(kSmall, kSmallGeometry));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QTest::qWait(600);   // a late save from the window manager's own moves
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+    }
+
     // A window stretched across both monitors, wholly on them, is larger
     // than either, by the user's choice: a change to the screens that
     // leaves it on them (a monitor plugged in, and out again) leaves it be.
