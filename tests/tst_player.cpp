@@ -122,6 +122,65 @@ private:
     }
 };
 
+// While it lives, cuts the file at `path` down to its first `bytes` bytes
+// as soon as a count of its length (countMotionJpeg(), estimateMotionJpeg(),
+// scanMpegAudio(), scanAvi()) has opened it and taken its size
+// (medialength::setOpenedHookForTests()), as a camera that starts its
+// recording again under the same name does, or a smaller file copied over
+// it. Other files are left alone. times(): how often it has cut.
+class CutWhenOpened
+{
+public:
+    CutWhenOpened(const QString &path, qint64 bytes)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(state().mutex);
+            state().path = QFileInfo(path).absoluteFilePath();
+            state().bytes = bytes;
+            state().times = 0;
+        }
+        medialength::setOpenedHookForTests(&cut);
+    }
+    ~CutWhenOpened()
+    {
+        medialength::setOpenedHookForTests(nullptr);
+        const std::lock_guard<std::mutex> lock(state().mutex);
+        state().path.clear();
+    }
+    CutWhenOpened(const CutWhenOpened &) = delete;
+    CutWhenOpened &operator=(const CutWhenOpened &) = delete;
+
+    int times() const
+    {
+        const std::lock_guard<std::mutex> lock(state().mutex);
+        return state().times;
+    }
+
+private:
+    struct State
+    {
+        std::mutex mutex;
+        QString path;
+        qint64 bytes = 0;
+        int times = 0;
+    };
+    static State &state()
+    {
+        static State s;
+        return s;
+    }
+    // On the thread that counts. (Windows refuses to cut a file that is
+    // mapped: the counts map none.)
+    static void cut(const QString &path)
+    {
+        const std::lock_guard<std::mutex> lock(state().mutex);
+        if (state().path.isEmpty() || QFileInfo(path).absoluteFilePath() != state().path)
+            return;
+        if (QFile::resize(path, state().bytes))
+            ++state().times;
+    }
+};
+
 // Writes a song (a quiet 440 Hz tone, mono 16-bit PCM WAV at
 // 8 kHz) of `seconds` to `path`: long enough for 5-second jumps, with no
 // file in tests/data.
@@ -4136,6 +4195,92 @@ private slots:
             QVERIFY(estimate);
             QVERIFY2(std::abs(*estimate - 250) < 250 * 0.02, qPrintable(QString::number(*estimate)));
         }
+    }
+
+    // A file cut shorter while its length is counted (a camera that starts
+    // its recording again under the same name, a smaller file copied over
+    // it): the count gives nothing, as what it counted is no count of the
+    // file there is now, and the app goes on. The counts used to map the
+    // file, and the first page they looked at that it no longer held crashed
+    // the app (SIGBUS on Linux and macOS). Each file is cut to 4 KB the moment
+    // its count has opened it and taken its size.
+    void lengthCountOfAFileCutShorter()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        constexpr qint64 kCutTo = 4096;
+
+        const QString camera = dir.filePath(QStringLiteral("camera.mjpeg"));
+        const QByteArray pictures = picture("jpeg_160x90.mjpeg").repeated(250);   // about 650 KB
+        QVERIFY(writeFile(camera, pictures));
+        {
+            CutWhenOpened cut(camera, kCutTo);
+            QCOMPARE(medialength::countMotionJpeg(camera), std::optional<double>());
+            QCOMPARE(cut.times(), 1);
+            QCOMPARE(QFileInfo(camera).size(), kCutTo);
+        }
+        QVERIFY(writeFile(camera, pictures));
+        {
+            CutWhenOpened cut(camera, kCutTo);
+            QCOMPARE(medialength::estimateMotionJpeg(camera), std::optional<double>());
+            QCOMPARE(cut.times(), 1);
+        }
+        // Counted again, the file as it is now: what 4 KB hold.
+        QVERIFY(medialength::countMotionJpeg(camera));
+
+        // Cut in bytes that the estimate never reads (it looks at a few
+        // places only): the count of a file there no longer is is caught
+        // at the end, too.
+        const QByteArray many = picture("jpeg_160x90.mjpeg").repeated(26000);   // about 68 MB
+        QVERIFY(writeFile(camera, many));
+        {
+            CutWhenOpened cut(camera, many.size() - 64 * 1024);
+            QCOMPARE(medialength::estimateMotionJpeg(camera), std::optional<double>());
+            QCOMPARE(cut.times(), 1);
+        }
+        QVERIFY(medialength::estimateMotionJpeg(camera));
+
+        const QString song = dir.filePath(QStringLiteral("song.mp3"));
+        QVERIFY(QFile::copy(media("vbr_noxing.mp3"), song));
+        QVERIFY(QFileInfo(song).size() > 4 * kCutTo);
+        {
+            CutWhenOpened cut(song, kCutTo);
+            QCOMPARE(medialength::scanMpegAudio(song), std::optional<double>());
+            QCOMPARE(cut.times(), 1);
+        }
+
+        const QString capture = dir.filePath(QStringLiteral("capture.avi"));
+        QVERIFY(QFile::copy(media("noindex.avi"), capture));
+        QVERIFY(QFileInfo(capture).size() > 4 * kCutTo);
+        {
+            CutWhenOpened cut(capture, kCutTo);
+            QCOMPARE(medialength::scanAvi(capture), std::optional<double>());
+            QCOMPARE(cut.times(), 1);
+        }
+    }
+
+    // The same in the player, whose count runs on a thread of its own: the
+    // camera file it plays is cut to 4 KB the moment the count opens it.
+    // The player goes on, and closes.
+    void motionJpegCutShorterAsItIsCountedPlayerGoesOn()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, picture("jpeg_160x90.mjpeg").repeated(250)));   // 10 s
+        CutWhenOpened cut(path, 4096);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_COMPARE_WITH_TIMEOUT(cut.times(), 1, kTimeoutMs);
+        QTest::qWait(500);   // the count reads on, or not, on its own thread
+        player.play();
+        QTest::qWait(200);
+        player.stop();
     }
 
     // The same in the player, whose count runs on a thread of its own: the
