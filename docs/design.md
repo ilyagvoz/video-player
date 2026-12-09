@@ -214,6 +214,22 @@ laid out artist / album (6,400 folders, 6,000 songs, about 0.1 s) and one
 folder of 25,000 files (about 0.3 s, as the whole folder is listed before
 its first file is known).
 
+Even a few files are looked at on the disk on a thread of their own
+(`FolderScan::look()`): on a network drive one look can take a second or
+more (a NAS waking its disks, a share on busy Wi-Fi). The window waits
+for the answer 0.1 s at most; a local disk gives it in well under a
+millisecond, so there they join the list at once, as above. On a slower
+drive the window goes on, and they wait their turn as a folder being read
+does: they join when the drive answers, in the order opened, "Play now"
+plays them right after the playing file then, opening in place of the
+list replaces it then, and Clear and Undo bring them back. Only the names
+decide which files may go this way (videos, songs, CUE sheets, streams,
+and a film's subtitles, poster or notes picked with it); the look asks
+the disk only whether one of them is a folder after all ("Show.mkv"),
+which is then read as a folder. `tests/tst_big_folder` opens them on a
+drive that takes 0.6 s for each look, and wants the window never to stop
+for over 0.2 s.
+
 One open or drop adds at most 200,000 files and reads at most 50,000
 folders (`media::kMaxFiles`, `media::kMaxFolders`): far past real
 libraries, they only stop a runaway walk such as a whole drive dropped by

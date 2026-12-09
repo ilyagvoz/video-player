@@ -29,6 +29,22 @@ QStringList mediaNamePatterns();
 /// is looked at, as it may be a folder named like a file.
 bool needsReading(const QStringList &paths);
 
+/// True if each of `paths` is, by its name alone, a file the window can add
+/// at once with a few others: a video or audio file, a CUE sheet, a file
+/// that is certainly not media (isKnownNonMedia(): a film's subtitles,
+/// poster or notes picked with it, left out when added), or a stream (a
+/// URL). The window looks at them on the disk on a thread of its own first
+/// (FolderScan::look()), as one may be a folder after all (anyFolder()).
+/// False if one is a playlist, or has a name that tells nothing (no
+/// extension, an unknown one: it may be a folder): those are read in the
+/// background. Looks at no disk.
+bool namesOnlyFiles(const QStringList &paths);
+
+/// True if any of `paths` (local paths or file URLs; streams are skipped)
+/// is a folder. Looks at the disk for each: on a network drive each look
+/// is a round trip to the server, so never call it on the window's thread.
+bool anyFolder(const QStringList &paths);
+
 /// True for files that are certainly not something to play: pictures,
 /// subtitles, text, documents, archives, programs, and dot files (such as
 /// macOS's ".DS_Store" and "._name" resource-fork shadows). Case-insensitive.

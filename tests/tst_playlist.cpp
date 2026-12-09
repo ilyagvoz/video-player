@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 
 namespace {
 
@@ -506,6 +507,26 @@ private slots:
         // A folder named like a video is still a folder.
         QDir().mkpath(album + "/Trip.mp4");
         QVERIFY(media::needsReading({album + "/Trip.mp4"}));
+        // By the name alone, never the disk: a few files (videos, songs, a
+        // CUE sheet, a film's subtitles and poster picked with it, streams)
+        // join the list at once once they are looked at (on a thread of
+        // their own: FolderScan::look()); a playlist, or a name that tells
+        // nothing (it may be a folder's), is read in the background.
+        QVERIFY(media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3", nowhere + "/album.cue",
+                                       "http://radio.example/x.m3u",
+                                       QUrl::fromLocalFile(nowhere + "/Film.mp4").toString()}));
+        QVERIFY(media::namesOnlyFiles({nowhere + "/Film.mkv", nowhere + "/Film.srt", nowhere + "/poster.jpg",
+                                       nowhere + "/Film.nfo", nowhere + "/.DS_Store"}));
+        QVERIFY(media::namesOnlyFiles({album + "/Trip.mp4"}));   // the look tells it is a folder
+        QVERIFY(!media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/Season 1"}));
+        QVERIFY(!media::namesOnlyFiles({nowhere + "/Films/Some.Film.2020"}));
+        QVERIFY(!media::namesOnlyFiles({album + "/album.m3u8"}));
+        QVERIFY(!media::namesOnlyFiles({QUrl::fromLocalFile(album + "/album.pls").toString()}));
+        // What only the disk tells, asked on a thread of its own: a folder
+        // named like a file is a folder.
+        QVERIFY(media::anyFolder({album + "/music/01 One.flac", album + "/Trip.mp4"}));
+        QVERIFY(media::anyFolder({QUrl::fromLocalFile(album + "/Trip.mp4").toString()}));
+        QVERIFY(!media::anyFolder({album + "/music/01 One.flac", nowhere + "/Film.mkv", "http://radio.example/x.m3u"}));
         // The limit counts what a playlist gives.
         QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
         // The Open dialog shows playlists and CUE sheets.
@@ -1351,6 +1372,51 @@ private slots:
             std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
             QCOMPARE(shuffled, ordered);
         }
+    }
+
+    void aFewFilesAreLookedAtOnAThreadOfTheirOwn()
+    {
+        // The look the window has made before a few files join the list
+        // (FolderScan::look()): what they give, in a drop's order, or that
+        // one is a folder after all. Given in time here (a local disk); a
+        // look that comes late is handed over on this thread.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString a = dir.path() + "/a.mp4";
+        const QString b = dir.path() + "/b.mkv";
+        const QString show = dir.path() + "/Show.mkv";
+        for (const QString &file : {a, b, show + "/Episode 1.mp4"}) {
+            QDir().mkpath(QFileInfo(file).absolutePath());
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        int lateCalls = 0;
+        const auto noLateCall = [&lateCalls](const FolderScan::Look &) { ++lateCalls; };
+        std::optional<FolderScan::Look> answer = FolderScan::look({b, a}, FolderScan::Order::AsDrop, 10000, this, noLateCall);
+        QVERIFY(answer.has_value());
+        QVERIFY(!answer->read);
+        QCOMPARE(answer->files, QStringList({a, b}));
+        answer = FolderScan::look({b, a}, FolderScan::Order::AsGiven, 10000, this, noLateCall);
+        QVERIFY(answer.has_value());
+        QCOMPARE(answer->files, QStringList({b, a}));
+        answer = FolderScan::look({a, show}, FolderScan::Order::AsGiven, 10000, this, noLateCall);
+        QVERIFY(answer.has_value());
+        QVERIFY(answer->read);   // a folder named like a film: read as a folder
+        QVERIFY(answer->files.isEmpty());
+
+        // No time to wait: the answer comes later, on this thread, unless
+        // it was there at once.
+        std::optional<FolderScan::Look> late;
+        answer = FolderScan::look({a}, FolderScan::Order::AsGiven, 0, this,
+                                  [&late](const FolderScan::Look &look) { late = look; });
+        if (!answer) {
+            QTRY_VERIFY(late.has_value());
+            answer = late;
+        }
+        QCOMPARE(answer->files, QStringList({a}));
+        QVERIFY(FolderScan::waitForAllThreads(10000));
+        QCoreApplication::processEvents();
+        QCOMPARE(lateCalls, 0);
     }
 
     void backgroundScanGivesTheSameListInBatches()

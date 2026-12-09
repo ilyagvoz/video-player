@@ -956,6 +956,29 @@ bool needsReading(const QStringList &paths)
     });
 }
 
+bool namesOnlyFiles(const QStringList &paths)
+{
+    return std::all_of(paths.cbegin(), paths.cend(), [](const QString &raw) {
+        const QUrl url(raw);
+        if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
+            return true;   // a stream: mpv opens it
+        const QString path = url.isLocalFile() ? url.toLocalFile() : raw;
+        if (isPlaylistFile(path))
+            return false;
+        return hasMediaExtension(path) || isCueSheet(path) || isKnownNonMedia(path);
+    });
+}
+
+bool anyFolder(const QStringList &paths)
+{
+    return std::any_of(paths.cbegin(), paths.cend(), [](const QString &raw) {
+        const QUrl url(raw);
+        if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
+            return false;   // a stream
+        return QFileInfo(url.isLocalFile() ? url.toLocalFile() : raw).isDir();
+    });
+}
+
 bool isKnownNonMedia(const QString &fileName)
 {
     // Dot files: ".DS_Store", "._name" resource-fork shadows and the like.

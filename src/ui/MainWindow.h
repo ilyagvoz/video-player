@@ -107,7 +107,8 @@ public:
     void bringToFront();
 
     /// True while folders (or many files) opened or dropped are still being
-    /// read; their files join the playlist as they are found.
+    /// read; their files join the playlist as they are found. Also while a
+    /// few files wait for a drive that is slow to answer (classify()).
     bool isReadingFolders() const { return m_scan.has_value() || !m_queue.empty(); }
 
     /// Files opened from outside (ExternalOpen) are on their way: they wait
@@ -180,7 +181,8 @@ private:
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
     /// nothing plays, the first added file starts. A few files are added at
-    /// once; folders, or many files, are read in the background
+    /// once, if the disk answers at once (a network drive may not:
+    /// classify()); folders, or many files, are read in the background
     /// (FolderScan) and join the list as they are found, the first file
     /// starting as soon as it is known.
     void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false,
@@ -198,6 +200,15 @@ private:
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
     struct AddRequest {
+        // How it joins the list (classify()).
+        enum class Kind {
+            Read,      // read in the background (FolderScan): folders, many files
+            Quick,     // a few files, looked at: `files` join at once
+            Looking,   // a few files whose look at the disk is late: it waits, as a folder being read
+        };
+        Kind kind = Kind::Read;
+        QStringList files;   // Quick: what joins the list
+        quint64 look = 0;    // Looking: the look it waits for
         QStringList paths;
         FolderScan::Order order = FolderScan::Order::AsGiven;
         bool replace = false;
@@ -213,10 +224,24 @@ private:
         int skip = 0;
         QPersistentModelIndex after;
     };
-    /// Adds it now, or starts reading its folders.
+    /// Tells how a new request joins the list (its `kind`). A few files,
+    /// named like media files, are looked at on the disk (is one a folder
+    /// after all, what do they give) on a thread of their own, and the
+    /// window waits a moment for the answer: a local disk gives it at once,
+    /// and the files join the list at once, as they always did. On a
+    /// network drive one look can take a second or more; then the window
+    /// goes on, and the request waits for its look as a folder being read
+    /// waits for its first files (onLookAnswered()). Anything else is read
+    /// in the background.
+    void classify(AddRequest &request);
+    /// The late answer of a request's look (classify()): it joins the list
+    /// as it would have at once, in the order made.
+    void onLookAnswered(quint64 look, const FolderScan::Look &answer);
+    /// Adds it now, starts reading its folders, or (Looking) has it wait
+    /// for its look.
     void runRequest(const AddRequest &request);
-    /// A few files, no folder: quick to look at, so added at once, even
-    /// while folders are being read.
+    /// A few files, no folder, looked at: added at once, even while
+    /// folders are being read.
     static bool isQuick(const AddRequest &request);
     /// Adds a quick request now. Opens still to come that were made before
     /// it (the folder being read, and the first `ahead` that wait) and
@@ -224,15 +249,21 @@ private:
     /// them, right after the playing file.
     void runQuick(const AddRequest &request, size_t ahead);
     /// Where a request still to come puts its files: before the first file
-    /// added later at its place that is still there, else at its place.
+    /// (in the list) of those added later at its place that are still
+    /// there, else at its place.
     static QPersistentModelIndex placeBefore(const AddRequest &request);
     /// Runs the quick requests that wait, once the list they join is known.
     void runQuickWaiting();
-    /// The folder being read will replace the list, and nothing of it has
-    /// come yet.
+    /// The folder being read (or the files whose look is late) will replace
+    /// the list, and nothing of it has come yet.
     bool replacePending() const;
-    /// Runs the requests that waited, up to the next folder to read.
+    /// Runs the requests that waited, up to the next folder to read (or
+    /// files whose look is late).
     void runQueue();
+    /// What is done once a reading (or a late look) has ended: the list
+    /// that ran out goes on, files held back play, the black of an open
+    /// from outside ends.
+    void afterReading();
     void onScanFiles(const QStringList &files);
     /// Files of the folder being read that are dragged away from the rest
     /// of it no longer mark where the rest goes.
@@ -245,12 +276,13 @@ private:
     /// replaced or cleared).
     void stopScans();
     void updateBusyCursor();
-    /// Says nothing could be played from `asked`.
-    void reportNothingToPlay(const QStringList &asked);
+    /// Says nothing could be played from `asked`; `oneFolder`: it is one
+    /// folder (told by whoever looked at the disk, so the window doesn't).
+    void reportNothingToPlay(const QStringList &asked, bool oneFolder);
     /// Says what the reading of `asked` left out at its bounds (very rare:
     /// media::kMaxFiles files or media::kMaxFolders folders at once), so
     /// nothing is cut off without a word.
-    void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added);
+    void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
     void advanceOrFinish();
     void onFileLoaded(const QString &path);
@@ -274,7 +306,7 @@ private:
     bool listFinished() const;
     /// Files opened are still to come: a folder (or many files) being read,
     /// or files kept until the video surface is ready.
-    bool filesStillComing() const { return isReadingFolders() || !m_pendingPaths.isEmpty(); }
+    bool filesStillComing() const { return isReadingFolders() || !m_pending.empty(); }
     /// The black after a batch from outside ends once a file is asked for or
     /// nothing more comes: shows what is right then (a no-op otherwise).
     void endOutsideWaitIfDone();
@@ -339,7 +371,13 @@ private:
     // not started for that reason: they play if that turns out empty.
     QPersistentModelIndex m_heldStart;
 
-    QStringList m_pendingPaths;   // opened before the video surface was ready
+    // Opened before the video surface was ready, each open as it came.
+    struct PendingOpen {
+        QStringList paths;
+        FolderScan::Order order = FolderScan::Order::AsGiven;
+    };
+    std::vector<PendingOpen> m_pending;
+    quint64 m_lastLook = 0;   // the last look classify() started
     bool m_filesOnTheWay = false; // setFilesOnTheWay()
     // A batch from outside is opened, and its files are still to come
     // (setFilesOnTheWay()): black, until a file is asked for or none comes.

@@ -1,0 +1,50 @@
+#pragma once
+
+#include <QString>
+
+/// A drive that is slow to answer, as a network drive is (a share on busy
+/// Wi-Fi, a NAS waking its disks), for the window tests: every look at a
+/// path under one folder (stat, open, a folder listing, a link followed),
+/// on any thread of the test program, waits first. The window's own code
+/// isn't changed for it: the program's file calls are, by defining them in
+/// the test program, in front of the C library's own (Linux with glibc
+/// only; available() is false elsewhere). So a test of the window that
+/// passes here passes against any version of the app.
+namespace slowdrive {
+
+/// True where the drive can be slowed (Linux, glibc), and it works: a look
+/// made by Qt, through the C library, is seen.
+bool available();
+
+/// From now on each look under `folder` (an absolute path) waits `ms`.
+void slowDown(const QString &folder, int ms);
+
+/// From now on each look under `folder` waits until letGo(), or `maxMs`
+/// at most: a look made on the thread that would let it go fails the test
+/// (it takes `maxMs`) rather than hang it.
+void hold(const QString &folder, int maxMs);
+/// Lets the looks held go on, and those to come.
+void letGo();
+/// Waits (without running the event loop) until a look under the folder
+/// is held. True if one was within `ms`.
+bool waitUntilHeld(int ms = 10000);
+
+/// The looks under the folder since slowDown() or hold(): in all, and on
+/// the program's main thread (the window's).
+int looks();
+int looksOnMainThread();
+
+/// Back to a normal drive.
+void reset();
+
+/// slowDown() or hold() for a scope: reset() at its end.
+class Scope
+{
+public:
+    Scope() = default;
+    ~Scope() { reset(); }
+    Scope(const Scope &) = delete;
+    Scope &operator=(const Scope &) = delete;
+};
+
+} // namespace slowdrive
