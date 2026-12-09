@@ -1218,9 +1218,18 @@ private slots:
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
+        // gapless-audio=no: after the skip all 5 s left fit in ao=pcm's
+        // buffer while paused. The newer mpv of the Windows and Mac builds
+        // (0.42) then counts the sound as ended at once under the default
+        // gapless-audio, also for a file writer like ao=pcm (mpv 0.37 made
+        // an exception for it), so taking the hold off below could end the
+        // file before play() started the writer, and the 5 s were never
+        // written ("heard 0 s", about 1 run in 10 under load). With it off,
+        // mpv waits for the writer on every version.
         for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
                                           {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
-                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"},
+                                          {"gapless-audio", "no"}}) {
             const QByteArray v = value ? QByteArray(value) : out.toUtf8();
             QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
         }
