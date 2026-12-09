@@ -8,6 +8,8 @@
 #include "player/MpvPlayer.h"
 #include "power/KeepAwake.h"
 
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -243,6 +245,65 @@ private slots:
         QCOMPARE(w.requests->releases, 1);
         QCOMPARE(w.requests->mostHeld, 1);
         QVERIFY(!w.requests->outOfTurn);
+    }
+
+    // The watcher never waits for mpv. It reads the picture as a file's
+    // first picture is shown, when mpv's core is still busy starting the
+    // decoders and the video output: a plain read (getMpvProperty()) waits
+    // for it then, 0.2-0.5 s on a busy computer, and the window stops
+    // answering meanwhile (tst_big_folder's bar is 250 ms). Here every plain
+    // read waits 500 ms, as on such a computer: the watcher's own work at
+    // each report of the picture stays far below that, from a film to a
+    // song and back, and the screen is still held and let go as before.
+    void neverWaitsForMpv()
+    {
+        MpvPlayer::setReadDelayForTests(500);
+        const auto undo = qScopeGuard([] { MpvPlayer::setReadDelayForTests(0); });
+        auto requests = std::make_shared<Requests>();
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        // Slots run in the order they were connected: these two go around
+        // the watcher's own.
+        QElapsedTimer clock;
+        qint64 longest = 0;
+        int reports = 0;
+        const auto before = [&] { clock.start(); };
+        const auto after = [&] {
+            longest = std::max(longest, clock.elapsed());
+            ++reports;
+        };
+        connect(&player, &MpvPlayer::videoSizeSettled, this, before);
+        connect(&player, &MpvPlayer::videoSizeChanged, this, before);
+        KeepAwake awake(&player, std::make_unique<CountingBackend>(requests));
+        connect(&player, &MpvPlayer::videoSizeSettled, this, after);
+        connect(&player, &MpvPlayer::videoSizeChanged, this, after);
+        const auto playing = [&](const char *name) {
+            return player.currentFile() == media(name) && !player.isIdle() && !player.isPaused()
+                   && player.isVideoSizeSettled() && player.position() > 0.1;
+        };
+
+        player.load(media("clip_30s.mp4"));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(playing("clip_30s.mp4") && awake.isHeld(), kTimeoutMs);
+
+        // The song (with a cover) at a quarter speed: let go while it still
+        // plays, by the answer about its picture.
+        player.setMpvProperty(QStringLiteral("speed"), 0.25);
+        player.load(media("tone_cover.m4a"));
+        QTRY_VERIFY_WITH_TIMEOUT(playing("tone_cover.m4a"), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!awake.isHeld(), kTimeoutMs);
+        QVERIFY2(!player.isIdle() && !player.isPaused() && !player.isAtEnd() && player.position() < 1.8,
+                 qPrintable(QStringLiteral("let go only at %1 s of the song").arg(player.position())));
+        player.setMpvProperty(QStringLiteral("speed"), 1.0);
+
+        player.load(media("clip_30s.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(playing("clip_30s.mp4") && awake.isHeld(), kTimeoutMs);
+        QCOMPARE(requests->holds, 2);
+        QCOMPARE(requests->releases, 1);
+        QVERIFY(!requests->outOfTurn);
+
+        QVERIFY(reports >= 3);
+        QVERIFY2(longest < 100, qPrintable(QStringLiteral("the watcher held the window for %1 ms at a report of the "
+                                                          "picture: it waited for mpv").arg(longest)));
     }
 
     // The end: held on the last frame (as the last file of a list is), and

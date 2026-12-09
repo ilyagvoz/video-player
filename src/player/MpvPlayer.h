@@ -3,12 +3,15 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <QSize>
 #include <QString>
 #include <QVariant>
 
 #include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
 
 class QTimer;
@@ -144,9 +147,22 @@ public:
     QStringList hwdecFailedCodecs() const;
 
     /// Generic escape hatch for mpv properties and commands not wrapped here
-    /// (see https://mpv.io/manual/stable/#properties). getMpvProperty() blocks
-    /// briefly on the core; the others are asynchronous.
+    /// (see https://mpv.io/manual/stable/#properties). getMpvProperty() waits
+    /// for mpv's core: briefly when it is idle, but 0.2-0.5 s on a busy
+    /// computer while mpv starts a file (its decoders and video output), so
+    /// the window freezes if it reads then: readMpvProperty() asks without
+    /// waiting. The others are asynchronous.
     QVariant getMpvProperty(const QString &name) const;
+    /// Reads mpv's property `name` without waiting: `done` gets its value
+    /// (invalid if mpv has none) later, on this object's thread, from the
+    /// event loop, unless `context` is gone by then. mpv answers reads in the
+    /// order they were asked, after the reports it sent before.
+    void readMpvProperty(const QString &name, QObject *context, std::function<void(const QVariant &)> done);
+    /// Tests: each getMpvProperty() call waits `ms` first, as a read waits
+    /// for mpv's core while it starts a file on a busy computer, so a test
+    /// can tell whether a part of the app reads that way at such a moment.
+    /// 0 (the default) waits for nothing.
+    static void setReadDelayForTests(int ms);
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -357,6 +373,15 @@ private:
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
+
+    // Reads asked by readMpvProperty(), by their number, until mpv answers.
+    struct PendingRead
+    {
+        QPointer<QObject> context;
+        std::function<void(const QVariant &)> done;
+    };
+    std::map<quint64, PendingRead> m_reads;
+    quint64 m_lastRead = 0;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;
