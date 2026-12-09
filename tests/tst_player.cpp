@@ -24,8 +24,10 @@
 #include <QMap>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTest>
 #include <QThread>
+#include <QThreadPool>
 
 #include <algorithm>
 #include <cmath>
@@ -3038,6 +3040,7 @@ private slots:
         QVERIFY2(std::abs(*estimate - 750) < 750 * 0.02, qPrintable(QString::number(*estimate)));
         // Asked to stop, it stops.
         QVERIFY(!medialength::countMotionJpeg(path, [] { return false; }));
+        QVERIFY(!medialength::estimateMotionJpeg(path, [] { return false; }));
         for (const char *other : {"clip_160x90.mp4", "not_media.txt", "noindex.avi"}) {
             QVERIFY2(!medialength::countMotionJpeg(media(other)), other);
             QVERIFY2(!medialength::estimateMotionJpeg(media(other)), other);
@@ -3107,6 +3110,41 @@ private slots:
         player.play();
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
+    // Closed while it still counts a big raw Motion JPEG file's pictures
+    // (on a slow drive, seconds or more), the player stops the count: the
+    // app's exit waits for it otherwise, as QCoreApplication waits for the
+    // global thread pool. A pause at each picture stands in for the slow
+    // drive: counted to the end, this file takes 15 s.
+    void motionJpegCountStopsWithThePlayer()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, motionJpeg({{picture("jpeg_160x90.mjpeg"), 750}})));
+        medialength::setMotionJpegCountPauseForTests(20000);
+        // Also on a failure: a count left running then ends at once.
+        const auto unpause = qScopeGuard([] { medialength::setMotionJpegCountPauseForTests(0); });
+        QElapsedTimer clock;
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMotionJpegCounting(0, true);   // estimated first, then counted
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            player.pause();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            // The estimate (30 s) is told just before the count starts.
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 1.0,
+                                      qPrintable(QString::number(player.duration())), kTimeoutMs);
+            QTest::qWait(300);   // counting now: 15 of its 750 pictures
+            QVERIFY(QThreadPool::globalInstance()->activeThreadCount() > 0);
+            clock.start();
+        }
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        qInfo("the count stopped %lld ms after the player was closed", clock.elapsed());
+        QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
     }
 
     // A big raw Motion JPEG file shows an estimated length at once, then the

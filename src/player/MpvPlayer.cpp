@@ -970,7 +970,8 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                 }, Qt::QueuedConnection);
             };
             if (QFileInfo(path).size() > quick) {
-                if (const std::optional<double> pictures = medialength::estimateMotionJpeg(path))
+                if (const std::optional<double> pictures = medialength::estimateMotionJpeg(
+                        path, [&] { return live->load() == generation; }))
                     tell(*pictures, false);
                 if (!countBig)
                     return;

@@ -35,8 +35,8 @@ constexpr double kMotionJpegRate = 25.0;
 /// the whole file is read, which takes about 0.3 s a GB from the disk
 /// cache, as long as the disk takes to read it otherwise. Pictures start
 /// with a JPEG start marker followed by another marker; one inside a
-/// picture's header (a thumbnail) isn't counted. Asks `goOn` every 64 MB,
-/// and stops (nothing) when it says no. Call it off the GUI thread.
+/// picture's header (a thumbnail) isn't counted. Asks `goOn` at every
+/// picture, and stops (nothing) when it says no. Call it off the GUI thread.
 /// Nothing if `path` doesn't start with a JPEG picture.
 std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
 
@@ -45,7 +45,14 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
 /// its size. Within 0.1% where the pictures' size changes little over the
 /// file (a camera's recording of one scene); off by a fifth or more where
 /// it changes many times over (a scene that goes from still to busy).
-std::optional<double> estimateMotionJpeg(const QString &path);
+/// Asks `goOn` at each place, and stops (nothing) when it says no: on a
+/// slow drive the 256 reads can take seconds.
+std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
+
+/// For tests: countMotionJpeg() waits this long after each picture, so a
+/// small file counts as slowly as a big one on a slow drive. 0, the
+/// default, waits not at all.
+void setMotionJpegCountPauseForTests(int microseconds);
 
 /// A raw Motion JPEG file up to this size is counted at once; a bigger one
 /// is estimated first, then counted (MpvPlayer).

@@ -2,11 +2,13 @@
 
 #include <QFile>
 #include <QStringList>
+#include <QThread>
 
 #include <algorithm>
 #include <cstring>
 
 #include <array>
+#include <atomic>
 
 namespace medialength {
 
@@ -242,6 +244,15 @@ const uchar *openMotionJpeg(QFile &file, QByteArray &buffer, qint64 readUpTo)
 
 } // namespace
 
+namespace {
+std::atomic<int> g_pauseEachPictureUs{0};
+} // namespace
+
+void setMotionJpegCountPauseForTests(int microseconds)
+{
+    g_pauseEachPictureUs.store(microseconds);
+}
+
 std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn)
 {
     QFile file(path);
@@ -251,19 +262,19 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
         return std::nullopt;
     const qint64 size = file.size();
     double pictures = 0;
-    qint64 askAt = 0;
     for (qint64 p = 0; p >= 0; p = nextPicture(data, pastHeader(data, p, size), size)) {
         ++pictures;
-        if (goOn && p >= askAt) {
-            if (!goOn())
-                return std::nullopt;
-            askAt = p + 64LL * 1024 * 1024;
-        }
+        // At each picture: on a slow drive reading its pages takes the
+        // time, and the app's exit waits for this to stop.
+        if (goOn && !goOn())
+            return std::nullopt;
+        if (const int pause = g_pauseEachPictureUs.load(); pause > 0)
+            QThread::usleep(pause);
     }
     return pictures;
 }
 
-std::optional<double> estimateMotionJpeg(const QString &path)
+std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn)
 {
     QFile file(path);
     QByteArray buffer;
@@ -286,6 +297,8 @@ std::optional<double> estimateMotionJpeg(const QString &path)
     double perByte = 0;
     int measured = 0;
     for (int i = 0; i < kPlaces; ++i) {
+        if (goOn && !goOn())
+            return std::nullopt;
         const qint64 place = size / kPlaces * i;
         qint64 p = nextPicture(data, place, std::min(size, place + kLookFor));
         if (p >= 0)
