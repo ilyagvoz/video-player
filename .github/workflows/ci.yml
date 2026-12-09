@@ -110,4 +110,5 @@ jobs:
       # TEMPORARY, removed before merge: the slow-drive stall each check saw.
       - name: Slow-drive stall report (temporary)
         if: always()
-        run: grep -h "slow drive: the longest\|stopped answering" build/Testing/Temporary/LastTest.log || true
+        run: |
+          grep -h -e 'slow drive' -e 'stopped answering' build/Testing/Temporary/LastTest.log || true
