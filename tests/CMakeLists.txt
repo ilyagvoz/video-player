@@ -165,6 +165,12 @@ if(Python3_Interpreter_FOUND)
     # them), with little CPU: started among the first, so it doesn't end
     # after the window tests.
     set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60 COST 100)
+    # A test that didn't run on the owner's Mac shows in the Mac summary as
+    # "not tested", under its step, never as a pass: the script's own code,
+    # under bash (also as bash 3.2) and each awk found, on ctest's own log.
+    add_test(NAME local_build_not_tested
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/not_tested_summary_test.py")
+    set_tests_properties(local_build_not_tested PROPERTIES TIMEOUT 60)
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict
@@ -457,6 +463,19 @@ if(VP_UI_TESTS)
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
     # seek came late every time, so it runs without them (vp_quiet_tests).
 
+    # tst_seek's key tests again, the way they go on a Mac whose Terminal
+    # stays in front: the window shown without being activated and made
+    # active in Qt alone (tests/KeysActive.h). It fails unless the keys took
+    # that way. About 10 s, beside the other quiet tests.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME tst_seek_keys_without_system
+                 COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_seek>
+                         heldKeyShowsPicturesThenLandsExactly singlePressIsExact timeShowsTheTargetAtOnce)
+        set_tests_properties(tst_seek_keys_without_system PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
+            TIMEOUT 300)
+    endif()
+
     # tst_screens plays the window manager's part (maximised, then normal
     # again, as a user's click on the title bar does) by setting the window's
     # _NET_WM_STATE itself, with libxcb, which Qt's own X11 support uses
@@ -550,6 +569,9 @@ if(VP_UI_TESTS)
         endforeach()
     else()
         list(APPEND vp_quiet_tests tst_seek)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND vp_quiet_tests tst_seek_keys_without_system)
     endif()
     list(APPEND vp_quiet_tests tst_launch)
 endif()
