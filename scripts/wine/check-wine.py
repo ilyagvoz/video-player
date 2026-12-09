@@ -28,7 +28,9 @@ Phases (in this order; --phases picks some):
              start with more files hands them over and ends at once, and the
              open window plays them; the registry's open command, run as
              Explorer runs it, does the same for a file with an odd name
-             (accents, Japanese, emoji, # & %)
+             (accents, Japanese, emoji, # & %); then an emoji-named file plays
+             in 20 fresh starts, with the machine's colour emoji font in place
+             (scripts/wine/qt-patches)
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
@@ -785,6 +787,38 @@ def phase_open(a):
             p.wait(10)
         except subprocess.TimeoutExpired:
             p.kill()
+    check_emoji_starts(a, exe, outdir)
+
+
+def check_emoji_starts(a, exe, outdir, starts=20):
+    """Qt 6.4.2's GDI font code read outline metrics that GDI never gave for
+    a colour bitmap emoji font such as Noto Color Emoji, which Wine offers
+    from the machine's fonts, and crashed in about half of the starts that
+    drew an emoji (scripts/wine/qt-patches). The crash needs a fresh start,
+    a straight one (no console), and such a font: so many starts, each
+    playing one emoji-named file to its end."""
+    colour = sh("fc-list", ":color=true", "--format", "%{family[0]}\n")
+    if not colour:
+        note("no colour emoji font on this machine: emoji-named starts not checked")
+        return
+    name = "Ünïcødé ✨ 🎬.mp4"
+    f = os.path.join(outdir, "emoji-starts", name)
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    shutil.copyfile(os.path.join(REPO, "tests", "data", "clip_160x90.mp4"), f)
+    bad = []
+    for i in range(starts):
+        # Its own instance key, so no other window takes the file; winedbg
+        # off, so a crash ends the start at once instead of waiting.
+        env = app_env({"VP_INSTANCE_KEY": f"vp-wine-emoji-{os.getpid()}-{i}", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                       "WINEDLLOVERRIDES": os.environ.get("WINEDLLOVERRIDES", "") + ";winedbg.exe=d"})
+        rc, out, secs = run(["wine", exe, "--exit-on-end", "--mpv-option=ao=null"] +
+                            [f"--mpv-option={o}" for o in a.mpv_option] + [winpath(f)], timeout=60, env=env,
+                            log_to=os.path.join(outdir, f"emoji-start-{i + 1}.log"))
+        if rc != 0 or "page fault" in out:
+            crash = next((l for l in out.splitlines() if "page fault" in l), "")
+            bad.append(f"start {i + 1}: exit {rc}" + (f" ({crash.strip()})" if crash else ""))
+    log(not bad, f"an emoji-named file plays in {starts} fresh starts, with the colour emoji font "
+        f"{colour.splitlines()[0]} in place", "; ".join(bad) or "all exit 0")
 
 
 def phase_uninstall(a):
@@ -816,44 +850,6 @@ def phase_uninstall(a):
         f"left: {', '.join(left) or 'none'}")
 
 
-# ------------------------------------------------------------------ fonts --
-def hide_colour_emoji_fonts(work):
-    """Under Wine, Qt 6.4.2's GDI font code (this test build's) can crash
-    drawing an emoji with a colour bitmap font such as Noto Color Emoji
-    (fonts-noto-color-emoji, on many Linux desktops): Wine gives it no
-    usable outline metrics, and Qt reads past them. Windows' own emoji font,
-    Segoe UI Emoji, has outlines, and the release build's Qt draws with
-    DirectWrite, so this is Wine's alone. Wine reads fonts through
-    fontconfig and the XDG data folders; this gives it every font of the
-    machine but those, from a folder of links. Emoji then draw as boxes,
-    which the checks don't look at."""
-    try:
-        colour = set(subprocess.run(["fc-list", ":color=true", "--format", "%{file}\n"], capture_output=True,
-                                    text=True).stdout.split("\n")) - {""}
-        every = set(subprocess.run(["fc-list", "--format", "%{file}\n"], capture_output=True,
-                                   text=True).stdout.split("\n")) - {""}
-    except OSError:
-        return
-    if not colour:
-        return
-    base = os.path.join(work, "wine-fonts")
-    links = os.path.join(base, "fonts")
-    shutil.rmtree(base, ignore_errors=True)
-    os.makedirs(links)
-    os.makedirs(os.path.join(base, "xdg"))
-    for i, f in enumerate(sorted(every - colour)):
-        os.symlink(f, os.path.join(links, f"{i:04d}-{os.path.basename(f)}"))
-    with open(os.path.join(base, "fonts.conf"), "w") as conf:
-        conf.write('<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n'
-                   f"  <dir>{links}</dir>\n  <cachedir>{base}/cache</cachedir>\n</fontconfig>\n")
-    os.environ.update(FONTCONFIG_FILE=os.path.join(base, "fonts.conf"),
-                      XDG_DATA_DIRS=os.path.join(base, "xdg"), XDG_DATA_HOME=os.path.join(base, "xdg"))
-    # Wine keeps its font list for as long as its server runs.
-    subprocess.run(["wineserver", "-k"], capture_output=True)
-    note("Wine runs without the colour emoji font(s) " + ", ".join(os.path.basename(f) for f in sorted(colour))
-         + " (Qt 6.4.2's GDI font code crashes on them under Wine)")
-
-
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
           "window": phase_window, "restart": phase_restart, "open": phase_open,
           "uninstall": phase_uninstall}
@@ -876,7 +872,6 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     # Kept for the whole run: the restart phase needs the size that the
     # window phase saved.
-    hide_colour_emoji_fonts(a.out)
     os.environ["VP_SETTINGS_DIR"] = winpath(os.path.join(a.out, "app-settings"))
     global registry_before
     registry_before = settings_registry()
