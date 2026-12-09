@@ -1,8 +1,9 @@
 // Opening a big folder: 2,000 files in subfolders, with the other things
 // such folders hold (tests/BigFolder.h). Times how long it takes until the
 // list shows and the first file plays, and how long the window stops
-// answering meanwhile. Fails on a clear slowdown; the limits leave room for
-// a slow CI machine.
+// answering meanwhile. Holds each open and drop to the owner's bar: the
+// first file plays within 2 s, and the window never stops answering for
+// more than 0.25 s at a time (it takes about 0.1 s and 0.02 s here).
 //
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
@@ -217,6 +218,10 @@ bool makeFile(const QString &path, const QString &copyOf = QString())
     return copyOf.isEmpty() ? bigfolder::touchFile(path) : QFile::copy(copyOf, path);
 }
 
+// The owner's bar for opening or dropping a big folder.
+constexpr qint64 kFirstFileMs = 2000;   // the first file plays within this
+constexpr qint64 kStallMs = 250;        // the window never stops answering longer
+
 struct Times
 {
     qint64 call = -1;        // the open or drop call itself
@@ -313,14 +318,10 @@ private slots:
         // or more; read in the background, it stops for a few ms at a time
         // (adding rows, starting the file): under 100 ms even beside full
         // CPU load on 2 cores, once the waits for a CPU are left out (with
-        // them, up to ~150 ms there). 400 ms leaves room for a slow CI
-        // machine. (It once saw 439 ms on GitHub: the window waited for mpv
+        // them, up to ~150 ms there). check() holds it to the owner's bar,
+        // kStallMs. (It once saw 439 ms on GitHub: the window waited for mpv
         // to answer a property read as the first file started, 0.2-0.5 s on
         // a busy machine. MpvPlayer now asks without waiting.)
-        QVERIFY2(t.longestStall < 400,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms while the folder was read "
-                                           "(%2 ms with waits for a CPU)")
-                                .arg(t.longestStall).arg(t.longestStallWall)));
     }
 
     void clearWhileReadingStopsIt()
@@ -1084,11 +1085,20 @@ private:
         QVERIFY2(t.playing >= 0, "the first file never played");
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
-        // Generous limits, for a slow CI machine; on a laptop each takes a
-        // small fraction (VP_BIG_FOLDER_REPORT=1 prints them).
-        QVERIFY2(t.call < 500, "opening blocked the window");
+        // The owner's bar (kFirstFileMs, kStallMs). Here the first file
+        // plays after about 0.05 s and the window stops for 0.02 s at most,
+        // 0.1 s beside full CPU load, so a miss is a real slowdown, not a
+        // slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). The waits
+        // for a CPU are left out of the stall (StallMeter): they are the
+        // machine's, not the app's.
+        QVERIFY2(t.call < kStallMs, qPrintable(QStringLiteral("the %1 call itself took %2 ms").arg(how).arg(t.call)));
+        QVERIFY2(t.playing < kFirstFileMs,
+                 qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
+        QVERIFY2(t.longestStall < kStallMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU) "
+                                           "while the folder was read (%3)")
+                                .arg(t.longestStall).arg(t.longestStallWall).arg(how)));
         QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
-        QVERIFY2(t.playing < 10000, "the first file took more than 10 s to start");
     }
 
     /// A drop from a file manager over the playing video, at `x` of its
