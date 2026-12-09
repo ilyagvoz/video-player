@@ -1491,6 +1491,143 @@ private slots:
         QVERIFY(got.leftOut.files);
     }
 
+    void limitReachedExactlyLeavesNothingOut()
+    {
+        // The limit reached exactly, with nothing more there to add: the
+        // scan says nothing, though there is more to look at (an empty
+        // folder, one of only pictures, a picked .txt, a playlist's entry
+        // that is no media). It once said files were left out.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        media::LeftOut cut;
+        const QString top = tmp.path() + QStringLiteral("/Top");
+        for (int i = 1; i <= 20; ++i)
+            touch(top, QStringLiteral("song %1.mp3").arg(i));
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/Empty")));
+        touch(top, QStringLiteral("Pictures/cover.jpg"));
+        touch(top, QStringLiteral("Pictures/Deeper/notes.txt"));
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/Pictures/Deeper/Empty too")));
+        QCOMPARE(media::expandPaths({top}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+
+        // Two folders picked, the first fills the list, the second is empty.
+        const QString empty = tmp.path() + QStringLiteral("/Nothing");
+        QVERIFY(QDir().mkpath(empty + QStringLiteral("/Inside")));
+        QCOMPARE(media::expandPaths({top, empty}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+
+        // Picks past the limit that are no media.
+        touch(tmp.path(), QStringLiteral("readme.txt"));
+        QCOMPARE(media::expandPaths({top + "/song 1.mp3", top + "/song 2.mp3", tmp.path() + "/readme.txt"}, 2,
+                                    media::kMaxFolders, &cut)
+                     .size(),
+                 2);
+        QVERIFY(!cut.any());
+
+        // A playlist whose entries past the limit are no media.
+        QFile list(tmp.path() + QStringLiteral("/list.m3u"));
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 20; ++i)
+            list.write(QStringLiteral("Top/song %1.mp3\n").arg(i).toUtf8());
+        list.write("readme.txt\nTop/Pictures/cover.jpg\nTop/Empty\n");
+        list.close();
+        QCOMPARE(media::expandPaths({list.fileName()}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+
+        // A playlist that fills the list, picked with the folder of its
+        // songs: the folder adds nothing more (each song plays once).
+        QFile songs(tmp.path() + QStringLiteral("/songs.m3u"));
+        QVERIFY(songs.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 20; ++i)
+            songs.write(QStringLiteral("Top/song %1.mp3\n").arg(i).toUtf8());
+        songs.close();
+        QCOMPARE(media::expandPaths({songs.fileName(), top}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+        QCOMPARE(media::expandPaths({songs.fileName(), top}, 19, media::kMaxFolders, &cut).size(), 19);
+        QVERIFY(cut.files);
+
+        // The window's reading (FolderScan) says nothing either.
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const ScanResult got = scanInTheBackground({top});
+        QCOMPARE(int(got.files.size()), 20);
+        QVERIFY(!got.leftOut.any());
+    }
+
+    void limitReachedAtAFolderEndIsSaid()
+    {
+        // The limit reached with the last file of a folder, more folders
+        // waiting: what they hold was left out, and the scan says so, also
+        // when the next folders are empty and the files are further on.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        media::LeftOut cut;
+        // Its own files fill the list; a subfolder holds more.
+        const QString top = tmp.path() + QStringLiteral("/Top");
+        for (int i = 1; i <= 10; ++i)
+            touch(top, QStringLiteral("song %1.mp3").arg(i));
+        touch(top, QStringLiteral("Sub/more.mp3"));
+        QCOMPARE(media::expandPaths({top}, 10, media::kMaxFolders, &cut).size(), 10);
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+        QCOMPARE(media::expandPaths({top}, 11, media::kMaxFolders, &cut).size(), 11);
+        QVERIFY(!cut.any());
+
+        // The first album fills it; two empty ones, then songs deeper down.
+        const QString lib = tmp.path() + QStringLiteral("/Lib");
+        for (int i = 1; i <= 10; ++i)
+            touch(lib, QStringLiteral("A/song %1.mp3").arg(i));
+        QVERIFY(QDir().mkpath(lib + QStringLiteral("/B")));
+        touch(lib, QStringLiteral("C/cover.jpg"));
+        touch(lib, QStringLiteral("D/Disc 2/song.mp3"));
+        QCOMPARE(media::expandPaths({lib}, 10, media::kMaxFolders, &cut).size(), 10);
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+
+        // Two folders picked: the first fills it, the second has more.
+        QCOMPARE(media::expandPaths({lib + "/A", lib + "/D"}, 10, media::kMaxFolders, &cut).size(), 10);
+        QVERIFY(cut.files);
+
+        // And in the background, as the window reads.
+        media::setScanLimitsForTests(10, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const ScanResult got = scanInTheBackground({lib});
+        QCOMPARE(int(got.files.size()), 10);
+        QVERIFY(got.leftOut.files);
+    }
+
+    void cueTracksPastTheLimitAreSaid()
+    {
+        // A CUE sheet with a file for each track, picked with its first
+        // track: the tracks play from the sheet, each once. Past the limit
+        // the rest of its tracks are left out, and the scan says so; the
+        // pick that follows adds nothing, so it can't say it in the
+        // sheet's place.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString album = tmp.path() + QStringLiteral("/Album");
+        for (const char *f : {"01 One.flac", "02 Two.flac", "03 Three.flac"})
+            touch(album, f);
+        QFile sheet(album + QStringLiteral("/album.cue"));
+        QVERIFY(sheet.open(QIODevice::WriteOnly));
+        sheet.write("FILE \"01 One.flac\" WAVE\n  TRACK 01 AUDIO\n"
+                    "FILE \"02 Two.flac\" WAVE\n  TRACK 02 AUDIO\n"
+                    "FILE \"03 Three.flac\" WAVE\n  TRACK 03 AUDIO\n");
+        sheet.close();
+        const QStringList picked = {sheet.fileName(), album + QStringLiteral("/01 One.flac")};
+        media::LeftOut cut;
+        QCOMPARE(relative(album, media::expandPaths(picked, media::kMaxFiles, media::kMaxFolders, &cut)),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        QVERIFY(!cut.any());
+        QCOMPARE(relative(album, media::expandPaths(picked, 2, media::kMaxFolders, &cut)),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+        // Exactly its tracks: nothing left out (the picked track is one).
+        QCOMPARE(media::expandPaths(picked, 3, media::kMaxFolders, &cut).size(), 3);
+        QVERIFY(!cut.any());
+    }
+
     void manyLooseFilesInTheBackground()
     {
         // A whole folder selected and dragged: 2,000 files, any order, read

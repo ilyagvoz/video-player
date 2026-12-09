@@ -75,6 +75,12 @@ public:
     /// folder reader's extensions) first, then "All files".
     static QString mediaDialogFilters();
 
+    /// The message that says what a reading left out at its bounds
+    /// (reportLeftOut()): what was left out first, so a narrow window that
+    /// can't show it all still shows that; `name` (the folder opened, may be
+    /// empty) last, where the bar shortens it. `added`: the files added.
+    static QString leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added);
+
     /// For automated tests (--test-hooks): a test client connected to mpv's
     /// IPC can send `script-message vp-test-grab <file.png>`, and the app
     /// saves what its video area shows right now (the OpenGL widget's own

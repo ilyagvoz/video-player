@@ -615,6 +615,14 @@ struct Scan
     }
 
     bool full() const { return left <= 0; }
+    /// Full, and something more that would have been added was found: the
+    /// reading ends. Full alone isn't the end: what is still to read may
+    /// hold nothing more to add (an empty folder, a duplicate, a picked
+    /// .txt), and then nothing was left out. So the reading goes on past
+    /// the limit, adding nothing, until it finds the first thing it would
+    /// have added (leftOut.files) or runs out. Each thing is read as it
+    /// would be without the limit, so this costs no more than that would.
+    bool over() const { return full() && leftOut.files; }
 
     void give(QStringList files)
     {
@@ -638,10 +646,6 @@ struct Scan
     void giveNamed(const QString &absolutePath, Source source, const QFileInfo *info = nullptr,
                    bool byRealPath = false)
     {
-        if (full()) {
-            leftOut.files = true;
-            return;
-        }
         const QString key = fileKey(absolutePath);
         if (givenBefore(key, source))
             return;
@@ -654,6 +658,10 @@ struct Scan
                 realKey.clear();
             else if (!realKey.isEmpty() && givenBefore(realKey, source))
                 return;
+        }
+        if (full()) {
+            leftOut.files = true;   // it would have been added
+            return;
         }
         keep(key, source);
         if (!realKey.isEmpty())
@@ -733,9 +741,7 @@ struct Scan
             quiet = namesPicked(entries, &looked);
         const qsizetype notPicked = qsizetype(looked.size()) - (quiet ? 1 : 0);
         for (qsizetype i = 0; i < entries.size(); ++i) {
-            if (full())
-                leftOut.files = true;
-            if (full() || !keepGoing())
+            if (over() || !keepGoing())
                 return;
             named(entries.at(i), depth + 1, quiet, i < qsizetype(looked.size()) ? &looked[size_t(i)] : nullptr,
                   i < notPicked);
@@ -773,9 +779,7 @@ struct Scan
             return;
         }
         for (const QString &track : tracks) {
-            if (full())
-                leftOut.files = true;
-            if (full() || !keepGoing())
+            if (over() || !keepGoing())
                 return;
             giveNamed(track, ByList, nullptr, true);
         }
@@ -788,7 +792,10 @@ struct Scan
     void tree(const QString &top, bool keepKeys)
     {
         std::vector<Folder> stack{{top, 0}};
-        while (!stack.empty() && !full() && !leftOut.folders && keepGoing()) {
+        // Past the limit (full()) the folders that wait are still read, until
+        // one holds a file that would have been added (over()): only then
+        // was something left out.
+        while (!stack.empty() && !over() && !leftOut.folders && keepGoing()) {
             const Folder folder = std::move(stack.back());
             stack.pop_back();
             std::vector<Folder> subfolders = read(folder, keepKeys);
@@ -796,10 +803,6 @@ struct Scan
             for (auto it = subfolders.rbegin(); it != subfolders.rend(); ++it)
                 stack.push_back(std::move(*it));
         }
-        // Stopped at the most files with folders still to read: what they
-        // hold wasn't added.
-        if (full() && !stack.empty())
-            leftOut.files = true;
     }
 
     /// Hands over the media files of one folder and returns its subfolders,
@@ -863,25 +866,28 @@ struct Scan
                            || (linked && givenFolders.contains(fileKey(canonical)));
         std::vector<QString> keys;   // kept once the folder is read (below)
         for (Named &f : files) {
-            if (out.size() >= left) {
-                leftOut.files = true;
-                break;   // the rest wouldn't play: no keys for them
-            }
+            QString key;
+            QString realKey;
             if (keyed) {
-                QString key = fileKey(f.second);
+                key = fileKey(f.second);
                 if (given.contains(key))   // by anything
                     continue;
-                QString realKey;
                 if (linked) {
                     realKey = fileKey(realDir + f.first);
                     if (given.contains(realKey))
                         continue;
                 }
-                if (keepKeys) {
-                    keys.push_back(std::move(key));
-                    if (!realKey.isEmpty())
-                        keys.push_back(std::move(realKey));
-                }
+            }
+            // Past the limit with a file that would have been added (one
+            // given before wouldn't have been, above).
+            if (out.size() >= left) {
+                leftOut.files = true;
+                break;   // the rest wouldn't play: no keys for them
+            }
+            if (keepKeys) {
+                keys.push_back(std::move(key));
+                if (!realKey.isEmpty())
+                    keys.push_back(std::move(realKey));
             }
             out.append(std::move(f.second));
         }
@@ -1072,9 +1078,9 @@ LeftOut scanPaths(const QStringList &paths, const std::function<void(QStringList
         }
     }
     for (qsizetype i = 0; i < paths.size(); ++i) {
-        if (scan.full())
-            scan.leftOut.files = true;   // more was picked than one list takes
-        if (scan.full() || !keepGoing())
+        // Past the limit the picks that follow are still looked at, adding
+        // nothing, until one would have added a file (see Scan::over()).
+        if (scan.over() || !keepGoing())
             break;
         scan.readingLastPick = i + 1 == paths.size();
         scan.named(paths.at(i), 0);

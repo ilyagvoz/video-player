@@ -219,8 +219,11 @@ folders (`media::kMaxFiles`, `media::kMaxFolders`): far past real
 libraries, they only stop a runaway walk such as a whole drive dropped by
 mistake. Nothing is cut off without a word: when a bound is reached, or
 folders more than 64 levels down are skipped, the message line says so
-for 12 s, e.g. "Added 200,000 files of Music, the most at once. The rest
-were left out".
+for 12 s, what was left out first, e.g. "Some files were left out: added
+the first 200,000 of Music" (a long folder name is shortened in its
+middle; the rest always shows whole in the first-run window). It says so
+only when a file was really left out: reached exactly, with nothing more
+to add after it (an empty folder, say), it says nothing.
 
 ## 5. Empty state
 

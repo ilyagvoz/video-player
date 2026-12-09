@@ -23,6 +23,7 @@
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/WindowSizer.h"
 
 #include <QApplication>
 #include <QFile>
@@ -388,10 +389,8 @@ private slots:
         m_window->openFiles({many});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->count(), 20);
-        QTRY_COMPARE(shownMessage(),
-                     QStringLiteral("Added 20 files of Many Songs, the most at once. The rest were left out"));
-        // And it shows whole in a window of the default size (as long as
-        // "Added 200,000 files of Music, ..." would be).
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Some files were left out: added the first 20 of Many Songs"));
+        // And it shows whole in a window of the default size.
         QTRY_COMPARE(m_window->controls()->shownMessage(), shownMessage());
 
         // Too many folders: the top one and two albums are read.
@@ -402,7 +401,70 @@ private slots:
         media::setScanLimitsForTests(0, 3);
         m_window->openFiles({lib});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 2, 10000);
-        QTRY_COMPARE(shownMessage(), QStringLiteral("Read 3 folders of Lib, the most at once. The rest were left out"));
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Some folders were left out: read the first 3 of Lib"));
+    }
+
+    void limitReachedExactlyIsNotSaid()
+    {
+        // The limit reached exactly, then an empty folder: nothing was left
+        // out, and nothing is said of it (it once was).
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const QString exact = tmp.path() + QStringLiteral("/Exactly");
+        QVERIFY(makeFile(exact + QStringLiteral("/song 1.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 20; ++i)
+            QVERIFY(makeFile(exact + QStringLiteral("/song %1.mp4").arg(i)));
+        QVERIFY(QDir().mkpath(exact + QStringLiteral("/Empty")));
+        media::setScanLimitsForTests(20, 0);
+        m_window->openFiles({exact});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 20, 10000);
+        QTest::qWait(200);
+        QVERIFY2(!shownMessage().contains(QLatin1String("left out")), qPrintable(shownMessage()));
+    }
+
+    void leftOutMessageFitsTheFirstWindow()
+    {
+        // What was left out comes first and shows whole in a window of the
+        // first-run size, for the biggest numbers the bounds give: with a
+        // folder name of 8 letters all of it shows (once "The rest were
+        // left out", at its end, was cut off); with a long name only the
+        // name is shortened, in its middle.
+        m_window->resize(WindowSizer::kDefaultSize);
+        QTRY_COMPARE(m_window->size(), WindowSizer::kDefaultSize);
+        ControlBar *bar = m_window->controls();
+        media::LeftOut files;
+        files.files = true;
+        media::LeftOut folders;
+        folders.folders = true;
+        media::LeftOut deep;
+        deep.deep = true;
+        const QString longName = QStringLiteral("My Whole Music Collection From Every Old Drive");
+        for (const media::LeftOut &kind : {files, folders, deep}) {
+            for (const QString &name : {QStringLiteral("Over200k"), QStringLiteral("ManyFolders"), longName}) {
+                const QString text = MainWindow::leftOutMessage(name, kind, media::kMaxFiles);
+                QVERIFY(text.startsWith(QLatin1String("Some ")));
+                QVERIFY(text.contains(QLatin1String(" left out: ")));
+                QVERIFY(text.endsWith(name));
+                bar->showMessage(text, 2 * ControlBar::kMessageMs, name);
+                QCoreApplication::processEvents();
+                const QString shown = bar->shownMessage();
+                if (name != longName) {
+                    QVERIFY2(shown == text, qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+                } else {
+                    // All but the name whole, and a few letters of it.
+                    const QString before = text.chopped(name.size());
+                    QVERIFY2(shown.startsWith(before) && shown.contains(QChar(0x2026))
+                                 && shown.size() >= before.size() + ControlBar::kNameLetters,
+                             qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+                }
+            }
+            // With no name (several things opened at once) too.
+            const QString text = MainWindow::leftOutMessage(QString(), kind, media::kMaxFiles);
+            bar->showMessage(text, 2 * ControlBar::kMessageMs);
+            QCoreApplication::processEvents();
+            QVERIFY2(bar->shownMessage() == text, qPrintable(bar->shownMessage()));
+        }
     }
 
     void bigFolderOnASlowDrive()
