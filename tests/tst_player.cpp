@@ -3209,6 +3209,9 @@ private slots:
             QVERIFY(loaded.wait(kTimeoutMs));
             QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(), format,
                                       kTimeoutMs);
+            // The count starts once the player has read mpv's answers on the
+            // file (its format last), on a busy computer some time after.
+            QTRY_VERIFY_WITH_TIMEOUT(QThreadPool::globalInstance()->activeThreadCount() > 0, kTimeoutMs);
             QTest::qWait(300);   // counting now: 15 of its steps
             QVERIFY(QThreadPool::globalInstance()->activeThreadCount() > 0);
             clock.start();
