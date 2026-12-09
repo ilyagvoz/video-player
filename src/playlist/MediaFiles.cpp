@@ -944,13 +944,16 @@ bool needsReading(const QStringList &paths)
         // trip to the server (seconds while a NAS wakes its disks). A
         // folder ("Season 1"), a playlist, or a file of a kind the name
         // doesn't tell, is read on the reading thread, which tells them
-        // apart. Only the name of a video or audio file, or of a CUE sheet
-        // (the tracks of one file beside it), is looked at here: a folder
-        // can have such a name too, and must not be read on this thread.
-        // As a file, the look is the one adding it makes anyway.
+        // apart. Only the name of a video or audio file, of a CUE sheet
+        // (the tracks of one file beside it), or of a file that is surely
+        // no media (a film's subtitles or poster, dropped with it, which
+        // adding passes over) is looked at here: a folder can have such a
+        // name too, and must not be read on this thread. As a file, the
+        // look is the one adding it makes anyway, and a film dropped with
+        // its .srt on "Play now" while a folder reads plays at once.
         if (isPlaylistFile(path))
             return true;
-        if (!hasMediaExtension(path) && !isCueSheet(path))
+        if (!hasMediaExtension(path) && !isCueSheet(path) && !isKnownNonMedia(path))
             return true;
         return QFileInfo(path).isDir();
     });
