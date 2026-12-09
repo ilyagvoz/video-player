@@ -46,6 +46,7 @@
 namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+const char *const kNotActive = "the window can't be made active here (macOS left Terminal active), so its keys don't reach it";
 
 /// One picture shown after a seek: when (ms since the clock started) and
 /// the time in the file that mpv says it shows.
@@ -255,6 +256,12 @@ private:
     QSlider *m_bar = nullptr;
     QList<Result> m_results;
     bool m_measureOnly = false;
+    // The window became the active one, so its keys (menu shortcuts) work.
+    // On a Mac desktop, started from Terminal, macOS may not activate the
+    // test program (activation is the system's call since macOS 14); the
+    // key tests then skip, as tst_window_size's does, and the mouse tests
+    // run on. Everywhere else a window that won't become active fails.
+    bool m_active = false;
 
     bool openFile(const QString &path)
     {
@@ -267,8 +274,11 @@ private:
         if (!QTest::qWaitForWindowExposed(m_window.get()))
             return false;
         m_window->activateWindow();
-        if (!QTest::qWaitForWindowActive(m_window.get()))
+        m_active = QTest::qWaitForWindowActive(m_window.get());
+#ifndef Q_OS_MACOS
+        if (!m_active)
             return false;
+#endif
         auto *video = m_window->findChild<MpvVideoWidget *>();
         if (!QTest::qWaitFor([&] { return video->isReady() || video->hasFailed(); }, 10000) || !video->isReady())
             return false;
@@ -639,6 +649,8 @@ private slots:
     {
         if (m_measureOnly)
             VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
         const Result r = keyHeld(QStringLiteral("Right held 1 s, paused"), Qt::Key_Right, 5, 5, 1000, true);
         report(r);
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
@@ -652,6 +664,8 @@ private slots:
     {
         if (m_measureOnly)
             VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
         const Result r = keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, 31, 3);
         report(r);
         QCOMPARE(r.timeouts, 0);
@@ -663,6 +677,8 @@ private slots:
     {
         if (m_measureOnly)
             VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
         startAt(31);
         m_window->player()->pause();
         QTRY_VERIFY(m_window->player()->isPaused());

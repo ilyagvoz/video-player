@@ -130,12 +130,20 @@ def main():
         t_start = time.monotonic()
         p = subprocess.Popen(cmd, stdout=o, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
         t_end = None
+        t_look = t_start   # the last look at mpv's log that found no end
         # Until mpv logs the file's end (the app quits right after it).
         while time.monotonic() - t_start < 60 and p.poll() is None:
             if any(m in read(mpv_log) for m in END_MARKERS):
                 t_end = time.monotonic()
                 break
+            t_look = time.monotonic()
             time.sleep(0.02)
+        if t_end is None and p.poll() is not None and any(m in read(mpv_log) for m in END_MARKERS):
+            # The app logged the end and exited between two looks (a quit
+            # quicker than one look, 20 ms): time its exit from the last
+            # look that found no end, at most one look too long. Never a
+            # quit that waited: that one is still running at the next look.
+            t_end = t_look
         if t_end is None:
             # No time to measure from: never a pass (timing from the exit
             # would make any teardown look instant).

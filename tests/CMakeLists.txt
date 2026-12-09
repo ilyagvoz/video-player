@@ -435,6 +435,12 @@ if(VP_UI_TESTS)
     # tst_mixed_folder checks that the window keeps its size through every
     # file, so it runs under openbox, if installed, as a desktop would
     # (VP_XVFB_WM): a window manager is what could move or resize it.
+    # tst_hdr_colour asks macOS whether it may read the screen's pixels
+    # (CGPreflightScreenCaptureAccess), and measures mpv's own picture if not.
+    if(APPLE)
+        target_link_libraries(tst_hdr_colour PRIVATE "-framework CoreGraphics")
+    endif()
+
     set_tests_properties(tst_mixed_folder PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox")
 
