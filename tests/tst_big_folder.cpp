@@ -1578,6 +1578,212 @@ private slots:
         QCOMPARE(m_window->playlist()->current(), episodes.first());
     }
 
+    void episodesDroppedAboveStillPlayFirst()
+    {
+        // A and B are in the list, stopped. Six episodes on a slow drive are
+        // dropped above A, then a film from it is added at the end, then a
+        // song from the local disk. The film's look answers first (fewer
+        // files to look at) and goes in at the end, elsewhere than the
+        // episodes. As on a local disk, the first episode plays: it was
+        // opened first. (The film used to: the start held for the episodes
+        // moved to it, and only files going to the same place held it.)
+        lateAnswersElsewhere(true);
+    }
+
+    void aFilmDroppedAboveStillLetsTheFirstOpenedPlay()
+    {
+        // As above, but the episodes are added at the end and the film is
+        // dropped above A: the film answers first, and still the first
+        // episode plays, not the film.
+        lateAnswersElsewhere(false);
+    }
+
+    void theFirstOpenedPlaysInWhateverOrderTheDriveAnswers_data()
+    {
+        QTest::addColumn<QString>("episodes");   // files, nothing (to play), folder, filmNamedFolder
+        QTest::addColumn<bool>("episodesAbove");
+        QTest::addColumn<QString>("film");       // file, nothing (to play)
+        QTest::addColumn<bool>("filmAbove");
+        QTest::addColumn<bool>("filmFirst");     // the drive answers for the film first
+        QTest::addColumn<QString>("plays");      // episode, film, song
+
+        const QString files = QStringLiteral("files");
+        const QString nothing = QStringLiteral("nothing");
+        const QString folder = QStringLiteral("folder");
+        const QString film = QStringLiteral("file");
+        const QString episode = QStringLiteral("episode");
+        QTest::newRow("episodes above, film at the end answers first")
+            << files << true << film << false << true << episode;
+        QTest::newRow("episodes above, film at the end answers last")
+            << files << true << film << false << false << episode;
+        QTest::newRow("episodes at the end, film above answers first")
+            << files << false << film << true << true << episode;
+        QTest::newRow("both at the end, film answers first")
+            << files << false << film << false << true << episode;
+        QTest::newRow("both above, film answers first")
+            << files << true << film << true << true << episode;
+        QTest::newRow("a folder above being read, film at the end answers first")
+            << folder << true << film << false << true << episode;
+        QTest::newRow("a folder named like a film above, film at the end answers first")
+            << QStringLiteral("filmNamedFolder") << true << film << false << true << episode;
+        QTest::newRow("nothing to play in the episodes above, film answers first")
+            << nothing << true << film << false << true << QStringLiteral("film");
+        QTest::newRow("nothing to play in the episodes above, film answers last")
+            << nothing << true << film << false << false << QStringLiteral("film");
+        QTest::newRow("nothing to play in either, the song plays")
+            << nothing << true << nothing << false << true << QStringLiteral("song");
+    }
+
+    void theFirstOpenedPlaysInWhateverOrderTheDriveAnswers()
+    {
+        // A and B are in the list, stopped. From a drive that hangs, the
+        // episodes are opened, dropped above A or added at the end, then a
+        // film, above A or at the end; then a song from the local disk is
+        // added at the end. Nothing starts while the drive hangs. The drive
+        // answers for one of them, then for the other, as the test chooses.
+        // What plays is what plays on a local disk, where each open joins
+        // the list at once: the first opened that has something to play,
+        // wherever in the list it goes.
+        REQUIRE_SLOW_DRIVE();
+        QFETCH(QString, episodes);
+        QFETCH(bool, episodesAbove);
+        QFETCH(QString, film);
+        QFETCH(bool, filmAbove);
+        QFETCH(bool, filmFirst);
+        QFETCH(QString, plays);
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        // The episodes: three files; or their subtitles alone (nothing to
+        // play); or a folder of them (read in the background); or a folder
+        // named like a film ("Show.mkv", read once the drive tells it is a
+        // folder).
+        const bool noEpisodes = episodes == QLatin1String("nothing");
+        const QString show = share.path()
+                             + (episodes == QLatin1String("filmNamedFolder") ? QStringLiteral("/Show.mkv")
+                                                                             : QStringLiteral("/Show"));
+        QStringList episodeFiles;
+        for (int i = 1; i <= 3; ++i) {
+            const QString e = show + QStringLiteral("/Show S01E0%1.%2").arg(i).arg(noEpisodes ? "srt" : "mp4");
+            QVERIFY(makeFile(e, noEpisodes ? QString() : kData + QStringLiteral("/clip_160x90.mp4")));
+            episodeFiles << e;
+        }
+        const QStringList episodesOpened = episodes == QLatin1String("files") || noEpisodes ? episodeFiles
+                                                                                            : QStringList({show});
+        const QString films = share.path() + QStringLiteral("/Films");
+        const bool noFilm = film == QLatin1String("nothing");
+        const QString filmFile = films + (noFilm ? QStringLiteral("/Film.srt") : QStringLiteral("/Film.mp4"));
+        QVERIFY(makeFile(filmFile, noFilm ? QString() : kData + QStringLiteral("/clip_30s.mp4")));
+        const QString wanted = plays == QLatin1String("episode") ? episodeFiles.first()
+                               : plays == QLatin1String("film")  ? filmFile
+                                                                 : song;
+
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        QTest::qWait(200);
+        const QString before = m_window->player()->requestedFile();
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        const auto open = [this](const QStringList &paths, bool above) {
+            if (above)
+                emit m_window->playlistPanel()->pathsDropped(paths, 0);
+            else
+                m_window->addFiles(paths);
+            QCoreApplication::processEvents();
+        };
+        open(episodesOpened, episodesAbove);
+        open({filmFile}, filmAbove);
+        m_window->addFiles({song});
+        QVERIFY(m_window->isReadingFolders());
+        QCOMPARE(m_window->player()->requestedFile(), before);   // the song waits for what was opened before
+
+        // The drive answers for one; its files join the list (or it is said
+        // that nothing in it plays).
+        const auto answer = [&](bool forFilm) {
+            m_window->controls()->showMessage(QString());
+            slowdrive::letGo(forFilm ? films : show);
+            const QString joins = forFilm ? (noFilm ? QString() : filmFile) : (noEpisodes ? QString() : episodeFiles.first());
+            if (joins.isEmpty())
+                QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"),
+                                          10000);
+            else
+                QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->files().contains(joins), 10000);
+        };
+        answer(filmFirst);
+        if (QTest::currentTestFailed())
+            return;
+        // Only the episodes, opened first, may start before the drive has
+        // answered for both: anything else waits for them. (A start would
+        // come with the answer, in the same turn of the event loop.)
+        if (plays != QLatin1String("episode") || filmFirst) {
+            QTest::qWait(50);
+            QCOMPARE(m_window->player()->requestedFile(), before);
+        }
+        answer(!filmFirst);
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        slowdrive::reset();
+        qInfo("list: %s", qPrintable(m_window->playlist()->files().join(QLatin1String(" | "))));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->requestedFile() != before, 10000);
+        QTest::qWait(300);   // nothing else starts
+        QCOMPARE(m_window->player()->requestedFile(), wanted);
+        QCOMPARE(m_window->playlist()->current(), wanted);
+    }
+
+    void aHeldFilmTakenOutOfTheListLetsTheNextOpenedPlay()
+    {
+        // A is in the list, stopped. From a drive that hangs, the subtitles
+        // of a show are added (nothing to play in them, but only the drive
+        // can tell), then a film; then a song from the local disk. The
+        // drive answers for the film first: it joins the list and waits
+        // for the subtitles, opened first. It is taken out of the list
+        // meanwhile. Once the drive says the subtitles have nothing to
+        // play, the song plays: the next opened, as when the film is taken
+        // out while it plays.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QStringList subtitles;
+        for (int i = 1; i <= 3; ++i) {
+            const QString s = share.path() + QStringLiteral("/Show/Show S01E0%1.srt").arg(i);
+            QVERIFY(makeFile(s));
+            subtitles << s;
+        }
+        const QString film = share.path() + QStringLiteral("/Films/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        m_window->openFiles({a});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        QTest::qWait(200);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        m_window->addFiles(subtitles);
+        m_window->addFiles({film});
+        m_window->addFiles({song});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, song}));
+        slowdrive::letGo(share.path() + QStringLiteral("/Films"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, film, song}), 10000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->player()->requestedFile(), a);   // the subtitles were opened first
+        m_window->playlist()->remove({1});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, song}));
+        m_window->controls()->showMessage(QString());
+        slowdrive::letGo(share.path() + QStringLiteral("/Show"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        slowdrive::reset();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->requestedFile(), song, 10000);
+        QCOMPARE(m_window->playlist()->current(), song);
+    }
+
     void undoAfterTheSlowDriveAnsweredWhileClearedBringsTheFilmBack()
     {
         // As above, but the drive answers between the Clear and the Undo:
@@ -1662,6 +1868,59 @@ private slots:
 private:
     /// The message the bar has to say, whole (it may show it shortened).
     QString shownMessage() const { return m_window->controls()->message(); }
+
+    /// A and B are in the list, stopped. Six episodes on a slow drive
+    /// (each look kOutOfOrderLookMs) and a film from it are opened, one
+    /// dropped above A and the other added at the end: the episodes above
+    /// (`episodesAbove`), or the film. Then a song from the local disk is
+    /// added at the end. The film's look asks the drive fewer times, so it
+    /// answers first. The episodes were opened first: the first episode
+    /// plays, as on a local disk.
+    void lateAnswersElsewhere(bool episodesAbove)
+    {
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QStringList episodes;
+        for (int i = 1; i <= 6; ++i) {
+            const QString episode = share.path() + QStringLiteral("/Show/Show S01E0%1.mp4").arg(i);
+            QVERIFY(makeFile(episode, kData + QStringLiteral("/clip_160x90.mp4")));
+            episodes << episode;
+        }
+        const QString film = share.path() + QStringLiteral("/Films/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        QTest::qWait(200);
+        const QString before = m_window->player()->requestedFile();
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kOutOfOrderLookMs);
+        if (episodesAbove) {
+            emit m_window->playlistPanel()->pathsDropped(episodes, 0);
+            QCoreApplication::processEvents();
+            m_window->addFiles({film});
+        } else {
+            m_window->addFiles(episodes);
+            emit m_window->playlistPanel()->pathsDropped({film}, 0);
+            QCoreApplication::processEvents();
+        }
+        m_window->addFiles({song});
+        QVERIFY(m_window->isReadingFolders());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 30000);
+        slowdrive::reset();
+        const QStringList list = m_window->playlist()->files();
+        QCOMPARE(list, episodesAbove ? episodes + QStringList({a, b, film, song})
+                                     : QStringList({film, a, b}) + episodes + QStringList({song}));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->requestedFile() != before, 10000);
+        QTest::qWait(300);   // nothing else starts
+        QCOMPARE(m_window->player()->requestedFile(), episodes.first());
+        QCOMPARE(m_window->playlist()->current(), episodes.first());
+    }
 
     Times measure(const std::function<void()> &act) { return measure(act, m_tree.expected); }
 

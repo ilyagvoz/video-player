@@ -598,6 +598,7 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
         return;
     }
     AddRequest request;
+    request.open = ++m_lastOpen;
     request.paths = paths;
     request.order = order;
     request.replace = replace;
@@ -745,16 +746,17 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const QPersistentModelIndex before = placeBefore(request);
     const int row = before.isValid() ? before.row() : -1;
     // With nothing playing, what was opened before it and is still to come
-    // plays first (it would end up past the end of the list otherwise).
-    const bool earlierFirst = (m_scan && m_scan->added == 0) || ahead > 0 || m_waitingForMore;
+    // plays first, wherever in the list it goes (it would end up past the
+    // end of the list otherwise).
+    const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
     const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst);
-    // The start waits for what was opened before (playHeldStart()). Files
-    // that go in right above the held one take its place: a late look at
-    // the disk may answer after one opened later (fewer files to look at),
-    // and the first opened, still to come, goes in above them all.
-    if (!started && earlierFirst && nothingLoaded() && (!m_heldStart.isValid() || before == m_heldStart))
-        m_heldStart = QPersistentModelIndex(m_playlist->index(first));
+    // The start waits for what was opened before (playHeldStart()). A late
+    // look at the disk may answer after one opened later (fewer files to
+    // look at), so each held start keeps when it was opened, and the first
+    // opened plays.
+    if (!started && earlierFirst && nothingLoaded())
+        m_heldStarts.push_back({QPersistentModelIndex(m_playlist->index(first)), request.open});
     // "Play now" goes right after the playing file, ahead of anything still
     // to come, as it does once a folder's first files show.
     if (request.replace || request.playNow)
@@ -785,6 +787,15 @@ QPersistentModelIndex MainWindow::placeBefore(const AddRequest &request)
             first = index;
     }
     return first.isValid() ? first : request.before;
+}
+
+bool MainWindow::openedEarlierStillToCome(quint64 open) const
+{
+    // A folder read again after Undo of a Clear (`skip`) starts nothing.
+    const auto mayStart = [open](const AddRequest &request) { return request.open < open && request.skip == 0; };
+    if (m_scan && m_scan->added == 0 && mayStart(m_scan->request))
+        return true;
+    return std::any_of(m_queue.cbegin(), m_queue.cend(), mayStart);
 }
 
 void MainWindow::runQuickWaiting()
@@ -956,24 +967,29 @@ void MainWindow::afterReading()
 
 void MainWindow::playHeldStart()
 {
-    if (!m_heldStart.isValid())
+    // Files taken out of the list meanwhile no longer start.
+    m_heldStarts.erase(std::remove_if(m_heldStarts.begin(), m_heldStarts.end(),
+                                      [](const HeldStart &held) { return !held.first.isValid(); }),
+                       m_heldStarts.end());
+    if (m_heldStarts.empty())
         return;
     if (!nothingLoaded()) {
-        m_heldStart = QPersistentModelIndex();   // something plays
+        m_heldStarts.clear();   // something plays
         return;
     }
-    // Still something to come before it, that may play first: a folder
-    // being read that has added nothing yet, or files whose look at the
-    // disk is late.
     if (replacePending())
         return;
-    if (m_scan && m_scan->added == 0 && placeBefore(m_scan->request) == m_heldStart)
+    // The files opened first play, once nothing opened before them is still
+    // to come that may play first (a folder being read that has added
+    // nothing yet, files whose look at the disk is late), wherever in the
+    // list that goes: as on a local disk, where each open joins the list
+    // at once, in the order made.
+    const auto firstOpened = std::min_element(m_heldStarts.cbegin(), m_heldStarts.cend(),
+                                              [](const HeldStart &a, const HeldStart &b) { return a.open < b.open; });
+    if (openedEarlierStillToCome(firstOpened->open))
         return;
-    if (!m_scan && !m_queue.empty() && m_queue.front().kind == AddRequest::Kind::Looking
-        && placeBefore(m_queue.front()) == m_heldStart)
-        return;
-    const int row = m_heldStart.row();
-    m_heldStart = QPersistentModelIndex();
+    const int row = firstOpened->first.row();
+    m_heldStarts.clear();
     m_anyFailed = false;
     m_playlist->setCurrentIndex(row);
     playCurrent();
@@ -988,7 +1004,7 @@ void MainWindow::stopScans()
     }
     m_queue.clear();
     m_waitingForMore = false;
-    m_heldStart = QPersistentModelIndex();
+    m_heldStarts.clear();
     updateBusyCursor();
 }
 

@@ -25,6 +25,10 @@ void slowDown(const QString &folder, int ms);
 void hold(const QString &folder, int maxMs);
 /// Lets the looks held go on, and those to come.
 void letGo();
+/// Lets the looks under `folder` (inside the one held) go on, and those to
+/// come there; the rest stay held. So a test chooses the order in which
+/// looks at different files answer.
+void letGo(const QString &folder);
 /// Waits (without running the event loop) until a look under the folder
 /// is held. True if one was within `ms`.
 bool waitUntilHeld(int ms = 10000);
