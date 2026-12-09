@@ -18,6 +18,12 @@
 //   VP_SILENT_THREAD   only reads from threads whose name has this in it
 //                      wait (e.g. "pooled": Qt's thread pool, where the app
 //                      counts a file's length); unset: every thread's
+//   VP_SILENT_LOOKS    a folder (an absolute path): looks at a path under it
+//                      (stat() and its kin, access()) wait too, from the
+//                      threads VP_SILENT_THREAD names (e.g. "look:failed":
+//                      the player's look at why a file failed to open,
+//                      src/player/DiskLooks.h), as the reads do; unset:
+//                      looks answer at once
 //
 // Reads before that byte are cut at it, so the reader gets everything up to
 // there, then waits. Nothing else changes: other files, stat(), open() and
@@ -79,6 +85,24 @@ PreadFn realPread64()
     return fn;
 }
 
+// The C library's own `name`, past this library's.
+template <typename F>
+F realFn(const char *name)
+{
+    return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
+}
+
+// Whether this thread's reads and looks wait (VP_SILENT_THREAD).
+bool onSilentThread()
+{
+    if (const char *only = std::getenv("VP_SILENT_THREAD"); only && *only) {
+        char name[64] = {};
+        if (pthread_getname_np(pthread_self(), name, sizeof name) != 0 || !std::strstr(name, only))
+            return false;
+    }
+    return true;
+}
+
 // Whether `fd` is the silent file. VP_SILENT_FILE is looked at each time,
 // so a test can set it, or another file, before each case; `after` is set
 // to its byte from which reads wait.
@@ -92,8 +116,11 @@ bool isSilent(int fd, off_t *after)
     {
         const std::lock_guard<std::mutex> lock(g_lock);
         if (g_path != path) {
+            // The C library's own: this library's stat() may wait
+            // (VP_SILENT_LOOKS), and take g_lock, held here.
+            static const auto realStat = realFn<int (*)(const char *, struct stat *)>("stat");
             struct stat st;
-            g_found = stat(path, &st) == 0;
+            g_found = realStat(path, &st) == 0;
             if (!g_found)
                 return false;   // looked at again next time
             g_path = path;
@@ -112,12 +139,7 @@ bool isSilent(int fd, off_t *after)
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != dev || st.st_ino != ino)
         return false;
-    if (const char *only = std::getenv("VP_SILENT_THREAD"); only && *only) {
-        char name[64] = {};
-        if (pthread_getname_np(pthread_self(), name, sizeof name) != 0 || !std::strstr(name, only))
-            return false;
-    }
-    return true;
+    return onSilentThread();
 }
 
 bool released()
@@ -127,7 +149,8 @@ bool released()
 }
 
 // The server doesn't answer: wait until it does (released()), or for ever.
-void waitForServer(off_t after)
+// `what` waits now, said once.
+void waitForServer(const std::string &what)
 {
     bool first;
     {
@@ -136,8 +159,7 @@ void waitForServer(off_t after)
         g_announced = true;
     }
     if (first) {
-        std::fprintf(stderr, "silent-drive: reads past byte %lld now wait (the server went silent)\n",
-                     static_cast<long long>(after));
+        std::fprintf(stderr, "silent-drive: %s now wait (the server went silent)\n", what.c_str());
         if (const char *marker = std::getenv("VP_SILENT_MARKER"); marker && *marker) {
             const int fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
             if (fd >= 0)
@@ -153,7 +175,7 @@ void waitForServer(off_t after)
 size_t allowed(off_t pos, size_t n, off_t after)
 {
     if (pos >= after) {
-        waitForServer(after);
+        waitForServer("reads past byte " + std::to_string(static_cast<long long>(after)));
         return n;
     }
     if (pos + off_t(n) > after && !released())
@@ -170,6 +192,23 @@ ssize_t silentRead(int fd, void *buf, size_t n)
             n = allowed(pos, n, after);
     }
     return realRead()(fd, buf, n);
+}
+
+// A look at `path` (stat() and its kin): waits if it is under the folder
+// VP_SILENT_LOOKS names, on a thread VP_SILENT_THREAD names.
+void silentLook(const char *path)
+{
+    const char *folder = std::getenv("VP_SILENT_LOOKS");
+    if (!folder || !*folder || !path || path[0] != '/')
+        return;
+    size_t n = std::strlen(folder);
+    while (n > 1 && folder[n - 1] == '/')
+        --n;
+    if (std::strncmp(path, folder, n) != 0 || (path[n] != '/' && path[n] != '\0'))
+        return;
+    if (!onSilentThread())
+        return;
+    waitForServer(std::string("looks under ") + folder);
 }
 
 } // namespace
@@ -219,6 +258,73 @@ void *mmap(void *addr, size_t n, int prot, int flags, int fd, off_t pos)
 void *mmap64(void *addr, size_t n, int prot, int flags, int fd, off_t pos)
 {
     return mmap(addr, n, prot, flags, fd, pos);
+}
+
+// The looks (VP_SILENT_LOOKS): what Qt's QFileInfo and the C library's own
+// calls use on Linux to look at a path. Declared as the C library declares
+// them.
+
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *buf) noexcept
+{
+    static const auto f = realFn<int (*)(int, const char *, int, unsigned int, struct statx *)>("statx");
+    silentLook(path);
+    return f(dirfd, path, flags, mask, buf);
+}
+
+int stat(const char *path, struct stat *buf) noexcept
+{
+    static const auto f = realFn<int (*)(const char *, struct stat *)>("stat");
+    silentLook(path);
+    return f(path, buf);
+}
+
+int stat64(const char *path, struct stat64 *buf) noexcept
+{
+    static const auto f = realFn<int (*)(const char *, struct stat64 *)>("stat64");
+    silentLook(path);
+    return f(path, buf);
+}
+
+int lstat(const char *path, struct stat *buf) noexcept
+{
+    static const auto f = realFn<int (*)(const char *, struct stat *)>("lstat");
+    silentLook(path);
+    return f(path, buf);
+}
+
+int lstat64(const char *path, struct stat64 *buf) noexcept
+{
+    static const auto f = realFn<int (*)(const char *, struct stat64 *)>("lstat64");
+    silentLook(path);
+    return f(path, buf);
+}
+
+int fstatat(int dirfd, const char *path, struct stat *buf, int flags) noexcept
+{
+    static const auto f = realFn<int (*)(int, const char *, struct stat *, int)>("fstatat");
+    silentLook(path);
+    return f(dirfd, path, buf, flags);
+}
+
+int fstatat64(int dirfd, const char *path, struct stat64 *buf, int flags) noexcept
+{
+    static const auto f = realFn<int (*)(int, const char *, struct stat64 *, int)>("fstatat64");
+    silentLook(path);
+    return f(dirfd, path, buf, flags);
+}
+
+int access(const char *path, int mode) noexcept
+{
+    static const auto f = realFn<int (*)(const char *, int)>("access");
+    silentLook(path);
+    return f(path, mode);
+}
+
+int faccessat(int dirfd, const char *path, int mode, int flags) noexcept
+{
+    static const auto f = realFn<int (*)(int, const char *, int, int)>("faccessat");
+    silentLook(path);
+    return f(dirfd, path, mode, flags);
 }
 
 } // extern "C"

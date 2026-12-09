@@ -1,5 +1,6 @@
 #include "MpvPlayer.h"
 
+#include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/LocalStreams.h"
 #include "player/MediaLength.h"
@@ -856,7 +857,9 @@ void MpvPlayer::failLoad(const QString &path, int error)
     ++m_failing[path].looks;
     QPointer<MpvPlayer> self(this);
     QObject *box = fileLookPostbox();
-    std::thread([self, box, failure] {
+    // Counted until it ends: the app's end doesn't wait for it, nor tear
+    // down beside it (DiskLooks.h).
+    disklooks::start(disklooks::kFailedFileName, [self, box, failure] {
 #ifdef VP_TEST_HOOKS
         if (const int ms = g_fileLookDelayMs.load())
             QThread::msleep(ms);
@@ -866,7 +869,7 @@ void MpvPlayer::failLoad(const QString &path, int error)
             if (self)
                 self->finishFailure(failure, look);
         }, Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 void MpvPlayer::finishFailure(const Failure &failure, const FileLook &look)
@@ -1214,7 +1217,7 @@ void MpvPlayer::checkLength()
     // file. Used once it comes, if the same file still plays.
     QPointer<MpvPlayer> self(this);
     QObject *box = fileLookPostbox();
-    std::thread([self, box, path = m_currentFile, generation] {
+    disklooks::start(disklooks::kFileSizeName, [self, box, path = m_currentFile, generation] {
 #ifdef VP_TEST_HOOKS
         if (const int ms = g_fileLookDelayMs.load())
             QThread::msleep(ms);
@@ -1225,7 +1228,7 @@ void MpvPlayer::checkLength()
             if (self && self->m_fileGeneration == generation)
                 self->applyFileSize(bytes);
         }, Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 void MpvPlayer::applyFileSize(qint64 bytes)

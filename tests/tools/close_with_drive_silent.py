@@ -26,10 +26,20 @@ It passes when:
 With the close waiting for the reader, the app never ends on its own (the
 server never answers): the check stops it after the limit and 10 s more.
 
+--stuck look: no read is stuck, but the player's look at why a file failed
+to open (src/player/DiskLooks.h, on a thread named "look:failed"): the file
+on the share isn't a film (some text, under the name of --file or
+"film.mp4"), mpv says so at once, and the player's look at it (is it still
+there? can it be read?) waits, as on a share that has just gone silent
+(silent_drive.cpp's VP_SILENT_LOOKS, on that thread alone). The quit must
+then end by the app's quick exit, and say so: else the rest of its teardown
+runs beside that look, which reports to the player once the share answers.
+
 Usage:
   close_with_drive_silent.py --app PATH --shim LIB --file FILM --work DIR
                              --how close|quit [--limit SECONDS]
-                             [--mpv-option NAME=VALUE]...
+                             [--stuck engine|count|look] [--silent-after BYTE]
+                             [--silent-thread NAME] [--mpv-option NAME=VALUE]...
 Exit code 0 on PASS, 1 on FAIL, 2 on a usage error.
 """
 
@@ -45,6 +55,7 @@ import time
 LEFT_LINES = {
     "engine": "Quitting without waiting for the player's engine",
     "count": "Quitting without waiting for a count of a file's length",
+    "look": "Quitting without waiting for a look at a file",
 }
 STUCK_WAIT_S = 30      # for the reader to reach the silent byte
 EXTRA_S = 10           # after the limit, before a hung app is stopped
@@ -73,7 +84,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", required=True)
     ap.add_argument("--shim", required=True)
-    ap.add_argument("--file", required=True)
+    ap.add_argument("--file", default="", help="the film (not needed with --stuck look)")
     ap.add_argument("--work", required=True)
     ap.add_argument("--how", choices=("close", "quit"), required=True)
     ap.add_argument("--stuck", choices=sorted(LEFT_LINES), default="engine")
@@ -82,12 +93,20 @@ def main():
     ap.add_argument("--limit", type=float, default=1.0)
     ap.add_argument("--mpv-option", action="append", default=[])
     args = ap.parse_args()
+    look = args.stuck == "look"
+    if not look and not args.file:
+        ap.error("--file is needed, but with --stuck look")
 
     work = os.path.abspath(args.work)
     shutil.rmtree(work, ignore_errors=True)
-    os.makedirs(os.path.join(work, "share"))
-    film = os.path.join(work, "share", "film" + os.path.splitext(args.file)[1])
-    shutil.copyfile(args.file, film)
+    share = os.path.join(work, "share")
+    os.makedirs(share)
+    film = os.path.join(share, "film" + (os.path.splitext(args.file)[1] if args.file else ".mp4"))
+    if look:
+        with open(film, "w") as f:   # mpv can't play it: the player looks at why
+            f.write("Not a film: a stand-in for a file that fails to open.\n" * 200)
+    else:
+        shutil.copyfile(args.file, film)
     marker = os.path.join(work, "reads-wait")
     sock = os.path.join(work, "mpv.sock")
     settings = os.path.join(work, "settings")
@@ -96,16 +115,22 @@ def main():
     env = dict(os.environ)
     env.update({
         "LD_PRELOAD": os.path.abspath(args.shim),
-        "VP_SILENT_FILE": film,
-        "VP_SILENT_AFTER": str(args.silent_after),
         "VP_SILENT_MARKER": marker,
         "VP_SETTINGS_DIR": settings,
     })
     env.pop("VP_SILENT_RELEASE", None)   # the server never answers again
-    if args.silent_thread:
-        env["VP_SILENT_THREAD"] = args.silent_thread
+    for name in ("VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_LOOKS", "VP_SILENT_THREAD"):
+        env.pop(name, None)
+    if look:
+        # Only the player's look at the failed file waits (its thread's name:
+        # src/player/DiskLooks.h): not mpv's own try, nor the window's.
+        env["VP_SILENT_LOOKS"] = share
+        env["VP_SILENT_THREAD"] = args.silent_thread or "look:failed"
     else:
-        env.pop("VP_SILENT_THREAD", None)
+        env["VP_SILENT_FILE"] = film
+        env["VP_SILENT_AFTER"] = str(args.silent_after)
+        if args.silent_thread:
+            env["VP_SILENT_THREAD"] = args.silent_thread
     cmd = [args.app, "--test-hooks", "--mpv-option", "ao=null",
            "--mpv-option", "input-ipc-server=" + sock]
     for opt in args.mpv_option:
@@ -120,10 +145,14 @@ def main():
         while not os.path.exists(marker) and app.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         if not os.path.exists(marker):
-            print("FAIL: the film's reader never reached the silent byte (app %s)"
-                  % ("exited %s" % app.returncode if app.poll() is not None else "still runs"))
+            print("FAIL: %s (app %s)"
+                  % ("the player never looked at the failed file" if look
+                     else "the film's reader never reached the silent byte",
+                     "exited %s" % app.returncode if app.poll() is not None else "still runs"))
+            log.flush()
+            print("--- app output ---\n" + read(log_path).strip())
             return 1
-        time.sleep(0.3)   # the reader is in its wait now
+        time.sleep(0.3)   # the reader, or the look, is in its wait now
         message = "vp-test-close" if args.how == "close" else "vp-test-quit"
         start = time.monotonic()
         send(sock, ["script-message", message])

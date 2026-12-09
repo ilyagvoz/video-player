@@ -164,8 +164,11 @@ if(VP_APP_QUIT_TEST)
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
     # Settings of its own (VP_SETTINGS_DIR), never the person's.
+    # Nothing waits on a drive here, so its quit is the usual one, never the
+    # quick exit (src/main.cpp: finish()), which says so.
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
-        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings")
+        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings"
+        FAIL_REGULAR_EXPRESSION "Quitting without waiting")
 
     # The whole app quits at once while it still counts an MP3's length
     # (each frame made slow with VP_TEST_COUNT_PAUSE_US: 23 s in full); with
@@ -190,8 +193,11 @@ if(VP_APP_QUIT_TEST)
     # with the window's size saved. Before, it waited as long as the share
     # client did (16-57 s on a stand-in share). The third: only the count of
     # an MP3's length is stuck (reads from Qt's thread pool alone wait), and
-    # the quit must not wait for it either (~QApplication would). About 3 s
-    # each.
+    # the quit must not wait for it either (~QApplication would). The
+    # fourth: a file on the share fails to open and only the player's look
+    # at why is stuck (src/player/DiskLooks.h): the quit must end by the
+    # quick exit, not run the rest of its teardown beside that look. About
+    # 3 s each.
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(vp_silent_app
             ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
@@ -207,8 +213,15 @@ if(VP_APP_QUIT_TEST)
                  COMMAND ${vp_silent_app} --how quit --file "${VP_TEST_DATA_DIR}/vbr_noxing.mp3"
                          --stuck count --silent-after 20000 --silent-thread pooled
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-count-stuck")
+        # Its proof is the quick exit's own line (without it the app ends at
+        # once anyway, beside the stuck look); 3 s, as its last wait takes
+        # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
+        # starved computer).
+        add_test(NAME app_quit_with_look_stuck
+                 COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
         set_tests_properties(app_close_with_drive_silent app_quit_with_drive_silent app_quit_with_count_stuck
-                             PROPERTIES TIMEOUT 120)
+                             app_quit_with_look_stuck PROPERTIES TIMEOUT 120)
     endif()
 
     # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on

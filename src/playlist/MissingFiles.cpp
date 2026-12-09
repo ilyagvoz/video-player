@@ -1,5 +1,7 @@
 #include "MissingFiles.h"
 
+#include "player/DiskLooks.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -9,7 +11,6 @@
 #include <QPointer>
 
 #include <atomic>
-#include <thread>
 
 namespace missing {
 
@@ -119,14 +120,16 @@ void checkLater(QObject *receiver, const QString &path, bool askPath, const QStr
 {
     QObject *box = postbox();
     QPointer<QObject> target(receiver);
-    std::thread([box, target = std::move(target), path, askPath, following, lookAheadMs,
-                 done = std::move(done)]() mutable {
+    // Counted until it ends (DiskLooks.h): nobody waits for it, the app's
+    // end included, which only needs to know of it.
+    disklooks::start(disklooks::kGoneFilesName, [box, target = std::move(target), path, askPath, following,
+                                                 lookAheadMs, done = std::move(done)]() mutable {
         const Run run = findRun(path, askPath, following, lookAheadMs);
         QMetaObject::invokeMethod(box, [target = std::move(target), done = std::move(done), run] {
             if (target)
                 done(run);
         }, Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 void setExistsForTest(ExistsFunction exists)

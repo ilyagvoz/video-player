@@ -1,4 +1,5 @@
 #include "instance/SingleInstance.h"
+#include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "playlist/FolderScan.h"
 #include "player/MediaLength.h"
@@ -8,6 +9,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
@@ -70,21 +72,26 @@ void useCountPauseFromEnvironment()
     qInfo("Length counts: %d us a step (VP_TEST_COUNT_PAUSE_US)", std::min(us, 1000000));
 }
 
-/// How long the app's end waits for a count of a file's length that is
-/// still going (finish()). It stops at its next step (a few ms, 50 ms in
-/// the quit checks' slow counts), unless a read stuck on a drive that
-/// doesn't answer holds it.
-constexpr int kLastCountWaitMs = 500;
+/// How long the app's end waits, at most, for the looks at files and the
+/// counts of a file's length that are still going (finish()). A look on a
+/// drive that answers takes well under a millisecond; a count stops at its
+/// next step (a few ms, 50 ms in the quit checks' slow counts). Either
+/// takes longer only if a drive that doesn't answer holds it.
+constexpr int kLastWaitMs = 500;
 
 /// The app's end, once the window, and the player with it, are gone. Some
 /// things may still read from a drive that stopped answering, such as a
 /// network share whose server went silent: a playback engine left to close
 /// on its own, after the player's wait for it (EngineClose.h), a folder's
 /// reading or a look at files, after the window's wait for them
-/// (~MainWindow), and a count of a file's length stuck in a read (Qt's
-/// global thread pool, which ~QApplication would wait for: as long as the
-/// drive does, 20 s to minutes, with the window gone, and the app could not
-/// be started again meanwhile, as a new start hands its files to this one).
+/// (~MainWindow), the looks at a file (why it failed, its size, whether it
+/// is gone: DiskLooks.h), which nobody waits for, and which the teardown
+/// must not run beside (the drive may answer just then, and the look report
+/// to what is being torn down), and a count of a file's length stuck in a
+/// read (Qt's global thread pool, which ~QApplication would wait for: as
+/// long as the drive does, 20 s to minutes, with the window gone, and the
+/// app could not be started again meanwhile, as a new start hands its files
+/// to this one).
 /// Then the app ends at once, without the rest of its teardown:
 /// whatever is worth keeping is already saved (the window's size and place,
 /// the volume: ~MainWindow, each QSettings writes as it goes), the
@@ -95,11 +102,18 @@ int finish(int code)
     // Each of these had its wait already.
     const bool engines = engineclose::stillClosing() == 0;
     const bool folders = FolderScan::waitForAllThreads(0);
-    const bool allDone = engines && folders && QThreadPool::globalInstance()->waitForDone(kLastCountWaitMs);
+    // These share one last wait.
+    const QDeadlineTimer last(kLastWaitMs);
+    const auto left = [&last] { return int(std::max<qint64>(0, last.remainingTime())); };
+    const bool looks = engines && folders && disklooks::waitForAll(left());
+    const bool allDone = looks && QThreadPool::globalInstance()->waitForDone(left());
     if (allDone)
         return code;
     qWarning("Quitting without waiting for %s, still reading a drive that doesn't answer",
-             !engines ? "the player's engine" : !folders ? "a folder's reading" : "a count of a file's length");
+             !engines   ? "the player's engine"
+             : !folders ? "a folder's reading"
+             : !looks   ? "a look at a file"
+                        : "a count of a file's length");
     std::fflush(nullptr);
     std::_Exit(code);
 }
