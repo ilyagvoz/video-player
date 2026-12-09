@@ -9,6 +9,10 @@
 //    screen that is there, also when it was maximised or full screen there
 //    and is made normal again afterwards, even if that change is confirmed
 //    late (as on macOS).
+//  - The monitor the window is on gets smaller while the player runs (a
+//    lower resolution, a larger scaling, a smaller monitor in its place):
+//    a window now larger than it is shrunk onto it, as at start-up. One
+//    across both monitors, wholly on them, is left alone.
 //  - Fit sizes the window to the screen it is on (the one holding most of
 //    it), not the primary one.
 //
@@ -57,6 +61,14 @@ const QString kLeft = QStringLiteral("Left");
 const QString kRight = QStringLiteral("Right");
 const QRect kLeftGeometry(0, 0, 1600, 1000);
 const QRect kRightGeometry(1600, 0, 1600, 1200);
+// What takes the right-hand monitor's place when it gets smaller: a smaller
+// monitor at the same corner. (Qt 6.4 on X11 doesn't report a monitor's new
+// size when it is resized in place, so the test swaps it.)
+const QString kSmall = QStringLiteral("Small");
+const QRect kSmallGeometry(1600, 0, 1280, 800);
+// A monitor that comes and goes below the left one, to change the screens
+// without touching the window's.
+const QString kExtra = QStringLiteral("Extra");
 // A state change confirmed this late comes well after the check that follows
 // it (WindowSizer::kScreenSettleMs).
 constexpr int kLateConfirmMs = 1200;
@@ -157,7 +169,13 @@ private slots:
     {
         m_window.reset();
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
-        // Plug the right-hand monitor back in for the next test.
+        // Back to the two monitors for the next test.
+        for (const QString &name : {kSmall, kExtra}) {
+            if (screenNamed(name)) {
+                QVERIFY(xrandr({QStringLiteral("--delmonitor"), name}));
+                QTRY_VERIFY(!screenNamed(name));
+            }
+        }
         if (!screenNamed(kRight)) {
             QVERIFY(xrandr({QStringLiteral("--setmonitor"), kRight,
                             QStringLiteral("1600/423x1200/317+1600+0"), QStringLiteral("none")}));
@@ -299,6 +317,52 @@ private slots:
         QVERIFY(!remembered.maximized);
     }
 
+    // The monitor the window is on gets smaller while the player runs, here
+    // a smaller one in its place: the window, mostly still on it and so not
+    // lost, no longer fits it. It is shrunk onto it, keeping its shape, as
+    // a start-up would do, rather than left sticking out past its edges
+    // with its controls out of sight. That place is the one remembered.
+    void shrunkOntoItsMonitorWhenThatGetsSmaller()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        // The smaller monitor first, over the right-hand one, then that one
+        // unplugged: at no moment is the window off the screens.
+        STEP(plugIn(kSmall, kSmallGeometry));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        STEP(checkOnScreen(kSmall));
+        const QSize got = m_window->size();
+        QVERIFY2(qAbs(double(got.width()) / got.height() - double(saved.width()) / saved.height()) < 0.01,
+                 qPrintable(describe(m_window->geometry())));
+        // As large as that screen allows (start-up's rule: the height limits
+        // here, below the title bar it assumes without a window manager).
+        QCOMPARE(got.height(), kSmallGeometry.height() - sizing::kAssumedTitleBarHeight);
+        // Mostly where it was: moved only as far as needed.
+        QCOMPARE(m_window->x(), saved.x());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, m_window->geometry());
+    }
+
+    // A window stretched across both monitors, wholly on them, is larger
+    // than either, by the user's choice: a change to the screens that
+    // leaves it on them (a monitor plugged in, and out again) leaves it be.
+    void windowAcrossBothMonitorsIsLeftAlone()
+    {
+        const QRect saved(1000, 100, 2000, 800);
+        remember(saved, kLeft);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(plugIn(kExtra, QRect(0, 1000, 400, 200)));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->screenCheckPending(), 5000);
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(unplug(kExtra));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->screenCheckPending(), 5000);
+        QCOMPARE(m_window->geometry(), saved);
+    }
+
     // Fit uses the screen the window is on: on the taller right-hand monitor
     // a 9:16 video gets all of its 1200 px height, more than the primary
     // screen has.
@@ -363,6 +427,30 @@ private:
         }
         QTRY_VERIFY(!screenNamed(kRight));
         QCOMPARE(QGuiApplication::screens().size(), 1);
+    }
+
+    void unplug(const QString &name)
+    {
+        if (!xrandr({QStringLiteral("--delmonitor"), name})) {
+            stop();
+            QFAIL(qPrintable(QStringLiteral("xrandr could not remove the monitor ") + name));
+        }
+        QTRY_VERIFY(!screenNamed(name));
+    }
+
+    /// Adds a monitor `name` at `geometry` (96 dpi, as with-xvfb.sh's).
+    void plugIn(const QString &name, const QRect &geometry)
+    {
+        const QString arg = QStringLiteral("%1/%2x%3/%4+%5+%6")
+                                .arg(geometry.width()).arg(geometry.width() * 254 / 960)
+                                .arg(geometry.height()).arg(geometry.height() * 254 / 960)
+                                .arg(geometry.x()).arg(geometry.y());
+        if (!xrandr({QStringLiteral("--setmonitor"), name, arg, QStringLiteral("none")})) {
+            stop();
+            QFAIL(qPrintable(QStringLiteral("xrandr could not add the monitor ") + name));
+        }
+        QTRY_VERIFY(screenNamed(name));
+        QCOMPARE(screenNamed(name)->geometry(), geometry);
     }
 
     /// Does what a window manager does when the user maximises the window,

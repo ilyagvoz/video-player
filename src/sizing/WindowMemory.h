@@ -125,6 +125,21 @@ RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &
 /// X11 window managers may not. False without screens.
 bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens);
 
+/// Rule 3 while the player runs, too: after the monitors changed, is the
+/// window larger than the screen it is on, though not lost? True when
+/// `window` (the client area and title bar, what restorePlacement() keeps on
+/// screen) is wider or taller than the available area of the screen holding
+/// most of it, and does not lie wholly on the screens' available areas.
+/// That is a screen made smaller under the window: a lower resolution, a
+/// larger scaling (Windows keeps a window's logical size then, while the
+/// screen's shrinks), a smaller monitor in place of a larger one, or one of
+/// two monitors a window was stretched across unplugged. At start-up the
+/// same window would be shrunk onto that screen; while running it would be
+/// left sticking out past the screen's edges, its controls out of sight.
+/// A window across two monitors side by side, wholly on them, is the
+/// user's: false. False without screens.
+bool isWindowTooLarge(const QRect &window, const Screens &screens);
+
 /// How much of the title bar must stay on a screen to grab it: this many
 /// pixels across, or its whole width if narrower.
 constexpr int kGrabbableTitleBar = 100;

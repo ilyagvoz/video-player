@@ -217,6 +217,19 @@ bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &scree
     return areaOn(strip) < grabbable;
 }
 
+bool isWindowTooLarge(const QRect &window, const Screens &screens)
+{
+    if (screens.isEmpty() || window.isEmpty())
+        return false;
+    QRegion available;
+    for (const Screen &s : screens)
+        available += s.available;
+    if (QRegion(window).subtracted(available).isEmpty())
+        return false;   // wholly on the screens: across two monitors, say
+    const QRect &avail = screens[screenIndexFor(window, screens)].available;
+    return window.width() > avail.width() || window.height() > avail.height();
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------

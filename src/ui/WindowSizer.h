@@ -26,8 +26,9 @@ class QWidget;
 ///
 /// When the monitors change while it runs (one unplugged, a resolution
 /// lowered), a window left mostly off the screens, or with its title bar out
-/// of reach, is brought back onto a screen the way restore() would place it
-/// (sizing::isWindowLost()). A maximised, full-screen or minimised window is
+/// of reach (sizing::isWindowLost()), or now larger than the screen it is on
+/// (sizing::isWindowTooLarge()), is placed on a screen the way restore()
+/// would place it. A maximised, full-screen or minimised window is
 /// checked when it becomes normal again: the system puts back the place it
 /// had, which may be on the monitor that went.
 ///

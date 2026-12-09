@@ -239,8 +239,17 @@ move windows off a monitor that is gone; X11 window managers may not. So
 after any change to the screens, once they have kept still for 0.3 s, a
 normal window that is lost (`isWindowLost()`: less than half of it on the
 screens' available areas, or under 100 px of its title bar, so it can't be
-grabbed) is placed again by the same steps 2-4. A window the user left
-hanging partly off an edge, title bar in reach, stays where it is.
+grabbed) is placed again by the same steps 2-4. So is a window now larger
+than the screen it is on (`isWindowTooLarge()`: its client area and title
+bar wider or taller than that screen's available area, and not wholly on
+the screens): the screen got smaller under it, by a lower resolution, a
+larger scaling (Windows keeps a window's logical size then, while the
+screen's shrinks), a smaller monitor in place of a larger one, or one of
+two monitors the window was stretched across unplugged. It is shrunk onto
+that screen, keeping its shape, as a start-up would do, instead of sticking
+out past the screen's edges with its controls out of sight. A window the
+user left hanging partly off an edge, title bar in reach, stays where it
+is, and so does one across two monitors side by side, wholly on them.
 Maximised and full-screen windows are left to the system, until they are
 made normal again: the system then puts back the normal place it
 remembered, which may be on the monitor that went (X11 window managers do
@@ -345,8 +354,11 @@ is made normal afterwards (by the player, or by the window manager, which the
 test plays by setting `_NET_WM_STATE`), including when the player's change
 back to normal is confirmed only after the check that follows it, as on
 macOS (`WindowSizer::setStateChangeTimeoutForTests()` makes confirmation
-slower than `kScreenSettleMs`); and Fit sized to the screen holding most of
-the window.
+slower than `kScreenSettleMs`); shrunk onto its monitor when that monitor is
+swapped for a smaller one while the player runs (Qt 6.4 on X11 doesn't
+report a monitor's new size when it is resized in place, so the test plugs
+a smaller one in over it and unplugs it), and left alone across both
+monitors; and Fit sized to the screen holding most of the window.
 
 ## Calling the rules directly
 

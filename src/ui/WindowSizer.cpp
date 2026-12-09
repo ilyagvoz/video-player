@@ -139,7 +139,12 @@ void WindowSizer::keepOnScreen()
         return;
     const sizing::Screens screens = sizing::currentScreens();
     const QMargins margins = marginsForFit();
-    if (!sizing::isWindowLost(visibleWindow(), margins.top(), screens))
+    // Lost, or now larger than the screen it is on (that screen got
+    // smaller under it): what a start-up would place anew. The client area
+    // and title bar are what start-up keeps on screen.
+    const bool lost = sizing::isWindowLost(visibleWindow(), margins.top(), screens);
+    const QRect clientAndTitle = m_window->geometry().marginsAdded(QMargins(0, margins.top(), 0, 0));
+    if (!lost && !sizing::isWindowTooLarge(clientAndTitle, screens))
         return;
     // Placed as at start-up: on the screen holding most of it, else the
     // primary one; shrunk only if it is larger than that screen.
@@ -150,8 +155,9 @@ void WindowSizer::keepOnScreen()
         sizing::restorePlacement(here, screens, kDefaultSize, m_window->minimumSize());
     if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
         return;
-    qInfo("Window: off the screens after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
-          here.geometry.x(), here.geometry.y(), here.geometry.width(), here.geometry.height(),
+    qInfo("Window: %s after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
+          lost ? "off the screens" : "larger than its screen", here.geometry.x(), here.geometry.y(),
+          here.geometry.width(), here.geometry.height(),
           placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
           placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
     m_window->setGeometry(placed.geometry);   // the move saves it (rule 3)
