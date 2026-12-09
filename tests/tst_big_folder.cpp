@@ -2039,7 +2039,11 @@ private slots:
             m_window->openFiles({local.path()});
             expected = c;
         }
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), expected, 10000);
+        // Until the window has read that the file loaded: currentFile()
+        // alone keeps the stopped file's name, so after Play (A again) it
+        // would be true at once, and the Stop below could come before
+        // Play's load is under way.
+        QVERIFY(untilLoaded(*m_window->player(), expected));
         m_window->player()->stop();
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
         slowdrive::letGo();
