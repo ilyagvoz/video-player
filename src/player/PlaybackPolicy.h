@@ -5,6 +5,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "WindowsPaths.h"
+
 class QSettings;
 
 /// How the player picks a decoder and a drawing mode, so a hardware decoder
@@ -161,9 +163,12 @@ QString key(const QString &canonicalPath, CaseQuery askCase);
 
 /// What fileId() names a local file by, before it is hashed: the canonical
 /// path, spelled as described at fileId(). On macOS `askCase` is the
-/// question put to the disk (the app always uses the default; the tests
-/// pass a stand-in to see that it is asked, and followed). Unused elsewhere.
-QString localFileKey(const QString &path, mac::CaseQuery askCase = &mac::caseSensitivity);
+/// question put to the disk, and on Windows `askWindows` the one put to the
+/// system for the open file's path (windowspaths::finalPath()); each is
+/// unused elsewhere. The app always uses the defaults; the tests pass
+/// stand-ins to see that they are asked, and followed.
+QString localFileKey(const QString &path, mac::CaseQuery askCase = &mac::caseSensitivity,
+                     windowspaths::FinalPathQuery askWindows = &windowspaths::systemFinalPath);
 
 /// What one file's outcome meant for its codec.
 enum class Result {

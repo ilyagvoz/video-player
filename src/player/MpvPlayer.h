@@ -251,7 +251,8 @@ public:
     /// prefix: mpv opens files with plain CreateFileW, which refuses paths
     /// over 259 characters without it (unless long paths are turned on in
     /// the registry and the program says it can use them), and a folder over
-    /// 247. Everything else, links included, is given as it is.
+    /// 247. Everything else, links included, is given as it is
+    /// (windowspaths::longPathForm(), which the file's id uses too).
     static QString pathForMpv(const QString &path, bool forWindows);
 
 signals:

@@ -7,11 +7,6 @@
 #include <QSettings>
 #include <QUrl>
 
-#ifdef Q_OS_WIN
-#include <windows.h>
-
-#include <string>
-#endif
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
 #endif
@@ -191,42 +186,6 @@ bool anySuspect(QSettings &settings)
     return any;
 }
 
-namespace {
-
-#ifdef Q_OS_WIN
-// The path Windows itself gives for the open file: links and junctions
-// resolved, long names (not 8.3 ones) in their real case, a mapped network
-// drive as its \\server\share path. Empty if the file can't be opened.
-QString windowsFinalPath(const QString &path)
-{
-    const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
-    // No access asked for: only the name is read. FILE_FLAG_BACKUP_SEMANTICS
-    // also opens a folder.
-    const HANDLE h = CreateFileW(native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        return {};
-    std::wstring buf(MAX_PATH + 1, L'\0');
-    const DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
-    DWORD n = GetFinalPathNameByHandleW(h, buf.data(), DWORD(buf.size()), flags);
-    if (n >= buf.size()) {   // too long for the buffer: n is the size needed
-        buf.resize(n + 1);
-        n = GetFinalPathNameByHandleW(h, buf.data(), DWORD(buf.size()), flags);
-    }
-    CloseHandle(h);
-    if (n == 0 || n >= buf.size())
-        return {};
-    QString result = QString::fromWCharArray(buf.data(), int(n));
-    if (result.startsWith(QLatin1String("\\\\?\\UNC\\")))
-        result = QLatin1String("\\\\") + result.mid(8);
-    else if (result.startsWith(QLatin1String("\\\\?\\")))
-        result = result.mid(4);
-    return QDir::fromNativeSeparators(result);
-}
-#endif
-
-} // namespace
-
 namespace mac {
 
 long caseSensitivity(const QString &path)
@@ -284,12 +243,17 @@ QString key(const QString &canonicalPath, CaseQuery askCase)
 } // namespace mac
 
 // One spelling for every path that reaches the same local file.
-QString localFileKey(const QString &path, mac::CaseQuery askCase)
+QString localFileKey(const QString &path, mac::CaseQuery askCase,
+                     windowspaths::FinalPathQuery askWindows)
 {
     const QFileInfo info(path);
     QString canonical;
 #ifdef Q_OS_WIN
-    canonical = windowsFinalPath(info.absoluteFilePath());
+    // The path Windows itself gives for the open file: links and junctions
+    // resolved, long names (not 8.3 ones) in their real case, a mapped
+    // network drive as its \\server\share path. Opened by its long-path form,
+    // so a path of 260 characters or more is found too.
+    canonical = windowspaths::finalPath(info.absoluteFilePath(), askWindows);
 #endif
     if (canonical.isEmpty())
         canonical = info.canonicalFilePath();
@@ -303,6 +267,9 @@ QString localFileKey(const QString &path, mac::CaseQuery askCase)
 #endif
 #ifndef Q_OS_MACOS
     Q_UNUSED(askCase);
+#endif
+#ifndef Q_OS_WIN
+    Q_UNUSED(askWindows);
 #endif
     return canonical;
 }
