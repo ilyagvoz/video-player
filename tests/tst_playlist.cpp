@@ -29,8 +29,10 @@
 namespace {
 
 /// The reading thread's own time to hand over the first file of a folder of
-/// 25,000 (firstFileOfAHugeFolderCostsLittleWork()).
-constexpr qint64 kHugeFolderFirstFileCpuMs = 200;
+/// 25,000, as a share of the time the same thread takes, right after, to
+/// sort the same names with naturalLess() alone
+/// (firstFileOfAHugeFolderCostsLittleWork()).
+constexpr double kHugeFolderFirstFileCpuShare = 1.0;
 
 /// Creates an empty file (and its folders) under `root`.
 void touch(const QString &root, const QString &relative)
@@ -1418,13 +1420,21 @@ private slots:
         // thread's own time in a Debug build here, most of it sorting, and
         // on a busy computer it stretched to over 2 s before the first file
         // played (tst_big_folder's openAFolderOf25000Files). Now about
-        // 0.1 s. Counted as the thread's own CPU time, which a busy machine
-        // hardly changes, so this fails on the slow sort, not on a slow
-        // machine. Hardly: cache misses, page faults and kernel time can
-        // only add to it, and beside heavy load one scan in about a hundred
-        // came to just over the bar. So the best of three scans counts:
-        // the old sort's work (0.33-0.45 s) is in every one of them. Linux
-        // only: CI's Debug build, which these figures are for.
+        // 0.1 s.
+        //
+        // A bar in milliseconds went over now and then beside heavy load,
+        // even as the best of three scans: the thread's own CPU time leaves
+        // out waits for a CPU, but not the cache misses, page faults and
+        // kernel time a busy machine adds, and a slow spell lasts long
+        // enough to cover all three. So the scan is held to a yardstick
+        // measured on the same thread right after it, which a slow spell
+        // slows alike: sorting the same 25,000 names with naturalLess(), as
+        // the folder's names were sorted before. Reading the folder and
+        // sorting its names must cost less than that sort alone did. Here
+        // that share is about 0.45 (at most 0.8 beside heavy load), and
+        // with the old sort back, more than 1.2 every time.
+        //
+        // Linux only: CI's Debug build, which these figures are for.
 #ifndef Q_OS_LINUX
         QSKIP("The thread's CPU time is measured on Linux only");
 #else
@@ -1432,37 +1442,50 @@ private slots:
         QVERIFY(tmp.isValid());
         const QString root = tmp.path() + "/All";
         QVERIFY(QDir().mkpath(root));
-        for (int i = 25000; i >= 1; --i)
-            QVERIFY(bigfolder::touchFile(root + QStringLiteral("/Track %1.mp3").arg(i)));
+        QStringList names;
+        for (int i = 25000; i >= 1; --i) {
+            names.append(QStringLiteral("Track %1.mp3").arg(i));
+            QVERIFY(bigfolder::touchFile(root + QLatin1Char('/') + names.last()));
+        }
         media::expandPaths({root});   // the folder's listing is in memory, as right after it is made
-        const auto cpuMs = [] {
+        const auto cpuUs = [] {
             timespec ts{};
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-            return qint64(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+            return qint64(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
         };
-        qint64 best = -1;
-        QStringList times;
+        double best = -1;
+        QStringList rounds;
         for (int round = 0; round < 3; ++round) {
-            const qint64 start = cpuMs();
-            qint64 firstAt = -1;
+            qint64 start = cpuUs();
+            qint64 scanUs = -1;
             QString first;
             media::scanPaths({root}, [&](const QStringList &files) {
-                if (firstAt < 0) {
-                    firstAt = cpuMs() - start;
+                if (scanUs < 0) {
+                    scanUs = cpuUs() - start;
                     first = files.first();
                 }
-            }, [&] { return firstAt < 0; }, media::scanFileLimit(), media::scanFolderLimit());
+            }, [&] { return scanUs < 0; }, media::scanFileLimit(), media::scanFolderLimit());
             QCOMPARE(first, root + "/Track 1.mp3");
-            best = best < 0 ? firstAt : std::min(best, firstAt);
-            times.append(QString::number(firstAt));
+
+            QStringList sorted = names;
+            start = cpuUs();
+            std::sort(sorted.begin(), sorted.end(), media::naturalLess);
+            const qint64 yardstickUs = std::max<qint64>(1, cpuUs() - start);
+            QCOMPARE(sorted.first(), QStringLiteral("Track 1.mp3"));
+
+            const double share = double(scanUs) / double(yardstickUs);
+            best = best < 0 ? share : std::min(best, share);
+            rounds.append(QStringLiteral("%1 ms / %2 ms = %3")
+                              .arg(scanUs / 1000).arg(yardstickUs / 1000).arg(share, 0, 'f', 2));
         }
+        const QString detail = rounds.join(QStringLiteral("; "));
         if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))
-            qInfo("first of 25,000 files handed over after %s ms of the thread's own time",
-                  qPrintable(times.join(QStringLiteral(", "))));
-        QVERIFY2(best < kHugeFolderFirstFileCpuMs,
-                 qPrintable(QStringLiteral("the first of 25,000 files took %1 ms of the reading thread's own time "
-                                           "at best (%2 ms)")
-                                .arg(best).arg(times.join(QStringLiteral(", ")))));
+            qInfo("first of 25,000 files handed over after this share of a naturalLess() sort of the names: %s",
+                  qPrintable(detail));
+        QVERIFY2(best < kHugeFolderFirstFileCpuShare,
+                 qPrintable(QStringLiteral("reading 25,000 files to the first one cost %1 of a naturalLess() sort "
+                                           "of their names at best (%2)")
+                                .arg(best, 0, 'f', 2).arg(detail)));
 #endif
     }
 
