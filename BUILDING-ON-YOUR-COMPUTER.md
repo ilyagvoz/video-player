@@ -210,6 +210,13 @@ installs a test copy in a temporary folder, which it deletes.
   window was made active inside the player alone (the keys then still go
   through the player's own shortcuts; pressing an arrow key in the installed
   player shows that macOS hands it the keys).
+- On the PC, under **Tests (ctest)** and **Window-size test on the desktop**,
+  a line `not tested:` names each test that didn't run on this PC and why
+  (for example `tst_window`, which needs the keyboard's focus and runs on
+  Linux only, or a test that ctest skipped). A step can say PASS while some
+  of its tests didn't run: those were not tested, not passed. When any test
+  didn't run, the summary's second line says so. A line `note:` says how a
+  test measured or pressed keys.
 - The Mac summary has a line **Decoding** that says whether an ordinary
   H.264 video was decoded by the Mac's hardware (normal on every Mac that runs
   macOS 13) and gives four times for a 1-second ProRes video: the first

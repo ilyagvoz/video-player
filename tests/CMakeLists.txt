@@ -176,6 +176,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_decoding_verdict
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
     set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # A test that didn't run on the owner's PC shows in the PC summary as
+    # "not tested", under its step, never as a pass: scripts/local/test-notes.py
+    # on ctest's logs (made up, and a real ctest run's), the same lines as the
+    # Mac script's awk where it has one, and build-windows.ps1 by reading.
+    add_test(NAME local_build_not_tested_pc
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_not_tested_summary_test.py"
+                     "${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}")
+    set_tests_properties(local_build_not_tested_pc PROPERTIES TIMEOUT 60)
     # The display launcher (tests/tools/with-xvfb.sh), with a stand-in Xvfb
     # that fails: it prints Xvfb's own error output, tries the start once
     # more, and stops a hung Xvfb. About 5 s, mostly waiting.

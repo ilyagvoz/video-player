@@ -54,6 +54,9 @@
   Everything it downloads or builds stays in this folder (deps\, build\,
   stage\, work\, dist\). The log is saved to dist\local-build-log.txt and
   the summary, to paste into a message, to dist\local-build-summary.txt.
+  Under the test steps, "not tested:" lines name each test that didn't run
+  on this PC, and why (a step can pass with some not run: those were not
+  tested), and "note:" lines say how a test measured or pressed keys.
 
 .PARAMETER Branch
   Build that branch of the GitHub repository (for example main, or a pull
@@ -955,10 +958,67 @@ Step 'Configure (CMake)' {
 Step 'Build' {
     Native 'cmake --build' { & cmake --build $Build }
 }
+# --- tests that didn't run -------------------------------------------------------
+# Under the two test steps the summary names each test that didn't run on
+# this PC, and why ("not tested:"), and how a test measured or pressed keys
+# ("note:"), so that a skip never reads as a pass. test-notes.py, beside this
+# script, reads ctest's own log (Testing\Temporary\LastTest.log, which keeps
+# every test's whole output, a passed one's too) and what ctest printed (for
+# its "The following tests did not run:" list: the log says "Test Passed."
+# for a skipped or disabled test too). It prints the same lines as
+# build-macos.sh's NOTES_AWK, so both summaries read alike;
+# tests/packaging/pc_not_tested_summary_test.py checks both on Linux.
+$Notes = @{}   # a test step's "not tested:" and "note:" lines, by the step's name
+$LastTestLog = Join-Path $Build 'Testing\Temporary\LastTest.log'
+$CtestOutput = Join-Path $Build 'ctest-output.txt'
+$WindowOutput = Join-Path $Build 'window-size-output.txt'
+
+# Save-StepOutput <file>: what the running step's programs printed (Native
+# keeps it: the first 5000 lines and the last 15000), into <file>.
+function Save-StepOutput([string]$path) {
+    try { @(@($script:StepOutput) + @($script:StepTail)) | Set-Content -LiteralPath $path -Encoding UTF8 } catch { }
+}
+
+# Get-TestNotes <files>: the "not tested:" and "note:" lines for a ctest run
+# (its LastTest.log and its saved output), or one note line that says they
+# could not be read.
+function Get-TestNotes([string[]]$Files) {
+    # In this function only: a program's error output is text (see Native).
+    $ErrorActionPreference = 'Continue'
+    $out = Join-Path $Build 'test-notes.txt'
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    $why = 'no Python in deps\venv'
+    try {
+        if (Test-Path -LiteralPath $VenvPy) {
+            $said = @(& $VenvPy -I (Join-Path $PSScriptRoot 'test-notes.py') --out $out @Files 2>&1 | ForEach-Object { "$_" } |
+                Where-Object { $_ -and $_ -notmatch 'RemoteException$' })
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $out)) {
+                # The home folder as ~, as in the why: lines (Format-CauseLine).
+                return @(Get-Content -LiteralPath $out -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { Format-CauseLine $_ })
+            }
+            $why = "test-notes.py: exit code $LASTEXITCODE$(if ($said.Count) { '; ' + $said[-1] })"
+        }
+    } catch { $why = "test-notes.py: $($_.Exception.Message)" }
+    return @(Limit-CauseLine "note: the tests that didn't run could not be listed ($why): see ctest's lines in $LogFile" 300)
+}
+
 # tst_window depends on keyboard focus, so it runs on Linux only (as in CI);
-# the window-size test has its own step below.
+# the window-size test has its own step below. ctest's own log and what it
+# printed are kept for the "not tested:" lines (Get-TestNotes); old ones are
+# deleted first, so they can never stand in for this run's.
 Step 'Tests (ctest)' {
-    Native 'ctest' { & ctest --test-dir $Build --output-on-failure -E '^tst_window' }
+    Remove-Item -LiteralPath $LastTestLog, $CtestOutput -Force -ErrorAction SilentlyContinue
+    try {
+        Native 'ctest' { & ctest --test-dir $Build --output-on-failure -E '^tst_window' }
+    } finally {
+        Save-StepOutput $CtestOutput
+    }
+}
+# Whatever it gave: each test that didn't run, and why, as "not tested:".
+# tst_window never runs here (the step leaves it out), so it is named too.
+if ($Results['Tests (ctest)'] -ne 'NOT RUN') {
+    $Notes['Tests (ctest)'] = @("not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)") +
+        @(Get-TestNotes -Files $LastTestLog, $CtestOutput)
 }
 
 # --- 7-9. install folder, installer, smoke test ----------------------------------
@@ -1036,11 +1096,18 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
         Write-Host "Please don't touch the mouse or keyboard until it ends." -ForegroundColor Yellow
         $env:VP_REQUIRE_PIXELS = '1'
         $env:QTEST_FUNCTION_TIMEOUT = '60000'
+        # This ctest run writes its own LastTest.log: the ctest step's (read
+        # above) goes first, so it can't stand in for this one's.
+        Remove-Item -LiteralPath $LastTestLog, $WindowOutput -Force -ErrorAction SilentlyContinue
         try {
             Native 'tst_window_size' { & ctest --test-dir $Build -V -R '^tst_window_size$' --no-tests=error }
         } finally {
+            Save-StepOutput $WindowOutput
             Remove-Item env:VP_REQUIRE_PIXELS, env:QTEST_FUNCTION_TIMEOUT -ErrorAction SilentlyContinue
         }
+    }
+    if ($Results['Window-size test on the desktop'] -ne 'NOT RUN') {
+        $Notes['Window-size test on the desktop'] = @(Get-TestNotes -Files $LastTestLog, $WindowOutput)
     }
 } else {
     Skip 'Window-size test on the desktop' 'not in this code yet: the window-size pull request'
@@ -1202,6 +1269,13 @@ function Get-WhyLines($k) {
     if (-not $why) { $why = @("no reason found: see the lines under '=== $k' in $LogFile") }
     return @($why | ForEach-Object { "    why: $_" })
 }
+# Get-NoteLines <step>: its "not tested:" and "note:" lines (Get-TestNotes),
+# indented like the why: lines. $Untested: some test didn't run.
+function Get-NoteLines($k) {
+    return @($Notes[$k] | Where-Object { $_ } | ForEach-Object { "    $_" })
+}
+$Untested = @($Notes.Values | ForEach-Object { $_ } | Where-Object { "$_" -like 'not tested: *' }).Count -gt 0
+$UntestedLine = 'Some tests did not run on this PC: see the "not tested:" lines {0}. They were not tested, not passed.'
 Banner 'Summary'
 $w = ($Results.Keys | Measure-Object -Maximum -Property Length).Maximum
 foreach ($k in $Results.Keys) {
@@ -1209,6 +1283,7 @@ foreach ($k in $Results.Keys) {
     $color = if ($v -like 'PASS*') { 'Green' } elseif ($v -like 'FAIL*') { 'Red' } else { 'Yellow' }
     Write-Host ("  {0}  {1}" -f $k.PadRight($w), $v) -ForegroundColor $color
     foreach ($line in (Get-WhyLines $k)) { Write-Host "  $line" -ForegroundColor $color }
+    foreach ($line in (Get-NoteLines $k)) { Write-Host "  $line" }
 }
 Write-Host ('  Total time: {0:N0} min' -f ((Get-Date) - $StartedAll).TotalMinutes)
 if ($script:Setup -and (Test-Path $script:Setup)) { Write-Host "  Installer:  $script:Setup" }
@@ -1216,6 +1291,7 @@ Write-Host "  Log:        $LogFile"
 Write-Host ''
 $verdict = if ($Failed) { 'FAIL' } else { 'PASS' }
 Write-Host $verdict -ForegroundColor $(if ($Failed) { 'Red' } else { 'Green' })
+if ($Untested) { Write-Host ($UntestedLine -f 'above') -ForegroundColor Yellow }
 
 # The same summary in a small text file, to paste into a message.
 $code = ''
@@ -1226,13 +1302,15 @@ try {
 } catch { }
 $os = $null
 try { $os = Get-CimInstance Win32_OperatingSystem } catch { }
-$summary = @("Video Player local build: $verdict",
-             "Windows: $(if ($os) { "$($os.Caption) $($os.Version)" } else { [Environment]::OSVersion.VersionString })",
+$summary = @("Video Player local build: $verdict")
+if ($Untested) { $summary += ($UntestedLine -f 'below') }
+$summary += @("Windows: $(if ($os) { "$($os.Caption) $($os.Version)" } else { [Environment]::OSVersion.VersionString })",
              "Code: $code",
              "Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm')", '')
 foreach ($k in $Results.Keys) {
     $summary += ("{0}  {1}" -f $k.PadRight($w), $Results[$k])
     $summary += @(Get-WhyLines $k)
+    $summary += @(Get-NoteLines $k)
 }
 $summary += ('Total time: {0:N0} min' -f ((Get-Date) - $StartedAll).TotalMinutes)
 $SummaryFile = Join-Path $Dist 'local-build-summary.txt'
