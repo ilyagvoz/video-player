@@ -90,6 +90,9 @@ public:
     /// saves what its video area shows right now (the OpenGL widget's own
     /// framebuffer) to that file, then answers `vp-test-grab-done <file>
     /// ok|failed`. Lets a test check the picture the user actually sees.
+    /// `script-message vp-test-close` closes the window, as its close button
+    /// does, and `script-message vp-test-quit` quits, as the Quit menu item
+    /// does (tests/tools/close_with_drive_silent.py).
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file
@@ -311,6 +314,10 @@ private:
     /// is gone and how many of the files after it are gone too
     /// (missing::findRun()), then onGoneChecked().
     void checkGone(const QString &path, bool whilePlaying);
+    /// A new list, a row picked, Play now: no file has failed in what plays
+    /// from here (--exit-on-end's code), and a file before it whose failure
+    /// is still being looked at isn't reported over it.
+    void startAfresh();
     /// The answer: the note, the marks, and, if the list waited for it
     /// (onEndOfFile()), the files after it that are gone (`goneAfter`, if
     /// they still follow it) passed over at once.
@@ -327,6 +334,9 @@ private:
     void saveVolume();
     /// Idle, and no file asked for: really nothing playing.
     bool nothingLoaded() const;
+    /// No file is on its way any more: if mpv is idle already, the start
+    /// screen shows in a moment, unless one is asked for meanwhile.
+    void settleIfIdle();
     /// The last file has ended and waits on its last frame.
     bool listFinished() const;
     /// Files opened are still to come: a folder (or many files) being read,

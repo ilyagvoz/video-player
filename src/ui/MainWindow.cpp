@@ -88,6 +88,12 @@ QStringList localPaths(const QMimeData *mime)
 constexpr qsizetype kQuickItems = 64;
 constexpr int kLookWaitMs = 100;
 
+// How long closing the window waits for folder reads and looks to end
+// (~MainWindow). A stopped one ends at its next entry, in a few ms on a
+// healthy drive; this is a moment more, so the close stays well under a
+// second when a drive doesn't answer.
+constexpr int kScanCloseWaitMs = 250;
+
 // How many of the files a folder being read added last are kept track of.
 constexpr size_t kRecentFiles = 256;
 
@@ -350,10 +356,13 @@ MainWindow::~MainWindow()
     // The screen may sleep again at once, before the waits below.
     m_keepAwake->shutDown();
     // A folder being read stops between two entries: let its thread end
-    // before the app's own objects go (a drive that hangs is not waited for
-    // longer than this).
+    // before the app's own objects go. Not longer than this: a look stuck
+    // on a share whose server went silent would hold the close for as long
+    // as the share client waits (20 s and more), and the threads need
+    // nothing of the window's (the app's end doesn't wait for them either:
+    // main.cpp).
     stopScans();
-    FolderScan::waitForAllThreads(2000);
+    FolderScan::waitForAllThreads(kScanCloseWaitMs);
     if (m_saveVolumeTimer->isActive())
         saveVolume();
     m_sizer->flush();
@@ -497,6 +506,16 @@ QMenu *MainWindow::buildContextMenu()
 void MainWindow::enableTestHooks()
 {
     connect(m_player, &MpvPlayer::clientMessage, this, [this](const QStringList &args) {
+        // Later, from the event loop, as a click would come: never inside
+        // the player's own handling of mpv's events.
+        if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-close")) {
+            QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection);
+            return;
+        }
+        if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-quit")) {
+            QMetaObject::invokeMethod(m_fileActions.last(), &QAction::trigger, Qt::QueuedConnection);
+            return;
+        }
         if (args.size() < 2 || args.at(0) != QLatin1String("vp-test-grab"))
             return;
         const QString path = args.at(1);
@@ -830,7 +849,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
                          bool *started, bool idleStarts)
 {
     if (replace) {
-        m_anyFailed = false;
+        startAfresh();
         m_playlist->setFiles(files);
         playCurrent();
         if (started)
@@ -845,7 +864,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
     const int first = m_playlist->insert(insertRow, files);
     const bool start = (nothingPlaying && idleStarts) || playNow;
     if (start) {
-        m_anyFailed = false;
+        startAfresh();
         m_playlist->setCurrentIndex(first);
         playCurrent();
     } else if (announce) {
@@ -990,7 +1009,7 @@ void MainWindow::playHeldStart()
         return;
     const int row = firstOpened->first.row();
     m_heldStarts.clear();
-    m_anyFailed = false;
+    startAfresh();
     m_playlist->setCurrentIndex(row);
     playCurrent();
 }
@@ -1151,7 +1170,7 @@ void MainWindow::togglePlayPause()
         showOpenDialog();
         return;
     }
-    m_anyFailed = false;
+    startAfresh();
     m_playlist->setCurrentIndex(0);
     playCurrent();
 }
@@ -1211,7 +1230,7 @@ void MainWindow::playFromStart()
 void MainWindow::playRow(int row)
 {
     if (m_playlist->setCurrentIndex(row)) {
-        m_anyFailed = false;
+        startAfresh();
         playCurrent();
     }
 }
@@ -1356,6 +1375,7 @@ void MainWindow::clearPlaylist()
     m_loadPending = false;
     m_playlist->clear();
     m_player->stop();
+    settleIfIdle();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
 }
@@ -1425,7 +1445,7 @@ void MainWindow::undoClear()
     m_playlist->setCurrentIndex(std::max(0, cleared.current));
     if (!cleared.loaded)
         return;
-    m_anyFailed = false;
+    startAfresh();
     playCurrent();
     // Set after playCurrent(), which drops any earlier way back: this one is
     // for the load it has just asked for.
@@ -1559,8 +1579,10 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // that was stopped again, and on a busy computer mpv's word that it
     // stopped can come after that. It says nothing of the file asked for.
     const bool ofCurrent = path == m_playlist->current() && !m_player->isStarting();
-    if (ofCurrent)
+    if (ofCurrent) {
         m_loadPending = false;
+        settleIfIdle();
+    }
     updateTitle();
     // Stop/Redirect happen when we replace the file ourselves; only a file
     // that ran to its end (or failed) moves the playlist on, and only if it
@@ -1613,6 +1635,12 @@ void MainWindow::showCutShort(const QString &path)
                                "(an unfinished download or copy?)")
                                 .arg(QFileInfo(path).fileName()));
     qWarning("Ended early, the file is cut short: %s", qPrintable(path));
+}
+
+void MainWindow::startAfresh()
+{
+    m_anyFailed = false;
+    m_player->forgetEarlierFailures();
 }
 
 void MainWindow::checkGone(const QString &path, bool whilePlaying)
@@ -1693,7 +1721,19 @@ void MainWindow::onCurrentRemoved()
     } else {
         m_loadPending = false;
         m_player->stop();
+        settleIfIdle();
     }
+}
+
+void MainWindow::settleIfIdle()
+{
+    // Nothing is on its way now. If mpv went idle while a file was still
+    // on its way (one that failed, while the disk was asked why: that can
+    // take a dropped share's network timeout), no idleChanged() comes to
+    // start the idle timer: start it here, so the start screen shows if
+    // nothing else is asked for meanwhile.
+    if (m_player->isIdle())
+        m_idleTimer->start();
 }
 
 void MainWindow::updateTitle()

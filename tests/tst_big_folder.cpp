@@ -27,6 +27,7 @@
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
+#include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/WindowSizer.h"
@@ -46,6 +47,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <memory>
@@ -1326,6 +1328,190 @@ private slots:
         QVERIFY2(stall.longest() < kNetworkStallMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
                                 .arg(stall.longest()).arg(stall.longestWall())));
+    }
+
+    void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("gone") << QStringLiteral("gone");
+        QTest::newRow("gone, and the next with it") << QStringLiteral("two gone");
+        QTest::newRow("damaged") << QStringLiteral("damaged");
+    }
+    void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow()
+    {
+        // A plays; the next episodes are on a network drive that is slow to
+        // answer, and one is gone (deleted, or its server dropped) or
+        // damaged. Next: the episode fails, and the window goes on
+        // answering while the drive is asked why (MpvPlayer::failLoad());
+        // then the episode is marked with the reason, as on a local disk, a
+        // second gone episode right after it is passed over with it, and B,
+        // after them, plays. The window's own thread never looks at the
+        // drive.
+        QFETCH(QString, kind);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString e2 = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        const QString e3 = share.path() + QStringLiteral("/Show/Show S01E03.mp4");
+        QVERIFY(makeFile(e2, b));
+        QVERIFY(makeFile(e3, b));
+        const bool two = kind == QLatin1String("two gone");
+        const QStringList list = two ? QStringList({a, e2, e3, b}) : QStringList({a, e2, b});
+        m_window->openFiles(list);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), list, 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        const QString reason = MpvPlayer::goneReason();
+        if (kind == QLatin1String("damaged")) {
+            // A download that stopped and kept its name: not a video.
+            QFile file(e2);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+            file.close();
+        } else {
+            QVERIFY(QFile::remove(e2));
+            if (two)
+                QVERIFY(QFile::remove(e3));
+        }
+        QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        StallMeter stall;
+        stall.start();
+        m_window->playNext();
+        stall.tick();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 20000);
+        stall.tick();
+        stall.stop();
+        const int onWindow = slowdrive::looksOnMainThread();
+        QVERIFY(slowdrive::looks() > 0);
+        slowdrive::reset();
+        report(QStringLiteral("a file that fails on a slow drive (%1): the window stopped answering for %2 ms "
+                              "at most (%3 ms with waits for a CPU)")
+                   .arg(kind).arg(stall.longest()).arg(stall.longestWall()));
+        QCOMPARE(failed.count(), 1);   // mpv was asked for the first only
+        QCOMPARE(failed.first().at(0).toString(), e2);
+        if (kind == QLatin1String("damaged")) {
+            // Not called gone: the drive answered that it is there.
+            QVERIFY2(failed.first().at(1).toString() != MpvPlayer::goneReason(),
+                     qPrintable(failed.first().at(1).toString()));
+            QVERIFY2(!m_window->playlist()->failureOf(e2).isEmpty(), "the damaged episode is not marked");
+        } else {
+            QCOMPARE(failed.first().at(1).toString(), reason);
+            QCOMPARE(m_window->playlist()->failureOf(e2), reason);
+        }
+        if (two)
+            QCOMPARE(m_window->playlist()->failureOf(e3), MpvPlayer::goneReason());
+        QCOMPARE(m_window->playlist()->current(), b);
+        QCOMPARE(onWindow, 0);
+        QVERIFY2(stall.longest() < kNetworkStallMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
+                                .arg(stall.longest()).arg(stall.longestWall())));
+    }
+
+    void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen_data()
+    {
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("gone") << true;
+        QTest::newRow("damaged") << false;
+    }
+    void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen()
+    {
+        // A plays; the last file of the list, on a network drive that is
+        // slow to answer, is gone or damaged. Next: it fails, and mpv is
+        // idle long before the drive has said why. Once it has, the list is
+        // over: the window shows its start screen ("Drop videos here"), as
+        // on a local disk, not a black picture with the last file's name.
+        QFETCH(bool, gone);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString last = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(last, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a, last});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, last}), 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        QVERIFY(!empty->isVisible());
+        if (gone) {
+            QVERIFY(QFile::remove(last));
+        } else {
+            QFile file(last);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(failed.count() == 1, 20000);
+        slowdrive::reset();
+        QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible(), 5000);
+        QVERIFY(m_window->player()->isIdle());
+        QCOMPARE(m_window->windowTitle(), QStringLiteral("Video Player"));
+        QVERIFY(!m_window->playlist()->failureOf(last).isEmpty());
+    }
+
+    void aLateFailureIsNotReportedOverANewList()
+    {
+        // A plays; the next file, on a network drive that is slow to
+        // answer, is gone. Next: it fails, and while the drive is asked
+        // why, a new list is opened, from the local disk. The drive's late
+        // answer says nothing of the new list: no "Can't play" shows over
+        // it, and a scripted run (--exit-on-end) whose new list all played
+        // ends with 0, not 1.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString gone = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(gone, kData + QStringLiteral("/clip_160x90.mp4")));
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString film = local.path() + QStringLiteral("/New List/Film.mp4");
+        QVERIFY(makeFile(film, a));
+        m_window->openFiles({a, gone});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, gone}), 10000);
+        MpvPlayer *player = m_window->player();
+        QVERIFY(untilLoaded(*player, a));
+        QVERIFY(QFile::remove(gone));
+        player->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));   // the new list ends
+        QSignalSpy log(player, &MpvPlayer::logMessage);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        m_window->playNext();
+        // mpv's own word that it couldn't open it: the drive is asked why now.
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(log.cbegin(), log.cend(),
+                                             [](const QList<QVariant> &args) {
+                                                 return args.at(1).toString().contains(QLatin1String("Failed to open"));
+                                             }),
+                                 20000);
+        QCOMPARE(failed.count(), 0);
+        m_window->setExitOnEnd(true);
+        const auto exitOff = qScopeGuard([this] { m_window->setExitOnEnd(false); });
+        m_window->openFiles({film});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({film}), 10000);
+        QVERIFY(untilLoaded(*player, film));
+        // Well past the drive's answer (one look at the file, 0.6 s).
+        QTest::qWait(3 * kSlowLookMs);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY2(!m_window->controls()->message().contains(QLatin1String("Can't play")),
+                 qPrintable(m_window->controls()->message()));
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+        // The new list plays to its end: the scripted run's exit, and its code.
+        QTimer giveUp;
+        giveUp.setSingleShot(true);
+        connect(&giveUp, &QTimer::timeout, qApp, [] { QApplication::exit(99); });
+        giveUp.start(20000);
+        player->seek(28.5);
+        const int code = QApplication::exec();
+        giveUp.stop();
+        QCOMPARE(code, 0);
+        QCOMPARE(failed.count(), 0);
     }
 
     void filesOnASlowNetworkDriveJoinInTheOrderMade()

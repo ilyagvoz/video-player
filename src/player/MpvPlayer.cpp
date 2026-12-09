@@ -1,5 +1,6 @@
 #include "MpvPlayer.h"
 
+#include "player/EngineClose.h"
 #include "player/LocalStreams.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
@@ -503,16 +504,21 @@ MpvPlayer::~MpvPlayer()
     // (countFramesIfNeeded()): the app's exit waits for it otherwise.
     m_liveGeneration->store(~quint64(0));
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-    if (m_localStreams) {
-        // A file mpv holds while its header is checked (on a stalled drive
-        // that can take long) is not opened after all: stopped first, mpv
-        // drops it when the check is left behind (localstreams::OnLoad).
-        const char *stop[] = {"stop", nullptr};
-        mpv_command(m_mpv, stop);
-        m_localStreams.reset();   // its client and thread go before the core
-    }
-    // Any MpvVideoWidget must have freed its render context before this.
-    mpv_terminate_destroy(m_mpv);
+    // Stops playback, then the app's file checks (m_localStreams), then the
+    // core, on a thread of its own: one of mpv's threads may be stuck in a
+    // read from a network share whose server went silent, and closing must
+    // not wait for it (EngineClose.h). A moment's wait covers every other
+    // close. Nothing of mpv's reaches this object any more: the wakeup
+    // callback is gone above, and the app's streams have no player of
+    // their own. Any MpvVideoWidget must have freed its render context
+    // before this.
+    // After a file played to its end (as --exit-on-end quits), mpv first
+    // plays out the sound still queued: up to 0.75 s of a short WavPack
+    // clip, whose blocks are 0.5 s long, in the format checks. No read can
+    // be stuck then (the file was read to its end), so the wait is longer.
+    engineclose::close(m_mpv, std::move(m_localStreams),
+                       m_endedAtEof ? engineclose::kAfterEndWaitMs : engineclose::kWaitMs);
+    m_mpv = nullptr;
 #ifdef VP_TEST_HOOKS
     g_testHolds.erase(this);   // what is still held is dropped
 #endif
@@ -701,6 +707,8 @@ void MpvPlayer::load(const QString &path)
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
+    if (const auto failing = m_failing.find(path); failing != m_failing.end())
+        failing->lastLoad = token;   // asked for again while its failure is looked at
     m_lastLoadToken = token;
     m_lastLoadEntry = -1;
     m_starting = true;
@@ -767,15 +775,33 @@ QString MpvPlayer::goneReason()
     return tr("the file is no longer there");
 }
 
+MpvPlayer::FileLook MpvPlayer::lookAtFile(const QString &path)
+{
+    FileLook look;
+    if (path.contains(QLatin1String("://")))
+        return look;   // a link: no file on a disk to look at
+    look.asked = true;
+    const QFileInfo info(path);
+    look.exists = info.exists();
+    look.isFile = look.exists && info.isFile();
+    look.readable = look.isFile && info.isReadable();
+    look.size = look.isFile ? info.size() : -1;
+    return look;
+}
+
 QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
 {
-    const QFileInfo info(path);
-    if (!path.contains(QLatin1String("://"))) {
-        if (!info.exists())
+    return describeLoadError(path, mpvError, lookAtFile(path));
+}
+
+QString MpvPlayer::describeLoadError(const QString &path, int mpvError, const FileLook &look)
+{
+    if (look.asked) {
+        if (!look.exists)
             return goneReason();
-        if (info.isFile() && !info.isReadable())
+        if (look.isFile && !look.readable)
             return tr("there is no permission to read the file");
-        if (info.isFile() && info.size() == 0)
+        if (look.isFile && look.size == 0)
             return tr("the file is empty (0 bytes)");
     }
     // A local MIDI file that didn't play: either the instrument sounds are
@@ -810,13 +836,75 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
 
 void MpvPlayer::failLoad(const QString &path, int error)
 {
-    emit loadFailed(path, describeLoadError(path, error));
-    emit endOfFile(EndReason::Error, path);
+    // Why it failed, in words, takes a look at the file (is it still there,
+    // can it be read, is it empty). On a network share that has just
+    // dropped, that look can wait for the system's network timeout, many
+    // seconds, so it is taken on a thread of its own, as checkLength()'s
+    // is, and the window goes on meanwhile. loadFailed() and endOfFile()
+    // follow once it answers, in that order, as before.
+    if (path.contains(QLatin1String("://"))) {
+        // A link: nothing on a disk to look at.
+        emit loadFailed(path, describeLoadError(path, error, FileLook{}));
+        emit endOfFile(EndReason::Error, path);
+        return;
+    }
+    // Is it the file asked for last (started, or failed to start), or one
+    // before it whose end came late? And what has been asked since.
+    const bool ofNewest = !m_starting;
+    const Failure failure{path, error, ofNewest, m_nextLoadToken, m_stops,
+                          ofNewest ? m_lastLoadToken : m_lastLoadToken - 1};
+    ++m_failing[path].looks;
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    std::thread([self, box, failure] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const FileLook look = lookAtFile(failure.path);
+        QMetaObject::invokeMethod(box, [self, failure, look] {
+            if (self)
+                self->finishFailure(failure, look);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void MpvPlayer::finishFailure(const Failure &failure, const FileLook &look)
+{
+    // Another file was asked for, or playback stopped, while the disk was
+    // asked (or the file had been replaced before it failed): its end says
+    // nothing of what plays now, so endOfFile() doesn't come. (It would have
+    // come before that, when it was answered at once; a playlist moving on
+    // now would go against the user's Next or Stop.) Its note still holds,
+    // unless the same file was asked for again, before it failed or since
+    // (that try reports for itself, and may have played), or a fresh start
+    // came since (a new list, a row picked: forgetEarlierFailures()), whose
+    // files the note says nothing of.
+    quint64 loadedSince = 0;
+    if (const auto failing = m_failing.find(failure.path); failing != m_failing.end()) {
+        loadedSince = failing->lastLoad;
+        if (--failing->looks <= 0)
+            m_failing.erase(failing);
+    }
+    const bool askedSince = !failure.ofNewest || m_nextLoadToken != failure.loads;
+    const bool forgotten = failure.ofLoad < m_freshFrom;
+    const bool replaced = askedSince || m_stops != failure.stops || forgotten;
+    const bool askedAgain = (askedSince && m_lastRequested == failure.path) || loadedSince >= failure.loads;
+    if (!askedAgain && !forgotten)
+        emit loadFailed(failure.path, describeLoadError(failure.path, failure.error, look));
+    if (!replaced)
+        emit endOfFile(EndReason::Error, failure.path);
+}
+
+void MpvPlayer::forgetEarlierFailures()
+{
+    m_freshFrom = m_nextLoadToken;
 }
 
 void MpvPlayer::stop()
 {
     m_starting = false;   // nothing asked for starts now
+    ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
     mpvCommand({QStringLiteral("stop")});
 }
 
@@ -1577,6 +1665,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_START_FILE: {
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        m_endedAtEof = false;
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
             m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
@@ -1692,8 +1781,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileCutShort = false;
         if (cutShort)
             emit fileIncomplete(path);
-        if (reason == EndReason::Error)
-            emit loadFailed(path, describeLoadError(path, ef->error));
+        if (reason == EndReason::Error) {
+            failLoad(path, ef->error);   // loadFailed(), endOfFile() once the disk has said why
+            break;
+        }
+        m_endedAtEof = reason == EndReason::Eof;
         emit endOfFile(reason, path);
         break;
     }

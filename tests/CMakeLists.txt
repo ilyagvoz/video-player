@@ -28,6 +28,14 @@ endif()
 # they still run every function. 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
+# A stand-in for a network share whose server went silent: from a given
+# byte on, reads of one file wait (tools/silent_drive.cpp). Loaded with
+# LD_PRELOAD by the tests of closing while such a read waits, so Linux only.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(vp_silent_drive MODULE tools/silent_drive.cpp)
+    target_link_libraries(vp_silent_drive PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 # vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
 # vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
@@ -175,6 +183,34 @@ if(VP_APP_QUIT_TEST)
         set_tests_properties(app_quit_during_count PROPERTIES TIMEOUT 120)
     endif()
 
+    # The whole app closes, and quits, at once while its film's reads wait
+    # on a network share whose server went silent: a stand-in silent server
+    # (tools/silent_drive.cpp, loaded with LD_PRELOAD, so Linux only) never
+    # answers again, and the app must still exit within 1 s, exit code 0,
+    # with the window's size saved. Before, it waited as long as the share
+    # client did (16-57 s on a stand-in share). The third: only the count of
+    # an MP3's length is stuck (reads from Qt's thread pool alone wait), and
+    # the quit must not wait for it either (~QApplication would). About 3 s
+    # each.
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(vp_silent_app
+            ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/close_with_drive_silent.py"
+            --app $<TARGET_FILE:VideoPlayer> --shim $<TARGET_FILE:vp_silent_drive>
+            --mpv-option gpu-dumb-mode=yes)
+        foreach(how close quit)
+            add_test(NAME app_${how}_with_drive_silent
+                     COMMAND ${vp_silent_app} --how ${how} --file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
+                             --work "${CMAKE_CURRENT_BINARY_DIR}/app-${how}-with-drive-silent")
+        endforeach()
+        add_test(NAME app_quit_with_count_stuck
+                 COMMAND ${vp_silent_app} --how quit --file "${VP_TEST_DATA_DIR}/vbr_noxing.mp3"
+                         --stuck count --silent-after 20000 --silent-thread pooled
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-count-stuck")
+        set_tests_properties(app_close_with_drive_silent app_quit_with_drive_silent app_quit_with_count_stuck
+                             PROPERTIES TIMEOUT 120)
+    endif()
+
     # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
     # a 10-bit HEVC clip, the kind 4K films are: it must play to the end and
     # log which decoder did it. Where no hardware decoder exists (CI machines
@@ -287,6 +323,24 @@ if(VP_UI_TESTS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_target_properties(tst_big_folder PROPERTIES ENABLE_EXPORTS ON)
         target_link_libraries(tst_big_folder PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+
+    # Closing the window while its film's reads wait on a silent network
+    # share (tst_closing.cpp): a stand-in silent server, loaded with
+    # LD_PRELOAD, so Linux only. About 15 s, mostly playing up to the byte
+    # where the reads stop.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(tst_closing tst_closing.cpp SlowDrive.cpp)
+        target_link_libraries(tst_closing PRIVATE vp_ui Qt6::Test ${CMAKE_DL_LIBS})
+        set_target_properties(tst_closing PROPERTIES ENABLE_EXPORTS ON)   # SlowDrive.h
+        set_target_properties(tst_closing PROPERTIES AUTORCC ON)
+        target_sources(tst_closing PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
+        target_compile_definitions(tst_closing PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
+        add_dependencies(tst_closing vp_silent_drive)
+        add_test(NAME tst_closing COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_closing>)
+        set_tests_properties(tst_closing PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;LD_PRELOAD=$<TARGET_FILE:vp_silent_drive>"
+            TIMEOUT 300 COST 100)
     endif()
 
     # The window-size rules at display scaling: 125 % and 150 % (common on
