@@ -70,6 +70,12 @@ void setScanPauseForTests(int microseconds);
 /// Waits as setScanPauseForTests() says: each count calls it at each step.
 void pauseForTests();
 
+/// For tests: called with the file's path, on the thread that counts, right
+/// after countMotionJpeg() or estimateMotionJpeg() has opened the file, so
+/// a test can write more to it then, as a camera that still records it
+/// does. Null, the default, calls nothing.
+void setOpenedHookForTests(void (*hook)(const QString &path));
+
 /// A raw Motion JPEG file up to this size is counted at once; a bigger one
 /// is estimated first, then counted (MpvPlayer).
 constexpr qint64 kMotionJpegQuickCountBytes = 256LL * 1024 * 1024;
