@@ -488,50 +488,36 @@ private slots:
         write("stream/video.m3u8", "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n"
                                    "#EXTINF:4.0,\nseg0.m4s\n#EXTINF:4.0,\nseg1.m4s\n#EXT-X-ENDLIST\n");
         QCOMPARE(media::expandPaths({album + "/stream/video.m3u8"}), QStringList({album + "/stream/video.m3u8"}));
-        // Playlists and folders are read in the background, never on the
-        // window's thread: they may name any number of files.
-        QVERIFY(media::needsReading({album + "/music/01 One.flac", album + "/album.m3u8"}));
-        QVERIFY(media::needsReading({QUrl::fromLocalFile(album + "/album.pls").toString()}));
-        QVERIFY(media::needsReading({album + "/music"}));
-        QVERIFY(!media::needsReading({album + "/music/01 One.flac", album + "/album.cue", "http://radio.example/x.m3u"}));
-        // Told by the name, without a look at the disk, which on a network
-        // drive is a round trip to the server on the window's thread
-        // (seconds while a NAS wakes up): a name that isn't a video's or a
-        // song's may be a folder, and is read in the background, even
-        // where the disk would say it isn't there (yet).
+        // Which opened paths may join the list as a few files, told by the
+        // name alone, never the disk (on a network drive a look is a round
+        // trip to the server, seconds while a NAS wakes up): videos, songs,
+        // a CUE sheet, streams, and a film's subtitles, poster or notes
+        // picked with it (adding passes over those). Playlists, and names
+        // that tell nothing (they may be folders'), are read in the
+        // background, even where the disk would say there is nothing there.
         const QString nowhere = album + "/not-there";
-        QVERIFY(media::needsReading({nowhere + "/Season 1"}));
-        QVERIFY(media::needsReading({nowhere + "/Films/Some.Film.2020"}));
-        QVERIFY(media::needsReading({QUrl::fromLocalFile(nowhere + "/Season 1").toString()}));
-        QVERIFY(!media::needsReading({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3"}));
-        // Nor is a film dropped with its subtitles and poster, which adding
-        // passes over: it plays at once, even while a folder reads.
-        QVERIFY(!media::needsReading({nowhere + "/Episode 1.mkv", nowhere + "/Episode 1.srt", nowhere + "/poster.jpg"}));
-        // A folder named like a video, or like subtitles, is still a folder.
-        QDir().mkpath(album + "/Trip.mp4");
-        QVERIFY(media::needsReading({album + "/Trip.mp4"}));
-        QDir().mkpath(album + "/Subs.srt");
-        QVERIFY(media::needsReading({album + "/Subs.srt"}));
-        // By the name alone, never the disk: a few files (videos, songs, a
-        // CUE sheet, a film's subtitles and poster picked with it, streams)
-        // join the list at once once they are looked at (on a thread of
-        // their own: FolderScan::look()); a playlist, or a name that tells
-        // nothing (it may be a folder's), is read in the background.
-        QVERIFY(media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3", nowhere + "/album.cue",
-                                       "http://radio.example/x.m3u",
+        QVERIFY(media::namesOnlyFiles({album + "/music/01 One.flac", album + "/album.cue", "http://radio.example/x.m3u"}));
+        QVERIFY(media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3",
                                        QUrl::fromLocalFile(nowhere + "/Film.mp4").toString()}));
         QVERIFY(media::namesOnlyFiles({nowhere + "/Film.mkv", nowhere + "/Film.srt", nowhere + "/poster.jpg",
                                        nowhere + "/Film.nfo", nowhere + "/.DS_Store"}));
-        QVERIFY(media::namesOnlyFiles({album + "/Trip.mp4"}));   // the look tells it is a folder
+        QVERIFY(!media::namesOnlyFiles({album + "/music/01 One.flac", album + "/album.m3u8"}));
+        QVERIFY(!media::namesOnlyFiles({QUrl::fromLocalFile(album + "/album.pls").toString()}));
+        QVERIFY(!media::namesOnlyFiles({album + "/music"}));
         QVERIFY(!media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/Season 1"}));
         QVERIFY(!media::namesOnlyFiles({nowhere + "/Films/Some.Film.2020"}));
-        QVERIFY(!media::namesOnlyFiles({album + "/album.m3u8"}));
-        QVERIFY(!media::namesOnlyFiles({QUrl::fromLocalFile(album + "/album.pls").toString()}));
-        // What only the disk tells, asked on a thread of its own: a folder
-        // named like a file is a folder.
+        QVERIFY(!media::namesOnlyFiles({QUrl::fromLocalFile(nowhere + "/Season 1").toString()}));
+        // What only the disk tells, asked on a thread of their own
+        // (FolderScan::look()): a folder named like a video, or like
+        // subtitles, is still a folder, and is read as one.
+        QDir().mkpath(album + "/Trip.mp4");
+        QDir().mkpath(album + "/Subs.srt");
+        QVERIFY(media::namesOnlyFiles({album + "/Trip.mp4"}));
         QVERIFY(media::anyFolder({album + "/music/01 One.flac", album + "/Trip.mp4"}));
         QVERIFY(media::anyFolder({QUrl::fromLocalFile(album + "/Trip.mp4").toString()}));
-        QVERIFY(!media::anyFolder({album + "/music/01 One.flac", nowhere + "/Film.mkv", "http://radio.example/x.m3u"}));
+        QVERIFY(media::anyFolder({album + "/Subs.srt"}));
+        QVERIFY(!media::anyFolder({album + "/music/01 One.flac", album + "/album.cue", nowhere + "/Film.mkv",
+                                   nowhere + "/Film.srt", "http://radio.example/x.m3u"}));
         // The limit counts what a playlist gives.
         QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
         // The Open dialog shows playlists and CUE sheets.
