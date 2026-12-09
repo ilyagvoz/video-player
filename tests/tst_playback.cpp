@@ -84,6 +84,16 @@ long fakeCaseQuery(const QString &path)
 // itself, prefixed.
 QStringList strictAsked;
 bool strictOnSystem = false;
+
+// strictOpen() asks the real system while one of these lives, and goes
+// back to its own answers when it ends, also when a check fails midway.
+struct StrictOnSystem
+{
+    StrictOnSystem() { strictOnSystem = true; }
+    ~StrictOnSystem() { strictOnSystem = false; }
+    StrictOnSystem(const StrictOnSystem &) = delete;
+    StrictOnSystem &operator=(const StrictOnSystem &) = delete;
+};
 QString strictOpen(const QString &name)
 {
     strictAsked << name;
@@ -616,7 +626,7 @@ private slots:
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write("not really a film");
         }
-        strictOnSystem = true;
+        const StrictOnSystem onSystem;
         // A short path: the system's own answer, through the stand-in.
         const QString shortAnswer = windowspaths::finalPath(shortFilm, &strictOpen);
         QVERIFY2(!shortAnswer.isEmpty(), "the system didn't give the path of a short one");
@@ -628,7 +638,6 @@ private slots:
         QCOMPARE(strictAsked.size(), 1);
         QVERIFY2(strictAsked.first().startsWith(QLatin1String("\\\\?\\")), qPrintable(strictAsked.first()));
         const QString answered = windowspaths::finalPath(film, &strictOpen);
-        strictOnSystem = false;
         // Wine (9.0) opens the long file, but its GetFinalPathNameByHandleW
         // can't give a path over MAX_PATH (ERROR_MORE_DATA, whatever the
         // buffer); Windows itself can. There the id falls back to the real
