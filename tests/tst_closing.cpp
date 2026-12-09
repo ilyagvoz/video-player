@@ -24,6 +24,9 @@
 //     or crashes;
 //   - files opened from the share as it goes silent: the window's look at
 //     them waits, and closing doesn't wait for it (it waited up to 2 s);
+//   - a file on the share that failed to open: the player's look at why
+//     waits on a thread of its own, and closing doesn't wait for it, nor
+//     does its late answer do anything once the player is gone;
 //   - with nothing stuck, closing is as before: the engine is gone when the
 //     window is (nothing left to finish), and quickly.
 // The whole app's close and quit with the same silent drive:
@@ -211,6 +214,59 @@ private slots:
                                 .arg(kCloseLimitMs)));
         slowdrive::letGo();
         QVERIFY2(FolderScan::waitForAllThreads(10000), "the look never ended");
+    }
+
+    // A file on the share fails to open just as its server slows down: the
+    // player's look at why (is it still there?) waits on a thread of its
+    // own (MpvPlayer::failLoad()). The window is closed meanwhile: the
+    // close doesn't wait for that look, the engine (idle, the file failed)
+    // closes at once, and the look's late answer, once it comes, finds no
+    // player to report to and does nothing.
+    void closeWhileAFailedFileIsLookedAt()
+    {
+        if (!slowdrive::available())
+            QSKIP("the stand-in for a slow network drive doesn't work in this build");
+        for (const char *name : {"VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_MARKER", "VP_SILENT_RELEASE"})
+            qunsetenv(name);   // only the looks are slow here
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+        const QString share = m_dir->path() + QStringLiteral("/Share");
+        QVERIFY(QDir().mkpath(share));
+        const QString gone = share + QStringLiteral("/gone.mp4");
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        std::atomic<bool> mpvFailed{false};
+        connect(player, &MpvPlayer::logMessage, this, [&mpvFailed](const QString &, const QString &text) {
+            if (text.contains(QLatin1String("Failed to open")))
+                mpvFailed = true;
+        });
+
+        constexpr int kLookMs = 2000;
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share, kLookMs);
+        player->load(gone);
+        // mpv's own try (its look at the path waits too), then its word
+        // that it couldn't open it, just before the player's look starts.
+        QTRY_VERIFY_WITH_TIMEOUT(mpvFailed.load(), 6 * kLookMs);
+        QTest::qWait(200);
+        QCOMPARE(failed.count(), 0);   // the look hasn't answered yet
+
+        QElapsedTimer clock;
+        clock.start();
+        m_window->close();
+        m_window.reset();
+        const qint64 ms = clock.elapsed();
+        qInfo("closed in %lld ms", ms);
+        QVERIFY2(ms < kCloseLimitMs,
+                 qPrintable(QStringLiteral("closing took %1 ms with a failed file's look waiting (limit %2 ms)")
+                                .arg(ms)
+                                .arg(kCloseLimitMs)));
+        QCOMPARE(engineclose::stillClosing(), 0);   // nothing stuck in the engine
+        // The look answers now, to no player: nothing happens.
+        QTest::qWait(kLookMs + 300);
     }
 
     // Nothing waits: the close is as it always was, the engine gone with

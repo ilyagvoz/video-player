@@ -180,9 +180,10 @@ public:
     /// has ended are dropped as the next one starts.
     void holdPlaybackRestartsForTests(bool hold);
     /// Tests: each look at a file that has loaded, on disk (whether it is
-    /// still there, and its size: checkLength()), waits `ms` first, as on a network
-    /// drive that is slow to answer, so a test can tell whether the window
-    /// waits for that look. 0 (the default) waits for nothing.
+    /// still there, and its size: checkLength()), or that failed (why:
+    /// failLoad()), waits `ms` first, as on a network drive that is slow to
+    /// answer, so a test can tell whether the window waits for that look.
+    /// 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
     /// Test builds only: the five functions above (holdReadAnswersForTests()
     /// to setFileLookDelayForTests()) are compiled only into
@@ -252,9 +253,17 @@ signals:
     void fileLoaded(const QString &path);
     /// Playback of `path` stopped. Only Eof and Error mean the file ended on
     /// its own; Stop means it was replaced or stopped.
+    ///
+    /// An Error comes right after loadFailed(), once a look at the file, on
+    /// a thread of its own, has said why it failed: a moment later, or, on a
+    /// network share that has just dropped, after its network timeout. If
+    /// another file is asked for (load()), or playback stopped (stop()),
+    /// meanwhile, or the file had already been replaced when it failed, it
+    /// doesn't come: it would say nothing of what plays now.
     void endOfFile(MpvPlayer::EndReason reason, const QString &path);
     /// Playback of `path` failed; `message` says why in plain words
-    /// (describeLoadError()).
+    /// (describeLoadError()). Comes also for a file replaced meanwhile (see
+    /// endOfFile()), unless that same file was asked for again.
     void loadFailed(const QString &path, const QString &message);
     /// `path` played to its end, but the end came early: the file is cut
     /// short (an unfinished download or copy). What was there played.
@@ -290,7 +299,33 @@ private:
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void readVideoParams();
+    /// What describeLoadError() needs to know of a local file, from the disk.
+    struct FileLook
+    {
+        bool asked = false;   // false: a link, nothing on a disk was asked
+        bool exists = false;
+        bool isFile = false;
+        bool readable = false;
+        qint64 size = -1;
+    };
+    /// Looks at `path` on the disk (any thread): one question, which on a
+    /// network share that has dropped can wait for the network timeout.
+    static FileLook lookAtFile(const QString &path);
+    static QString describeLoadError(const QString &path, int mpvError, const FileLook &look);
+    /// A file that failed, while the disk is asked why (failLoad()).
+    struct Failure
+    {
+        QString path;
+        int error = 0;
+        bool ofNewest = false;   // of the file asked for last, not one before it
+        quint64 loads = 0;       // m_nextLoadToken then
+        quint64 stops = 0;       // m_stops then
+    };
+    /// `path` failed with mpv's `error`: reports it with loadFailed() and
+    /// endOfFile(), once a look at the file, on a thread of its own, has
+    /// said why (finishFailure()).
     void failLoad(const QString &path, int error);
+    void finishFailure(const Failure &failure, const FileLook &look);
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
@@ -335,6 +370,7 @@ private:
     quint64 m_lastLoadToken = 0;              // the last load() asked for
     qint64 m_lastLoadEntry = -1;              // its entry id (-1: mpv hasn't said, 0: any)
     bool m_starting = false;                  // isStarting()
+    quint64 m_stops = 0;                      // stop() calls (failLoad())
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it

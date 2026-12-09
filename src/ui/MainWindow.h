@@ -319,6 +319,9 @@ private:
     void saveVolume();
     /// Idle, and no file asked for: really nothing playing.
     bool nothingLoaded() const;
+    /// No file is on its way any more: if mpv is idle already, the start
+    /// screen shows in a moment, unless one is asked for meanwhile.
+    void settleIfIdle();
     /// The last file has ended and waits on its last frame.
     bool listFinished() const;
     /// Files opened are still to come: a folder (or many files) being read,
