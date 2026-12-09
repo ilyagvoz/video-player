@@ -247,18 +247,20 @@ constexpr qint64 kFirstFileMs = 2000;   // the first file plays within this
 constexpr qint64 kStallMs = 250;        // the window never stops answering longer
 
 // A network drive that is slow to answer (SlowDrive.h): each look at a path
-// on it takes this long (a share at a 100 ms round trip took 0.8-1.8 s for
-// the first look at a film), and the window never stops answering for
-// longer than kNetworkStallMs meanwhile. It waits 0.1 s at most for the
-// drive (the rest of that is its own work).
-constexpr int kSlowLookMs = 600;
+// on it takes this long, and a film's first look is several of them (a
+// share at a 100 ms round trip took 0.8-1.8 s for it). The window never
+// stops answering for longer than kNetworkStallMs meanwhile. It waits 0.1 s
+// at most for the drive (the rest of that is its own work); a window that
+// waited for even one look would stop for longer than that bar.
+constexpr int kSlowLookMs = 300;
 constexpr qint64 kNetworkStallMs = 200;
+static_assert(kSlowLookMs > kNetworkStallMs, "a look the window waits for must fail the bar");
 // A drive that hangs until the test lets it go; at most this long, so a
 // window that waits for it fails the test rather than hang it.
 constexpr int kHeldLookMs = 2000;
-// Each look 0.15 s, over the window's 0.1 s wait: a look at one file
+// Each look 0.12 s, over the window's 0.1 s wait: a look at one file
 // answers well before a look at six.
-constexpr int kOutOfOrderLookMs = 150;
+constexpr int kOutOfOrderLookMs = 120;
 
 /// In a test function: the slow drive works where the tests run on CI
 /// (Linux), and there a test that needs it fails without it, rather than
@@ -1296,7 +1298,7 @@ private slots:
 
     void aFilmOnASlowNetworkDriveDoesNotHoldTheWindow()
     {
-        // One film opened from a network drive that takes 0.6 s to answer
+        // One film opened from a network drive that takes 0.3 s to answer
         // each look at it (a NAS waking its disks, a share on busy Wi-Fi):
         // the window goes on answering while the drive is asked about it,
         // then the film joins the list and plays. The window's own thread
@@ -1376,7 +1378,7 @@ private slots:
         }
         QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
         slowdrive::Scope drive;
-        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
         stall.start();
         m_window->playNext();
@@ -1496,7 +1498,7 @@ private slots:
         m_window->openFiles({film});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({film}), 10000);
         QVERIFY(untilLoaded(*player, film));
-        // Well past the drive's answer (one look at the file, 0.6 s).
+        // Well past the drive's answer (one look at the file, 0.3 s).
         QTest::qWait(3 * kSlowLookMs);
         QCOMPARE(failed.count(), 0);
         QVERIFY2(!m_window->controls()->message().contains(QLatin1String("Can't play")),
@@ -1507,7 +1509,7 @@ private slots:
         giveUp.setSingleShot(true);
         connect(&giveUp, &QTimer::timeout, qApp, [] { QApplication::exit(99); });
         giveUp.start(20000);
-        player->seek(28.5);
+        player->seek(29.5);
         const int code = QApplication::exec();
         giveUp.stop();
         QCOMPARE(code, 0);
@@ -1614,7 +1616,7 @@ private slots:
         m_window->addFiles({m_tree.root});
         QVERIFY(gate.waitUntilHeldAt(m_tree.root));
         slowdrive::Scope drive;
-        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
         stall.start();
         dropAt({subtitles, film}, 0.25);   // left half: "Play now"
@@ -1678,7 +1680,7 @@ private slots:
         QVERIFY(makeFile(e2, kData + QStringLiteral("/clip_160x90.mp4")));
         QVERIFY(makeFile(e1, kData + QStringLiteral("/clip_30s.mp4")));
         slowdrive::Scope drive;
-        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
         stall.start();
         m_window->openFiles({folder});
@@ -1972,9 +1974,13 @@ private slots:
 
     void nothingWaitingStartsAfterThePersonsOwnStop_data()
     {
-        QTest::addColumn<bool>("next");   // Next pressed, or B's row picked
-        QTest::newRow("a row picked") << false;
-        QTest::newRow("Next pressed") << true;
+        QTest::addColumn<QString>("way");   // how the person starts something
+        QTest::newRow("a row picked") << QStringLiteral("row");
+        QTest::newRow("Next pressed") << QStringLiteral("next");
+        QTest::newRow("Play pressed") << QStringLiteral("play");
+        QTest::newRow("Previous pressed") << QStringLiteral("previous");
+        QTest::newRow("Open Files") << QStringLiteral("open");
+        QTest::newRow("folder opened") << QStringLiteral("folder");
     }
 
     void nothingWaitingStartsAfterThePersonsOwnStop()
@@ -1982,20 +1988,31 @@ private slots:
         // A and B are in the list, stopped. From a drive that hangs, the
         // subtitles of a show are added, then a song from the local disk:
         // the song waits for the subtitles, opened first. Meanwhile the
-        // person plays B (picks its row, or presses Next) and stops it.
-        // Once the drive says the subtitles have nothing to play, nothing
-        // starts: the song stopped waiting when B played.
+        // person starts something (picks B's row, presses Next, Play or
+        // Previous, or opens a file or a folder of the local disk) and
+        // stops it. Once the drive says the subtitles have nothing to play,
+        // nothing starts: the song stopped waiting when the person's own
+        // choice played.
         REQUIRE_SLOW_DRIVE();
-        QFETCH(bool, next);
+        QFETCH(QString, way);
         const QString a = kData + QStringLiteral("/clip_30s.mp4");
         const QString b = kData + QStringLiteral("/clip_160x90.mp4");
         const QString song = kData + QStringLiteral("/tone.opus");
         QTemporaryDir share;
         QVERIFY(share.isValid());
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
         const QString subtitles = share.path() + QStringLiteral("/Show/Show S01E01.srt");
         QVERIFY(makeFile(subtitles));
+        const QString c = local.path() + QStringLiteral("/c.mp4");
+        QVERIFY(makeFile(c, b));
         m_window->openFiles({a, b});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        const bool previous = way == QLatin1String("previous");
+        if (previous) {   // B plays, so Previous has A to go back to
+            m_window->playRow(1);
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 10000);
+        }
         m_window->player()->stop();
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
         slowdrive::Scope drive;
@@ -2003,19 +2020,33 @@ private slots:
         m_window->addFiles({subtitles});
         m_window->addFiles({song});
         QCOMPARE(m_window->playlist()->files(), QStringList({a, b, song}));
-        QCOMPARE(m_window->player()->requestedFile(), a);   // the song waits
-        if (next)
-            m_window->playNext();
-        else
+        QCOMPARE(m_window->player()->requestedFile(), previous ? b : a);   // the song waits
+        QString expected = b;
+        if (way == QLatin1String("row")) {
             m_window->playRow(1);
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 10000);
+        } else if (way == QLatin1String("next")) {
+            m_window->playNext();
+        } else if (way == QLatin1String("play")) {
+            m_window->togglePlayPause();
+            expected = a;
+        } else if (previous) {
+            m_window->playPrevious();
+            expected = a;
+        } else if (way == QLatin1String("open")) {
+            m_window->openFiles({c});
+            expected = c;
+        } else {
+            m_window->openFiles({local.path()});
+            expected = c;
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), expected, 10000);
         m_window->player()->stop();
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
         slowdrive::letGo();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         slowdrive::reset();
         QTest::qWait(200);
-        QCOMPARE(m_window->player()->requestedFile(), b);
+        QCOMPARE(m_window->player()->requestedFile(), expected);
         QVERIFY(m_window->player()->isIdle());
     }
 
