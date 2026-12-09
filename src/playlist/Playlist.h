@@ -75,6 +75,9 @@ public:
     /// `reason` (plain words) in its tooltip. Kept by path, so the mark
     /// follows the file when rows move, and comes back if it is added again.
     void setFailed(const QString &path, const QString &reason);
+    /// The same for many files at once (a run of files that are gone), with
+    /// one change report for the rows they span.
+    void setFailed(const QStringList &paths, const QString &reason);
     /// Takes the mark away (the file played after all).
     void clearFailed(const QString &path);
     /// Why `path` could not be played; empty if it is not marked.

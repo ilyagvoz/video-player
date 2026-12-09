@@ -5,6 +5,7 @@
 #include <QFont>
 #include <QMimeData>
 #include <QPersistentModelIndex>
+#include <QSet>
 #include <QUrl>
 
 #include <algorithm>
@@ -269,6 +270,30 @@ void Playlist::setFailed(const QString &path, const QString &reason)
         if (m_files.at(row) == path)
             emitRowChanged(row);
     }
+}
+
+void Playlist::setFailed(const QStringList &paths, const QString &reason)
+{
+    QSet<QString> changed;
+    for (const QString &path : paths) {
+        if (path.isEmpty() || m_failed.value(path) == reason)
+            continue;
+        m_failed.insert(path, reason);
+        changed.insert(path);
+    }
+    if (changed.isEmpty())
+        return;
+    int first = -1;
+    int last = -1;
+    for (int row = 0; row < count(); ++row) {
+        if (changed.contains(m_files.at(row))) {
+            if (first < 0)
+                first = row;
+            last = row;
+        }
+    }
+    if (first >= 0)
+        emit dataChanged(index(first), index(last));
 }
 
 void Playlist::clearFailed(const QString &path)

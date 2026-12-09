@@ -2,6 +2,7 @@
 
 #include "player/MpvVideoWidget.h"
 #include "playlist/MediaFiles.h"
+#include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
@@ -19,6 +20,7 @@
 #include <QDragEnterEvent>
 #include <QDir>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
@@ -56,6 +58,10 @@ constexpr int kSeekBurstMs = 200;
 constexpr int kSeekSettleMs = 250;
 // How long "This file can't be skipped through" shows after a seek key.
 constexpr int kCantSeekMessageMs = 2500;
+// How long the window may spend asking the disk whether the files after one
+// that is gone are there too (only those in its own folder, which has just
+// answered), before it leaves the rest to mpv.
+constexpr int kGoneLookAheadMs = 20;
 const char kVolumeKey[] = "playback/volume";
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
@@ -286,12 +292,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
     connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
-    connect(m_player, &MpvPlayer::fileIncomplete, this, [this](const QString &path) {
-        m_controls->showMessage(tr("%1 ended early: the file is cut short "
-                                   "(an unfinished download or copy?)")
-                                    .arg(QFileInfo(path).fileName()));
-        qWarning("Ended early, the file is cut short: %s", qPrintable(path));
-    });
+    connect(m_player, &MpvPlayer::fileIncomplete, this, &MainWindow::onFileIncomplete);
     connect(m_player, &MpvPlayer::logMessage, this, [](const QString &level, const QString &text) {
         if (level == QLatin1String("error") || level == QLatin1String("fatal") || level == QLatin1String("warn"))
             qWarning("mpv %s: %s", qPrintable(level), qPrintable(text));
@@ -1325,6 +1326,7 @@ void MainWindow::playCurrent()
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    m_gonePath.clear();   // said of the file before
     m_waitingForMore = false;
     // Another file asked for (Next pressed before the file Undo brought back
     // had loaded): Undo's way back is for that file's own load, so a late
@@ -1428,10 +1430,22 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // Stop/Redirect happen when we replace the file ourselves; only a file
     // that ran to its end (or failed) moves the playlist on, and only if it
     // is still the current entry (not one from a list just replaced).
+    const QString gonePath = std::exchange(m_gonePath, QString());
     if (reason != MpvPlayer::EndReason::Eof && reason != MpvPlayer::EndReason::Error)
         return;
     if (!ofCurrent)
         return;
+    if (!gonePath.isEmpty() && gonePath == path) {
+        // It is no longer there: nor, often, are the files after it. They
+        // are passed over in one step, with one note, not one by one.
+        if (const int skipped = skipGoneAfterCurrent(gonePath); skipped > 0) {
+            const QString name = QFileInfo(gonePath).fileName();
+            const QString note = m_goneWhilePlaying
+                ? tr("%1 stopped, and %Ln more were skipped: they are no longer there", nullptr, skipped).arg(name)
+                : tr("Can't play %1 or %Ln more: they are no longer there", nullptr, skipped).arg(name);
+            m_controls->showMessage(note, ControlBar::kMessageMs, name);
+        }
+    }
     advanceOrFinish();
 }
 
@@ -1443,6 +1457,69 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
     m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
+    // Gone, not just unreadable: the files after it may be gone with it (a
+    // folder moved, a drive pulled out). They go in one step as it ends.
+    if (path == m_playlist->current() && missing::isLocal(path) && !QFileInfo::exists(path)) {
+        m_gonePath = path;
+        m_goneWhilePlaying = false;
+    }
+}
+
+void MainWindow::onFileIncomplete(const QString &path)
+{
+    const QString name = QFileInfo(path).fileName();
+    if (missing::isLocal(path) && !QFileInfo::exists(path)) {
+        // Not a file cut short: its drive or folder went away while it
+        // played (a USB stick pulled out, a network share that dropped, the
+        // folder moved). mpv sees that as the data ending early.
+        m_controls->showMessage(tr("%1 stopped: the file is no longer there").arg(name), ControlBar::kMessageMs, name);
+        m_playlist->setFailed(path, tr("it stopped: the file is no longer there"));
+        qWarning("Stopped, the file is no longer there: %s", qPrintable(path));
+        if (path == m_playlist->current()) {
+            m_gonePath = path;
+            m_goneWhilePlaying = true;
+        }
+        return;
+    }
+    m_controls->showMessage(tr("%1 ended early: the file is cut short "
+                               "(an unfinished download or copy?)")
+                                .arg(name));
+    qWarning("Ended early, the file is cut short: %s", qPrintable(path));
+}
+
+int MainWindow::skipGoneAfterCurrent(const QString &gonePath)
+{
+    // A folder above it that is gone (moved, or its drive removed): every
+    // file below that folder is gone too, so those need no question to the
+    // disk at all. Else only the file itself is gone, and the files after
+    // it in its own folder, which has just answered, are asked about, for
+    // a moment at most. What is left of the list is for mpv to try.
+    const QString goneFolder = missing::goneFolder(gonePath);
+    const QString folder = QFileInfo(gonePath).absolutePath();
+    QElapsedTimer clock;
+    clock.start();
+    QStringList skipped;
+    int row = m_playlist->currentIndex() + 1;
+    for (; row < m_playlist->count(); ++row) {
+        const QString next = m_playlist->fileAt(row);
+        bool gone = false;
+        if (!goneFolder.isEmpty())
+            gone = missing::isInside(next, goneFolder);
+        else if (missing::isLocal(next) && QFileInfo(next).absolutePath() == folder
+                 && clock.elapsed() < kGoneLookAheadMs)
+            gone = !QFileInfo::exists(next);
+        if (!gone)
+            break;
+        skipped.append(next);
+    }
+    if (skipped.isEmpty())
+        return 0;
+    m_anyFailed = true;
+    m_playlist->setFailed(skipped, tr("the file is no longer there"));
+    m_playlist->setCurrentIndex(row - 1);   // the list goes on after them
+    qWarning("Skipped %d files after %s: no longer there (%s to %s)", int(skipped.size()), qPrintable(gonePath),
+             qPrintable(skipped.first()), qPrintable(skipped.last()));
+    return int(skipped.size());
 }
 
 void MainWindow::onCurrentRemoved()

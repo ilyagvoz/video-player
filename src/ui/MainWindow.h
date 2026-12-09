@@ -259,6 +259,13 @@ private:
     void showDropZone(bool show);
     void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
+    /// The file that played stopped short (MpvPlayer::fileIncomplete).
+    void onFileIncomplete(const QString &path);
+    /// The current file ended because it is no longer there (gonePath): the
+    /// files right after it that are gone too (deleted, or in a folder or on
+    /// a drive that is gone) are marked and passed over at once, without
+    /// asking mpv for each. Returns how many.
+    int skipGoneAfterCurrent(const QString &gonePath);
     void onCurrentRemoved();
     void updateTitle();
     void updateNavigation();
@@ -347,6 +354,11 @@ private:
     bool m_pendingReplace = true;
     bool m_exitOnEnd = false;
     bool m_anyFailed = false;
+    // The current file, found to be no longer there as it failed to load or
+    // stopped short; the files after it that are gone too are passed over
+    // with it when it ends (onEndOfFile()). Empty otherwise.
+    QString m_gonePath;
+    bool m_goneWhilePlaying = false;   // it played, then stopped (not a failed load)
     bool m_loadPending = false;   // a file was asked for and hasn't started yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;
