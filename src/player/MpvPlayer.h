@@ -179,8 +179,13 @@ public:
     /// are passed on, in order, when the hold ends; those of a file that
     /// has ended are dropped as the next one starts.
     void holdPlaybackRestartsForTests(bool hold);
-    /// Test builds only: the four functions above (holdReadAnswersForTests()
-    /// to holdPlaybackRestartsForTests()) are compiled only into
+    /// Tests: each look at a file that has loaded, on disk (whether it is
+    /// still there, and its size: checkLength()), waits `ms` first, as on a network
+    /// drive that is slow to answer, so a test can tell whether the window
+    /// waits for that look. 0 (the default) waits for nothing.
+    static void setFileLookDelayForTests(int ms);
+    /// Test builds only: the five functions above (holdReadAnswersForTests()
+    /// to setFileLookDelayForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -287,6 +292,7 @@ private:
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
+    void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);
@@ -389,6 +395,8 @@ private:
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
+    bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet
+    double m_heldDuration = -1;      // a length of over a day that waits for that answer (< 0: none)
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)

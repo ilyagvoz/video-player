@@ -28,6 +28,7 @@
 #include <QTest>
 #include <QThread>
 #include <QThreadPool>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -2836,6 +2837,66 @@ private slots:
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
     }
 
+    // On a network drive, one look at a file on disk (its size) can take a
+    // second or more: a NAS whose disks are waking up, a share on slow
+    // Wi-Fi busy with the video's own data. The player looks at each file
+    // as it starts (checkLength()); the window's thread must not wait for
+    // that answer. Nor must what doesn't need it: counting an MP3's frames,
+    // and telling a file that can't be seeked in (raw H.264: a seek ends
+    // playback), which must hold from the start, before any seek is made.
+    void aSlowLookAtTheDiskDoesNotHoldTheWindow()
+    {
+        constexpr int kLookMs = 1500;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] { MpvPlayer::setFileLookDelayForTests(0); });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+
+        // The longest time the event loop didn't run, from each load until
+        // the look has surely answered.
+        QElapsedTimer clock;
+        qint64 last = 0;
+        qint64 longest = 0;
+        QTimer tick;
+        tick.setInterval(5);
+        connect(&tick, &QTimer::timeout, this, [&] {
+            longest = std::max(longest, clock.elapsed() - last);
+            last = clock.elapsed();
+        });
+        clock.start();
+        tick.start();
+
+        player.load(media("vbr_noxing.mp3"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        qint64 loadedAt = clock.elapsed();
+        // Counted well before the look answers (a fast machine: about
+        // 50 ms after loading).
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        const qint64 countedMs = clock.elapsed() - loadedAt;
+
+        player.load(media("raw_160x90.h264"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        loadedAt = clock.elapsed();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        const qint64 noSeekMs = clock.elapsed() - loadedAt;
+        QTest::qWait(int(std::max<qint64>(0, kLookMs + 300 - (clock.elapsed() - loadedAt))));
+        QVERIFY(!player.canSeek());   // still, after the look answered
+        tick.stop();
+        longest = std::max(longest, clock.elapsed() - last);
+        player.stop();
+
+        // A busy shared machine holds a thread back now and then; nowhere
+        // near the look's 1.5 s.
+        QVERIFY2(longest < 700, qPrintable(QStringLiteral("the window's thread stopped for %1 ms").arg(longest)));
+        QVERIFY2(countedMs < kLookMs - 500,
+                 qPrintable(QStringLiteral("the MP3 was counted %1 ms after loading").arg(countedMs)));
+        QVERIFY2(noSeekMs < kLookMs - 500,
+                 qPrintable(QStringLiteral("seeking was turned off %1 ms after loading").arg(noSeekMs)));
+    }
+
     // An MP3's count asks to go on at every frame, and every 64 KB across
     // a stretch with no frame (damage, a big picture in a tag): on a slow
     // drive the stretch takes its time to read too, and the app's exit
@@ -2905,6 +2966,78 @@ private slots:
         player.seek(10);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.position() - 10) < 0.15, qPrintable(QString::number(player.position())));
+    }
+
+    // The same file with an index: FFmpeg then believes the header's 2^30
+    // frames, years. The size that tells it can't be true comes from a
+    // look at the disk, which on a network drive is slow; until it comes,
+    // no such length shows (where a click on the bar would seek years in).
+    void yearsLongAviShowsNoYearsWhileItsSizeIsLookedAt()
+    {
+        QFile in(media("noindex.avi"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QByteArray avi = in.readAll();
+        const auto put32 = [&](qsizetype at, quint32 v) {
+            for (int i = 0; i < 4; ++i)
+                avi[at + i] = char((v >> (8 * i)) & 0xff);
+        };
+        const auto get32 = [&](qsizetype at) {
+            quint32 v = 0;
+            for (int i = 3; i >= 0; --i)
+                v = (v << 8) | quint8(avi[at + i]);
+            return v;
+        };
+        // Index its chunks (written to a pipe, it has none).
+        const qsizetype movi = avi.indexOf("movi");
+        QVERIFY(movi > 0);
+        QByteArray index;
+        qsizetype p = movi + 4;
+        while (p + 8 <= avi.size() && p + 8 + qsizetype(get32(p + 4)) <= avi.size()) {
+            const quint32 size = get32(p + 4);
+            QByteArray entry(16, '\0');
+            entry.replace(0, 4, avi.mid(p, 4));
+            for (int i = 0; i < 4; ++i) {
+                entry[4 + i] = char((0x10u >> (8 * i)) & 0xff);   // a keyframe
+                entry[8 + i] = char((quint32(p - movi) >> (8 * i)) & 0xff);
+                entry[12 + i] = char((size >> (8 * i)) & 0xff);
+            }
+            index += entry;
+            p += 8 + size + (size & 1);
+        }
+        QVERIFY(index.size() > 100 * 16);
+        avi.truncate(p);
+        put32(movi - 4, quint32(p - movi));
+        QByteArray idx1("idx1");
+        idx1.append(4, '\0');
+        avi += idx1 + index;
+        put32(p + 4, quint32(index.size()));
+        put32(4, quint32(avi.size() - 8));
+        const qsizetype avih = avi.indexOf("avih");
+        put32(avih + 8 + 12, get32(avih + 8 + 12) | 0x10);   // AVIF_HASINDEX
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("years.avi"));
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly) && out.write(avi) == avi.size());
+        out.close();
+
+        constexpr int kLookMs = 1500;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] { MpvPlayer::setFileLookDelayForTests(0); });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QList<double> lengths;
+        connect(&player, &MpvPlayer::durationChanged, this, [&](double s) { lengths << s; });
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QTest::qWait(kLookMs + 300);   // the look has answered
+        QVERIFY2(std::abs(player.duration() - 12.0) < 0.15, qPrintable(QString::number(player.duration())));
+        for (double s : std::as_const(lengths))
+            QVERIFY2(s < 24 * 3600, qPrintable(QString::number(s, 'f', 1)));
     }
 
     // An AVI's count asks to go on at every chunk. Told to stop partway, it

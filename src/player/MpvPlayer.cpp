@@ -29,6 +29,7 @@
 #include <cmath>
 #include <clocale>
 #include <cstring>
+#include <thread>
 #include <utility>
 
 // Every seek: asked for, sent, taken by mpv, done, and where it landed. Off
@@ -85,6 +86,20 @@ constexpr quint64 kReadReplyTag = quint64(1) << 55;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
+
+#ifdef VP_TEST_HOOKS
+// setFileLookDelayForTests().
+std::atomic<int> g_fileLookDelayMs{0};
+#endif
+
+// Lives as long as the program, on the window's thread (made by the first
+// player): the answers of the threads that look at a file on disk are
+// handed to it, never to a player that may be deleted meanwhile.
+QObject *fileLookPostbox()
+{
+    static QObject *box = new QObject;
+    return box;
+}
 
 #ifdef VP_TEST_HOOKS
 // The test hooks' state, test builds only (src/CMakeLists.txt), per player.
@@ -536,6 +551,11 @@ void MpvPlayer::setReadDelayForTests(int ms)
 }
 
 #ifdef VP_TEST_HOOKS
+void MpvPlayer::setFileLookDelayForTests(int ms)
+{
+    g_fileLookDelayMs = std::max(0, ms);
+}
+
 void MpvPlayer::holdReadAnswersForTests(bool hold)
 {
     g_testHolds[this].holdReads = hold;
@@ -1067,16 +1087,10 @@ void MpvPlayer::endSeek(bool landed)
 
 void MpvPlayer::checkLength()
 {
-    const QFileInfo info(m_currentFile);
-    if (!info.isFile())
-        return;   // a URL, or gone
-    m_fileBytes = info.size();
+    if (m_currentFile.contains(QLatin1String("://")))
+        return;   // a URL: no file to count, and mpv knows how to seek it
     const quint64 generation = m_fileGeneration;
-    // An AVI that claims years: estimate from the bitrate until its frames
-    // are counted (PropDuration checks each length mpv reports; this
-    // catches the one it already has).
-    if (medialength::implausibleVideoLength(m_duration, m_fileBytes))
-        startLengthEstimate(m_duration);
+    m_fileSizeAsked = true;
     // MPEG audio and AVI: count the frames, off the GUI thread (milliseconds
     // for a song, well under a second for a file of gigabytes). A VBR MP3
     // without a length header, or an AVI whose header was never filled in,
@@ -1086,7 +1100,9 @@ void MpvPlayer::checkLength()
     // mpv's core is busy starting the decoders and the video output, and a
     // plain read waits for it, freezing the window for 0.2-0.5 s at the
     // start of every file on a slow computer. The answer comes as an event
-    // (countFramesIfNeeded()).
+    // (countFramesIfNeeded()). It also says whether the file can be seeked
+    // in at all (medialength::seekingFor()), so it is asked at once, not
+    // after the look at the disk below.
     //
     // Its tracks first, the same way: a RealMedia file with RealAudio 14.4
     // sound alone can't be seeked in, whatever length it states
@@ -1097,6 +1113,39 @@ void MpvPlayer::checkLength()
     mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
     mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+
+    // Its size, asked on a thread of its own: on a network drive each look
+    // at the disk is a round trip to the server, which a busy share, a slow
+    // Wi-Fi or a NAS whose disks are waking up stretches to a second or
+    // more, and the window must not stop answering at the start of every
+    // file. Used once it comes, if the same file still plays.
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    std::thread([self, box, path = m_currentFile, generation] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;   // -1: gone
+        QMetaObject::invokeMethod(box, [self, generation, bytes] {
+            if (self && self->m_fileGeneration == generation)
+                self->applyFileSize(bytes);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void MpvPlayer::applyFileSize(qint64 bytes)
+{
+    m_fileSizeAsked = false;
+    if (bytes >= 0)
+        m_fileBytes = bytes;   // else gone: lengths go on as they are
+    // A length of over a day that came meanwhile (an AVI that claims years)
+    // is judged now, against the size (applyDuration()). Unless its frames
+    // were counted first: then the count stands.
+    const double held = std::exchange(m_heldDuration, -1.0);
+    if (held >= 0 && m_durationOverride < 0)
+        applyDuration(held);
 }
 
 QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
@@ -1142,6 +1191,11 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg,
                                           live = m_liveGeneration, quick = m_motionJpegQuickCountBytes,
                                           countBig = m_motionJpegCounted] {
+        // A pipe or a device named like a film: nothing to count, and
+        // opening a pipe that nobody writes would wait for ever (and quit
+        // waits for this pool).
+        if (!QFileInfo(path).isFile())
+            return;
         if (motionJpeg) {
             // Estimated first where counting takes a while (a big file,
             // maybe on a slow disk), then counted. Until then an estimate
@@ -1225,6 +1279,14 @@ void MpvPlayer::applyDuration(double seconds)
             setDurationOverride(read);
         return;
     }
+    if (m_fileSizeAsked && seconds > 24 * 3600) {
+        // Over a day, while the file's size is still being looked at
+        // (checkLength()): the size tells whether it can be true, so it
+        // waits for it (applyFileSize()), and isn't shown meanwhile.
+        m_heldDuration = seconds;
+        return;
+    }
+    m_heldDuration = -1;
     if (m_fileWasLoaded && medialength::implausibleVideoLength(seconds, m_fileBytes)) {
         startLengthEstimate(seconds);
         return;
@@ -1534,6 +1596,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_seekWaitsForFirstPicture = true;
         }
         m_fileBytes = 0;
+        m_fileSizeAsked = false;
+        m_heldDuration = -1;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
         m_soundTimesFixed = false;
