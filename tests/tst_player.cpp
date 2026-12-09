@@ -453,6 +453,19 @@ class TestPlayer : public QObject
 {
     Q_OBJECT
 private slots:
+    // TEMPORARY, not to merge: a deliberate crash on a side thread (a thread
+    // pool's, like the length count's) while the test waits, to show the
+    // crash report on CI. The next commit takes it out again.
+    void temporaryCrashOnASideThread()
+    {
+        QThreadPool::globalInstance()->start([] {
+            QThread::msleep(100);
+            volatile int *nowhere = nullptr;
+            *nowhere = 1;
+        });
+        QTest::qWait(2000);
+    }
+
     void initTestCase()
     {
         qRegisterMetaType<MpvPlayer::EndReason>();
