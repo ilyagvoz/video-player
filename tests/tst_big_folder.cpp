@@ -1,9 +1,10 @@
 // Opening a big folder: 2,000 files in subfolders, with the other things
 // such folders hold (tests/BigFolder.h). Times how long it takes until the
 // list shows and the first file plays, and how long the window stops
-// answering meanwhile. Holds each open and drop to the owner's bar: the
-// first file plays within 2 s, and the window never stops answering for
-// more than 0.25 s at a time (it takes about 0.1 s and 0.02 s here).
+// answering meanwhile and for half a second after the reading ends. Holds
+// each open and drop to the owner's bar: the first file plays within 2 s,
+// and the window never stops answering for more than 0.25 s at a time (it
+// takes about 0.1 s and 0.08 s here).
 //
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
@@ -1065,6 +1066,14 @@ private:
         while ((t.allRows < 0 || t.playing < 0) && limit.elapsed() < 60000)
             QTest::qWait(5);
         look();
+        // Keep watching a little past the end of the reading: a freeze the
+        // end of a reading leaves behind (work it queues, or the first file
+        // settling) is as bad for the viewer as one during it. Then one last
+        // reading, so a freeze still going on now counts too.
+        while (m_window->isReadingFolders() && limit.elapsed() < 60000)
+            QTest::qWait(5);
+        QTest::qWait(500);
+        stall.tick();
         stall.stop();
         t.longestStall = stall.longest();
         t.longestStallWall = stall.longestWall();
@@ -1086,9 +1095,10 @@ private:
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
         // The owner's bar (kFirstFileMs, kStallMs). Here the first file
-        // plays after about 0.05 s and the window stops for 0.02 s at most,
-        // 0.1 s beside full CPU load, so a miss is a real slowdown, not a
-        // slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). The waits
+        // plays after about 0.05 s and the window stops for 0.08 s at most,
+        // also beside full CPU load (most of it in the half second after the
+        // reading ends), so a miss is a real slowdown,
+        // not a slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). The waits
         // for a CPU are left out of the stall (StallMeter): they are the
         // machine's, not the app's.
         QVERIFY2(t.call < kStallMs, qPrintable(QStringLiteral("the %1 call itself took %2 ms").arg(how).arg(t.call)));
@@ -1096,7 +1106,7 @@ private:
                  qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
         QVERIFY2(t.longestStall < kStallMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU) "
-                                           "while the folder was read (%3)")
+                                           "while the folder was read or just after (%3)")
                                 .arg(t.longestStall).arg(t.longestStallWall).arg(how)));
         QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
     }
