@@ -2897,6 +2897,109 @@ private slots:
                  qPrintable(QStringLiteral("seeking was turned off %1 ms after loading").arg(noSeekMs)));
     }
 
+    // A file that fails is reported once a look at it says why (is it still
+    // there?), and that look is taken on a thread of its own: on a network
+    // share that has just dropped it can wait for the network timeout. So
+    // loadFailed(), then endOfFile(Error), come late, and the window's
+    // thread goes on meanwhile. If another file is asked for, or playback
+    // is stopped, before the answer, its end doesn't come (a playlist would
+    // move on past what the user asked for); its note does, unless the same
+    // file was asked for again, which reports for itself.
+    void aFailedFileIsReportedOnceTheDiskSaysWhy()
+    {
+        constexpr int kLookMs = 2000;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] { MpvPlayer::setFileLookDelayForTests(0); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // One player each, side by side, so the waits for the look overlap:
+        // left alone, another file asked for, the same file asked for again
+        // (it is back), stopped.
+        enum { Alone, Other, Again, Stopped, Count };
+        std::vector<QStringList> events(Count);
+        std::vector<int> mpvFailed(Count, 0);
+        std::vector<std::unique_ptr<MpvPlayer>> players;   // after what they report into, so gone first
+        QStringList gone;
+        for (int i = 0; i < Count; ++i) {
+            gone.append(dir.filePath(QStringLiteral("gone %1.mp4").arg(i)));
+            players.push_back(std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless));
+            MpvPlayer *player = players.back().get();
+            showLog(*player);
+            player->pause();
+            connect(player, &MpvPlayer::loadFailed, this, [&events, i](const QString &path, const QString &why) {
+                events[i].append(QStringLiteral("failed %1: %2").arg(QFileInfo(path).fileName(), why));
+            });
+            connect(player, &MpvPlayer::endOfFile, this, [&events, i](MpvPlayer::EndReason reason, const QString &path) {
+                if (reason == MpvPlayer::EndReason::Error)
+                    events[i].append(QStringLiteral("error end %1").arg(QFileInfo(path).fileName()));
+            });
+            // mpv's own word that it couldn't open it, which comes just
+            // before its end of the file.
+            connect(player, &MpvPlayer::logMessage, this, [&mpvFailed, i](const QString &, const QString &text) {
+                if (text.contains(QLatin1String("Failed to open")))
+                    ++mpvFailed[i];
+            });
+        }
+
+        // The longest time the event loop didn't run.
+        QElapsedTimer clock;
+        qint64 last = 0;
+        qint64 longest = 0;
+        QTimer tick;
+        tick.setInterval(5);
+        connect(&tick, &QTimer::timeout, this, [&] {
+            longest = std::max(longest, clock.elapsed() - last);
+            last = clock.elapsed();
+        });
+        clock.start();
+        tick.start();
+
+        for (int i = 0; i < Count; ++i)
+            players[i]->load(gone.at(i));
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(mpvFailed.begin(), mpvFailed.end(), [](int n) { return n > 0; }),
+                                 kTimeoutMs);
+        QTest::qWait(100);   // its end, read right after
+        const qint64 failedAt = clock.elapsed();
+        for (int i = 0; i < Count; ++i)
+            QVERIFY2(events[i].isEmpty(), qPrintable(events[i].join(QStringLiteral("; "))));   // the look takes 2 s
+
+        QSignalSpy loadedOther(players[Other].get(), &MpvPlayer::fileLoaded);
+        players[Other]->load(media("clip_160x90.mp4"));
+        QVERIFY(QFile::copy(media("clip_160x90.mp4"), gone.at(Again)));
+        QSignalSpy loadedAgain(players[Again].get(), &MpvPlayer::fileLoaded);
+        players[Again]->load(gone.at(Again));
+        players[Stopped]->stop();
+        QVERIFY(loadedOther.wait(kTimeoutMs));
+        QTRY_COMPARE_WITH_TIMEOUT(loadedAgain.count(), 1, kTimeoutMs);
+        QVERIFY2(clock.elapsed() - failedAt < kLookMs - 500, "mpv took too long to load the other files");
+        for (int i = 0; i < Count; ++i)
+            QVERIFY2(events[i].isEmpty(), qPrintable(events[i].join(QStringLiteral("; "))));
+
+        const QString why = MpvPlayer::goneReason();
+        QTRY_COMPARE_WITH_TIMEOUT(events[Alone],
+                                  QStringList({QStringLiteral("failed gone 0.mp4: ") + why,
+                                               QStringLiteral("error end gone 0.mp4")}),
+                                  kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(events[Stopped], QStringList({QStringLiteral("failed gone 3.mp4: ") + why}),
+                                  kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(events[Other], QStringList({QStringLiteral("failed gone 1.mp4: ") + why}),
+                                  kTimeoutMs);
+        QTest::qWait(300);   // nothing more comes
+        QCOMPARE(events[Alone].size(), 2);
+        QCOMPARE(events[Other].size(), 1);
+        QCOMPARE(events[Stopped].size(), 1);
+        QVERIFY2(events[Again].isEmpty(), qPrintable(events[Again].join(QStringLiteral("; "))));
+        QCOMPARE(players[Again]->currentFile(), gone.at(Again));
+        QVERIFY(!players[Again]->isIdle());
+        tick.stop();
+        longest = std::max(longest, clock.elapsed() - last);
+        for (auto &player : players)
+            player->stop();
+        // A busy shared machine holds a thread back now and then; nowhere
+        // near the look's 2 s.
+        QVERIFY2(longest < 700, qPrintable(QStringLiteral("the window's thread stopped for %1 ms").arg(longest)));
+    }
+
     // An MP3's count asks to go on at every frame, and every 64 KB across
     // a stretch with no frame (damage, a big picture in a tag): on a slow
     // drive the stretch takes its time to read too, and the app's exit
