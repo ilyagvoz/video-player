@@ -13,21 +13,31 @@ namespace medialength {
 /// counting its frames: a VBR MP3 without a Xing or VBRI header doesn't say
 /// how long it is, and FFmpeg guesses from the bitrate of its first frames,
 /// which can be off by half or more. Reads the whole file, which takes
-/// milliseconds for a song and well under a second for hours of audio, so
-/// call it off the GUI thread. Nothing if `path` isn't MPEG audio.
-std::optional<double> scanMpegAudio(const QString &path);
+/// milliseconds for a song from the disk cache, and as long as the disk
+/// takes to read it otherwise (14 s for 2 hours of audio at 10 MB/s), so
+/// call it off the GUI thread. Asks `goOn` at every frame, and every 64 KB
+/// where there is none, and stops (nothing) when it says no: the app's exit
+/// waits for it otherwise. Nothing if `path` isn't MPEG audio.
+std::optional<double> scanMpegAudio(const QString &path, const std::function<bool()> &goOn = {});
 
 /// The length of an AVI file, in seconds, by counting its video frames:
 /// an AVI whose header was never filled in (written to a pipe, or by a
 /// capture that stopped) claims 2^30 frames, and has no index to count.
-/// Reads each chunk's 8-byte header, so call it off the GUI thread. Nothing
-/// if `path` isn't an AVI with a video stream.
-std::optional<double> scanAvi(const QString &path);
+/// Reads each chunk's 8-byte header, which on a slow drive takes about as
+/// long as reading the file, so call it off the GUI thread. Asks `goOn` at
+/// every chunk, and stops (nothing) when it says no. Nothing if `path`
+/// isn't an AVI with a video stream.
+std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn = {});
 
 /// FFmpeg's raw Motion JPEG reader gives a file no rate of its own: it
 /// reads every one at its "framerate" option's default, 25 pictures a
 /// second (mpv's container-fps), which the app leaves as it is.
 constexpr double kMotionJpegRate = 25.0;
+
+/// countMotionJpeg() searches a stretch with no picture in it this much at
+/// a time: 0.2 s's reading on a slow drive (10 MB/s), well under a
+/// millisecond's from the disk cache.
+constexpr qint64 kMotionJpegSearchPart = 2LL * 1024 * 1024;
 
 /// How many pictures a raw Motion JPEG file holds (JPEG pictures one after
 /// another, as webcams and IP cameras save them to .mjpeg/.mjpg), which
@@ -36,8 +46,8 @@ constexpr double kMotionJpegRate = 25.0;
 /// cache, as long as the disk takes to read it otherwise. Pictures start
 /// with a JPEG start marker followed by another marker; one inside a
 /// picture's header (a thumbnail) isn't counted. Asks `goOn` at every
-/// picture, and every 8 MB where there is none, and stops (nothing) when
-/// it says no. Call it off the GUI thread.
+/// picture, and every kMotionJpegSearchPart bytes where there is none, and
+/// stops (nothing) when it says no. Call it off the GUI thread.
 /// Nothing if `path` doesn't start with a JPEG picture.
 std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
 
@@ -50,10 +60,15 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
 /// slow drive the 256 reads can take seconds.
 std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
 
-/// For tests: countMotionJpeg() waits this long after each picture, so a
-/// small file counts as slowly as a big one on a slow drive. 0, the
-/// default, waits not at all.
-void setMotionJpegCountPauseForTests(int microseconds);
+/// For tests: each count of a file's length (countMotionJpeg(),
+/// scanMpegAudio(), scanAvi(), ra144fix::soundSeconds()) waits this long
+/// at each step (a picture, a frame, a chunk, a packet), so a small file
+/// counts as slowly as a big one on a slow drive. 0, the default, waits
+/// not at all.
+void setScanPauseForTests(int microseconds);
+
+/// Waits as setScanPauseForTests() says: each count calls it at each step.
+void pauseForTests();
 
 /// A raw Motion JPEG file up to this size is counted at once; a bigger one
 /// is estimated first, then counted (MpvPlayer).

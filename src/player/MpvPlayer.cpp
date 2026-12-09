@@ -429,9 +429,9 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 
 MpvPlayer::~MpvPlayer()
 {
-    // A Motion JPEG count still running stops at its next check (the next
-    // picture, or 8 MB on):
-    // the app's exit waits for it otherwise.
+    // A count of a file's length still running (Motion JPEG pictures, MPEG
+    // audio frames, AVI chunks, RealAudio packets) stops at its next check
+    // (countFramesIfNeeded()): the app's exit waits for it otherwise.
     m_liveGeneration->store(~quint64(0));
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
     if (m_localStreams) {
@@ -983,9 +983,13 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                 tell(*pictures, true);
             return;
         }
-        const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path)
-                                              : mpegAudio ? medialength::scanMpegAudio(path)
-                                                          : medialength::scanAvi(path);
+        // The same for the others: on a slow drive each reads about the
+        // whole file, and stops at its next frame, chunk or packet once
+        // the player is closed or the next file starts.
+        const auto goOn = [&] { return live->load() == generation; };
+        const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path, goOn)
+                                              : mpegAudio ? medialength::scanMpegAudio(path, goOn)
+                                                          : medialength::scanAvi(path, goOn);
         if (!seconds)
             return;
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
