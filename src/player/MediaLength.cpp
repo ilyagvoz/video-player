@@ -175,6 +175,140 @@ std::optional<double> scanAvi(const QString &path)
     return std::nullopt;
 }
 
+namespace {
+
+// The next JPEG start marker (FF D8) followed by another marker, at or
+// after `from` and before `until`; -1 if none.
+qint64 nextPicture(const uchar *data, qint64 from, qint64 until)
+{
+    for (qint64 p = from; p + 3 <= until;) {
+        const void *ff = std::memchr(data + p, 0xFF, size_t(until - 2 - p));
+        if (!ff)
+            return -1;
+        p = static_cast<const uchar *>(ff) - data;
+        if (data[p + 1] == 0xD8 && data[p + 2] == 0xFF)
+            return p;
+        ++p;
+    }
+    return -1;
+}
+
+// Past the header of the picture that starts at `at`: its marker segments,
+// each with its size (a thumbnail in one holds markers of its own), up to
+// and with the first scan's header. Its coded data, which follows, holds no
+// FF D8: a coded FF is followed by 00 or a restart marker.
+qint64 pastHeader(const uchar *data, qint64 at, qint64 size)
+{
+    qint64 p = at + 2;
+    while (p + 4 <= size && data[p] == 0xFF) {
+        const uchar marker = data[p + 1];
+        if (marker == 0xFF) {   // fill
+            ++p;
+            continue;
+        }
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD9)) {   // no size
+            p += 2;
+            continue;
+        }
+        p += 2 + ((qint64(data[p + 2]) << 8) | data[p + 3]);
+        if (marker == 0xDA)   // start of scan
+            break;
+    }
+    return std::min(p, size);
+}
+
+} // namespace
+
+namespace {
+
+// The file mapped (only the pages looked at are read), or, where it can't
+// be, read whole up to `readUpTo` bytes. Null if neither, or if it doesn't
+// start with a JPEG picture.
+const uchar *openMotionJpeg(QFile &file, QByteArray &buffer, qint64 readUpTo)
+{
+    if (!file.open(QIODevice::ReadOnly) || file.size() < 4)
+        return nullptr;
+    const uchar *data = file.map(0, file.size());
+    if (!data) {
+        if (file.size() > readUpTo)
+            return nullptr;
+        buffer = file.readAll();
+        if (buffer.size() != file.size())
+            return nullptr;
+        data = reinterpret_cast<const uchar *>(buffer.constData());
+    }
+    return nextPicture(data, 0, 3) == 0 ? data : nullptr;
+}
+
+} // namespace
+
+std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn)
+{
+    QFile file(path);
+    QByteArray buffer;
+    const uchar *data = openMotionJpeg(file, buffer, kMotionJpegQuickCountBytes);
+    if (!data)
+        return std::nullopt;
+    const qint64 size = file.size();
+    double pictures = 0;
+    qint64 askAt = 0;
+    for (qint64 p = 0; p >= 0; p = nextPicture(data, pastHeader(data, p, size), size)) {
+        ++pictures;
+        if (goOn && p >= askAt) {
+            if (!goOn())
+                return std::nullopt;
+            askAt = p + 64LL * 1024 * 1024;
+        }
+    }
+    return pictures;
+}
+
+std::optional<double> estimateMotionJpeg(const QString &path)
+{
+    QFile file(path);
+    QByteArray buffer;
+    const uchar *data = openMotionJpeg(file, buffer, kMotionJpegQuickCountBytes);
+    if (!data)
+        return std::nullopt;
+    const qint64 size = file.size();
+    // At each of 256 places spread evenly over the bytes, the pictures a
+    // byte holds there: from the first picture that starts after the
+    // place, the next two pictures over the bytes they take (a picture's
+    // bytes run from its start to the next one's). The file holds its size
+    // times their mean. (Not all the pictures measured over all their
+    // bytes: the places fall where the bytes are, in the big pictures of a
+    // busy scene, so a still scene's small ones would hardly count.) The
+    // first start found may be a thumbnail inside a picture: measuring
+    // starts at the start after it.
+    constexpr int kPlaces = 256;
+    constexpr int kPicturesEach = 2;
+    constexpr qint64 kLookFor = 16LL * 1024 * 1024;   // past damage, at most
+    double perByte = 0;
+    int measured = 0;
+    for (int i = 0; i < kPlaces; ++i) {
+        const qint64 place = size / kPlaces * i;
+        qint64 p = nextPicture(data, place, std::min(size, place + kLookFor));
+        if (p >= 0)
+            p = nextPicture(data, pastHeader(data, p, size), std::min(size, p + kLookFor));
+        qint64 bytes = 0;
+        int pictures = 0;
+        for (; p >= 0 && pictures < kPicturesEach; ++pictures) {
+            const qint64 next = nextPicture(data, pastHeader(data, p, size), std::min(size, p + kLookFor));
+            if (next < 0)
+                break;
+            bytes += next - p;
+            p = next;
+        }
+        if (pictures > 0) {
+            perByte += double(pictures) / bytes;
+            ++measured;
+        }
+    }
+    if (measured < kPlaces / 2)
+        return std::nullopt;   // hardly any pictures where they were looked for
+    return double(size) * perByte / measured;
+}
+
 bool implausibleVideoLength(double seconds, qint64 bytes)
 {
     return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;
@@ -194,12 +328,17 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
     // where it was asked to (a skip to 1, 2, 3 and 5.5 s in an 8 s file,
     // written to a pipe and to a file). RealAudio 1.0 (".ra" 0xfd) has no
     // packets to put right, and still fails.
-    // Raw MJPEG is "jpeg_pipe" as FFmpeg guesses it, and "mjpeg" as the app
-    // opens a .mjpeg/.mjpg file (LocalStreams.h, isRawMotionJpeg()).
+    // Raw MJPEG is "jpeg_pipe" as FFmpeg guesses it (any seek stops it), and
+    // "mjpeg" as the app opens a .mjpeg/.mjpg file (LocalStreams.h,
+    // isRawMotionJpeg()). FFmpeg's raw Motion JPEG reader numbers the
+    // pictures as it reads them, 25 a second, and finds a place by reading
+    // on to it (once: it keeps the places it has read): with mpv 0.37 and
+    // 0.42, a seek forward, back, or past the end (to the last picture)
+    // lands on the picture FFmpeg decodes at that time, in 0.1 s through
+    // 150 MB, 1.2 s through 1.5 GB read from the disk cache.
     static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
                                         QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
-                                        QStringLiteral("mjpeg"), QStringLiteral("swf"),
-                                        QStringLiteral("roq")};
+                                        QStringLiteral("swf"), QStringLiteral("roq")};
     Seeking s;
     if (kNoSeek.contains(format)) {
         s.canSeek = false;

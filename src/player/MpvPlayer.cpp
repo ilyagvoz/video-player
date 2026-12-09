@@ -933,11 +933,50 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // guesses from the bitrate. Its frames say (ra144fix::soundSeconds()).
     const bool ra144 = format == QLatin1String("rm") && m_soundTimesFixed
                        && m_audioOnlyCodec == QLatin1String("ra_144");
-    if (!mpegAudio && !avi && !ra144)
+    // Raw Motion JPEG, as the app opens a .mjpeg/.mjpg file: mpv's length
+    // is how far it has read (1.4 s at the start). Unknown until its
+    // pictures are counted, or their number estimated, a moment from now.
+    const bool motionJpeg = format == QLatin1String("mjpeg");
+    if (!mpegAudio && !avi && !ra144 && !motionJpeg)
         return;
+    if (motionJpeg) {
+        setDurationOverride(0);
+        m_durationEstimated = true;
+    }
     QPointer<MpvPlayer> self(this);
     const QString path = m_currentFile;
-    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144] {
+    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg,
+                                          live = m_liveGeneration, quick = m_motionJpegQuickCountBytes,
+                                          countBig = m_motionJpegCounted] {
+        if (motionJpeg) {
+            // Estimated first where counting takes a while (a big file,
+            // maybe on a slow disk), then counted. Until then an estimate
+            // that playback, or mpv's reading, passes was short, and grows
+            // (PropTimePos, applyDuration()); a seek past the file's end
+            // ends it, as at the end of any file.
+            const auto tell = [&](double pictures, bool exact) {
+                QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, pictures, exact] {
+                    if (!self || self->m_fileGeneration != generation)
+                        return;
+                    const double s = pictures / medialength::kMotionJpegRate;
+                    qInfo("mpv: raw Motion JPEG, %s %.0f pictures: %.1f s", exact ? "counted" : "estimated",
+                          pictures, s);
+                    self->m_durationEstimated = !exact;
+                    self->setDurationOverride(exact ? s : std::max(s, self->m_position));
+                }, Qt::QueuedConnection);
+            };
+            if (QFileInfo(path).size() > quick) {
+                if (const std::optional<double> pictures = medialength::estimateMotionJpeg(path))
+                    tell(*pictures, false);
+                if (!countBig)
+                    return;
+            }
+            const std::optional<double> pictures
+                = medialength::countMotionJpeg(path, [&] { return live->load() == generation; });
+            if (pictures)
+                tell(*pictures, true);
+            return;
+        }
         const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path)
                                               : mpegAudio ? medialength::scanMpegAudio(path)
                                                           : medialength::scanAvi(path);
@@ -972,8 +1011,15 @@ void MpvPlayer::startLengthEstimate(double claimed)
 
 void MpvPlayer::applyDuration(double seconds)
 {
-    if (m_durationOverride >= 0)
-        return;   // the file's own length is wrong (checkLength())
+    if (m_durationOverride >= 0) {
+        // The file's own length is wrong (checkLength()). In raw Motion
+        // JPEG mpv's is how far it has read: past an estimate, the
+        // estimate was short (the last picture read lasts 1/25 s).
+        if (m_durationEstimated && m_durationOverride > 0 && m_fileFormat == QLatin1String("mjpeg")
+            && seconds + 1 / medialength::kMotionJpegRate > m_durationOverride)
+            setDurationOverride(seconds + 1 / medialength::kMotionJpegRate);
+        return;
+    }
     if (m_fileWasLoaded && medialength::implausibleVideoLength(seconds, m_fileBytes)) {
         startLengthEstimate(seconds);
         return;
@@ -1219,6 +1265,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         resetSeeking();
         ++m_fileGeneration;
+        m_liveGeneration->store(m_fileGeneration);
         m_bitrateTimer->stop();
         m_durationOverride = -1;
         m_durationEstimated = false;

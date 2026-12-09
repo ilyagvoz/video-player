@@ -139,6 +139,27 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   forward to the target, so a click far into a big one can take a few
   seconds. A merely truncated AVI (an interrupted download) already gets a
   sensible length from FFmpeg.
+- **Raw Motion JPEG** (.mjpeg, .mjpg: JPEG pictures one after another, as
+  webcams and IP cameras save them) says no length and has no index. The
+  player opens it with FFmpeg's raw Motion JPEG reader (see "Files no seek
+  works in" for the other way FFmpeg reads it), which numbers the pictures
+  25 a second as it reads them and finds a place by reading on to it, once:
+  with mpv 0.37 and 0.42, a seek forward or back lands on the picture at
+  that time (in a 60 s file whose noise changes with every picture, the
+  one FFmpeg decodes there: 26-27 dB alike, 16 dB for the pictures either
+  side of it), in 0.1 s through 150 MB and 1.2-3.6 s through 1.5-3.3 GB in the
+  disk cache, and at once after that. mpv's length is how far it has read
+  (1.4 s at the start). The player counts the pictures in the background
+  (`medialength::countMotionJpeg`: a picture's start marker, skipping its
+  header, so a thumbnail in it doesn't count; about 0.3 s a GB from the
+  disk cache, the disk's own speed otherwise) and shows no length until
+  then. A file over 256 MB first gets an estimate, in milliseconds: the
+  pictures a byte holds, measured at 256 places, times the file's size
+  (`medialength::estimateMotionJpeg`; within 0.3 % in camera-like files of
+  60 s to 10 min, 3-20 % off in files whose scene swaps between still and
+  busy many times). Until the count replaces it, an estimate that playback
+  or mpv's reading passes grows; a seek past the true end ends the file,
+  as at the end of any file.
 
 ## A seek that can't be made
 
@@ -154,8 +175,9 @@ exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 
 Some formats have no index and no timestamps to find a place by, and
 FFmpeg can't seek in them at all, though mpv calls every local file
-seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac and
-MJPEG, Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
+seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac,
+MJPEG under another name than .mjpeg/.mjpg (FFmpeg's guess, "jpeg_pipe";
+see above for those two), Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
 files that start ".ra" 0xfd: 14.4 sound with no packets, an older format
 than the RealMedia FFmpeg writes, with nothing to put right; and RealMedia
 with 14.4 sound alone that isn't read through the stream above). A seek there, even back to the start, ends playback: the

@@ -2828,7 +2828,7 @@ private slots:
     void fileThatCantSeekPlaysOnThroughASeek()
     {
         using medialength::seekingFor;
-        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "mjpeg", "swf", "roq"}) {
+        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq"}) {
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 0).canSeek, format);
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 12.5).canSeek, format);   // an estimate
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).clockRuns, format);
@@ -2855,7 +2855,7 @@ private slots:
         QVERIFY(seekingFor(QStringLiteral("rm"), 3600, QStringLiteral("ac3")).canSeek);
         QVERIFY(seekingFor(QStringLiteral("mov,mp4,m4a,3gp,3g2,mj2"), 30, QStringLiteral("ra_144")).canSeek);
         // Raw streams FFmpeg does seek in, also without a length.
-        for (const char *format : {"mpegvideo", "h263", "h261", "obu", "mlp", "truehd", "mov,mp4,m4a,3gp,3g2,mj2", ""})
+        for (const char *format : {"mpegvideo", "h263", "h261", "obu", "mlp", "truehd", "mov,mp4,m4a,3gp,3g2,mj2", "mjpeg", ""})
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).canSeek, format);
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -2937,14 +2937,225 @@ private slots:
         QCOMPARE(loaded.first().first().toString(), path);   // by its own name
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
                                   QStringLiteral("mjpeg"), kTimeoutMs);
-        // FFmpeg can't seek in raw MJPEG under either name: the seek bar
-        // leaves it playing (medialength::seekingFor()).
-        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        // Its length is its pictures' (raw MJPEG says none), and it seeks
+        // (rawMotionJpegShowsItsLengthAndSeeks).
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 1.0) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
         player.play();
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         // The last picture shows at 0.96 s.
         QVERIFY2(furthest > 0.85, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
+    }
+
+    // Raw Motion JPEG for the tests below: `pictures` of the pictures in
+    // tests/data, one after another, as a camera writes them.
+    static QByteArray motionJpeg(const QList<QPair<QByteArray, int>> &pictures)
+    {
+        QByteArray out;
+        for (const auto &[jpeg, times] : pictures)
+            out += jpeg.repeated(times);
+        return out;
+    }
+    static QByteArray picture(const char *name)
+    {
+        QFile f(media(name));
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    static bool writeFile(const QString &path, const QByteArray &bytes)
+    {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+    }
+
+    // Raw Motion JPEG says no length: its pictures are counted, a picture's
+    // thumbnail (in its header, with start markers of its own) not among
+    // them. Estimated from a few places in it, the number is near.
+    void motionJpegPicturesAreCounted()
+    {
+        const QByteArray big = picture("jpeg_160x90.mjpeg");
+        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        QVERIFY(big.startsWith("\xff\xd8\xff") && small.startsWith("\xff\xd8\xff"));
+        // An Exif segment holding a JPEG thumbnail, right after the start.
+        const QByteArray exif = QByteArray("Exif\0\0", 6) + small;
+        QByteArray app1("\xff\xe1", 2);
+        app1.append(char((exif.size() + 2) >> 8)).append(char((exif.size() + 2) & 0xFF)).append(exif);
+        const QByteArray withThumbnail = big.left(2) + app1 + big.mid(2);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, motionJpeg({{big, 400}, {withThumbnail, 100}, {small, 250}})));
+        QCOMPARE(medialength::countMotionJpeg(path), std::optional<double>(750));
+        const std::optional<double> estimate = medialength::estimateMotionJpeg(path);
+        QVERIFY(estimate);
+        QVERIFY2(std::abs(*estimate - 750) < 750 * 0.02, qPrintable(QString::number(*estimate)));
+        // Asked to stop, it stops.
+        QVERIFY(!medialength::countMotionJpeg(path, [] { return false; }));
+        for (const char *other : {"clip_160x90.mp4", "not_media.txt", "noindex.avi"}) {
+            QVERIFY2(!medialength::countMotionJpeg(media(other)), other);
+            QVERIFY2(!medialength::estimateMotionJpeg(media(other)), other);
+        }
+    }
+
+    // A raw Motion JPEG file shows its length from the start (mpv's own
+    // grows from 1.4 s as it reads), and a seek, forward, back or past the
+    // end, lands on the picture at that time: here 20 s of 160x90 pictures
+    // then 10 s of 64x36 ones, 25 a second.
+    void rawMotionJpegShowsItsLengthAndSeeks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, motionJpeg({{picture("jpeg_160x90.mjpeg"), 500}, {picture("jpeg_64x36.mjpeg"), 250}})));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QList<double> lengths;
+        connect(&player, &MpvPlayer::durationChanged, this, [&](double s) { lengths << s; });
+        QElapsedTimer clock;
+        clock.start();
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        qInfo("length shown %lld ms after load()", clock.elapsed());
+        QVERIFY(player.canSeek());
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        const auto seekTo = [&](double to, double lands, QSize shows) {
+            player.seekTo(to, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.shownPosition() - lands) < 0.005,
+                     qPrintable(QStringLiteral("to %1 s: at %2 s").arg(to).arg(player.shownPosition())));
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), shows, kTimeoutMs);
+        };
+        seekTo(25, 25, QSize(64, 36));
+        seekTo(19.96, 19.96, QSize(160, 90));   // the last big picture
+        seekTo(20, 20, QSize(64, 36));          // the first small one
+        seekTo(5, 5, QSize(160, 90));
+        seekTo(29.96, 29.96, QSize(64, 36));    // the last picture
+        seekTo(29.6, 29.6, QSize(64, 36));
+        QCOMPARE(ended.count(), 0);
+        // Not once anything but nothing (until counted) or the length.
+        for (const double s : lengths)
+            QVERIFY2(s == 0 || std::abs(s - 30.0) < 0.001, qPrintable(QString::number(s)));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // A seek past the end, paused, shows the last picture (or ends the
+        // file there, as at the end of any file); played, it ends.
+        loaded.clear();
+        ended.clear();
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0, kTimeoutMs);
+        player.seekTo(45, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(ended.count() > 0
+                                      || (!player.isSeeking() && std::abs(player.shownPosition() - 29.96) < 0.005),
+                                  qPrintable(QString::number(player.shownPosition())), kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.001, qPrintable(QString::number(player.duration())));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
+    // A big raw Motion JPEG file shows an estimated length at once, then the
+    // counted one. Until it is counted, an estimate that is off stays
+    // honest: one too short grows as a seek or playback passes it, and in
+    // one too long the file plays to its end and ends. The player is told
+    // here to estimate these small files, and after the first not to count.
+    void rawMotionJpegEstimateIsPutRight()
+    {
+        const QByteArray big = picture("jpeg_160x90.mjpeg");
+        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 30 s whose estimate is too long: small pictures in bursts.
+        const QString longer = dir.filePath(QStringLiteral("long.mjpeg"));
+        QVERIFY(writeFile(longer, (big.repeated(50) + small.repeated(50)).repeated(7) + big.repeated(50)));
+        QCOMPARE(medialength::countMotionJpeg(longer), std::optional<double>(750));
+        const double longEstimate = medialength::estimateMotionJpeg(longer).value_or(0) / 25;
+        QVERIFY2(longEstimate > 31, qPrintable(QString::number(longEstimate)));
+
+        // 235.5 s whose estimate is far too short: from each place looked
+        // at, the next pictures are big ones with a comment of 20 KB, and
+        // the 21 small ones after them are never looked at.
+        const QByteArray comment = QByteArray("\xff\xfe\x4e\x22", 4) + QByteArray(0x4e22 - 2, 'x');
+        const QByteArray fat = big.left(2) + comment + big.mid(2);
+        const QByteArray period = small + fat + fat + small.repeated(20);
+        const QString shorter = dir.filePath(QStringLiteral("short.mjpeg"));
+        QVERIFY(writeFile(shorter, period.repeated(256)));
+        QCOMPARE(medialength::countMotionJpeg(shorter), std::optional<double>(256 * 23));
+        const double shortEstimate = medialength::estimateMotionJpeg(shorter).value_or(0) / 25;
+        QVERIFY2(shortEstimate > 0 && shortEstimate < 100, qPrintable(QString::number(shortEstimate)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QList<double> lengths;
+        connect(&player, &MpvPlayer::durationChanged, this, [&](double s) { lengths << s; });
+
+        // Estimated, then counted.
+        player.setMotionJpegCounting(0, true);
+        player.pause();
+        player.load(shorter);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 235.52) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY2(std::any_of(lengths.cbegin(), lengths.cend(),
+                             [&](double s) { return std::abs(s - shortEstimate) < 0.001; }),
+                 "the estimate came first");
+
+        // Too long, estimated alone: it seeks, and plays to its end.
+        player.setMotionJpegCounting(0, false);
+        loaded.clear();
+        player.load(longer);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        ended.clear();   // the file before
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - longEstimate) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        player.seekTo(10, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 10) < 0.005, qPrintable(QString::number(player.shownPosition())));
+        player.seekTo(29, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 29) < 0.005, qPrintable(QString::number(player.shownPosition())));
+        QCOMPARE(ended.count(), 0);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+        // Far too short, estimated alone: a seek past the estimate lands,
+        // and the length grows past it, and with playback.
+        loaded.clear();
+        player.pause();
+        player.load(shorter);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        ended.clear();
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - shortEstimate) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        player.seekTo(150, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 150) < 0.005, qPrintable(QString::number(player.shownPosition())));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 150, qPrintable(QString::number(player.duration())), kTimeoutMs);
+        player.seekTo(235, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 235) < 0.005, qPrintable(QString::number(player.shownPosition())));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 235, qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QCOMPARE(ended.count(), 0);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(std::abs(player.duration() - 235.52) < 0.05 || player.duration() == 0,
+                 qPrintable(QString::number(player.duration())));
+        player.stop();
     }
 
     // A file named .mjpeg that isn't raw Motion JPEG (here an AVI) keeps
