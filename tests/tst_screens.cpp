@@ -444,6 +444,7 @@ private slots:
         STEP(plugIn(kSmall, kSmallGeometry));
         STEP(unplug(kRight));
         QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        STEP(checkOnScreen(kSmall));
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         QTest::qWait(600);   // a late save from the window manager's own moves
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
