@@ -18,12 +18,14 @@
 #include <QLoggingCategory>
 #include <QPointer>
 #include <QSettings>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 #include <QMetaObject>
 #include <QVariantMap>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <clocale>
 #include <cstring>
@@ -78,6 +80,11 @@ constexpr quint64 kOpenedAsReplyTag = quint64(1) << 56;
 // The same for the read of a new file's picture size once its first picture
 // is shown (isVideoSizeSettled()).
 constexpr quint64 kVideoParamsReplyTag = MpvPlayer::kVideoSizeReadTag;
+// A read by readMpvProperty() carries this bit and a number of its own.
+constexpr quint64 kReadReplyTag = quint64(1) << 55;
+
+// setReadDelayForTests().
+std::atomic<int> g_readDelayMs{0};
 // A read that finds no picture size, where the last file had one, is made
 // again this often, this many times in all, before the file counts as one
 // without video.
@@ -446,12 +453,32 @@ MpvPlayer::~MpvPlayer()
 
 QVariant MpvPlayer::getMpvProperty(const QString &name) const
 {
+    if (const int delay = g_readDelayMs.load())
+        QThread::msleep(delay);
     mpv_node node{};
     if (mpv_get_property(m_mpv, name.toUtf8().constData(), MPV_FORMAT_NODE, &node) < 0)
         return {};
     QVariant v = nodeToVariant(&node);
     mpv_free_node_contents(&node);
     return v;
+}
+
+void MpvPlayer::readMpvProperty(const QString &name, QObject *context, std::function<void(const QVariant &)> done)
+{
+    const quint64 id = ++m_lastRead;
+    if (mpv_get_property_async(m_mpv, kReadReplyTag | id, name.toUtf8().constData(), MPV_FORMAT_NODE) < 0) {
+        // mpv took no request (it is ending): the answer is "none", still
+        // from the event loop, as always.
+        if (context)
+            QMetaObject::invokeMethod(context, [done = std::move(done)] { done(QVariant()); }, Qt::QueuedConnection);
+        return;
+    }
+    m_reads[id] = PendingRead{context, std::move(done)};
+}
+
+void MpvPlayer::setReadDelayForTests(int ms)
+{
+    g_readDelayMs = std::max(0, ms);
 }
 
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
@@ -1114,7 +1141,19 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_GET_PROPERTY_REPLY:
-        if ((event.reply_userdata & kLengthReplyTag)
+        if (event.reply_userdata & kReadReplyTag) {
+            const auto it = m_reads.find(event.reply_userdata & ~kReadReplyTag);
+            if (it == m_reads.end())
+                break;
+            const PendingRead read = std::move(it->second);
+            m_reads.erase(it);
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            QVariant value;
+            if (event.error >= 0 && prop && prop->format == MPV_FORMAT_NODE && prop->data)
+                value = nodeToVariant(static_cast<mpv_node *>(prop->data));
+            if (read.context)
+                read.done(value);
+        } else if ((event.reply_userdata & kLengthReplyTag)
             && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
             if (event.error >= 0 && prop->format == MPV_FORMAT_DOUBLE && prop->data)

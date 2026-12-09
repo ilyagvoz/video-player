@@ -21,6 +21,8 @@ KeepAwake::KeepAwake(MpvPlayer *player, std::unique_ptr<keepawake::Backend> back
             m_movingPicture = false;
         update();
     });
+    // The picture is asked about (readPicture()); its answer updates the
+    // request again when it comes.
     connect(m_player, &MpvPlayer::videoSizeSettled, this, [this] {
         readPicture();
         update();
@@ -75,12 +77,25 @@ void KeepAwake::readPicture()
 {
     if (!m_player)
         return;
-    // No video track (a song), or a still one (a song's cover, an image),
-    // as mpv shows it now: no picture that moves.
-    const QVariantMap video = m_player->getMpvProperty(QStringLiteral("current-tracks/video")).toMap();
-    m_movingPicture = m_player->videoSize().isValid() && !video.isEmpty()
-                      && !video.value(QStringLiteral("albumart")).toBool()
-                      && !video.value(QStringLiteral("image")).toBool();
+    // Asked without waiting. This is the moment a file's first picture is
+    // shown, when mpv's core is still busy starting its decoders and video
+    // output: a plain read (getMpvProperty()) waits for the core then,
+    // 0.2-0.5 s on a busy computer, and the window stops answering
+    // meanwhile (tst_keep_awake neverWaitsForMpv). Until the answer comes,
+    // the last file's stands (m_movingPicture).
+    const quint64 generation = m_player->fileGeneration();
+    m_player->readMpvProperty(QStringLiteral("current-tracks/video"), this, [this, generation](const QVariant &value) {
+        // An answer about a file already gone, or since stopped: dropped.
+        if (!m_player || m_player->fileGeneration() != generation || m_player->isIdle())
+            return;
+        // No video track (a song), or a still one (a song's cover, an
+        // image), as mpv shows it now: no picture that moves.
+        const QVariantMap video = value.toMap();
+        m_movingPicture = m_player->videoSize().isValid() && !video.isEmpty()
+                          && !video.value(QStringLiteral("albumart")).toBool()
+                          && !video.value(QStringLiteral("image")).toBool();
+        update();
+    });
 }
 
 void KeepAwake::update()
