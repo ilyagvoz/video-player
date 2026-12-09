@@ -503,9 +503,14 @@ private slots:
         QVERIFY(media::needsReading({nowhere + "/Films/Some.Film.2020"}));
         QVERIFY(media::needsReading({QUrl::fromLocalFile(nowhere + "/Season 1").toString()}));
         QVERIFY(!media::needsReading({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3"}));
-        // A folder named like a video is still a folder.
+        // Nor is a film dropped with its subtitles and poster, which adding
+        // passes over: it plays at once, even while a folder reads.
+        QVERIFY(!media::needsReading({nowhere + "/Episode 1.mkv", nowhere + "/Episode 1.srt", nowhere + "/poster.jpg"}));
+        // A folder named like a video, or like subtitles, is still a folder.
         QDir().mkpath(album + "/Trip.mp4");
         QVERIFY(media::needsReading({album + "/Trip.mp4"}));
+        QDir().mkpath(album + "/Subs.srt");
+        QVERIFY(media::needsReading({album + "/Subs.srt"}));
         // The limit counts what a playlist gives.
         QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
         // The Open dialog shows playlists and CUE sheets.

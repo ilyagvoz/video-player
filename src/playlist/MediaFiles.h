@@ -24,9 +24,10 @@ QStringList mediaNamePatterns();
 /// something that may name any number of files, on any drive, so it is read
 /// in the background (FolderScan), never on the window's thread. Told by the
 /// name where it can be, without a look at the disk: a local path whose
-/// name isn't that of a video or audio file, or of a CUE sheet, is read in
-/// the background too (it may be a folder), and only one with such a name
-/// is looked at, as it may be a folder named like a file.
+/// name isn't that of a video or audio file, of a CUE sheet, or of a file
+/// that is surely no media (isKnownNonMedia(): subtitles, pictures, text),
+/// is read in the background too (it may be a folder), and only one with
+/// such a name is looked at, as it may be a folder named like a file.
 bool needsReading(const QStringList &paths);
 
 /// True for files that are certainly not something to play: pictures,

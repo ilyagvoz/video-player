@@ -1015,6 +1015,38 @@ private slots:
         QCOMPARE(m_window->playlist()->current(), now2);
     }
 
+    void filmDroppedWithItsSubtitlesWhileReadingPlaysAtOnce()
+    {
+        // As above, with the film's .srt dropped beside it, as one drags a
+        // film and its subtitles from a file manager: it plays at once, and
+        // the subtitles don't join the list, while the folder still reads.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString now = kData + QStringLiteral("/clip_160x90.mp4");
+        QTemporaryDir side;
+        QVERIFY(side.isValid());
+        const QString srt = side.path() + QStringLiteral("/clip_160x90.srt");
+        {
+            QFile f(srt);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("1\n00:00:00,000 --> 00:00:01,000\nhi\n");
+        }
+        m_window->openFiles({a});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+
+        dropAt({now, srt}, 0.25);   // left half: "Play now"
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), now, 5000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}));
+        QVERIFY(m_window->isReadingFolders());
+
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}) + m_tree.expected);
+    }
+
     void filesAddedBeforeAFolderShowsKeepTheOrderMade()
     {
         // A plays, B is next. The big folder is dropped between them and

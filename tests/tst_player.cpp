@@ -2968,6 +2968,78 @@ private slots:
         QVERIFY2(std::abs(player.position() - 10) < 0.15, qPrintable(QString::number(player.position())));
     }
 
+    // The same file with an index: FFmpeg then believes the header's 2^30
+    // frames, years. The size that tells it can't be true comes from a
+    // look at the disk, which on a network drive is slow; until it comes,
+    // no such length shows (where a click on the bar would seek years in).
+    void yearsLongAviShowsNoYearsWhileItsSizeIsLookedAt()
+    {
+        QFile in(media("noindex.avi"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QByteArray avi = in.readAll();
+        const auto put32 = [&](qsizetype at, quint32 v) {
+            for (int i = 0; i < 4; ++i)
+                avi[at + i] = char((v >> (8 * i)) & 0xff);
+        };
+        const auto get32 = [&](qsizetype at) {
+            quint32 v = 0;
+            for (int i = 3; i >= 0; --i)
+                v = (v << 8) | quint8(avi[at + i]);
+            return v;
+        };
+        // Index its chunks (written to a pipe, it has none).
+        const qsizetype movi = avi.indexOf("movi");
+        QVERIFY(movi > 0);
+        QByteArray index;
+        qsizetype p = movi + 4;
+        while (p + 8 <= avi.size() && p + 8 + qsizetype(get32(p + 4)) <= avi.size()) {
+            const quint32 size = get32(p + 4);
+            QByteArray entry(16, '\0');
+            entry.replace(0, 4, avi.mid(p, 4));
+            for (int i = 0; i < 4; ++i) {
+                entry[4 + i] = char((0x10u >> (8 * i)) & 0xff);   // a keyframe
+                entry[8 + i] = char((quint32(p - movi) >> (8 * i)) & 0xff);
+                entry[12 + i] = char((size >> (8 * i)) & 0xff);
+            }
+            index += entry;
+            p += 8 + size + (size & 1);
+        }
+        QVERIFY(index.size() > 100 * 16);
+        avi.truncate(p);
+        put32(movi - 4, quint32(p - movi));
+        QByteArray idx1("idx1");
+        idx1.append(4, '\0');
+        avi += idx1 + index;
+        put32(p + 4, quint32(index.size()));
+        put32(4, quint32(avi.size() - 8));
+        const qsizetype avih = avi.indexOf("avih");
+        put32(avih + 8 + 12, get32(avih + 8 + 12) | 0x10);   // AVIF_HASINDEX
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("years.avi"));
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly) && out.write(avi) == avi.size());
+        out.close();
+
+        constexpr int kLookMs = 1500;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] { MpvPlayer::setFileLookDelayForTests(0); });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QList<double> lengths;
+        connect(&player, &MpvPlayer::durationChanged, this, [&](double s) { lengths << s; });
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QTest::qWait(kLookMs + 300);   // the look has answered
+        QVERIFY2(std::abs(player.duration() - 12.0) < 0.15, qPrintable(QString::number(player.duration())));
+        for (double s : std::as_const(lengths))
+            QVERIFY2(s < 24 * 3600, qPrintable(QString::number(s, 'f', 1)));
+    }
+
     // An AVI's count asks to go on at every chunk. Told to stop partway, it
     // gives no length at all: what it had counted so far would be too short.
     void aviScanStoppedGivesNoLength()
