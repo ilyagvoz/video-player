@@ -29,6 +29,7 @@
 #include <cmath>
 #include <clocale>
 #include <cstring>
+#include <thread>
 #include <utility>
 
 // Every seek: asked for, sent, taken by mpv, done, and where it landed. Off
@@ -66,13 +67,13 @@ constexpr quint64 kOtherReply = 1;
 // Seek commands carry this bit and a number of their own, so the reply to
 // the newest seek can be told from an older one's.
 constexpr quint64 kSeekReplyTag = quint64(1) << 61;
-// The reply to the file-format read that checkLength() sends carries this
+// The reply to the file-format read that checkLengthOfFile() sends carries this
 // bit and the file's generation, so a reply for a file already gone is
 // dropped.
 constexpr quint64 kFormatReplyTag = quint64(1) << 60;
 // The same for the read of a new file's length when it has loaded.
 constexpr quint64 kLengthReplyTag = quint64(1) << 59;
-// The same for the read of its tracks that checkLength() sends.
+// The same for the read of its tracks that checkLengthOfFile() sends.
 constexpr quint64 kTracksReplyTag = quint64(1) << 57;
 // The same for the read of the name mpv opened it by (a stream of the
 // app's own, LocalStreams.h).
@@ -85,6 +86,18 @@ constexpr quint64 kReadReplyTag = quint64(1) << 55;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
+
+// setFileLookDelayForTests().
+std::atomic<int> g_fileLookDelayMs{0};
+
+// Lives as long as the program, on the window's thread (made by the first
+// player): the answers of the threads that look at a file on disk are
+// handed to it, never to a player that may be deleted meanwhile.
+QObject *fileLookPostbox()
+{
+    static QObject *box = new QObject;
+    return box;
+}
 
 #ifdef VP_TEST_HOOKS
 // The test hooks' state, test builds only (src/CMakeLists.txt), per player.
@@ -533,6 +546,11 @@ void MpvPlayer::readMpvProperty(const QString &name, QObject *context, std::func
 void MpvPlayer::setReadDelayForTests(int ms)
 {
     g_readDelayMs = std::max(0, ms);
+}
+
+void MpvPlayer::setFileLookDelayForTests(int ms)
+{
+    g_fileLookDelayMs = std::max(0, ms);
 }
 
 #ifdef VP_TEST_HOOKS
@@ -1067,10 +1085,29 @@ void MpvPlayer::endSeek(bool landed)
 
 void MpvPlayer::checkLength()
 {
-    const QFileInfo info(m_currentFile);
-    if (!info.isFile())
-        return;   // a URL, or gone
-    m_fileBytes = info.size();
+    // Whether it is a file, and its size, are asked on a thread of their
+    // own: on a network drive each look at the disk is a round trip to the
+    // server, which a busy share, a slow Wi-Fi or a NAS whose disks are
+    // waking up stretches to a second or more, and the window must not
+    // stop answering at the start of every file. The rest follows once the
+    // disk has answered, if the same file still plays.
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    std::thread([self, box, path = m_currentFile, generation = m_fileGeneration] {
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;   // -1: a URL, or gone
+        QMetaObject::invokeMethod(box, [self, generation, bytes] {
+            if (self && self->m_fileGeneration == generation && bytes >= 0)
+                self->checkLengthOfFile(bytes);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void MpvPlayer::checkLengthOfFile(qint64 bytes)
+{
+    m_fileBytes = bytes;
     const quint64 generation = m_fileGeneration;
     // An AVI that claims years: estimate from the bitrate until its frames
     // are counted (PropDuration checks each length mpv reports; this

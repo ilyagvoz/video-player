@@ -493,6 +493,19 @@ private slots:
         QVERIFY(media::needsReading({QUrl::fromLocalFile(album + "/album.pls").toString()}));
         QVERIFY(media::needsReading({album + "/music"}));
         QVERIFY(!media::needsReading({album + "/music/01 One.flac", album + "/album.cue", "http://radio.example/x.m3u"}));
+        // Told by the name, without a look at the disk, which on a network
+        // drive is a round trip to the server on the window's thread
+        // (seconds while a NAS wakes up): a name that isn't a video's or a
+        // song's may be a folder, and is read in the background, even
+        // where the disk would say it isn't there (yet).
+        const QString nowhere = album + "/not-there";
+        QVERIFY(media::needsReading({nowhere + "/Season 1"}));
+        QVERIFY(media::needsReading({nowhere + "/Films/Some.Film.2020"}));
+        QVERIFY(media::needsReading({QUrl::fromLocalFile(nowhere + "/Season 1").toString()}));
+        QVERIFY(!media::needsReading({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3"}));
+        // A folder named like a video is still a folder.
+        QDir().mkpath(album + "/Trip.mp4");
+        QVERIFY(media::needsReading({album + "/Trip.mp4"}));
         // The limit counts what a playlist gives.
         QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
         // The Open dialog shows playlists and CUE sheets.

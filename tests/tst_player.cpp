@@ -28,6 +28,7 @@
 #include <QTest>
 #include <QThread>
 #include <QThreadPool>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -2834,6 +2835,50 @@ private slots:
         QVERIFY(loaded.wait(kTimeoutMs));
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.1,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
+    // On a network drive, one look at a file on disk (is it one, its size)
+    // can take a second or more: a NAS whose disks are waking up, a share
+    // on slow Wi-Fi busy with the video's own data. The player looks at
+    // each file as it starts (checkLength()); the window's thread must not
+    // wait for that answer, and what needs it (counting an MP3's frames
+    // here) still follows once it comes.
+    void aSlowLookAtTheDiskDoesNotHoldTheWindow()
+    {
+        constexpr int kLookMs = 1500;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] { MpvPlayer::setFileLookDelayForTests(0); });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+
+        // The longest time the event loop didn't run, from the load until
+        // the frames are counted (well after the look has answered).
+        QElapsedTimer clock;
+        qint64 last = 0;
+        qint64 longest = 0;
+        QTimer tick;
+        tick.setInterval(5);
+        connect(&tick, &QTimer::timeout, this, [&] {
+            longest = std::max(longest, clock.elapsed() - last);
+            last = clock.elapsed();
+        });
+        clock.start();
+        tick.start();
+        player.load(media("vbr_noxing.mp3"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        const qint64 loadedAt = clock.elapsed();
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        tick.stop();
+        longest = std::max(longest, clock.elapsed() - last);
+        // A busy shared machine holds a thread back now and then; nowhere
+        // near the look's 1.5 s.
+        QVERIFY2(longest < 700, qPrintable(QStringLiteral("the window's thread stopped for %1 ms").arg(longest)));
+        // The count waited for the look: the length came after it.
+        QVERIFY2(clock.elapsed() - loadedAt >= kLookMs - 100,
+                 qPrintable(QStringLiteral("counted %1 ms after loading").arg(clock.elapsed() - loadedAt)));
     }
 
     // An MP3's count asks to go on at every frame, and every 64 KB across

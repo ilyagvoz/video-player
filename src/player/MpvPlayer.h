@@ -164,6 +164,11 @@ public:
     /// can tell whether a part of the app reads that way at such a moment.
     /// 0 (the default) waits for nothing.
     static void setReadDelayForTests(int ms);
+    /// Tests: each look at a file that has loaded, on disk (whether it is
+    /// one, and its size: checkLength()), waits `ms` first, as on a network
+    /// drive that is slow to answer, so a test can tell whether the window
+    /// waits for that look. 0 (the default) waits for nothing.
+    static void setFileLookDelayForTests(int ms);
     /// Tests: while held, the answers to readMpvProperty() wait here, in the
     /// order mpv sent them, and are passed on (still unless their `context`
     /// is gone) when the hold ends, or by passReadAnswersForTests(), which
@@ -287,6 +292,7 @@ private:
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
     void checkLength();
+    void checkLengthOfFile(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);
