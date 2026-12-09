@@ -26,20 +26,40 @@ It passes when:
 With the close waiting for the reader, the app never ends on its own (the
 server never answers): the check stops it after the limit and 10 s more.
 
---stuck look: no read is stuck, but the player's look at why a file failed
-to open (src/player/DiskLooks.h, on a thread named "look:failed"): the file
-on the share isn't a film (some text, under the name of --file or
-"film.mp4"), mpv says so at once, and the player's look at it (is it still
-there? can it be read?) waits, as on a share that has just gone silent
-(silent_drive.cpp's VP_SILENT_LOOKS, on that thread alone). The quit must
-then end by the app's quick exit, and say so: else the rest of its teardown
-runs beside that look, which reports to the player once the share answers.
+--stuck look: no read of the film is stuck, but one of the app's looks at a
+file on the share (src/player/DiskLooks.h), each on a thread of its own
+whose name the stand-in waits for alone; the window, mpv's own reads and the
+other looks answer. One run of the app for each kind --looks names, in turn
+(all four by default), each in a work folder of its own:
+  failed  why a file failed to open (thread "look:failed"): the file on the
+          share isn't a film (some text), mpv says so at once, and the
+          player's look at it (is it still there? can it be read?) waits on
+          stat() (VP_SILENT_LOOKS);
+  size    a film's size as it starts (MpvPlayer::checkLength(), thread
+          "look:size"): a real film (--size-file) plays from the share, and
+          the look at its size waits on stat();
+  gone    whether a file and those after it are gone (missing::checkLater(),
+          thread "look:gone"): the film isn't on the share, the player says
+          it is gone, and the look at the folder that held it waits on
+          stat();
+  route   how the app's own streams read a file (localstreams::OnLoad,
+          thread "look:route"): a Motion JPEG file (--route-file), whose
+          first bytes say how mpv must read it, and that read waits
+          (VP_SILENT_FILE from byte 0, on that thread alone).
+Each look reports to what the teardown deletes once the share answers, so
+the quit must end by the app's quick exit, and say so: else the rest of its
+teardown runs beside that look. With a kind that the app's end doesn't count
+(DiskLooks.h), its row fails: no quick exit.
 
 Usage:
   close_with_drive_silent.py --app PATH --shim LIB --file FILM --work DIR
                              --how close|quit [--limit SECONDS]
                              [--stuck engine|count|look] [--silent-after BYTE]
                              [--silent-thread NAME] [--mpv-option NAME=VALUE]...
+  close_with_drive_silent.py --app PATH --shim LIB --work DIR --how quit
+                             --stuck look [--looks failed,size,gone,route]
+                             --size-file FILM --route-file MJPEG
+                             [--limit SECONDS] [--mpv-option NAME=VALUE]...
 Exit code 0 on PASS, 1 on FAIL, 2 on a usage error.
 """
 
@@ -56,6 +76,13 @@ LEFT_LINES = {
     "engine": "Quitting without waiting for the player's engine",
     "count": "Quitting without waiting for a count of a file's length",
     "look": "Quitting without waiting for a look at a file",
+}
+# The looks at a file (--stuck look): each kind's thread (DiskLooks.h).
+LOOK_THREADS = {
+    "failed": "look:failed",
+    "size": "look:size",
+    "gone": "look:gone",
+    "route": "look:route",
 }
 STUCK_WAIT_S = 30      # for the reader to reach the silent byte
 EXTRA_S = 10           # after the limit, before a hung app is stopped
@@ -80,33 +107,36 @@ def send(sock_path, command):
             pass
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--app", required=True)
-    ap.add_argument("--shim", required=True)
-    ap.add_argument("--file", default="", help="the film (not needed with --stuck look)")
-    ap.add_argument("--work", required=True)
-    ap.add_argument("--how", choices=("close", "quit"), required=True)
-    ap.add_argument("--stuck", choices=sorted(LEFT_LINES), default="engine")
-    ap.add_argument("--silent-after", type=int, default=12000)
-    ap.add_argument("--silent-thread", default="")
-    ap.add_argument("--limit", type=float, default=1.0)
-    ap.add_argument("--mpv-option", action="append", default=[])
-    args = ap.parse_args()
-    look = args.stuck == "look"
-    if not look and not args.file:
-        ap.error("--file is needed, but with --stuck look")
+def setup_look(kind, args, share, env):
+    """The film for one kind of look (--stuck look), and what waits."""
+    env["VP_SILENT_THREAD"] = LOOK_THREADS[kind]
+    if kind == "failed":
+        film = os.path.join(share, "film.mp4")
+        with open(film, "w") as f:   # mpv can't play it: the player looks at why
+            f.write("Not a film: a stand-in for a file that fails to open.\n" * 200)
+        env["VP_SILENT_LOOKS"] = share
+    elif kind == "size":
+        film = os.path.join(share, "film" + os.path.splitext(args.size_file)[1])
+        shutil.copyfile(args.size_file, film)
+        env["VP_SILENT_LOOKS"] = share
+    elif kind == "gone":
+        film = os.path.join(share, "film.mp4")   # never there
+        env["VP_SILENT_LOOKS"] = share
+    else:   # route: its first bytes are read to choose how mpv reads it
+        film = os.path.join(share, "film" + os.path.splitext(args.route_file)[1])
+        shutil.copyfile(args.route_file, film)
+        env["VP_SILENT_FILE"] = film
+        env["VP_SILENT_AFTER"] = "0"
+    return film
 
-    work = os.path.abspath(args.work)
+
+def run_once(args, work, look_kind=None):
+    """Runs the app once, with what --stuck (and look_kind) say is stuck.
+    Returns the problems found: none on PASS."""
+    look = look_kind is not None
     shutil.rmtree(work, ignore_errors=True)
     share = os.path.join(work, "share")
     os.makedirs(share)
-    film = os.path.join(share, "film" + (os.path.splitext(args.file)[1] if args.file else ".mp4"))
-    if look:
-        with open(film, "w") as f:   # mpv can't play it: the player looks at why
-            f.write("Not a film: a stand-in for a file that fails to open.\n" * 200)
-    else:
-        shutil.copyfile(args.file, film)
     marker = os.path.join(work, "reads-wait")
     sock = os.path.join(work, "mpv.sock")
     settings = os.path.join(work, "settings")
@@ -122,11 +152,12 @@ def main():
     for name in ("VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_LOOKS", "VP_SILENT_THREAD"):
         env.pop(name, None)
     if look:
-        # Only the player's look at the failed file waits (its thread's name:
-        # src/player/DiskLooks.h): not mpv's own try, nor the window's.
-        env["VP_SILENT_LOOKS"] = share
-        env["VP_SILENT_THREAD"] = args.silent_thread or "look:failed"
+        # Only that look waits (its thread's name: src/player/DiskLooks.h):
+        # not mpv's own reads, the window's looks, nor the other looks.
+        film = setup_look(look_kind, args, share, env)
     else:
+        film = os.path.join(share, "film" + os.path.splitext(args.file)[1])
+        shutil.copyfile(args.file, film)
         env["VP_SILENT_FILE"] = film
         env["VP_SILENT_AFTER"] = str(args.silent_after)
         if args.silent_thread:
@@ -139,19 +170,17 @@ def main():
 
     log = open(log_path, "wb")
     app = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
-    verdict = []
     try:
         deadline = time.monotonic() + STUCK_WAIT_S
         while not os.path.exists(marker) and app.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         if not os.path.exists(marker):
-            print("FAIL: %s (app %s)"
-                  % ("the player never looked at the failed file" if look
-                     else "the film's reader never reached the silent byte",
-                     "exited %s" % app.returncode if app.poll() is not None else "still runs"))
             log.flush()
-            print("--- app output ---\n" + read(log_path).strip())
-            return 1
+            return ["%s (app %s)\n--- app output ---\n%s"
+                    % ("the %s look never started to wait" % look_kind if look
+                       else "the film's reader never reached the silent byte",
+                       "exited %s" % app.returncode if app.poll() is not None else "still runs",
+                       read(log_path).strip())]
         time.sleep(0.3)   # the reader, or the look, is in its wait now
         message = "vp-test-close" if args.how == "close" else "vp-test-quit"
         start = time.monotonic()
@@ -160,11 +189,8 @@ def main():
             code = app.wait(timeout=args.limit + EXTRA_S)
             took = time.monotonic() - start
         except subprocess.TimeoutExpired:
-            app.kill()
-            app.wait()
-            print("FAIL: the app was still running %.0f s after the %s; stopped it"
-                  % (args.limit + EXTRA_S, args.how))
-            return 1
+            return ["the app was still running %.0f s after the %s; stopped it"
+                    % (args.limit + EXTRA_S, args.how)]
     finally:
         if app.poll() is None:
             app.kill()
@@ -173,22 +199,74 @@ def main():
 
     output = read(log_path)
     print("app exited %d, %.3f s after the %s (limit %.1f s)" % (code, took, args.how, args.limit))
+    verdict = []
     if code != 0:
         verdict.append("exit code %d, not 0" % code)
     if took > args.limit:
         verdict.append("it took %.3f s, over the limit of %.1f s" % (took, args.limit))
     left = LEFT_LINES[args.stuck]
     if left not in output:
-        verdict.append("the app didn't say \"%s\": was the reader stuck at the quit?" % left)
+        verdict.append("the app didn't say \"%s\": was %s stuck at the quit?"
+                       % (left, "the look" if look else "the reader"))
     saved = "".join(read(os.path.join(d, f)) for d, _, files in os.walk(settings)
                     for f in files if f.endswith(".ini"))
     if "width=" not in saved or "height=" not in saved:
         verdict.append("the window's size wasn't saved (settings: %s)" % (saved.strip() or "none"))
     if verdict:
-        print("FAIL: " + "; ".join(verdict))
-        print("--- app output ---\n" + output.strip())
+        verdict[-1] += "\n--- app output ---\n" + output.strip()
+    return verdict
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--app", required=True)
+    ap.add_argument("--shim", required=True)
+    ap.add_argument("--file", default="", help="the film (not with --stuck look)")
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--how", choices=("close", "quit"), required=True)
+    ap.add_argument("--stuck", choices=sorted(LEFT_LINES), default="engine")
+    ap.add_argument("--looks", default=",".join(LOOK_THREADS),
+                    help="with --stuck look: the kinds, in turn (default: all)")
+    ap.add_argument("--size-file", default="", help="a film, for the size look")
+    ap.add_argument("--route-file", default="", help="a Motion JPEG file, for the route look")
+    ap.add_argument("--silent-after", type=int, default=12000)
+    ap.add_argument("--silent-thread", default="")
+    ap.add_argument("--limit", type=float, default=1.0)
+    ap.add_argument("--mpv-option", action="append", default=[])
+    args = ap.parse_args()
+    work = os.path.abspath(args.work)
+    if args.stuck != "look":
+        if not args.file:
+            ap.error("--file is needed, but with --stuck look")
+        problems = run_once(args, work)
+        for p in problems:
+            print("FAIL: " + p)
+        if not problems:
+            print("PASS")
+        return 1 if problems else 0
+
+    kinds = [k.strip() for k in args.looks.split(",") if k.strip()]
+    for k in kinds:
+        if k not in LOOK_THREADS:
+            ap.error("unknown look %r (known: %s)" % (k, ", ".join(LOOK_THREADS)))
+    if "size" in kinds and not args.size_file:
+        ap.error("--size-file is needed for the size look")
+    if "route" in kinds and not args.route_file:
+        ap.error("--route-file is needed for the route look")
+    failed = []
+    for k in kinds:
+        print("--- the %s look (thread %s) stuck at the %s ---" % (k, LOOK_THREADS[k], args.how))
+        problems = run_once(args, os.path.join(work, k), k)
+        for p in problems:
+            print("FAIL (%s): %s" % (k, p))
+        if problems:
+            failed.append(k)
+        else:
+            print("PASS (%s)" % k)
+    if failed:
+        print("FAIL: %d of %d kinds of look: %s" % (len(failed), len(kinds), ", ".join(failed)))
         return 1
-    print("PASS")
+    print("PASS: all %d kinds of look" % len(kinds))
     return 0
 
 
