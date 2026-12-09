@@ -49,6 +49,16 @@ namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
 const QString kApp = QStringLiteral(VP_APP_PATH);
+// How long a start of the real app may take to load its file. Measured on
+// 4 cores beside the whole suite (ctest -j 12) and 4 CPU hogs: the first
+// start loads its own file in about 1.2 s (2.2 s beside 12 hogs), and a
+// handed-over file loads in about 0.5 s. But once, in a run where the whole
+// suite took half again its usual time and this test four times its usual
+// time, the first start didn't load its file within 20 s; nothing on its
+// way there waits that long. A file that is lost never shows up however
+// long the wait, so a wider limit costs time only on a failure, and the
+// waits end at once if the app exits.
+constexpr int kStartMs = 60000;
 
 QString data(const QString &name)
 {
@@ -168,6 +178,40 @@ class TestOddNames : public QObject
             args.append(QDir::toNativeSeparators(f));
         p->start(kApp, args);
         return p;
+    }
+
+    // Waits until mpv's log names `count` files, for up to `timeoutMs`,
+    // and says how long that took (how near its limit a loaded machine
+    // comes). If it doesn't happen, `why` says what the app did meanwhile:
+    // still running or gone (with its exit code), what it printed, and what
+    // mpv's log holds, so a failure tells a slow start from a lost file.
+    static bool waitForLoads(QProcess *app, const QString &log, int count, int timeoutMs, const char *what,
+                             QString *why)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (loadedInMpvLog(log).size() < count && timer.elapsed() < timeoutMs) {
+            if (app->state() == QProcess::NotRunning)
+                break;
+            QTest::qWait(50);
+        }
+        const QStringList loaded = loadedInMpvLog(log);
+        if (loaded.size() >= count) {
+            qInfo("%s: after %lld ms", what, qint64(timer.elapsed()));
+            return true;
+        }
+        const QFileInfo info(log);
+        *why = QStringLiteral("%1: %2 of %3 files loaded after %4 ms; the app %5; mpv's log %6\n--- the app printed:\n%7")
+                   .arg(QString::fromUtf8(what))
+                   .arg(loaded.size())
+                   .arg(count)
+                   .arg(timer.elapsed())
+                   .arg(app->state() == QProcess::NotRunning
+                            ? QStringLiteral("exited (status %1, code %2)").arg(int(app->exitStatus())).arg(app->exitCode())
+                            : QStringLiteral("is still running"))
+                   .arg(info.exists() ? QStringLiteral("has %1 bytes").arg(info.size()) : QStringLiteral("doesn't exist"))
+                   .arg(QString::fromLocal8Bit(app->readAll()));
+        return false;
     }
 
     static void stop(QProcess *p)
@@ -338,7 +382,11 @@ private slots:
                             {QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=8"),
                              QStringLiteral("--mpv-option"), QStringLiteral("log-file=") + log1},
                             given);
+        QElapsedTimer played;
+        played.start();
         QVERIFY(app->waitForFinished(60000));
+        qInfo("three files from the command line, played at speed 8: the app ended after %lld ms",
+              qint64(played.elapsed()));
         const QString out = QString::fromLocal8Bit(app->readAll());
         QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(out));
         QCOMPARE(loadedInMpvLog(log1), nfc(QStringList{m_inFolder[8], m_longPath, m_extra}));
@@ -350,13 +398,17 @@ private slots:
                               {QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"),
                                QStringLiteral("--mpv-option"), QStringLiteral("log-file=") + log2},
                               {m_inFolder[4]});
-        QTRY_COMPARE_WITH_TIMEOUT(loadedInMpvLog(log2).size(), 1, 20000);
+        QString why;
+        QVERIFY2(waitForLoads(first.get(), log2, 1, kStartMs, "the first start's own file", &why), qPrintable(why));
         QCOMPARE(loadedInMpvLog(log2).first(), nfc(m_inFolder[4]));
 
         auto second = startApp(key, {}, {m_inFolder[9], m_inFolder[3]});
-        QVERIFY(second->waitForFinished(20000));
-        QVERIFY2(second->exitCode() == 0, qPrintable(QString::fromLocal8Bit(second->readAll())));
-        QTRY_COMPARE_WITH_TIMEOUT(loadedInMpvLog(log2).size(), 2, 20000);
+        const bool ended = second->waitForFinished(kStartMs);
+        const QString secondOut = QString::fromLocal8Bit(second->readAll());
+        QVERIFY2(ended, qPrintable(QStringLiteral("the second start still runs:\n") + secondOut));
+        QVERIFY2(second->exitCode() == 0, qPrintable(secondOut));
+        QVERIFY2(waitForLoads(first.get(), log2, 2, kStartMs, "the second start's file, in the first", &why),
+                 qPrintable(why));
         QCOMPARE(loadedInMpvLog(log2).at(1), nfc(m_inFolder[9]));   // what it was given first plays first
         QCOMPARE(first->state(), QProcess::Running);
         stop(first.get());
