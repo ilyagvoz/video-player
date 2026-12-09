@@ -43,6 +43,10 @@
 #include <functional>
 #include <memory>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
@@ -55,6 +59,47 @@ QString data(const QString &name)
 /// Size, as the user would set it, that matches none of the clips' shapes:
 /// every clip shows bars in it before Fit.
 constexpr QSize kUserSize(820, 380);
+
+/// The Windows build running under Wine on Linux (scripts/wine), not on
+/// Windows itself.
+bool runsUnderWine()
+{
+#ifdef Q_OS_WIN
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll && GetProcAddress(ntdll, "wine_get_version");
+#else
+    return false;
+#endif
+}
+
+/// Under Wine, Linux's window manager draws the frame, which Windows programs
+/// can't see, and it keeps a window that places itself wholly inside the
+/// screen's free area when it first appears (openbox: client_find_onscreen()
+/// for a window without USPosition; Wine never sets that). So a window whose
+/// client area ends at the free area's edge, as Fit makes it, comes back
+/// moved inside by the width of that frame there (openbox: 5 px at the
+/// bottom). Windows itself puts a new window exactly where it is asked.
+/// True if `restored` is `asked` moved so, by at most kSlack, and only away
+/// from an edge of `available` that `asked` came that close to.
+bool movedInsideByHiddenFrame(const QRect &asked, const QRect &restored, const QRect &available)
+{
+    constexpr int kSlack = 10;
+    if (restored.size() != asked.size() || restored == asked)
+        return false;
+    const int dx = restored.x() - asked.x();
+    const int dy = restored.y() - asked.y();
+    const auto ok = [](int d, int roomBefore, int roomAfter) {
+        if (d == 0)
+            return true;
+        if (std::abs(d) > kSlack)
+            return false;
+        // Moved left/up: it was near the right/bottom edge; right/down: the left/top one.
+        return d < 0 ? roomAfter <= kSlack : roomBefore <= kSlack;
+    };
+    // Room between the client area and each edge of the free area.
+    return ok(dx, asked.left() - available.left(), available.right() - asked.right())
+        && ok(dy, asked.top() - available.top(), available.bottom() - asked.bottom());
+}
 
 bool isBlack(QRgb c)
 {
@@ -986,12 +1031,24 @@ private slots:
             QVERIFY(restored.height() >= fit.geometry.height() - sizing::kAssumedTitleBarHeight);
             QVERIFY(qAbs(double(restored.width()) / restored.height()
                          - double(fit.geometry.width()) / fit.geometry.height()) < 0.01);
+        } else if (runsUnderWine()
+                   && movedInsideByHiddenFrame(fit.geometry, restored, m_window->screen()->availableGeometry())) {
+            // Wine's window manager, not the app (see movedInsideByHiddenFrame()).
+            // The third start below shows that it doesn't add up.
+            qInfo("Under Wine: Linux's window manager moved the new window from %d,%d to %d,%d, inside the free area",
+                  fit.geometry.x(), fit.geometry.y(), restored.x(), restored.y());
         } else {
             QCOMPARE(restored, fit.geometry);
         }
         // And the next video, of another shape, keeps it (rule 1 again).
         STEP(play("color_1920x804.mp4", {1920, 804}));
         QTest::qWait(150);
+        QCOMPARE(m_window->geometry(), restored);
+        cleanupWindow();
+
+        // A third start comes back exactly where the second one closed,
+        // everywhere: nothing moves the window a little at each start.
+        STEP(openWindow());
         QCOMPARE(m_window->geometry(), restored);
     }
 
