@@ -8,8 +8,8 @@
 //
 // A few files on a network drive that is slow to answer (SlowDrive.h, Linux)
 // are held to the same kind of bar: the window never waits for the drive
-// more than a moment (kNetworkStallMs), and they join the list in the order
-// they were opened once it answers.
+// more than a moment (kNetworkStallMs, kNetworkBusyMs), and they join the
+// list in the order they were opened once it answers.
 //
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
@@ -48,10 +48,19 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -92,6 +101,16 @@ bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
 /// thread's own work and the time it was blocked: reading a folder on the
 /// window's thread, or waiting for one to be read, still counts in full.
 /// Elsewhere (no schedstat) the plain wall-clock time is used.
+///
+/// On Linux it also keeps the longest single wait of the window's thread
+/// (longestWait()): the longest time it sat blocked at a stretch, neither
+/// working nor waiting for a CPU. Waiting for a slow drive is one such wait,
+/// as long as the drive takes to answer. The window's other waits are short
+/// ones on its helpers (mpv and the graphics driver drawing the video, the
+/// X server): a few ms each on an idle machine, 5-25 ms each on a busy one,
+/// where those helpers wait for a CPU too. They add up in longest() (to
+/// 0.2 s here on a busy machine, with the window's own 0.1 s wait for the
+/// drive), but not in longestWait().
 class StallMeter : public QObject
 {
 public:
@@ -100,6 +119,7 @@ public:
         m_timer.setInterval(2);
         connect(&m_timer, &QTimer::timeout, this, [this] { tick(); });
     }
+    ~StallMeter() override { stopWatching(); }
     void start()
     {
         m_longest = 0;
@@ -108,6 +128,7 @@ public:
         m_last = 0;
         m_lastWaitNs = runQueueWaitNs();
         m_timer.start();
+        startWatching();
     }
     /// Counts the time since the last tick too (a call that has just
     /// returned without letting the loop run).
@@ -128,7 +149,14 @@ public:
     qint64 longest() const { return m_longest; }
     /// The same, as the wall clock saw it.
     qint64 longestWall() const { return m_longestWall; }
-    void stop() { m_timer.stop(); }
+    /// The window's thread's longest single wait, in ms, or -1 where it
+    /// can't be watched (not Linux). Read it after stop().
+    qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
+    void stop()
+    {
+        m_timer.stop();
+        stopWatching();
+    }
 
 private:
     /// Nanoseconds this thread has spent ready to run but waiting for a
@@ -148,12 +176,101 @@ private:
         return -1;
     }
 
+#ifdef Q_OS_LINUX
+    /// The window's thread as the kernel sees it now: blocked (asleep or
+    /// waiting for the disk), and the time it has run on a CPU.
+    struct Seen
+    {
+        bool blocked = false;
+        long long onCpuNs = -1;
+    };
+    static bool readSeen(int statFd, int schedFd, Seen &seen)
+    {
+        char buf[1024];
+        ssize_t n = ::pread(statFd, buf, sizeof buf - 1, 0);
+        if (n <= 0)
+            return false;
+        buf[n] = '\0';
+        // "tid (name) S ...": the state follows the name's last ')'.
+        const char *close = std::strrchr(buf, ')');
+        if (!close || close[1] != ' ' || close[2] == '\0')
+            return false;
+        seen.blocked = close[2] == 'S' || close[2] == 'D';
+        n = ::pread(schedFd, buf, sizeof buf - 1, 0);
+        if (n <= 0)
+            return false;
+        buf[n] = '\0';
+        return std::sscanf(buf, "%lld", &seen.onCpuNs) == 1;
+    }
+#endif
+
+    /// A thread of the test's own reads the window's thread's state every
+    /// millisecond. A wait is a stretch of readings that saw it blocked
+    /// without its having run in between; one that starts between two
+    /// readings counts from the second, so a reading late (this thread
+    /// waiting for a CPU) can shorten a wait, never lengthen one.
+    void startWatching()
+    {
+        stopWatching();
+        m_longestWaitNs = 0;
+        m_watched = false;
+#ifdef Q_OS_LINUX
+        const long tid = ::syscall(SYS_gettid);
+        const QByteArray dir = "/proc/self/task/" + QByteArray::number(qlonglong(tid));
+        const int statFd = ::open((dir + "/stat").constData(), O_RDONLY | O_CLOEXEC);
+        const int schedFd = ::open((dir + "/schedstat").constData(), O_RDONLY | O_CLOEXEC);
+        Seen first;
+        if (statFd < 0 || schedFd < 0 || !readSeen(statFd, schedFd, first)) {
+            if (statFd >= 0)
+                ::close(statFd);
+            if (schedFd >= 0)
+                ::close(schedFd);
+            return;
+        }
+        m_watched = true;
+        m_watching = true;
+        m_watcher = std::thread([this, statFd, schedFd] {
+            QElapsedTimer clock;
+            clock.start();
+            Seen last;
+            qint64 since = 0;   // the wait seen now started by then
+            bool waiting = false;
+            while (m_watching.load(std::memory_order_relaxed)) {
+                Seen now;
+                if (!readSeen(statFd, schedFd, now))
+                    break;
+                const qint64 t = clock.nsecsElapsed();
+                if (now.blocked && waiting && now.onCpuNs == last.onCpuNs) {
+                    m_longestWaitNs = std::max(m_longestWaitNs.load(), t - since);
+                } else {
+                    waiting = now.blocked;
+                    since = t;
+                }
+                last = now;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ::close(statFd);
+            ::close(schedFd);
+        });
+#endif
+    }
+    void stopWatching()
+    {
+        m_watching = false;
+        if (m_watcher.joinable())
+            m_watcher.join();
+    }
+
     QTimer m_timer;
     QElapsedTimer m_clock;
     qint64 m_last = 0;
     qint64 m_lastWaitNs = -1;
     qint64 m_longest = 0;
     qint64 m_longestWall = 0;
+    std::thread m_watcher;
+    std::atomic<bool> m_watching{false};
+    std::atomic<qint64> m_longestWaitNs{0};
+    bool m_watched = false;
 };
 
 /// A drive that hangs where a test says: the reading stops before each
@@ -248,12 +365,19 @@ constexpr qint64 kStallMs = 250;        // the window never stops answering long
 
 // A network drive that is slow to answer (SlowDrive.h): each look at a path
 // on it takes this long, and a film's first look is several of them (a
-// share at a 100 ms round trip took 0.8-1.8 s for it). The window never
-// stops answering for longer than kNetworkStallMs meanwhile. It waits 0.1 s
-// at most for the drive (the rest of that is its own work); a window that
-// waited for even one look would stop for longer than that bar.
+// share at a 100 ms round trip took 0.8-1.8 s for it). Meanwhile the
+// window never waits longer than kNetworkStallMs at a stretch
+// (StallMeter::longestWait()). It waits 0.1 s at most for the drive, by
+// design; a window that waited for even one look would wait longer than
+// that bar. Nor does it stop answering for longer than kNetworkBusyMs all
+// told (StallMeter::longest()): its 0.1 s wait, its own work, and its short
+// waits for the helpers that draw the video, which on a busy machine wait
+// for a CPU themselves (one of GitHub's machines saw 0.26 s). A window that
+// waited for a drive that hangs (kHeldLookMs), or kept asking a slow one
+// in a loop for a film's first look, stops longer than that.
 constexpr int kSlowLookMs = 300;
 constexpr qint64 kNetworkStallMs = 200;
+constexpr qint64 kNetworkBusyMs = 400;
 static_assert(kSlowLookMs > kNetworkStallMs, "a look the window waits for must fail the bar");
 // A drive that hangs until the test lets it go; at most this long, so a
 // window that waits for it fails the test rather than hang it.
@@ -1327,9 +1451,7 @@ private slots:
         report(QStringLiteral("a film on a slow drive: the window stopped answering for %1 ms at most "
                               "(%2 ms with waits for a CPU)").arg(stall.longest()).arg(stall.longestWall()));
         QCOMPARE(onWindow, 0);
-        QVERIFY2(stall.longest() < kNetworkStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+        checkNetworkStall(stall);
     }
 
     void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow_data()
@@ -1407,9 +1529,7 @@ private slots:
             QCOMPARE(m_window->playlist()->failureOf(e3), MpvPlayer::goneReason());
         QCOMPARE(m_window->playlist()->current(), b);
         QCOMPARE(onWindow, 0);
-        QVERIFY2(stall.longest() < kNetworkStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+        checkNetworkStall(stall);
     }
 
     void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen_data()
@@ -1553,9 +1673,7 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), QStringList({a, e1, e2, song}));
         QCOMPARE(m_window->playlist()->current(), a);
         QCOMPARE(slowdrive::looksOnMainThread(), 0);
-        QVERIFY2(stall.longest() < kNetworkStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+        checkNetworkStall(stall);
     }
 
     void aFilmOnASlowNetworkDriveFromAnotherStartPlaysNow()
@@ -1590,9 +1708,7 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), QStringList({a, film, b}));
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
         QCOMPARE(slowdrive::looksOnMainThread(), 0);
-        QVERIFY2(stall.longest() < kNetworkStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+        checkNetworkStall(stall);
     }
 
     void aFilmAndItsSubtitlesOnASlowNetworkDrivePlayNowWhileAFolderIsRead()
@@ -1632,9 +1748,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), QStringList({a, film}) + m_tree.expected);
         QCOMPARE(onWindow, 0);
-        QVERIFY2(stall.longest() < kNetworkStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+        checkNetworkStall(stall);
     }
 
     void openingFromASlowNetworkDriveReplacesTheListOnceItAnswers()
@@ -1693,9 +1807,7 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), QStringList({e1, e2}));
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), e1, 10000);
         QCOMPARE(onWindow, 0);
-        QVERIFY2(stall.longest() < kNetworkStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+        checkNetworkStall(stall);
     }
 
     void undoAfterClearWhileASlowNetworkDriveIsAskedBringsTheFilmBack()
@@ -2296,6 +2408,22 @@ private:
         QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(m_window.get(), &drop);
         QVERIFY(drop.isAccepted());
+    }
+
+    /// The bars of a window while a network drive is slow (kNetworkStallMs,
+    /// kNetworkBusyMs), after stall.stop().
+    static void checkNetworkStall(const StallMeter &stall)
+    {
+        report(QStringLiteral("the longest single wait: %1 ms").arg(stall.longestWait()));
+#ifdef Q_OS_LINUX
+        QVERIFY2(stall.longestWait() >= 0, "the window's thread could not be watched");
+#endif
+        QVERIFY2(stall.longestWait() < kNetworkStallMs,
+                 qPrintable(QStringLiteral("the window waited %1 ms at a stretch (for the drive, or for "
+                                           "something else)").arg(stall.longestWait())));
+        QVERIFY2(stall.longest() < kNetworkBusyMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
+                                .arg(stall.longest()).arg(stall.longestWall())));
     }
 
     static void report(const QString &line)
