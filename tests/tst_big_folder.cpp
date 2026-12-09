@@ -1611,9 +1611,15 @@ private:
         // plays after about 0.05 s and the window stops for 0.08 s at most,
         // also beside full CPU load (most of it in the half second after the
         // reading ends), so a miss is a real slowdown,
-        // not a slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). The waits
-        // for a CPU are left out of the stall (StallMeter): they are the
-        // machine's, not the app's.
+        // not a slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). A
+        // folder of 25,000 files takes longer: all of its names are read and
+        // sorted before the first can play. About 0.16 s here, 0.3-0.4 s
+        // beside the whole test suite and a CPU hog on 4 cores, under 1 s
+        // beside a heavier hog (it was 0.8-1.3 s, and over 2 s, before the
+        // names sorted by naturalSortKey(); tst_playlist holds that work to
+        // a budget of the reading thread's own time). The waits for a CPU are
+        // left out of the stall (StallMeter): they are the machine's, not
+        // the app's.
         QVERIFY2(t.call < kStallMs, qPrintable(QStringLiteral("the %1 call itself took %2 ms").arg(how).arg(t.call)));
         QVERIFY2(t.playing < kFirstFileMs,
                  qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
