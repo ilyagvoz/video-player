@@ -90,6 +90,9 @@ public:
     /// saves what its video area shows right now (the OpenGL widget's own
     /// framebuffer) to that file, then answers `vp-test-grab-done <file>
     /// ok|failed`. Lets a test check the picture the user actually sees.
+    /// `script-message vp-test-close` closes the window, as its close button
+    /// does, and `script-message vp-test-quit` quits, as the Quit menu item
+    /// does (tests/tools/close_with_drive_silent.py).
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file

@@ -1,5 +1,6 @@
 #include "MpvPlayer.h"
 
+#include "player/EngineClose.h"
 #include "player/LocalStreams.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
@@ -503,16 +504,16 @@ MpvPlayer::~MpvPlayer()
     // (countFramesIfNeeded()): the app's exit waits for it otherwise.
     m_liveGeneration->store(~quint64(0));
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-    if (m_localStreams) {
-        // A file mpv holds while its header is checked (on a stalled drive
-        // that can take long) is not opened after all: stopped first, mpv
-        // drops it when the check is left behind (localstreams::OnLoad).
-        const char *stop[] = {"stop", nullptr};
-        mpv_command(m_mpv, stop);
-        m_localStreams.reset();   // its client and thread go before the core
-    }
-    // Any MpvVideoWidget must have freed its render context before this.
-    mpv_terminate_destroy(m_mpv);
+    // Stops playback, then the app's file checks (m_localStreams), then the
+    // core, on a thread of its own: one of mpv's threads may be stuck in a
+    // read from a network share whose server went silent, and closing must
+    // not wait for it (EngineClose.h). A moment's wait covers every other
+    // close. Nothing of mpv's reaches this object any more: the wakeup
+    // callback is gone above, and the app's streams have no player of
+    // their own. Any MpvVideoWidget must have freed its render context
+    // before this.
+    engineclose::close(m_mpv, std::move(m_localStreams));
+    m_mpv = nullptr;
 #ifdef VP_TEST_HOOKS
     g_testHolds.erase(this);   // what is still held is dropped
 #endif

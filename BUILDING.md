@@ -143,6 +143,15 @@ as "too old for this step", not as a slow or broken quit. The Mac
 build script runs the same script on the app from its disk image, and the PC
 check kit has the same step.
 
+On Linux, with Python 3, it also runs `app_close_with_drive_silent`,
+`app_quit_with_drive_silent` and `app_quit_with_count_stuck`
+(`tests/tools/close_with_drive_silent.py`): the app's film, or the count of
+an MP3's length, stops getting answers from its drive, as when a network
+share's server goes silent, and closing the window, or quitting, must still
+end the app within 1 s, exit code 0, with the window's size saved. The silent
+drive is a stand-in, `tests/tools/silent_drive.cpp`, loaded with `LD_PRELOAD`:
+from a given byte on, reads of one file wait for ever.
+
 More drive the real window. They need a display and OpenGL, so they are
 built only with `-DVP_UI_TESTS=ON`:
 
@@ -178,6 +187,13 @@ built only with `-DVP_UI_TESTS=ON`:
   Explorer (one start each, all at once) become one list in one window,
   with or without the player already open; a start after a crash plays as
   normal.
+- `tst_closing` (Linux): closing the window while its film's reads wait on
+  a silent network share (the stand-in above): the window closes within 1 s,
+  also after Next, and with a look at newly opened files held on the share
+  (`SlowDrive.h`); the size the user gave it is still saved, and the
+  playback engine left to finish ends once the reads go on; with nothing
+  stuck, the engine is gone with the window, as before
+  (`src/player/EngineClose.h`).
 - `tst_seek`: how the picture follows the arrow keys (one press, held down),
   a click on the seek bar and a drag of its handle, on a file whose
   keyframes are 20 s apart: pictures show while a key is held or the handle
