@@ -31,6 +31,11 @@ namespace engineclose {
 /// quits, so this wait only delays the end of the process.
 constexpr int kWaitMs = 250;
 
+/// The wait after a file played to its end, when mpv first plays out the
+/// sound still queued (up to 0.75 s in the format checks; the size of the
+/// sound device's buffer elsewhere). No read of a drive is pending then.
+constexpr int kAfterEndWaitMs = 3000;
+
 /// Stops playback, deletes `onLoad` (the app's file checks, which must go
 /// before the core: LocalStreams.h), and destroys the core `mpv`, on a
 /// thread of its own. Any render context on `mpv` must already be freed,

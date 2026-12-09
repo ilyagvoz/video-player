@@ -512,7 +512,12 @@ MpvPlayer::~MpvPlayer()
     // callback is gone above, and the app's streams have no player of
     // their own. Any MpvVideoWidget must have freed its render context
     // before this.
-    engineclose::close(m_mpv, std::move(m_localStreams));
+    // After a file played to its end (as --exit-on-end quits), mpv first
+    // plays out the sound still queued: up to 0.75 s of a short WavPack
+    // clip, whose blocks are 0.5 s long, in the format checks. No read can
+    // be stuck then (the file was read to its end), so the wait is longer.
+    engineclose::close(m_mpv, std::move(m_localStreams),
+                       m_endedAtEof ? engineclose::kAfterEndWaitMs : engineclose::kWaitMs);
     m_mpv = nullptr;
 #ifdef VP_TEST_HOOKS
     g_testHolds.erase(this);   // what is still held is dropped
@@ -1578,6 +1583,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_START_FILE: {
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        m_endedAtEof = false;
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
             m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
@@ -1695,6 +1701,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             emit fileIncomplete(path);
         if (reason == EndReason::Error)
             emit loadFailed(path, describeLoadError(path, ef->error));
+        m_endedAtEof = reason == EndReason::Eof;
         emit endOfFile(reason, path);
         break;
     }
