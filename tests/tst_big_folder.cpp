@@ -247,18 +247,20 @@ constexpr qint64 kFirstFileMs = 2000;   // the first file plays within this
 constexpr qint64 kStallMs = 250;        // the window never stops answering longer
 
 // A network drive that is slow to answer (SlowDrive.h): each look at a path
-// on it takes this long (a share at a 100 ms round trip took 0.8-1.8 s for
-// the first look at a film), and the window never stops answering for
-// longer than kNetworkStallMs meanwhile. It waits 0.1 s at most for the
-// drive (the rest of that is its own work).
-constexpr int kSlowLookMs = 600;
+// on it takes this long, and a film's first look is several of them (a
+// share at a 100 ms round trip took 0.8-1.8 s for it). The window never
+// stops answering for longer than kNetworkStallMs meanwhile. It waits 0.1 s
+// at most for the drive (the rest of that is its own work); a window that
+// waited for even one look would stop for longer than that bar.
+constexpr int kSlowLookMs = 300;
 constexpr qint64 kNetworkStallMs = 200;
+static_assert(kSlowLookMs > kNetworkStallMs, "a look the window waits for must fail the bar");
 // A drive that hangs until the test lets it go; at most this long, so a
 // window that waits for it fails the test rather than hang it.
 constexpr int kHeldLookMs = 2000;
-// Each look 0.15 s, over the window's 0.1 s wait: a look at one file
+// Each look 0.12 s, over the window's 0.1 s wait: a look at one file
 // answers well before a look at six.
-constexpr int kOutOfOrderLookMs = 150;
+constexpr int kOutOfOrderLookMs = 120;
 
 /// In a test function: the slow drive works where the tests run on CI
 /// (Linux), and there a test that needs it fails without it, rather than
@@ -1296,7 +1298,7 @@ private slots:
 
     void aFilmOnASlowNetworkDriveDoesNotHoldTheWindow()
     {
-        // One film opened from a network drive that takes 0.6 s to answer
+        // One film opened from a network drive that takes 0.3 s to answer
         // each look at it (a NAS waking its disks, a share on busy Wi-Fi):
         // the window goes on answering while the drive is asked about it,
         // then the film joins the list and plays. The window's own thread
@@ -1376,7 +1378,7 @@ private slots:
         }
         QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
         slowdrive::Scope drive;
-        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
         stall.start();
         m_window->playNext();
@@ -1496,7 +1498,7 @@ private slots:
         m_window->openFiles({film});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({film}), 10000);
         QVERIFY(untilLoaded(*player, film));
-        // Well past the drive's answer (one look at the file, 0.6 s).
+        // Well past the drive's answer (one look at the file, 0.3 s).
         QTest::qWait(3 * kSlowLookMs);
         QCOMPARE(failed.count(), 0);
         QVERIFY2(!m_window->controls()->message().contains(QLatin1String("Can't play")),
@@ -1507,7 +1509,7 @@ private slots:
         giveUp.setSingleShot(true);
         connect(&giveUp, &QTimer::timeout, qApp, [] { QApplication::exit(99); });
         giveUp.start(20000);
-        player->seek(28.5);
+        player->seek(29.5);
         const int code = QApplication::exec();
         giveUp.stop();
         QCOMPARE(code, 0);
@@ -1614,7 +1616,7 @@ private slots:
         m_window->addFiles({m_tree.root});
         QVERIFY(gate.waitUntilHeldAt(m_tree.root));
         slowdrive::Scope drive;
-        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
         stall.start();
         dropAt({subtitles, film}, 0.25);   // left half: "Play now"
@@ -1678,7 +1680,7 @@ private slots:
         QVERIFY(makeFile(e2, kData + QStringLiteral("/clip_160x90.mp4")));
         QVERIFY(makeFile(e1, kData + QStringLiteral("/clip_30s.mp4")));
         slowdrive::Scope drive;
-        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
         stall.start();
         m_window->openFiles({folder});

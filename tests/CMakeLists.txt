@@ -50,14 +50,21 @@ function(vp_add_test name)
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
-    # tst_player (about 37 s, mostly real-time waits for playback) runs as
-    # VP_TEST_SHARDS processes, as the long window tests do below.
+    # tst_player (about 85 s one function after another, mostly real-time
+    # waits for playback) runs as several processes, as the long window
+    # tests do below: three at least, since in two the functions fell 55 s
+    # and 30 s (the Motion JPEG seek alone takes 13 s), and the 55 s one was
+    # the longest test of CI's run; in three the longest share is about 35 s.
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        foreach(i RANGE 1 ${VP_TEST_SHARDS})
-            set(test "${name}_${i}of${VP_TEST_SHARDS}")
+        set(shards 3)
+        if(VP_TEST_SHARDS GREATER 3)
+            set(shards ${VP_TEST_SHARDS})
+        endif()
+        foreach(i RANGE 1 ${shards})
+            set(test "${name}_${i}of${shards}")
             add_test(NAME ${test}
                      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
-                             ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+                             ${i} ${shards} $<TARGET_FILE:${name}>)
             set_tests_properties(${test} PROPERTIES
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
                 TIMEOUT 300 COST 100)
@@ -308,7 +315,9 @@ if(VP_UI_TESTS)
         # hung run.
         # tst_seek too (about 19 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
-        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek)$")
+        # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
+        # most of it waiting for a slow drive's stand-in or for playback).
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
                 add_test(NAME ${test}
