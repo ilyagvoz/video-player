@@ -12,7 +12,8 @@ Phases (in this order; --phases picks some):
              check the files, the third-party notices (and that the app finds
              them) and the "Open with" registry entries (and that no default
              app changed)
-  tests      the unit tests (sizing rules, playlist, libmpv player, the
+  tests      the unit tests (sizing rules, playlist, libmpv player, decoder
+             choices and file ids (a file path over 260 characters too), the
              single-instance hand-off over a named pipe), the big-folder
              window test (big folders open in order without freezing the
              window; Clear and Undo) and the odd-names test (files and
@@ -219,7 +220,7 @@ def phase_install(a):
 # tst_keep_awake checks Windows' own record of the request to keep the
 # screen on (SetThreadExecutionState), so none of it may skip either.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
-              ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
+              ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
 NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake"}
 

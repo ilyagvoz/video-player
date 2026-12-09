@@ -609,21 +609,38 @@ private slots:
                       + QString(90, QLatin1Char('d'));
         QVERIFY(QDir().mkpath(folder));
         const QString film = folder + QStringLiteral("/Damaged #1.mp4");
+        const QString shortFilm = dir.filePath(QStringLiteral("Short #1.mp4"));
         QVERIFY(film.size() > 300);
-        {
-            QFile file(film);
+        for (const QString &f : {film, shortFilm}) {
+            QFile file(f);
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write("not really a film");
         }
-        strictAsked.clear();
         strictOnSystem = true;
+        // A short path: the system's own answer, through the stand-in.
+        const QString shortAnswer = windowspaths::finalPath(shortFilm, &strictOpen);
+        QVERIFY2(!shortAnswer.isEmpty(), "the system didn't give the path of a short one");
+        QCOMPARE(hwdecmemory::localFileKey(shortFilm, &hwdecmemory::mac::caseSensitivity, &strictOpen),
+                 shortAnswer.toCaseFolded());
+        // The long one: asked for by its long-path form.
+        strictAsked.clear();
         const QString key = hwdecmemory::localFileKey(film, &hwdecmemory::mac::caseSensitivity, &strictOpen);
         const QString answered = windowspaths::finalPath(film, &strictOpen);
         strictOnSystem = false;
         QVERIFY(!strictAsked.isEmpty());
         QVERIFY2(strictAsked.first().startsWith(QLatin1String("\\\\?\\")), qPrintable(strictAsked.first()));
-        QVERIFY2(!answered.isEmpty(), "the system didn't open the long path");
-        QCOMPARE(key, answered.toCaseFolded());
+        // Wine (9.0) opens the long file, but its GetFinalPathNameByHandleW
+        // can't give a path over MAX_PATH (ERROR_MORE_DATA, whatever the
+        // buffer); Windows itself can. There the id falls back to the real
+        // path, as for a file that can't be opened.
+        const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+        if (answered.isEmpty() && wine) {
+            qInfo("Wine gives no final path over MAX_PATH: the id uses the real path");
+            QCOMPARE(key, QFileInfo(film).canonicalFilePath().toCaseFolded());
+        } else {
+            QVERIFY2(!answered.isEmpty(), "the system didn't give the path of the long one");
+            QCOMPARE(key, answered.toCaseFolded());
+        }
         QCOMPARE(key, hwdecmemory::localFileKey(film));
         QCOMPARE(hwdecmemory::fileId(film), hwdecmemory::fileId(QUrl::fromLocalFile(film).toString()));
 #else
