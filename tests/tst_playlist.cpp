@@ -1369,7 +1369,7 @@ private slots:
                 n += parts.at(random.bounded(int(parts.size())));
             return n;
         };
-        const auto sign = [](int v) { return (v > 0) - (v < 0); };
+        const auto sign = [](int v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
         const auto byKey = [&](const QString &a, const QString &b) {
             const int k = media::naturalSortKey(a).compare(media::naturalSortKey(b));
             return sign(k != 0 ? k : a.compare(b));
