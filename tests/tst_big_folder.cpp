@@ -211,6 +211,20 @@ private:
     bool m_open = false;
 };
 
+/// Where the big trees of the library tests go: memory (/dev/shm) where
+/// Linux has it, as tens of thousands of files are made there in a moment
+/// rather than seconds; the system's temporary folder elsewhere. Read back
+/// right after they are made, they come from memory either way.
+QString fastTempTemplate()
+{
+#ifdef Q_OS_LINUX
+    const QFileInfo shm(QStringLiteral("/dev/shm"));
+    if (shm.isDir() && shm.isWritable())
+        return QStringLiteral("/dev/shm/tst_big_folder-XXXXXX");
+#endif
+    return QDir::tempPath() + QStringLiteral("/tst_big_folder-XXXXXX");
+}
+
 /// Makes the media file `path` (and its folder): a copy of a real clip, or
 /// an empty file.
 bool makeFile(const QString &path, const QString &copyOf = QString())
@@ -301,6 +315,94 @@ private slots:
             QApplication::sendEvent(m_window.get(), &drop);
         });
         check(t, QStringLiteral("drop"));
+    }
+
+    void openAWholeMusicLibrary()
+    {
+        // A music library laid out artist / album: 400 artists with 15
+        // albums each, 6,400 folders and 6,000 songs. The whole of it is
+        // listed, held to the same bar. (It once stopped after 5,000
+        // folders, at 4,687 songs, and said nothing.)
+        QTemporaryDir tmp(fastTempTemplate());
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Music");
+        QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QDir dir;
+        QVERIFY(dir.mkpath(root));
+        for (int artist = 1; artist <= 400; ++artist) {
+            const QString artistDir = root + QStringLiteral("/Artist %1").arg(artist);
+            QVERIFY(dir.mkdir(artistDir));
+            for (int album = 1; album <= 15; ++album) {
+                const QString albumDir = artistDir + QStringLiteral("/Album %1").arg(album);
+                QVERIFY(dir.mkdir(albumDir));
+                const QString song = albumDir + QStringLiteral("/01 Song.ogg");
+                QVERIFY(expected.isEmpty() ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song)
+                                           : bigfolder::touchFile(song));
+                expected.append(song);
+            }
+        }
+        report(QStringLiteral("made the library: %1 ms").arg(made.elapsed()));
+        const Times t = measure([&] { m_window->openFiles({root}); }, expected);
+        check(t, QStringLiteral("open, music library"), expected);
+        QVERIFY(!shownMessage().contains(QLatin1String("left out")));
+    }
+
+    void openAFolderOf25000Files()
+    {
+        // 25,000 songs in one folder: all are listed, held to the same bar.
+        // (It once stopped at 20,000.)
+        QTemporaryDir tmp(fastTempTemplate());
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/All");
+        QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QVERIFY(QDir().mkpath(root));
+        for (int i = 1; i <= 25000; ++i) {
+            const QString song = root + QStringLiteral("/Track %1.mp3").arg(i);
+            QVERIFY(i == 1 ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song) : bigfolder::touchFile(song));
+            expected.append(song);
+        }
+        report(QStringLiteral("made the folder: %1 ms").arg(made.elapsed()));
+        const Times t = measure([&] { m_window->openFiles({root}); }, expected);
+        check(t, QStringLiteral("open, 25,000 files"), expected);
+        QVERIFY(!shownMessage().contains(QLatin1String("left out")));
+    }
+
+    void aBoundReachedIsSaid()
+    {
+        // The bounds (200,000 files, 50,000 folders) only stop a runaway
+        // walk, such as a whole drive dropped by mistake. When one is
+        // reached the window says what was left out. Here the bounds are
+        // set low, so a small folder reaches them.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString many = tmp.path() + QStringLiteral("/Many Songs");
+        QVERIFY(makeFile(many + QStringLiteral("/song 1.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 30; ++i)
+            QVERIFY(makeFile(many + QStringLiteral("/song %1.mp4").arg(i)));
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        m_window->openFiles({many});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->count(), 20);
+        QTRY_COMPARE(shownMessage(),
+                     QStringLiteral("Added 20 files of Many Songs, the most at once. The rest were left out"));
+        // And it shows whole in a window of the default size (as long as
+        // "Added 200,000 files of Music, ..." would be).
+        QTRY_COMPARE(m_window->controls()->shownMessage(), shownMessage());
+
+        // Too many folders: the top one and two albums are read.
+        const QString lib = tmp.path() + QStringLiteral("/Lib");
+        QVERIFY(makeFile(lib + QStringLiteral("/Album 1/song.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 5; ++i)
+            QVERIFY(makeFile(lib + QStringLiteral("/Album %1/song.mp4").arg(i)));
+        media::setScanLimitsForTests(0, 3);
+        m_window->openFiles({lib});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 2, 10000);
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Read 3 folders of Lib, the most at once. The rest were left out"));
     }
 
     void bigFolderOnASlowDrive()
@@ -1033,7 +1135,12 @@ private slots:
     }
 
 private:
-    Times measure(const std::function<void()> &act)
+    /// The message the bar has to say, whole (it may show it shortened).
+    QString shownMessage() const { return m_window->controls()->message(); }
+
+    Times measure(const std::function<void()> &act) { return measure(act, m_tree.expected); }
+
+    Times measure(const std::function<void()> &act, const QStringList &expected)
     {
         Times t;
         Playlist *list = m_window->playlist();
@@ -1042,7 +1149,7 @@ private:
         QElapsedTimer clock;
         bool loaded = false;
         auto conn = connect(player, &MpvPlayer::fileLoaded, this, [&] {
-            if (player->currentFile() == m_tree.expected.first() && t.playing < 0)
+            if (player->currentFile() == expected.first() && t.playing < 0)
                 t.playing = clock.elapsed();
             loaded = true;
         });
@@ -1050,7 +1157,7 @@ private:
             const int n = list->count();
             if (n > 0 && t.firstRow < 0)
                 t.firstRow = clock.elapsed();
-            if (n >= int(m_tree.expected.size()) && t.allRows < 0)
+            if (n >= int(expected.size()) && t.allRows < 0)
                 t.allRows = clock.elapsed();
         };
         auto rows = connect(list, &Playlist::rowsInserted, this, look);
@@ -1083,14 +1190,16 @@ private:
         return t;
     }
 
-    void check(const Times &t, const QString &how)
+    void check(const Times &t, const QString &how) { check(t, how, m_tree.expected); }
+
+    void check(const Times &t, const QString &how, const QStringList &expected)
     {
         report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6 ms, "
                               "longest the window stopped answering %7 ms (%8 ms with waits for a CPU)")
-                   .arg(how).arg(t.call).arg(t.firstRow).arg(m_tree.expected.size()).arg(t.allRows)
+                   .arg(how).arg(t.call).arg(t.firstRow).arg(expected.size()).arg(t.allRows)
                    .arg(t.playing).arg(t.longestStall).arg(t.longestStallWall));
         // The whole list, in natural order, and the first file plays.
-        QCOMPARE(m_window->playlist()->files(), m_tree.expected);
+        QCOMPARE(m_window->playlist()->files(), expected);
         QVERIFY2(t.playing >= 0, "the first file never played");
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 

@@ -87,7 +87,7 @@ void FolderScan::start()
         // hold back files already found.
         const QStringList ordered = order == Order::AsDrop ? media::orderDroppedItems(paths) : paths;
         int toSkip = skip;
-        media::scanPaths(ordered, [&](QStringList files) {
+        const media::LeftOut leftOut = media::scanPaths(ordered, [&](QStringList files) {
             if (toSkip > 0) {
                 const qsizetype n = std::min<qsizetype>(toSkip, files.size());
                 files.remove(0, n);
@@ -104,10 +104,11 @@ void FolderScan::start()
             // batch does; else its timer sends them.
             if (before == 0 || (before < kBatchFiles && shared->found.size() >= kBatchFiles))
                 QMetaObject::invokeMethod(this, [this] { onFound(); }, Qt::QueuedConnection);
-        }, keepGoing);
+        }, keepGoing, media::scanFileLimit(), media::scanFolderLimit());
 
-        post([this, shared] {
+        post([this, shared, leftOut] {
             m_running = false;
+            m_leftOut = leftOut;
             sendFound();
             if (!shared->stopping.load())
                 emit finished();
