@@ -173,6 +173,12 @@ public:
     void holdReadAnswersForTests(bool hold);
     void passReadAnswersForTests();
     int heldReadAnswersForTests() const { return int(m_heldReadAnswers.size()); }
+    /// Tests: while held, mpv's playback-restarts (a file's first picture
+    /// shown, a seek done) wait here, unread, as if mpv hadn't sent them
+    /// (a file whose first picture never comes, from a stalled drive), and
+    /// are passed on, in order, when the hold ends; those of a file that
+    /// has ended are dropped as the next one starts.
+    void holdPlaybackRestartsForTests(bool hold);
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
@@ -294,6 +300,11 @@ private:
     bool showsMovingPicture() const;
     void checkSeekIgnored();
     void resetSeeking();
+    // The wait of seekTo() for a raw Motion JPEG file's first picture ends:
+    // it is shown (`shown`), or it took too long. A seek that waited goes.
+    void endFirstPictureWait(bool shown);
+    // MPV_EVENT_PLAYBACK_RESTART.
+    void onPlaybackRestart();
     void applyHwdecCodecs();
 
     mpv_handle *m_mpv = nullptr;
@@ -337,7 +348,8 @@ private:
     bool m_seekForward = true;       // the way the newest seek moves
     // A raw Motion JPEG file (.mjpeg/.mjpg) has started, and mpv hasn't
     // shown its first picture yet: a seek waits for it, as the pending one
-    // (seekTo()), and goes with the first playback-restart.
+    // (seekTo()), and goes with the first playback-restart, or after
+    // kFirstPictureWaitMaxMs (m_firstPictureWait).
     bool m_seekWaitsForFirstPicture = false;
     // An exact seek landed while paused on sound alone (no picture, or a
     // still one like a cover), and nothing has played since. mpv's time-pos
@@ -357,6 +369,7 @@ private:
     bool m_resumeHeld = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
+    QTimer *m_firstPictureWait = nullptr;   // the limit on m_seekWaitsForFirstPicture
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
     int m_lateRetries = 0;           // seeks again to this target after landing late
@@ -399,6 +412,9 @@ private:
     // holdReadAnswersForTests(): answers held back, with their values.
     bool m_holdReadAnswers = false;
     std::vector<std::pair<PendingRead, QVariant>> m_heldReadAnswers;
+    // holdPlaybackRestartsForTests(): restarts held back.
+    bool m_holdRestarts = false;
+    int m_heldRestarts = 0;
 
     // Hardware decoders that fail (Render mode only).
     playback::HwdecFailureDetector m_hwdecDetector;

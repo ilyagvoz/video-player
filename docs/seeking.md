@@ -159,7 +159,14 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   60 s to 10 min, 3-20 % off in files whose scene swaps between still and
   busy many times). Until the count replaces it, an estimate that playback
   or mpv's reading passes grows; a seek past the true end ends the file,
-  as at the end of any file.
+  as at the end of any file. A seek asked for before the file's first
+  picture is shown waits for it (FFmpeg's decoder otherwise takes smaller
+  pictures that follow for one field of interlaced video), but at most
+  5 s: a picture that never comes (a stalled drive) doesn't keep seeking
+  held. The first picture came within 0.1 s of a seek as the file loaded,
+  also beside heavy CPU load, and within 1.35 s with mpv reading 150 MB of
+  the file before it plays (`tst_player`
+  `rawMotionJpegSeekWaitForTheFirstPictureEnds`).
 
 Each of these counts reads about the whole file, which on a slow drive (a
 network share, an old USB stick) takes as long as the drive takes to read
