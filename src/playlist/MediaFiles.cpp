@@ -238,6 +238,8 @@ QStringList readPlaylist(const QString &path, bool *isStreamManifest)
 }
 
 std::atomic<int> g_folderDelayMs{0};
+std::atomic<int> g_scanFilesForTests{0};     // 0: kMaxFiles
+std::atomic<int> g_scanFoldersForTests{0};   // 0: kMaxFolders
 
 // Tests only (see setFolderHookForTests(), setHiddenCheckForTests()). Set
 // while no folder is read, so read without a lock.
@@ -404,6 +406,7 @@ struct Scan
     // then costs one look at the entry, not one at each folder of its path
     // (on a network drive each look is a round trip).
     QHash<QString, QString> realFolders;
+    LeftOut leftOut;   // what a bound left out, for the person to be told
 
     QString realFolder(const QString &folder)
     {
@@ -615,8 +618,10 @@ struct Scan
 
     void give(QStringList files)
     {
-        if (files.size() > left)
+        if (files.size() > left) {
             files.resize(left);
+            leftOut.files = true;
+        }
         left -= int(files.size());
         if (!files.isEmpty())
             deliver(std::move(files));
@@ -633,8 +638,10 @@ struct Scan
     void giveNamed(const QString &absolutePath, Source source, const QFileInfo *info = nullptr,
                    bool byRealPath = false)
     {
-        if (full())
+        if (full()) {
+            leftOut.files = true;
             return;
+        }
         const QString key = fileKey(absolutePath);
         if (givenBefore(key, source))
             return;
@@ -726,6 +733,8 @@ struct Scan
             quiet = namesPicked(entries, &looked);
         const qsizetype notPicked = qsizetype(looked.size()) - (quiet ? 1 : 0);
         for (qsizetype i = 0; i < entries.size(); ++i) {
+            if (full())
+                leftOut.files = true;
             if (full() || !keepGoing())
                 return;
             named(entries.at(i), depth + 1, quiet, i < qsizetype(looked.size()) ? &looked[size_t(i)] : nullptr,
@@ -764,6 +773,8 @@ struct Scan
             return;
         }
         for (const QString &track : tracks) {
+            if (full())
+                leftOut.files = true;
             if (full() || !keepGoing())
                 return;
             giveNamed(track, ByList, nullptr, true);
@@ -777,7 +788,7 @@ struct Scan
     void tree(const QString &top, bool keepKeys)
     {
         std::vector<Folder> stack{{top, 0}};
-        while (!stack.empty() && !full() && foldersLeft > 0 && keepGoing()) {
+        while (!stack.empty() && !full() && !leftOut.folders && keepGoing()) {
             const Folder folder = std::move(stack.back());
             stack.pop_back();
             std::vector<Folder> subfolders = read(folder, keepKeys);
@@ -785,6 +796,10 @@ struct Scan
             for (auto it = subfolders.rbegin(); it != subfolders.rend(); ++it)
                 stack.push_back(std::move(*it));
         }
+        // Stopped at the most files with folders still to read: what they
+        // hold wasn't added.
+        if (full() && !stack.empty())
+            leftOut.files = true;
     }
 
     /// Hands over the media files of one folder and returns its subfolders,
@@ -796,6 +811,10 @@ struct Scan
         const QString canonical = QFileInfo(folder.path).canonicalFilePath();
         if (canonical.isEmpty() || seenDirs.contains(canonical))
             return {};   // gone, or reached again through a link (a loop)
+        if (foldersLeft <= 0) {
+            leftOut.folders = true;   // a folder not read before, past the bound
+            return {};
+        }
         seenDirs.insert(canonical);
         --foldersLeft;
         if (const int ms = g_folderDelayMs.load())
@@ -844,8 +863,10 @@ struct Scan
                            || (linked && givenFolders.contains(fileKey(canonical)));
         std::vector<QString> keys;   // kept once the folder is read (below)
         for (Named &f : files) {
-            if (out.size() >= left)
+            if (out.size() >= left) {
+                leftOut.files = true;
                 break;   // the rest wouldn't play: no keys for them
+            }
             if (keyed) {
                 QString key = fileKey(f.second);
                 if (given.contains(key))   // by anything
@@ -876,6 +897,8 @@ struct Scan
             subfolders.reserve(dirs.size());
             for (Named &d : dirs)
                 subfolders.push_back({std::move(d.second), folder.depth + 1});
+        } else if (!dirs.empty()) {
+            leftOut.deep = true;
         }
         return subfolders;
     }
@@ -1020,10 +1043,10 @@ bool naturalLess(const QString &a, const QString &b)
     return naturalCompare(a, b) < 0;
 }
 
-void scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
-               const std::function<bool()> &keepGoing, int limit, int maxFolders)
+LeftOut scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
+                  const std::function<bool()> &keepGoing, int limit, int maxFolders)
 {
-    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}, {}, {}, {}, false, {}};
+    Scan scan{deliver, keepGoing, {}, {}, limit, maxFolders, {}, {}, {}, {}, {}, false, {}, {}};
     // The files picked by name (all of an album's files selected and
     // dropped, say): a playlist or CUE sheet picked with them doesn't play
     // them twice (Scan::playlist(), Scan::cueIsForPicked()). Only those
@@ -1049,19 +1072,42 @@ void scanPaths(const QStringList &paths, const std::function<void(QStringList)> 
         }
     }
     for (qsizetype i = 0; i < paths.size(); ++i) {
+        if (scan.full())
+            scan.leftOut.files = true;   // more was picked than one list takes
         if (scan.full() || !keepGoing())
             break;
         scan.readingLastPick = i + 1 == paths.size();
         scan.named(paths.at(i), 0);
     }
+    return scan.leftOut;
 }
 
-QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
+QStringList expandPaths(const QStringList &paths, int limit, int maxFolders, LeftOut *leftOut)
 {
     QStringList out;
-    scanPaths(
+    const LeftOut cut = scanPaths(
         paths, [&out](QStringList files) { out += files; }, [] { return true; }, limit, maxFolders);
+    if (leftOut)
+        *leftOut = cut;
     return out;
+}
+
+void setScanLimitsForTests(int files, int folders)
+{
+    g_scanFilesForTests.store(files);
+    g_scanFoldersForTests.store(folders);
+}
+
+int scanFileLimit()
+{
+    const int n = g_scanFilesForTests.load();
+    return n > 0 ? n : kMaxFiles;
+}
+
+int scanFolderLimit()
+{
+    const int n = g_scanFoldersForTests.load();
+    return n > 0 ? n : kMaxFolders;
 }
 
 void setFolderDelayForTests(int ms)

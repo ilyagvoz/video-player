@@ -1428,7 +1428,116 @@ private slots:
                 expected.append(file);
             rel += QStringLiteral("d/");
         }
-        QCOMPARE(relative(tmp.path(), media::expandPaths({tmp.path()})), expected);
+        media::LeftOut cut;
+        QCOMPARE(relative(tmp.path(), media::expandPaths({tmp.path()}, media::kMaxFiles, media::kMaxFolders, &cut)),
+                 expected);
+        QVERIFY(cut.deep);   // and it says so
+        QVERIFY(!cut.files && !cut.folders);
+    }
+
+    void aWholeMusicLibraryIsRead()
+    {
+        // A music library laid out artist / album: 400 artists with 15
+        // albums each, 6,400 folders and 6,000 songs. All of it plays, read
+        // the way the window reads it (FolderScan), and nothing is said to
+        // be left out. (It once stopped after 5,000 folders: 4,687 songs.)
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Music");
+        QStringList expected;
+        expected.reserve(6000);
+        for (int artist = 1; artist <= 400; ++artist) {
+            for (int album = 1; album <= 15; ++album) {
+                const QString dir = root + QStringLiteral("/Artist %1/Album %2").arg(artist).arg(album);
+                QVERIFY(QDir().mkpath(dir));
+                const QString song = dir + QStringLiteral("/01 Song.ogg");
+                QFile f(song);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                expected.append(song);
+            }
+        }
+        QCOMPARE(int(expected.size()), 6000);
+        const ScanResult got = scanInTheBackground({root});
+        QCOMPARE(int(got.files.size()), 6000);
+        QCOMPARE(got.files, expected);   // in order: Artist 2 before Artist 10
+        QVERIFY(!got.leftOut.any());
+    }
+
+    void aFolderOf25000FilesIsRead()
+    {
+        // 25,000 songs in one folder: all play (it once stopped at 20,000).
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/All");
+        QVERIFY(QDir().mkpath(root));
+        QStringList expected;
+        expected.reserve(25000);
+        for (int i = 1; i <= 25000; ++i) {
+            const QString song = root + QStringLiteral("/Track %1.mp3").arg(i);
+            QFile f(song);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            expected.append(song);
+        }
+        const ScanResult got = scanInTheBackground({root});
+        QCOMPARE(int(got.files.size()), 25000);
+        QCOMPARE(got.files, expected);
+        QVERIFY(!got.leftOut.any());
+    }
+
+    void boundsReachedAreSaid()
+    {
+        // The bounds only stop a runaway walk (a whole drive), and when one
+        // is reached the scan says what it left out; reached exactly, with
+        // nothing more there, it says nothing.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString flat = tmp.path() + QStringLiteral("/Flat");
+        for (int i = 1; i <= 30; ++i)
+            touch(flat, QStringLiteral("song %1.mp3").arg(i));
+        media::LeftOut cut;
+        QCOMPARE(media::expandPaths({flat}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+        QCOMPARE(media::expandPaths({flat}, 30, media::kMaxFolders, &cut).size(), 30);
+        QVERIFY(!cut.any());
+
+        // Ten folders below the top one, a song in each, and a link that
+        // loops back to the top: it is read once, and counts once.
+        const QString tree = tmp.path() + QStringLiteral("/Tree");
+        for (int i = 1; i <= 10; ++i)
+            touch(tree, QStringLiteral("Album %1/song.mp3").arg(i));
+#ifndef Q_OS_WIN
+        QVERIFY(QFile::link(tree, tree + QStringLiteral("/Loop")));
+#endif
+        QCOMPARE(media::expandPaths({tree}, media::kMaxFiles, 5, &cut).size(), 4);   // the top and 4 albums
+        QVERIFY(cut.folders);
+        QVERIFY(!cut.files && !cut.deep);
+        QCOMPARE(media::expandPaths({tree}, media::kMaxFiles, 11, &cut).size(), 10);
+        QVERIFY(!cut.any());
+
+        // The bound on files holds across what was picked, and for a
+        // playlist's entries.
+        QCOMPARE(media::expandPaths({flat + "/song 1.mp3", flat + "/song 2.mp3", flat + "/song 3.mp3"}, 2,
+                                    media::kMaxFolders, &cut)
+                     .size(),
+                 2);
+        QVERIFY(cut.files);
+        QFile list(tmp.path() + QStringLiteral("/list.m3u"));
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 30; ++i)
+            list.write(QStringLiteral("Flat/song %1.mp3\n").arg(i).toUtf8());
+        list.close();
+        QCOMPARE(media::expandPaths({list.fileName()}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(cut.files);
+        QCOMPARE(media::expandPaths({list.fileName()}, 30, media::kMaxFolders, &cut).size(), 30);
+        QVERIFY(!cut.any());
+
+        // The window's reading (FolderScan) says it too.
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const ScanResult got = scanInTheBackground({flat});
+        QCOMPARE(int(got.files.size()), 20);
+        QVERIFY(got.leftOut.files);
     }
 
     void manyLooseFilesInTheBackground()
@@ -1466,6 +1575,27 @@ private slots:
     }
 
 private:
+    struct ScanResult
+    {
+        QStringList files;
+        media::LeftOut leftOut;
+    };
+
+    /// Reads `paths` as the window does: in the background, with the
+    /// bounds the window has.
+    ScanResult scanInTheBackground(const QStringList &paths)
+    {
+        ScanResult result;
+        FolderScan scan(paths);
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) { result.files += files; });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        scan.start();
+        if (!finished.wait(30000))
+            qWarning("the reading did not finish");
+        result.leftOut = scan.leftOut();
+        return result;
+    }
+
     /// The big folder (tests/BigFolder.h), made once for the tests that
     /// only read it.
     const bigfolder::Tree &big()
