@@ -37,6 +37,7 @@ jobs:
       APT_PACKAGES: >-
         qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
         xvfb xauth libgl1-mesa-dri ccache openbox
+        pulseaudio pulseaudio-utils
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 200M
     steps:
@@ -59,7 +60,7 @@ jobs:
       # From the cached lists and .deb files alone when they cover the
       # packages (no 'apt-get update', no download); else update and install
       # as before. dpkg skips fsync (a throwaway machine).
-      - name: Install Qt 6, libmpv, Ninja, Xvfb, openbox, ccache
+      - name: Install Qt 6, libmpv, Ninja, Xvfb, openbox, PulseAudio, ccache
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
       - name: Restore compiler cache
@@ -98,6 +99,8 @@ jobs:
       # test functions (VP_TEST_SHARDS=2). Every test function still runs.
       # tst_window_size_at_*x run a few of its cases at 125-200 % display
       # scaling under openbox (a window manager, with its resize steps).
+      # sound_follows_output plays a film against a PulseAudio server of its
+      # own and checks the sound moves to new headphones and back.
       - name: Test
         env:
           VP_REQUIRE_PIXELS: '1'
