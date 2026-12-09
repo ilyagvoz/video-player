@@ -902,7 +902,8 @@ void MpvPlayer::checkLength()
     // sound alone can't be seeked in, whatever length it states
     // (medialength::seekingFor()), unless it is read with its sound's times
     // put right, which the name mpv opened it by tells, asked before the
-    // others (mpv answers in the order asked).
+    // others (mpv answers in the order asked). That name also tells a file
+    // read through the app's stream that can't seek (RealAudio1.h).
     mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
     mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
@@ -999,10 +1000,17 @@ void MpvPlayer::updateSeeking()
 {
     // Until mpv has said the format (a moment after the file loads), and
     // between files: a seek is allowed, as before the format was asked.
-    const medialength::Seeking now
+    medialength::Seeking now
         = m_fileFormat.isEmpty() ? medialength::Seeking{}
                                  : medialength::seekingFor(m_fileFormat, m_duration, m_audioOnlyCodec,
                                                            m_soundTimesFixed);
+    // Read through the app's stream that can't seek (RealAudio's old
+    // format, of any sound: 28.8 and Cook get times, so their clock runs
+    // and they state a length, but FFmpeg can't seek in them either): mpv
+    // answers any seek "Cannot seek in this stream", and Play after the end
+    // must open the file again (MainWindow::playFromStart()).
+    if (m_noSeekStream)
+        now.canSeek = false;
     if (!now.clockRuns && m_duration > 0) {
         // Where the clock stands still, a length stated in the header (an
         // hour, in a RealAudio file written to a pipe) is no place on it
@@ -1016,7 +1024,9 @@ void MpvPlayer::updateSeeking()
         return;
     m_seekSupport = now;
     if (!now.canSeek)
-        qInfo("mpv: %s files can't be seeked in: the seek bar and keys leave it playing", qPrintable(m_fileFormat));
+        qInfo("mpv: %s can't be seeked in: the seek bar and keys leave it playing",
+              m_noSeekStream ? "a file read through the app's stream that can't seek"
+                             : qPrintable(m_fileFormat + QLatin1String(" files")));
     emit seekingChanged();
 }
 
@@ -1139,8 +1149,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         } else if ((event.reply_userdata & kOpenedAsReplyTag)
                    && (event.reply_userdata & ~kOpenedAsReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
-            m_soundTimesFixed = event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data
-                                && ra144fix::isStreamUrl(QString::fromUtf8(*static_cast<char **>(prop->data)));
+            const QString openedAs = event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data
+                                         ? QString::fromUtf8(*static_cast<char **>(prop->data))
+                                         : QString();
+            m_soundTimesFixed = ra144fix::isStreamUrl(openedAs);
+            m_noSeekStream = realaudio1::isStreamUrl(openedAs);
             updateSeeking();
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
@@ -1226,6 +1239,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
         m_soundTimesFixed = false;
+        m_noSeekStream = false;
         updateSeeking();
         if (m_demuxerOffset != 0.0) {
             m_demuxerOffset = 0.0;
@@ -1437,6 +1451,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 m_fileFormat.clear();   // nothing plays: nothing to seek in
                 m_audioOnlyCodec.clear();
                 m_soundTimesFixed = false;
+                m_noSeekStream = false;
                 updateSeeking();
             }
             emit idleChanged(v);

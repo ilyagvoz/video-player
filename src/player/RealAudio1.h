@@ -23,8 +23,9 @@ struct mpv_handle;
 /// So the app hands mpv such a file through a stream of its own ("vpra1://",
 /// mpv's stream_cb API) that reads the file as it is, from its start to its
 /// end, and can't seek: mpv then calls the file not seekable and seeks in
-/// it no more (medialength::seekingFor() already keeps the app from seeking
-/// in it: its clock stands still). The file on disk is never changed.
+/// it no more. Nor does the app: a file read through this stream can't be
+/// seeked in (MpvPlayer::canSeek()), whatever its sound, 28.8 or Cook as
+/// well as 14.4. The file on disk is never changed.
 /// RoQ game files with sound alone go through the same stream, for the same
 /// reason (LocalStreams.h, isSoundOnlyRoq()).
 namespace realaudio1 {
@@ -42,5 +43,9 @@ bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv's loadfile for the file at `path`.
 QString streamUrl(const QString &path);
+
+/// True if mpv opened `url` (its stream-open-filename) through this stream:
+/// the file can't be seeked in, whatever its sound (MpvPlayer::canSeek()).
+bool isStreamUrl(const QString &url);
 
 } // namespace realaudio1
