@@ -432,6 +432,10 @@ private slots:
         QVERIFY(!missing::isInside("https://host/media/stick/a.mp4", "/media/stick"));
         // The top of a drive or of the disk.
         QVERIFY(missing::isInside("/a.mp4", "/"));
+        // A folder given relative to the current folder is made absolute like
+        // the path. Guards the Windows drive fix (#140) on Linux too: with the
+        // folder left as "sub", this row fails on every system.
+        QVERIFY(missing::isInside("sub/a.mp4", "sub"));
 #ifdef Q_OS_WIN
         QVERIFY(missing::isInside("E:\\Films\\a.mp4", "E:/"));
         QVERIFY(missing::isInside("e:/films/a.mp4", "E:/Films"));   // any case
