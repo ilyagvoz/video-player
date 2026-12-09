@@ -87,16 +87,21 @@ constexpr quint64 kReadReplyTag = quint64(1) << 55;
 std::atomic<int> g_readDelayMs{0};
 
 #ifdef VP_TEST_HOOKS
-// holdReadAnswersForTests(), test builds only (src/CMakeLists.txt): per
-// player, whether answers are held, and those held, in the order mpv sent
-// them, each ready to be passed on. Players live on the GUI thread, as their
-// events and these calls do, so no lock.
-struct HeldReadAnswers
+// The test hooks' state, test builds only (src/CMakeLists.txt), per player.
+// Players live on the GUI thread, as their events and these calls do, so no
+// lock.
+struct TestHolds
 {
-    bool hold = false;
+    // holdReadAnswersForTests(): whether answers are held, and those held,
+    // in the order mpv sent them, each ready to be passed on.
+    bool holdReads = false;
     std::vector<std::function<void()>> answers;
+    // holdPlaybackRestartsForTests(): whether restarts are held, and how
+    // many are (this file's).
+    bool holdRestarts = false;
+    int heldRestarts = 0;
 };
-std::map<const MpvPlayer *, HeldReadAnswers> g_heldReadAnswers;
+std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
 // A read that finds no picture size, where the last file had one, is made
 // again this often, this many times in all, before the file counts as one
@@ -113,6 +118,17 @@ constexpr qint64 kSeekWaitMaxMs = 1500;
 // this long since it took the seek and isn't seeking, the seek is over.
 constexpr qint64 kSeekIgnoredMs = 1000;
 constexpr int kSeekCheckMs = 250;
+
+// A seek in a raw Motion JPEG file waits for the file's first picture
+// (seekTo()) at most this long, from the first seek that waits: a picture
+// that never comes (a stalled network drive or disk) must not keep seeking
+// held. Then the seek goes, as in any other file. Measured from a seek as
+// the file loads to its first picture, on 4 cores: 10-30 ms idle, under
+// 0.1 s beside twice as many busy processes as cores, and 1.35 s at most
+// there with mpv reading 150 MB of a 1080p file before it plays (cache
+// and demuxer-cache-wait, as tst_player sets them); so well over three
+// times the slowest seen.
+constexpr int kFirstPictureWaitMaxMs = 5000;
 
 // An exact seek that shows a picture more than this after its target landed
 // on a later keyframe: the demuxer (MPEG-TS, MPEG-PS) can't find the one
@@ -372,6 +388,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         }
     });
 
+    m_firstPictureWait = new QTimer(this);
+    m_firstPictureWait->setSingleShot(true);
+    m_firstPictureWait->setInterval(kFirstPictureWaitMaxMs);
+    connect(m_firstPictureWait, &QTimer::timeout, this, [this] { endFirstPictureWait(false); });
+
     m_seekCheck = new QTimer(this);
     m_seekCheck->setInterval(kSeekCheckMs);
     connect(m_seekCheck, &QTimer::timeout, this, &MpvPlayer::checkSeekIgnored);
@@ -465,7 +486,7 @@ MpvPlayer::~MpvPlayer()
     // Any MpvVideoWidget must have freed its render context before this.
     mpv_terminate_destroy(m_mpv);
 #ifdef VP_TEST_HOOKS
-    g_heldReadAnswers.erase(this);   // the answers still held are dropped
+    g_testHolds.erase(this);   // what is still held is dropped
 #endif
 }
 
@@ -504,15 +525,15 @@ void MpvPlayer::setReadDelayForTests(int ms)
 #ifdef VP_TEST_HOOKS
 void MpvPlayer::holdReadAnswersForTests(bool hold)
 {
-    g_heldReadAnswers[this].hold = hold;
+    g_testHolds[this].holdReads = hold;
     if (!hold)
         passReadAnswersForTests();
 }
 
 void MpvPlayer::passReadAnswersForTests()
 {
-    const auto it = g_heldReadAnswers.find(this);
-    if (it == g_heldReadAnswers.end())
+    const auto it = g_testHolds.find(this);
+    if (it == g_testHolds.end())
         return;
     // Taken out first: an answer can ask again (and be held), or end the hold.
     const auto held = std::exchange(it->second.answers, {});
@@ -522,10 +543,39 @@ void MpvPlayer::passReadAnswersForTests()
 
 int MpvPlayer::heldReadAnswersForTests() const
 {
-    const auto it = g_heldReadAnswers.find(this);
-    return it == g_heldReadAnswers.end() ? 0 : int(it->second.answers.size());
+    const auto it = g_testHolds.find(this);
+    return it == g_testHolds.end() ? 0 : int(it->second.answers.size());
+}
+
+void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
+{
+    TestHolds &holds = g_testHolds[this];
+    holds.holdRestarts = hold;
+    if (hold)
+        return;
+    for (; holds.heldRestarts > 0; --holds.heldRestarts)
+        onPlaybackRestart();
 }
 #endif
+
+void MpvPlayer::onPlaybackRestart()
+{
+    // The new file's first picture is shown, so mpv's video output is
+    // set up for it: read its size now, without waiting for mpv's
+    // report of a change, which comes late (after all its other
+    // events), or never when the file has the last one's size.
+    if (!m_videoSizeSettled && !m_starting) {
+        m_videoParamsReads = 0;
+        readVideoParams();
+    }
+    // A raw Motion JPEG file's first picture is shown: a seek asked for
+    // meanwhile goes now (seekTo()), to the place asked for, within the
+    // length known by now. Its own playback-restart comes after mpv's
+    // reply to it, so this one doesn't end it (onSeekDone()).
+    endFirstPictureWait(true);
+    onSeekDone();
+    emit playbackRestarted();
+}
 
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
 {
@@ -812,7 +862,8 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     //
     // Nothing is sent meanwhile: a number of its own, and not taken, so a
     // late reply to the last file's seek doesn't end this one (or start
-    // checkSeekIgnored(), which would send it early).
+    // checkSeekIgnored(), which would send it early). The wait has a limit
+    // (kFirstPictureWaitMaxMs), from the first seek that waits.
     if (m_seekWaitsForFirstPicture) {
         m_seeking = true;
         m_seekExact = exact;
@@ -821,6 +872,8 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         m_pendingExact = exact;
         ++m_seekSerial;
         m_seekTaken = false;
+        if (!m_firstPictureWait->isActive())
+            m_firstPictureWait->start();
         qCDebug(lcSeek, "[%05lld] waits for the file's first picture", seekLogClock());
         emit positionChanged(position());
         return;
@@ -839,6 +892,30 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         startSeek(target, exact);
     }
     emit positionChanged(position());
+}
+
+void MpvPlayer::endFirstPictureWait(bool shown)
+{
+    m_firstPictureWait->stop();
+    if (!m_seekWaitsForFirstPicture)
+        return;
+    // From here seeks go to mpv at once, as in any other file, and a
+    // playback-restart that comes late, after the limit, is taken as for
+    // any seek: one before mpv's reply to the seek doesn't end it
+    // (onSeekDone()).
+    m_seekWaitsForFirstPicture = false;
+    if (!m_seekPending)
+        return;
+    if (shown)
+        qCDebug(lcSeek, "[%05lld] the file's first picture is shown: the waiting seek goes", seekLogClock());
+    else
+        qCDebug(lcSeek, "[%05lld] no first picture in %d ms: the waiting seek goes now", seekLogClock(),
+                kFirstPictureWaitMaxMs);
+    m_seekPending = false;
+    m_seeking = false;
+    seekTo(m_pendingTarget, m_pendingExact);
+    if (!m_seeking)
+        emit positionChanged(position());   // not made (the file can't be seeked in)
 }
 
 void MpvPlayer::finishSeek()
@@ -1219,6 +1296,7 @@ void MpvPlayer::resetSeeking()
 {
     m_seekWatchdog->stop();
     m_seekCheck->stop();
+    m_firstPictureWait->stop();
     m_seeking = false;
     m_seekPending = false;
     m_lastSeekWasKeyframe = false;
@@ -1281,8 +1359,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             if (!read.context)
                 break;
 #ifdef VP_TEST_HOOKS
-            if (const auto held = g_heldReadAnswers.find(this);
-                held != g_heldReadAnswers.end() && held->second.hold) {
+            if (const auto held = g_testHolds.find(this);
+                held != g_testHolds.end() && held->second.holdReads) {
                 held->second.answers.push_back([read, value] {
                     if (read.context)
                         read.done(value);
@@ -1416,6 +1494,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         resetSeeking();
+#ifdef VP_TEST_HOOKS
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
+            held->second.heldRestarts = 0;   // the last file's (holdPlaybackRestartsForTests())
+#endif
         ++m_fileGeneration;
         m_liveGeneration->store(m_fileGeneration);
         m_bitrateTimer->stop();
@@ -1528,31 +1610,13 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_PLAYBACK_RESTART:
-        // The new file's first picture is shown, so mpv's video output is
-        // set up for it: read its size now, without waiting for mpv's
-        // report of a change, which comes late (after all its other
-        // events), or never when the file has the last one's size.
-        if (!m_videoSizeSettled && !m_starting) {
-            m_videoParamsReads = 0;
-            readVideoParams();
+#ifdef VP_TEST_HOOKS
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdRestarts) {
+            ++held->second.heldRestarts;   // holdPlaybackRestartsForTests()
+            break;
         }
-        // A raw Motion JPEG file's first picture is shown: a seek asked for
-        // meanwhile goes now (seekTo()), to the place asked for, within the
-        // length known by now. Its own playback-restart comes after mpv's
-        // reply to it, so this one doesn't end it (onSeekDone()).
-        if (m_seekWaitsForFirstPicture) {
-            m_seekWaitsForFirstPicture = false;
-            if (m_seekPending) {
-                qCDebug(lcSeek, "[%05lld] the file's first picture is shown: the waiting seek goes", seekLogClock());
-                m_seekPending = false;
-                m_seeking = false;
-                seekTo(m_pendingTarget, m_pendingExact);
-                if (!m_seeking)
-                    emit positionChanged(position());   // not made (the file can't be seeked in)
-            }
-        }
-        onSeekDone();
-        emit playbackRestarted();
+#endif
+        onPlaybackRestart();
         break;
 
     case MPV_EVENT_LOG_MESSAGE: {
