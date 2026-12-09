@@ -1328,6 +1328,86 @@ private slots:
                                 .arg(stall.longest()).arg(stall.longestWall())));
     }
 
+    void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("gone") << QStringLiteral("gone");
+        QTest::newRow("gone, and the next with it") << QStringLiteral("two gone");
+        QTest::newRow("damaged") << QStringLiteral("damaged");
+    }
+    void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow()
+    {
+        // A plays; the next episodes are on a network drive that is slow to
+        // answer, and one is gone (deleted, or its server dropped) or
+        // damaged. Next: the episode fails, and the window goes on
+        // answering while the drive is asked why (MpvPlayer::failLoad());
+        // then the episode is marked with the reason, as on a local disk, a
+        // second gone episode right after it is passed over with it, and B,
+        // after them, plays. The window's own thread never looks at the
+        // drive.
+        QFETCH(QString, kind);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString e2 = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        const QString e3 = share.path() + QStringLiteral("/Show/Show S01E03.mp4");
+        QVERIFY(makeFile(e2, b));
+        QVERIFY(makeFile(e3, b));
+        const bool two = kind == QLatin1String("two gone");
+        const QStringList list = two ? QStringList({a, e2, e3, b}) : QStringList({a, e2, b});
+        m_window->openFiles(list);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), list, 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        const QString reason = MpvPlayer::goneReason();
+        if (kind == QLatin1String("damaged")) {
+            // A download that stopped and kept its name: not a video.
+            QFile file(e2);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+            file.close();
+        } else {
+            QVERIFY(QFile::remove(e2));
+            if (two)
+                QVERIFY(QFile::remove(e3));
+        }
+        QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs / 2);
+        StallMeter stall;
+        stall.start();
+        m_window->playNext();
+        stall.tick();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 20000);
+        stall.tick();
+        stall.stop();
+        const int onWindow = slowdrive::looksOnMainThread();
+        QVERIFY(slowdrive::looks() > 0);
+        slowdrive::reset();
+        report(QStringLiteral("a file that fails on a slow drive (%1): the window stopped answering for %2 ms "
+                              "at most (%3 ms with waits for a CPU)")
+                   .arg(kind).arg(stall.longest()).arg(stall.longestWall()));
+        QCOMPARE(failed.count(), 1);   // mpv was asked for the first only
+        QCOMPARE(failed.first().at(0).toString(), e2);
+        if (kind == QLatin1String("damaged")) {
+            // Not called gone: the drive answered that it is there.
+            QVERIFY2(failed.first().at(1).toString() != MpvPlayer::goneReason(),
+                     qPrintable(failed.first().at(1).toString()));
+            QVERIFY2(!m_window->playlist()->failureOf(e2).isEmpty(), "the damaged episode is not marked");
+        } else {
+            QCOMPARE(failed.first().at(1).toString(), reason);
+            QCOMPARE(m_window->playlist()->failureOf(e2), reason);
+        }
+        if (two)
+            QCOMPARE(m_window->playlist()->failureOf(e3), MpvPlayer::goneReason());
+        QCOMPARE(m_window->playlist()->current(), b);
+        QCOMPARE(onWindow, 0);
+        QVERIFY2(stall.longest() < kNetworkStallMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
+                                .arg(stall.longest()).arg(stall.longestWall())));
+    }
+
     void filesOnASlowNetworkDriveJoinInTheOrderMade()
     {
         // A plays. Two episodes on a drive that hangs are dropped on "Add
