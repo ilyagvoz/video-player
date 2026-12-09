@@ -27,6 +27,7 @@
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
+#include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/WindowSizer.h"
@@ -1406,6 +1407,51 @@ private slots:
         QVERIFY2(stall.longest() < kNetworkStallMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
                                 .arg(stall.longest()).arg(stall.longestWall())));
+    }
+
+    void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen_data()
+    {
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("gone") << true;
+        QTest::newRow("damaged") << false;
+    }
+    void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen()
+    {
+        // A plays; the last file of the list, on a network drive that is
+        // slow to answer, is gone or damaged. Next: it fails, and mpv is
+        // idle long before the drive has said why. Once it has, the list is
+        // over: the window shows its start screen ("Drop videos here"), as
+        // on a local disk, not a black picture with the last file's name.
+        QFETCH(bool, gone);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString last = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(last, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a, last});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, last}), 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        QVERIFY(!empty->isVisible());
+        if (gone) {
+            QVERIFY(QFile::remove(last));
+        } else {
+            QFile file(last);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(failed.count() == 1, 20000);
+        slowdrive::reset();
+        QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible(), 5000);
+        QVERIFY(m_window->player()->isIdle());
+        QCOMPARE(m_window->windowTitle(), QStringLiteral("Video Player"));
+        QVERIFY(!m_window->playlist()->failureOf(last).isEmpty());
     }
 
     void filesOnASlowNetworkDriveJoinInTheOrderMade()

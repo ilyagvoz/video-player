@@ -1340,6 +1340,7 @@ void MainWindow::clearPlaylist()
     m_loadPending = false;
     m_playlist->clear();
     m_player->stop();
+    settleIfIdle();
     m_controls->showUndo(tr("Playlist cleared"));
     m_actUndo->setEnabled(true);
 }
@@ -1543,8 +1544,10 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // that was stopped again, and on a busy computer mpv's word that it
     // stopped can come after that. It says nothing of the file asked for.
     const bool ofCurrent = path == m_playlist->current() && !m_player->isStarting();
-    if (ofCurrent)
+    if (ofCurrent) {
         m_loadPending = false;
+        settleIfIdle();
+    }
     updateTitle();
     // Stop/Redirect happen when we replace the file ourselves; only a file
     // that ran to its end (or failed) moves the playlist on, and only if it
@@ -1677,7 +1680,19 @@ void MainWindow::onCurrentRemoved()
     } else {
         m_loadPending = false;
         m_player->stop();
+        settleIfIdle();
     }
+}
+
+void MainWindow::settleIfIdle()
+{
+    // Nothing is on its way now. If mpv went idle while a file was still
+    // on its way (one that failed, while the disk was asked why: that can
+    // take a dropped share's network timeout), no idleChanged() comes to
+    // start the idle timer: start it here, so the start screen shows if
+    // nothing else is asked for meanwhile.
+    if (m_player->isIdle())
+        m_idleTimer->start();
 }
 
 void MainWindow::updateTitle()
