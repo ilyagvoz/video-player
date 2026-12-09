@@ -3418,11 +3418,19 @@ private slots:
     // keep a seek held, nor the seeks after it. Here mpv's playback-restarts
     // are held back, unread, so its first picture never seems to come: a
     // seek asked for as the file opens waits a while, then goes to mpv
-    // anyway, as in any other file, and lands. The limit counts afresh in
-    // each file: the file opened again while a seek waits gives its own
-    // seek the whole wait. And the restarts read after the limit, late (the
-    // first picture's, then the seek's own), do no harm: the seek ends where
-    // it was asked to, and the next one is made at once.
+    // anyway, as in any other file, and lands.
+    // - The limit counts afresh in each file: the file opened again while a
+    //   seek waits gives its own seek the whole wait.
+    // - It counts from the first seek that waits, not from each: seeks
+    //   asked for every 250 ms meanwhile (a key held down) don't put it
+    //   off, and the newest is the one that goes. It goes within 6 s.
+    // - Once it has gone, the wait is over in that file: the next seek goes
+    //   at once, the first picture still unseen.
+    // - The restarts read after the limit, late (the first picture's, then
+    //   the seek's own), do no harm: the seek ends where it was asked to,
+    //   and the next one is made at once. The first picture's, read just
+    //   after the limit sent the seek and before mpv took it, doesn't end
+    //   the seek (onSeekDone()).
     void rawMotionJpegSeekWaitForTheFirstPictureEnds()
     {
         QTemporaryDir dir;
@@ -3451,13 +3459,20 @@ private slots:
         const auto mpvAt = [&] { return player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
         const auto waits = [&] { return player.isSeeking() && player.position() == to && mpvAt() < 1.0; };
         const auto why = [&] {
-            return QStringLiteral("%1 ms after the seek to %2 s: mpv at %3 s, the player at %4 s%5")
+            return QStringLiteral("%1 ms after the first seek in the file, to %2 s now: mpv at %3 s, the player at "
+                                  "%4 s%5")
                 .arg(asked.elapsed())
                 .arg(to)
                 .arg(mpvAt())
                 .arg(player.position())
                 .arg(player.isSeeking() ? QStringLiteral(", seeking") : QString());
         };
+        // The limit is 5 s. The timer may fire up to 5% early
+        // (Qt::CoarseTimer); and a busy computer may take a while to see
+        // the seek in mpv (well under 0.5 s, seen at nice 19 beside a CPU
+        // load). Measured to the first look at mpv after it moved.
+        constexpr qint64 kGoesFromMs = 4500;
+        constexpr qint64 kGoesByMs = 6000;
         // Let mpv start (it does once the player has read its reports).
         QTest::qWait(50);
         player.holdPlaybackRestartsForTests(true);
@@ -3466,30 +3481,67 @@ private slots:
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
         // mpv shows the first picture and stays at the start, its restart
-        // unread: the seek waits, well within the limit (5 s).
+        // unread: the seek waits, well within the limit.
         QTest::qWait(3000);
         QVERIFY2(waits(), qPrintable(why()));
         const qint64 firstAsked = asked.elapsed();
+
         // Opened again: this file's seek waits for its own first picture,
-        // also past the end of the last file's limit.
+        // also past the end of the last file's limit (6 s from its seek),
+        // while a seek is asked for every 250 ms. Then it goes, the newest.
         to = 300;
         loaded.clear();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        QTest::qWait(int(std::max<qint64>(0, 6000 - firstAsked - asked.elapsed())));
-        QVERIFY2(waits(), qPrintable(why()));
-        // Then it goes, within the limit and a margin for a busy computer.
-        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(mpvAt() - 300) < 0.005, qPrintable(why()), 9000);
-        const qint64 wentAfter = asked.elapsed();
-        qInfo("the seek went %lld ms after it was asked for", wentAfter);
-        // The timer may fire up to 5% early (Qt::CoarseTimer).
-        QVERIFY2(wentAfter >= 4500, qPrintable(why()));
+        const qint64 pastLastLimit = 6000 - firstAsked;   // from this file's first seek
+        bool checkedPastLastLimit = false;
+        qint64 wentAfter = -1;
+        qint64 lastAsked = 0;
+        int seeks = 1;
+        while (asked.elapsed() < kGoesByMs) {
+            QTest::qWait(20);
+            if (mpvAt() > 1.0) {
+                wentAfter = asked.elapsed();
+                break;
+            }
+            if (!checkedPastLastLimit && asked.elapsed() >= pastLastLimit) {
+                QVERIFY2(waits(), qPrintable(QStringLiteral("past the last file's limit: ") + why()));
+                checkedPastLastLimit = true;
+            }
+            if (asked.elapsed() - lastAsked >= 250) {
+                lastAsked = asked.elapsed();
+                to += 1;
+                player.seekTo(to, true);
+                ++seeks;
+            }
+        }
+        qInfo("the seek went %lld ms after the first of %d seeks", wentAfter, seeks);
+        QVERIFY2(wentAfter >= 0, qPrintable(QStringLiteral("still held: ") + why()));
+        QVERIFY2(checkedPastLastLimit, qPrintable(QStringLiteral("went before the last file's limit was past: ") + why()));
+        QVERIFY2(wentAfter >= kGoesFromMs, qPrintable(why()));
+        QVERIFY2(seeks >= 15, qPrintable(QString::number(seeks)));   // a burst, all through the wait
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(mpvAt() - to) < 0.005, qPrintable(why()), kTimeoutMs);
         QCOMPARE(restarted.count(), 0);
+
+        // Nothing waits any more in this file, its first picture still
+        // unseen: a seek goes at once, as in any other file.
+        to = 250;
+        QElapsedTimer next;
+        next.start();
+        player.seekTo(to, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(mpvAt() - to) < 0.005,
+                                  qPrintable(QStringLiteral("the seek after the limit, %1 ms on: ")
+                                                 .arg(next.elapsed())
+                                             + why()),
+                                  2000);
+        qInfo("the seek after the limit went in %lld ms", next.elapsed());
+        QCOMPARE(restarted.count(), 0);
+
         // The late restarts, read now.
         player.holdPlaybackRestartsForTests(false);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY(restarted.count() >= 1);
-        QVERIFY2(std::abs(player.shownPosition() - 300) < 0.005,
+        QVERIFY2(std::abs(player.shownPosition() - 250) < 0.005,
                  qPrintable(QStringLiteral("at %1 s").arg(player.shownPosition())));
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(64, 36), kTimeoutMs);
         // Seeking works as in any other file: a seek goes at once, and lands.
@@ -3499,6 +3551,43 @@ private slots:
         QVERIFY2(std::abs(player.shownPosition() - 100) < 0.005,
                  qPrintable(QStringLiteral("at %1 s").arg(player.shownPosition())));
         QCOMPARE(ended.count(), 1);   // the first time's (stopped)
+
+        // Opened a third time, the first picture's restart read just after
+        // the limit has sent the seek (in the player's own call, so before
+        // mpv can have taken it): it isn't the seek's, so it doesn't end
+        // the seek, which runs on and lands with its own.
+        player.holdPlaybackRestartsForTests(true);
+        to = 400;
+        bool atSend = false;
+        int lateRestarts = -1;
+        bool seekingAfter = false;
+        const QMetaObject::Connection readLate =
+            connect(&player, &MpvPlayer::positionChanged, this, [&] {
+                // While the seek waits, nothing but a seek tells a position;
+                // the test makes none here, so this is the limit's.
+                if (!atSend || !player.isSeeking() || asked.elapsed() < kGoesFromMs)
+                    return;
+                atSend = false;
+                const int before = restarted.count();
+                player.holdPlaybackRestartsForTests(false);
+                lateRestarts = restarted.count() - before;
+                seekingAfter = player.isSeeking();
+            });
+        const auto noReadLate = qScopeGuard([&] { disconnect(readLate); });
+        loaded.clear();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        atSend = true;
+        QTRY_VERIFY2_WITH_TIMEOUT(lateRestarts >= 0, qPrintable(why()), int(kGoesByMs));
+        QVERIFY2(lateRestarts >= 1, qPrintable(QString::number(lateRestarts)));   // the first picture's
+        QVERIFY2(seekingAfter, qPrintable(QStringLiteral("the first picture's late restart ended the seek mpv "
+                                                         "hadn't taken yet: ")
+                                          + why()));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 400) < 0.005,
+                 qPrintable(QStringLiteral("at %1 s").arg(player.shownPosition())));
+        QVERIFY2(std::abs(mpvAt() - 400) < 0.005, qPrintable(why()));
+        QCOMPARE(ended.count(), 2);   // and the second time's
         QVERIFY2(failed == 0, qPrintable(QStringLiteral("%1 pictures failed").arg(failed)));
     }
 
