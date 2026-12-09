@@ -46,8 +46,9 @@ Usage:
                        [--no-app-output]
   --launcher       put this before the app (repeatable), e.g. wine
   --windows-paths  give the app Windows paths (Z:\\...), for an app under Wine
-  --no-app-output  don't require the app's own "stopped" line (under Wine the
-                   app's messages don't reach a redirected output)
+  --no-app-output  don't require the app's own lines (counting, stopped): for
+                   the Wine test build, whose messages reach no output; the
+                   timing and the exit code are still checked
 Exit code 0 on PASS, 1 on FAIL, 2 on a usage error.
 """
 
@@ -103,7 +104,6 @@ def main():
         "QT_FORCE_STDERR_LOGGING": "1",
     })
     if a.windows_paths:
-        # Wine passes these on to the Windows program.
         env["WINEDEBUG"] = env.get("WINEDEBUG", "-all")
     cmd = a.launcher + [a.app, "--exit-on-end", "--mpv-option", "ao=null",
                         "--mpv-option", "end=%g" % a.play,
@@ -127,12 +127,14 @@ def main():
                 break
             time.sleep(0.02)
         if t_end is None:
+            # No time to measure from: never a pass (timing from the exit
+            # would make any teardown look instant).
             if p.poll() is None:
                 p.kill()
                 p.wait()
                 return fail(a, "within 60 s mpv's log never said the file ended", out, mpv_log)
-            t_end = time.monotonic()
-            print("note: the app exited before its log said the file ended; timing from its exit")
+            return fail(a, "the app exited (code %s) before mpv's log said the file ended, so there is no end to "
+                           "time its exit from" % p.returncode, out, mpv_log)
         # Until the app is gone: a count left running would hold it ~17 s.
         try:
             rc = p.wait(timeout=max(60.0, full * 2))
@@ -170,8 +172,12 @@ def main():
                            "stop it" % STOPPED, out, mpv_log)
         if "the player closed" not in text:
             return fail(a, "the count stopped, but not because the player closed", out, mpv_log)
-    print("PASS: quit %.2f s after the file's end while its length was still being counted (limit %.0f s; "
-          "the full count takes %.0f s)" % (took, a.limit, full))
+    if a.no_app_output:
+        print("PASS: quit %.2f s after the file's end (limit %.0f s; the full count takes %.0f s; the app's own "
+              "lines not read)" % (took, a.limit, full))
+    else:
+        print("PASS: quit %.2f s after the file's end while its length was still being counted (limit %.0f s; "
+              "the full count takes %.0f s)" % (took, a.limit, full))
     return 0
 
 
