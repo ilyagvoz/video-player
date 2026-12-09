@@ -31,6 +31,13 @@ so from one film to the next the screen stays on without a gap, and a song
 after a film lets go as soon as it is known to be sound alone. A seek is no
 pause: the screen stays on through it.
 
+That read never waits for mpv (`MpvPlayer::readMpvProperty()`): it comes
+as the file's first picture is shown, while mpv's core is still busy
+starting the decoders and the video output, and a plain read
+(`getMpvProperty()`) waits for the core, 0.2-0.5 s on a busy computer, with
+the window frozen meanwhile. The answer arrives a moment later and updates
+the request.
+
 `KeepAwake` holds at most one request, whatever the order of play, pause,
 seek, next file, sound-only file and close. It lets go when the window
 closes (`MainWindow`'s destructor, before its slower teardown), when it is
@@ -59,7 +66,10 @@ ended as soon as it does.
   counting stand-in: a film, pause, play, seek, stop, songs with and
   without covers, a list from film to film to song and back, the end (held
   on the last frame and played out), a file that fails, 25 quick pauses,
-  and closing in either order. Then the system's own request: on Windows
+  and closing in either order; `neverWaitsForMpv`: with every plain read of
+  mpv made to wait 500 ms, the watcher's own work at each report of the
+  picture stays under 100 ms, from a film to a song and back. Then the
+  system's own request: on Windows
   the thread's execution state as Windows gives it back, on macOS the
   assertions macOS lists for the process.
 - `tst_keep_awake_dbus` (Linux, where `dbus-run-session` is installed): the

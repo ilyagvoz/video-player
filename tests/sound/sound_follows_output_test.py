@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""The sound follows the system's default output while a film plays.
+
+Plugging headphones in (or a speaker, a TV, a Bluetooth set) makes them the
+system's default output; unplugging them makes the old one the default again.
+The player must move its sound there as the system does, with no restart, no
+stall and no lasting silence. This test does it to the real app, on Linux,
+against a sound server of its own (PulseAudio with two "null" outputs, sinks
+that only count samples), and judges by which output actually gets the
+film's samples, not by any property the player reports:
+
+  1. The app plays tests/data/chirp_30s.mp4 on "speakers", the only output.
+  2. "headphones" appear and become the default (plugged in): within a few
+     seconds the samples arrive there and stop on the speakers.
+  3. "headphones" disappear (unplugged): the samples come back to the
+     speakers.
+
+The clip's sound is a rising tone, 300 Hz at 0:00 and 40 Hz higher each
+second, so the pitch heard on an output says where in the film it is. After
+each move the film must have gone on from where it was (no restart to 0:00,
+no stall), and the sound may not have been silent on both outputs for longer
+than MAX_GAP_S.
+
+Needs pulseaudio, pactl and parec (Ubuntu: pulseaudio, pulseaudio-utils) and
+an X display for the app (ctest runs it under tests/tools/with-xvfb.sh).
+Without them it exits 77, which ctest reports as skipped. The sound server
+is the test's own (its own runtime folder, socket and settings), never the
+desktop's, and the app is pointed at it alone, so a desktop's PipeWire or
+PulseAudio is neither used nor touched.
+
+  sound_follows_output_test.py --app build/bin/VideoPlayer \
+      --clip tests/data/chirp_30s.mp4 [--keep]
+
+docs/sound-output.md says what each system's player does and why.
+"""
+
+import argparse
+import array
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+SKIP = 77
+
+RATE = 8000           # what the outputs are recorded at (mono, 16 bit)
+WINDOW_S = 0.25       # each look is at the newest quarter second
+F0, SLOPE = 300.0, 40.0   # the clip's pitch: F0 + SLOPE * seconds into it
+LOUD = 1500           # peak above which an output counts as playing
+QUIET = 300           # peak below which it counts as silent
+
+START_WAIT_S = 15.0   # the app's start, the sound's first samples (CI load)
+MOVE_WAIT_S = 4.0     # for the sound to arrive at the new default output
+HOLD_S = 1.5          # how long it must then stay there, and only there
+MAX_GAP_S = 1.0       # the longest silence allowed on both outputs at a move
+# Where the film is, by its pitch, against where it should be (where it was
+# plus the time since). A restart puts it seconds back, a stall falls behind
+# by the length of the stall; the pitch reading itself is good to about 0.2 s.
+POS_BEHIND_S = 1.2
+POS_AHEAD_S = 0.6
+
+
+def log(msg):
+    print(f"[{time.monotonic() - T0:6.2f}] {msg}", flush=True)
+
+
+T0 = time.monotonic()
+
+
+class Recorder:
+    """Records one output's monitor (all it plays) to a file, and reads the
+    newest WINDOW_S of it."""
+
+    def __init__(self, parec, env, sink, path):
+        self.sink = sink
+        self.path = path
+        self.file = open(path, "wb")
+        self.proc = subprocess.Popen(
+            [parec, "-d", f"{sink}.monitor", "--raw", "--format=s16le",
+             f"--rate={RATE}", "--channels=1", "--latency-msec=40"],
+            stdout=self.file, stderr=subprocess.DEVNULL, env=env)
+        self.size = 0
+        self.grew_at = time.monotonic()
+
+    def newest(self):
+        """The newest WINDOW_S of samples, or none if the recording stopped
+        growing (an output that is gone, or a recorder that died)."""
+        size = os.path.getsize(self.path)
+        now = time.monotonic()
+        if size != self.size:
+            self.size, self.grew_at = size, now
+        if now - self.grew_at > 0.5:
+            return array.array("h")
+        want = int(WINDOW_S * RATE) * 2
+        with open(self.path, "rb") as f:
+            f.seek(max(0, size - want) & ~1)
+            data = f.read(want)
+        return array.array("h", data[: len(data) & ~1])
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.file.close()
+
+
+def peak(samples):
+    return max((abs(x) for x in samples), default=0)
+
+
+def pitch(samples):
+    """The tone's frequency in Hz, from its rising crossings (with a dead
+    band, so noise near zero counts for nothing): their number over the time
+    from the first to the last, so a window that the sound fills only in part
+    (it just arrived, or just left) still reads right. None if the sound
+    lasts too little of the window to tell."""
+    band = max(200, peak(samples) // 4)
+    first = last = None
+    crossings, state = 0, 0
+    for i, x in enumerate(samples):
+        if state <= 0 and x > band:
+            crossings += 1
+            state = 1
+            first = i if first is None else first
+            last = i
+        elif state >= 0 and x < -band:
+            state = -1
+    if crossings < 10 or (last - first) < 0.1 * RATE:
+        return None
+    return (crossings - 1) / ((last - first) / RATE)
+
+
+def film_position(samples):
+    """Where in the clip the newest of its sound in `samples` comes from, in
+    s (the sound's pitch says when it was; the window ends now)."""
+    f = pitch(samples)
+    if f is None or f < F0 - 20:
+        return None
+    # The pitch is the average over the sound in the window, about its
+    # middle; the window's last WINDOW_S / 2 is at most that much later.
+    return (f - F0) / SLOPE + WINDOW_S / 2
+
+
+class Failure(Exception):
+    pass
+
+
+class Run:
+    def __init__(self, args, tools):
+        self.args = args
+        self.tools = tools
+        self.tmp = tempfile.mkdtemp(prefix="vp-sound-")
+        self.runtime = os.path.join(self.tmp, "run")
+        os.mkdir(self.runtime, 0o700)
+        os.mkdir(os.path.join(self.tmp, "home"))
+        # The test's own sound server and nothing else: its own runtime
+        # folder (no desktop PipeWire or PulseAudio socket in it), its own
+        # home for the server's settings, no autospawn.
+        self.env = dict(os.environ)
+        self.env.update({
+            "XDG_RUNTIME_DIR": self.runtime,
+            "HOME": os.path.join(self.tmp, "home"),
+            "PULSE_SERVER": f"unix:{self.runtime}/pulse/native",
+            "PULSE_RUNTIME_PATH": os.path.join(self.runtime, "pulse"),
+            "PIPEWIRE_REMOTE": os.path.join(self.runtime, "no-pipewire"),
+        })
+        self.env.pop("PULSE_SINK", None)
+        # A Wayland display named relative to the runtime folder ("wayland-0")
+        # is looked for in it: keep pointing at the desktop's own.
+        wayland = os.environ.get("WAYLAND_DISPLAY", "")
+        if wayland and not os.path.isabs(wayland) and os.environ.get("XDG_RUNTIME_DIR"):
+            self.env["WAYLAND_DISPLAY"] = os.path.join(os.environ["XDG_RUNTIME_DIR"], wayland)
+        self.server = None
+        self.server_log = None
+        self.app = None
+        self.app_log = None
+        self.recorders = {}
+        self.headphones_module = None
+        self.samples = []   # (time, peak on speakers, peak on headphones)
+
+    # The sound server
+
+    def pactl(self, *argv, check=True):
+        r = subprocess.run([self.tools["pactl"], *argv], env=self.env,
+                           capture_output=True, text=True, timeout=10)
+        if check and r.returncode != 0:
+            raise Failure(f"pactl {' '.join(argv)} failed: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def start_server(self):
+        # A desktop's usual modules for this: stream-restore (which can tie a
+        # stream to the output it was last on) and the default output kept;
+        # no idle suspend, so an output's monitor runs on when nothing plays.
+        # A microphone stand-in is the default input, set by name: otherwise
+        # the default input is the default output's monitor, and recordings
+        # of a monitor (the test's own) would move with it.
+        server_env = dict(self.env)
+        server_env.pop("PULSE_SERVER", None)
+        self.server_log = open(os.path.join(self.tmp, "pulseaudio.log"), "wb")
+        self.server = subprocess.Popen(
+            [self.tools["pulseaudio"], "-n", "--daemonize=no", "--exit-idle-time=-1",
+             "--disallow-exit", "--use-pid-file=no", "--log-target=stderr", "--log-level=notice",
+             "-L", "module-native-protocol-unix",
+             "-L", "module-null-sink sink_name=speakers sink_properties=device.description=Speakers",
+             "-L", "module-null-source source_name=mic",
+             "-L", "module-stream-restore",
+             "-L", "module-default-device-restore"],
+            env=server_env, stdout=subprocess.DEVNULL, stderr=self.server_log)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.server.poll() is not None:
+                raise Failure("pulseaudio exited at start: "
+                              + open(os.path.join(self.tmp, "pulseaudio.log")).read()[-2000:])
+            if subprocess.run([self.tools["pactl"], "info"], env=self.env,
+                              capture_output=True).returncode == 0:
+                break
+            time.sleep(0.1)
+        else:
+            raise Failure("pulseaudio didn't answer within 10 s")
+        # The headphones' output exists from the start, unused, as a device
+        # the system knows but doesn't play to: a new null output delivers
+        # its first samples only after about 2 s (its first block), which
+        # would stall whatever is moved onto it, a hold-up real headphones
+        # don't have. Plugging them in is their becoming the default.
+        self.headphones_module = self.pactl(
+            "load-module", "module-null-sink", "sink_name=headphones",
+            "sink_properties=device.description=Headphones")
+        self.pactl("set-default-sink", "speakers")
+        self.pactl("set-default-source", "mic")
+        for sink in ("speakers", "headphones"):
+            self.recorders[sink] = Recorder(self.tools["parec"], self.env, sink,
+                                            os.path.join(self.tmp, f"{sink}.raw"))
+        # Both recordings running (their first samples also take about 2 s).
+        deadline = time.monotonic() + 10
+        while not all(os.path.getsize(r.path) > 0 for r in self.recorders.values()):
+            if time.monotonic() > deadline:
+                raise Failure("the outputs' recordings didn't start within 10 s")
+            time.sleep(0.05)
+        log("sound server up: outputs 'speakers' (the default) and 'headphones' (unused)")
+
+    def plug_in_headphones(self):
+        # What macOS and Windows do on their own when headphones are plugged
+        # in: they become the default output.
+        self.pactl("set-default-sink", "headphones")
+
+    def unplug_headphones(self):
+        # Gone: the system's default goes back to the speakers.
+        self.pactl("unload-module", self.headphones_module)
+        self.headphones_module = None
+
+    # The app
+
+    def start_app(self):
+        app_env = dict(self.env)
+        app_env["VP_SETTINGS_DIR"] = os.path.join(self.tmp, "settings")
+        argv = [self.args.app, "--new-instance", "--mpv-option", "gpu-dumb-mode=yes",
+                *self.args.extra_mpv_option, self.args.clip]
+        self.app_log = open(os.path.join(self.tmp, "app.log"), "wb")
+        self.app = subprocess.Popen(argv, env=app_env, stdout=self.app_log, stderr=subprocess.STDOUT)
+        log("app started: " + " ".join(argv[1:]))
+
+    def check_app(self):
+        if self.app.poll() is not None:
+            raise Failure(f"the app exited (code {self.app.returncode}) while the film should play")
+
+    # Looking at the outputs
+
+    def look(self):
+        now = time.monotonic()
+        seen = {}
+        for sink in ("speakers", "headphones"):
+            rec = self.recorders.get(sink)
+            s = rec.newest() if rec else array.array("h")
+            seen[sink] = (peak(s), film_position(s))
+        self.samples.append((now, seen["speakers"][0], seen["headphones"][0]))
+        if self.args.verbose:
+            log("  look: " + ", ".join(
+                f"{sink} {rec.size // 2 / RATE:.2f} s recorded, peak {seen[sink][0]}, film at "
+                + (f"{seen[sink][1]:.2f}" if seen[sink][1] is not None else "-")
+                for sink, rec in self.recorders.items()))
+        return now, seen
+
+    def wait_for(self, sink, other, timeout, what):
+        """Until `sink` plays and `other` is silent; returns (time, film
+        position) there."""
+        deadline = time.monotonic() + timeout
+        while True:
+            self.check_app()
+            now, seen = self.look()
+            p, pos = seen[sink]
+            if p >= LOUD and pos is not None and seen[other][0] <= QUIET:
+                return now, pos
+            if now > deadline:
+                raise Failure(f"{what}: no sound on '{sink}' alone within {timeout:g} s "
+                              f"(peaks now: speakers {seen['speakers'][0]}, headphones {seen['headphones'][0]})")
+            time.sleep(0.05)
+
+    def hold(self, sink, other, at, pos_at, what):
+        """`sink` plays, alone, for HOLD_S, and the film goes on at its own
+        pace from (at, pos_at). Returns the newest (time, position)."""
+        end = time.monotonic() + HOLD_S
+        last = (at, pos_at)
+        while time.monotonic() < end:
+            self.check_app()
+            time.sleep(0.1)
+            now, seen = self.look()
+            p, pos = seen[sink]
+            if p < LOUD or pos is None:
+                raise Failure(f"{what}: the sound on '{sink}' stopped or broke off after it had arrived "
+                              f"(newest quarter second: peak {p}, " + ("no steady tone)" if p >= LOUD else "silent)"))
+            if seen[other][0] > QUIET:
+                raise Failure(f"{what}: sound on '{other}' too (peak {seen[other][0]}), not only on '{sink}'")
+            self.check_pace(at, pos_at, now, pos, what)
+            last = (now, pos)
+        return last
+
+    def check_pace(self, at, pos_at, now, pos, what):
+        expected = pos_at + (now - at)
+        if pos < expected - POS_BEHIND_S or pos > expected + POS_AHEAD_S:
+            raise Failure(f"{what}: the film is at {pos:.2f} s by its sound, expected {expected:.2f} s "
+                          f"(it was at {pos_at:.2f} s {now - at:.2f} s before): "
+                          + ("it restarted or stalled" if pos < expected else "it jumped ahead"))
+
+    def longest_gap(self, since):
+        gap, start = 0.0, None
+        for t, ps, ph in self.samples:
+            if t < since:
+                continue
+            if ps <= QUIET and ph <= QUIET:
+                start = t if start is None else start
+                gap = max(gap, t - start)
+            else:
+                start = None
+        return gap
+
+    def move(self, action, sink, other, at, pos_at, what):
+        """Do `action`, then the sound must arrive on `sink` alone, with the
+        film where it should be, and no long silence."""
+        moved_at = time.monotonic()
+        action()
+        log(f"{what} (film at about {pos_at + moved_at - at:.2f} s)")
+        arrived, pos = self.wait_for(sink, other, MOVE_WAIT_S, what)
+        log(f"  sound on '{sink}' alone after {arrived - moved_at:.2f} s, film at {pos:.2f} s")
+        self.check_pace(at, pos_at, arrived, pos, what)
+        gap = self.longest_gap(moved_at)
+        log(f"  longest silence on both outputs: {gap:.2f} s")
+        if gap > MAX_GAP_S:
+            raise Failure(f"{what}: silent on both outputs for {gap:.2f} s (at most {MAX_GAP_S} s)")
+        last = self.hold(sink, other, arrived, pos, what)
+        log(f"  held on '{sink}' for {HOLD_S} s, film at {last[1]:.2f} s")
+        return last
+
+    def run(self):
+        self.start_server()
+        self.start_app()
+        at, pos = self.wait_for("speakers", "headphones", START_WAIT_S, "the film's start")
+        log(f"film playing on 'speakers', at {pos:.2f} s")
+        at, pos = self.hold("speakers", "headphones", at, pos, "before any change")
+        at, pos = self.move(self.plug_in_headphones, "headphones", "speakers", at, pos,
+                            "headphones plugged in and made the default")
+        self.move(self.unplug_headphones, "speakers", "headphones", at, pos,
+                  "headphones unplugged")
+
+    def close(self):
+        if self.app and self.app.poll() is None:
+            self.app.terminate()
+            try:
+                self.app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.app.kill()
+                self.app.wait()
+        for rec in self.recorders.values():
+            rec.stop()
+        if self.server and self.server.poll() is None:
+            self.server.terminate()
+            try:
+                self.server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.server.kill()
+                self.server.wait()
+        for f in (self.app_log, self.server_log):
+            if f:
+                f.close()
+
+    def show_logs(self):
+        for name in ("app.log", "pulseaudio.log"):
+            path = os.path.join(self.tmp, name)
+            if os.path.exists(path):
+                text = open(path, errors="replace").read().strip()
+                print(f"--- {name} (last 3000 characters) ---\n{text[-3000:]}", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--app", required=True)
+    ap.add_argument("--clip", required=True)
+    ap.add_argument("--keep", action="store_true", help="keep the recordings and logs")
+    ap.add_argument("--verbose", action="store_true", help="print every look at the outputs")
+    ap.add_argument("--extra-mpv-option", action="append", default=[], metavar="NAME=VALUE",
+                    help="passed to the app as --mpv-option (to check the test fails, e.g. "
+                         "audio-device=pulse/speakers pins the sound to the speakers)")
+    args = ap.parse_args()
+    args.extra_mpv_option = [x for o in args.extra_mpv_option for x in ("--mpv-option", o)]
+
+    tools = {name: shutil.which(name) for name in ("pulseaudio", "pactl", "parec")}
+    missing = [name for name, path in tools.items() if not path]
+    if missing:
+        print("SKIP: needs " + ", ".join(missing)
+              + " (Ubuntu: apt install pulseaudio pulseaudio-utils)", flush=True)
+        return SKIP
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        print("SKIP: needs a display for the app (run under tests/tools/with-xvfb.sh or xvfb-run)",
+              flush=True)
+        return SKIP
+
+    run = Run(args, tools)
+    try:
+        run.run()
+        log("PASS: the sound followed the default output both ways, the film went on")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        run.show_logs()
+        return 1
+    finally:
+        run.close()
+        if args.keep:
+            print(f"recordings and logs kept in {run.tmp}", flush=True)
+        else:
+            shutil.rmtree(run.tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

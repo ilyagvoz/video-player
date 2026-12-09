@@ -71,6 +71,11 @@ in the dialog's file-type list.
   the video's exact shape, as large as the screen allows above the taskbar or
   Dock. The fitted size is then the one kept. See
   [docs/sizing.md](docs/sizing.md).
+- **The sound follows your headphones.** Plug them in while a film plays and
+  the sound moves to them; unplug them and it comes back to the speakers.
+  The film plays on. (Tested on Linux; on Windows and macOS it rests on
+  mpv's own code, read but not yet tried there.) See
+  [docs/sound-output.md](docs/sound-output.md).
 
 ## Install
 
