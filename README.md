@@ -7,25 +7,30 @@ What it does now:
 
 - **Playlists without fuss.** Open a whole folder (**File > Open Folder**, or
   drop it on the window) and every video and audio file in it, subfolders
-  included, plays in name order ("Episode 2" before "Episode 10"). Drop more
-  files while something plays and they join the end of the list. The
-  playlist panel (**L**) shows what is playing; double-click to jump, drag to
+  included, plays from the biggest file to the smallest. Open one
+  video, and the other videos in its folder join the list too. Drop more
+  files while something plays and they join the list by size. The
+  playlist panel (**P**) shows each file and its size; double-click to jump, drag to
   reorder, **Delete** to remove.
 - **Controls that stay out of the way.** They float over the bottom of the
   video and fade, with the pointer, after 2 seconds without movement: play,
   previous/next, a seek bar to click or drag, volume and mute, playlist and
   fullscreen.
 - **Keyboard**: Space play/pause · Left/Right 5 s · Shift+Left/Right 30 s ·
-  Up/Down volume · M mute · N/P next/previous · L playlist · Enter or
-  double-click fullscreen · Esc leaves fullscreen. The volume is remembered.
-- **Keeps the window size you set.** Loading a file never resizes the window;
-  the picture is scaled up or down to fill it. The window comes back at the
-  same size and place the next time the player starts (moved back onto the
-  screen if that monitor is gone).
-- **One Fit button** (or **F**) resizes the window so the video fills as much
-  of the screen as possible with no black bar on any side: the window takes
-  the video's exact shape, as large as the screen allows above the taskbar or
-  Dock. The fitted size is then the one kept. See
+  Down/Up next/previous in the playlist (also N/B) · M mute · Ctrl+Up/Down
+  volume · P playlist · Enter or double-click fullscreen · Esc leaves
+  fullscreen.
+- **Mouse wheel** changes the volume, which is remembered.
+- **As large as your screen allows, with no black bars.** Each video that
+  starts resizes the window to the video's exact shape, as large as fits
+  above the taskbar or Dock. Resize the window yourself and it stays that way
+  until the next video; the **Fit** button (or **F**) fits it again. In full
+  screen, videos stay in full screen.
+- **Or keeps the window size you set.** Turn off **Fit Every Video
+  Automatically** in the right-click menu (macOS: **View**), and loading a
+  file never resizes the window; the picture is scaled to fill it.
+- Either way, the window comes back at the same size and place the next time
+  the player starts (moved back onto the screen if that monitor is gone). See
   [docs/sizing.md](docs/sizing.md).
 
 ## Install

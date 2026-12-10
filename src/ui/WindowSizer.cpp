@@ -20,6 +20,8 @@ namespace {
 
 constexpr Qt::WindowStates kNotNormal = Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized;
 constexpr Qt::WindowStates kSizeStates = Qt::WindowMaximized | Qt::WindowFullScreen;
+/// States the automatic Fit leaves alone: the user chose them.
+constexpr Qt::WindowStates kNoAutoFit = Qt::WindowFullScreen | Qt::WindowMinimized;
 
 } // namespace
 
@@ -63,12 +65,14 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         applyFit(true);
     });
 
-    // A new file never resizes the window: a Fit still waiting for the
-    // window system, or its check, is dropped when the video changes.
+    // A Fit still waiting for the window system, or its check, was for the
+    // video showing then: it is dropped when the video changes. (The
+    // automatic Fit follows for the new one.)
     connect(m_player, &MpvPlayer::videoSizeChanged, this, [this](const QSize &size) {
         if (size != m_fitVideo && (m_fitPending || m_verifyTimer.isActive()))
             cancelFit("the video changed");
     });
+    connect(m_player, &MpvPlayer::videoStarted, this, &WindowSizer::fitAutomatically);
 
     m_window->installEventFilter(this);
     m_videoArea->installEventFilter(this);
@@ -168,6 +172,11 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
         m_stateTimeout.start();
     }
     m_saveTimer.start();
+    // Out of full screen, or no longer minimised: fit the video that started
+    // meanwhile. When the system changed the state (restored from the
+    // taskbar), only once it has put the window back in its place.
+    if (m_autoFitWaiting && !(state & kNoAutoFit))
+        QTimer::singleShot(event->spontaneous() ? kStateChangeTimeoutMs : 0, this, &WindowSizer::fitAutomatically);
 }
 
 void WindowSizer::onSystemStateReported()
@@ -201,10 +210,41 @@ void WindowSizer::confirmState(const char *how)
 }
 
 // ---------------------------------------------------------------------------
+// Rule 1: the automatic Fit
+
+void WindowSizer::setAutoFit(bool on)
+{
+    if (m_autoFit == on)
+        return;
+    m_autoFit = on;
+    m_autoFitWaiting = false;
+    fitAutomatically();
+}
+
+void WindowSizer::fitAutomatically()
+{
+    if (!m_autoFit || !m_player->isVideoStarted())
+        return;
+    if (m_window->windowState() & kNoAutoFit) {
+        m_autoFitWaiting = true;   // onWindowStateChanged()
+        return;
+    }
+    m_autoFitWaiting = false;
+    if (isNormal() && !m_stateUnconfirmed) {
+        // Already the right size (the next episode): leave it where it is.
+        const sizing::FitResult fit = computeFit(m_player->videoSize(), m_player->videoSourceHeight());
+        if (fit.valid && fit.geometry.size() == m_window->size())
+            return;
+    }
+    fit();
+}
+
+// ---------------------------------------------------------------------------
 // Rules 2 and 4: the Fit button
 
 void WindowSizer::fit()
 {
+    m_autoFitWaiting = false;
     const QSize video = m_player->videoSize();
     if (!video.isValid())
         return;   // audio only, or nothing loaded: nothing to fit
@@ -322,20 +362,25 @@ QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
     return min;
 }
 
+sizing::FitResult WindowSizer::computeFit(const QSize &video, int sourceHeight) const
+{
+    sizing::FitRequest request;
+    request.video = video;
+    request.sourceHeight = sourceHeight;
+    request.frameGeometry = m_window->frameGeometry();
+    request.frameMargins = marginsForFit();
+    request.chrome = chrome();
+    request.minimumSize = minimumClientSize(request.frameMargins);
+    return sizing::fitWindowToVideo(request, sizing::currentScreens());
+}
+
 void WindowSizer::applyFit(bool afterStateChange)
 {
     m_fitPending = false;
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
         return;
 
-    sizing::FitRequest request;
-    request.video = m_fitVideo;
-    request.sourceHeight = m_fitSourceHeight;
-    request.frameGeometry = m_window->frameGeometry();
-    request.frameMargins = marginsForFit();
-    request.chrome = chrome();
-    request.minimumSize = minimumClientSize(request.frameMargins);
-    const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
+    const sizing::FitResult fit = computeFit(m_fitVideo, m_fitSourceHeight);
     m_lastFit = fit;
     if (!fit.valid) {
         qInfo("Fit: nothing to do for a %dx%d video on this screen", m_fitVideo.width(), m_fitVideo.height());

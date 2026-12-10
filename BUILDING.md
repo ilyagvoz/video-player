@@ -116,10 +116,11 @@ built only with `-DVP_UI_TESTS=ON`:
 - `tst_window`: opening a folder, dropping files on the window and on the
   playlist panel, the keyboard shortcuts, the seek bar, the controls fading,
   deleting the playing item, the remembered volume, and that loading files
-  never resizes the window.
-- `tst_window_size`: the window-size rules in the real window. Videos of
-  other sizes and shapes (4K, tiny, portrait, 2.39:1, rotated, tall-pixel
-  DVD, audio) never change the window, and mpv draws each picture exactly
+  never resizes the window when the automatic Fit is off.
+- `tst_window_size`: the window-size rules in the real window. Each video
+  that starts (4K, tiny, portrait, 2.39:1, rotated, tall-pixel DVD) is fitted
+  by itself, also from maximised and after full screen. With that off, none
+  of them changes the window, and mpv draws each picture exactly
   where the rules say; the size and place the user gave the window, or the
   one Fit gave it, come back after a restart; the Fit button (and F, and from
   full screen) gives a window as large as the screen allows, and in the

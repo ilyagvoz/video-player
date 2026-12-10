@@ -10,6 +10,7 @@
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/WindowSizer.h"
 
 #include <QApplication>
 #include <QDir>
@@ -24,6 +25,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <memory>
 
@@ -98,6 +100,12 @@ private slots:
     {
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        // Keep the window the size each test gives it (tst_window_size tests
+        // the automatic Fit).
+        m_window->sizer()->setAutoFit(false);
+        // Only the files each test opens, not all the clips in their folder.
+        m_window->setFillFromFolder(false);
+        m_window->setBiggestFirst(false);   // in the order they are opened
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         // Window shortcuts only fire in the active window.
@@ -256,12 +264,12 @@ private slots:
         QTest::keyClick(m_window.get(), Qt::Key_Space);
         QTRY_VERIFY(player->isPaused());
 
-        // Up / Down: volume 5 % a step; M mutes.
+        // Ctrl+Up / Ctrl+Down: volume 5 % a step; M mutes.
         m_window->setVolumeLevel(50);
-        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTest::keyClick(m_window.get(), Qt::Key_Up, Qt::ControlModifier);
         QTRY_COMPARE(player->volume(), 55.0);
-        QTest::keyClick(m_window.get(), Qt::Key_Down);
-        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
         QTRY_COMPARE(player->volume(), 45.0);
         QTest::keyClick(m_window.get(), Qt::Key_M);
         QTRY_VERIFY(player->isMuted());
@@ -271,26 +279,171 @@ private slots:
         // N / P: next and previous item.
         QTest::keyClick(m_window.get(), Qt::Key_N);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
-        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTest::keyClick(m_window.get(), Qt::Key_B);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
 
-        // P more than 3 s into a file starts it again.
+        // B more than 3 s into a file starts it again.
         player->pause();
         player->seek(12);
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 10, 5000);
-        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTest::keyClick(m_window.get(), Qt::Key_B);
         QTRY_VERIFY_WITH_TIMEOUT(player->position() < 1, 5000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
-        // L: playlist panel. Return: fullscreen, Esc leaves it.
-        QTest::keyClick(m_window.get(), Qt::Key_L);
+        // P: playlist panel. Return: fullscreen, Esc leaves it.
+        QTest::keyClick(m_window.get(), Qt::Key_P);
         QVERIFY(m_window->playlistPanel()->isVisible());
-        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QTest::keyClick(m_window.get(), Qt::Key_P);
         QVERIFY(!m_window->playlistPanel()->isVisible());
         QTest::keyClick(m_window.get(), Qt::Key_Return);
         QTRY_VERIFY(m_window->isFullScreen());
         QTest::keyClick(m_window.get(), Qt::Key_Escape);
         QTRY_VERIFY(!m_window->isFullScreen());
+    }
+
+    // Down and Up: next and previous item, also deep into a file, in full
+    // screen, and while the playlist has focus.
+    void arrowKeysGoThroughThePlaylist()
+    {
+        m_window->openFiles({m_show});   // Ep 1, Ep 2, Ep 10, Extras/theme
+        MpvPlayer *player = m_window->player();
+        const auto playing = [&] { return QFileInfo(player->currentFile()).fileName(); };
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 1.mp4"), 10000);
+        const double volume = player->volume();
+        QTest::keyClick(m_window.get(), Qt::Key_Up);   // nothing before it
+        QTest::qWait(200);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 2.mp4"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25, 10000);
+        player->seek(12);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 10, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 1.mp4"), 10000);
+
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        view->setFocus();
+        QTest::keyClick(view, Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 2.mp4"), 10000);
+        QTest::keyClick(view, Qt::Key_Up);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 1.mp4"), 10000);
+        m_window->setPlaylistVisible(false);
+
+        m_window->toggleFullscreen();
+        QTRY_VERIFY(m_window->isFullScreen());
+        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 2.mp4"), 10000);
+        QVERIFY(m_window->isFullScreen());
+        QCOMPARE(player->volume(), volume);
+    }
+
+    void mouseWheelChangesTheVolume()
+    {
+        m_window->openFiles({data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->setVolumeLevel(50);
+        QTRY_COMPARE(player->volume(), 50.0);
+        const auto scroll = [](QWidget *w, int delta) {
+            const QPoint pos = w->rect().center();
+            QWheelEvent e(pos, w->mapToGlobal(pos), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+            // As from the window system: Qt passes only those on from the
+            // widget under the mouse to the window.
+            QSpontaneKeyEvent::setSpontaneous(&e);
+            qApp->notify(w, &e);
+        };
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        scroll(video, 120);
+        QTRY_COMPARE(player->volume(), 55.0);
+        scroll(video, -240);
+        QTRY_COMPARE(player->volume(), 45.0);
+        scroll(m_window->controls(), 120);   // over the control bar too
+        QTRY_COMPARE(player->volume(), 50.0);
+        scroll(m_window->findChild<QWidget *>(QStringLiteral("SeekSlider")), 120);
+        QTRY_COMPARE(player->volume(), 55.0);
+    }
+
+    // One video on its own brings the other videos of its folder.
+    void openingOneVideoAddsItsFolder()
+    {
+        m_window->setFillFromFolder(true);
+        const QStringList episodes = {"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4"};
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->openFiles({m_show + QStringLiteral("/Ep 2.mp4")});
+        QCOMPARE(names(m_window->playlist()), episodes);   // not the subfolder's audio
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 2.mp4"), 10000);
+        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 10.mp4"), 10000);
+
+        // Added to a list that has something: only itself.
+        m_window->addFiles({data("clip_160x90.mp4")});
+        QCOMPARE(names(m_window->playlist()), episodes + QStringList{"clip_160x90.mp4"});
+        // Two files, or audio: only those.
+        m_window->openFiles({m_show + QStringLiteral("/Ep 10.mp4"), m_show + QStringLiteral("/Ep 1.mp4")});
+        QCOMPARE(names(m_window->playlist()), QStringList({"Ep 10.mp4", "Ep 1.mp4"}));
+        m_window->openFiles({data("tone.opus")});
+        QCOMPARE(names(m_window->playlist()), QStringList{"tone.opus"});
+
+        // Dropped on an empty player (addFiles is what a drop does).
+        m_window.reset();
+        init();
+        m_window->setFillFromFolder(true);
+        m_window->addFiles({m_show + QStringLiteral("/Ep 10.mp4")});
+        QCOMPARE(names(m_window->playlist()), episodes);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 10.mp4"), 10000);
+
+        // A scripted run plays what it was given.
+        m_window->setExitOnEnd(true);
+        m_window->openFiles({m_show + QStringLiteral("/Ep 1.mp4")});
+        QCOMPARE(names(m_window->playlist()), QStringList{"Ep 1.mp4"});
+        m_window->setExitOnEnd(false);
+    }
+
+    // A folder starts with its biggest file; one video starts with itself and
+    // goes on to the smaller ones.
+    void playsBiggestFirst()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name, qint64 extra) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile::copy(data("clip_30s.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(make("a small.mp4", 0) && make("b big.mp4", 3 << 20) && make("c middle.mp4", 1 << 20));
+        const QStringList sorted = {"b big.mp4", "c middle.mp4", "a small.mp4"};
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({dir.path()});
+        QCOMPARE(names(m_window->playlist()), sorted);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
+
+        m_window->setFillFromFolder(true);
+        m_window->openFiles({dir.filePath("c middle.mp4")});
+        QCOMPARE(names(m_window->playlist()), sorted);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(1), 10000);
+        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(2), 10000);
+
+        // Added while one plays: sorted in, and the same one plays on.
+        QVERIFY(make("d huge.mp4", 5 << 20));
+        m_window->addFiles({dir.filePath("d huge.mp4")});
+        QCOMPARE(names(m_window->playlist()), QStringList{"d huge.mp4"} + sorted);
+        QCOMPARE(m_window->playlist()->currentIndex(), 3);
+        QCOMPARE(playing(), sorted.at(2));
+
+        QTest::keyClick(m_window.get(), Qt::Key_P);
+        const QString shot = qEnvironmentVariable("VP_PLAYLIST_SHOT");
+        if (!shot.isEmpty()) {
+            QTest::qWait(300);
+            m_window->playlistPanel()->grab().save(shot);
+        }
     }
 
     void volumeIsRemembered()
@@ -329,12 +482,8 @@ private slots:
         QTest::keyClick(view, Qt::Key_Delete);
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_160x90.mp4", "tone.opus"}));
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
-        // Up/Down move in the list while it has focus (not the volume).
-        const double volume = m_window->player()->volume();
-        QTest::keyClick(view, Qt::Key_Down);
-        QCOMPARE(view->currentIndex().row(), 1);
-        QCOMPARE(m_window->player()->volume(), volume);
         // Return plays the selected row.
+        view->setCurrentIndex(m_window->playlist()->index(1));
         QTest::keyClick(view, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("tone.opus"), 10000);
     }
@@ -355,7 +504,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controls()->isVisible(), 2000);
         // A key that changes something brings them back...
-        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTest::keyClick(m_window.get(), Qt::Key_Up, Qt::ControlModifier);
         QVERIFY(m_window->controlsShown());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
         // ... and so does moving the mouse.
@@ -387,7 +536,7 @@ private slots:
         QVERIFY(bar->findChild<QWidget *>(QStringLiteral("TimeLabel"))->isVisible());
     }
 
-    void loadingNeverResizesTheWindow()
+    void loadingNeverResizesTheWindowWithoutAutoFit()
     {
         m_window->resize(700, 500);
         QTRY_COMPARE(m_window->size(), QSize(700, 500));

@@ -59,6 +59,9 @@ public:
     /// tall-pixel and cropped video, and the Fit button needs it to predict
     /// mpv's picture to the pixel (sizing::mpvPictureRect()).
     int videoSourceHeight() const { return m_videoSourceHeight; }
+    /// A video is showing: videoStarted() was emitted for the current file.
+    /// False for audio files, also while their cover art shows.
+    bool isVideoStarted() const { return m_videoStarted; }
 
     /// Generic escape hatch for mpv properties and commands not wrapped here
     /// (see https://mpv.io/manual/stable/#properties). getMpvProperty() blocks
@@ -90,6 +93,11 @@ signals:
     /// Playback of `path` failed; `message` is mpv's reason.
     void loadFailed(const QString &path, const QString &message);
     void videoSizeChanged(const QSize &size);
+    /// The current file's video is showing, at this size. Once for each file,
+    /// also when its size is the last file's (videoSizeChanged() is silent
+    /// then), and again if the size changes while it plays. Not for audio
+    /// files or their cover art.
+    void videoStarted(const QSize &size);
     void durationChanged(double seconds);
     void positionChanged(double seconds);
     void pausedChanged(bool paused);
@@ -105,6 +113,8 @@ private:
     void onWakeup();
     void handleEvent(const mpv_event &event);
     void handlePropertyChange(const mpv_event &event);
+    void handleStartReply(const mpv_event &event);
+    void updateVideoParams(const QVariantMap &params);
     void updateVideoSize(const QSize &size);
     void failLoad(const QString &path, int error);
 
@@ -120,6 +130,9 @@ private:
     QString m_startedFile;                    // file of the last START_FILE
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
+    bool m_startAsked = false;                // it started; asked mpv what it shows
+    bool m_coverArt = false;                  // its picture is only cover art
+    bool m_videoStarted = false;              // videoStarted() emitted for it
 
     QString m_currentFile;
     bool m_paused = false;

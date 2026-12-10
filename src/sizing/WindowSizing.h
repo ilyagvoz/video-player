@@ -18,9 +18,10 @@ class QScreen;
 /// logical size times the screen's device pixel ratio.
 ///
 /// The owner's rules:
-///  1. Keep-size (default): loading a file never resizes the window. The
-///     picture is the largest aspect-correct rectangle inside the video area,
-///     centred: scaled up for small videos, down for large ones.
+///  1. Automatic Fit (default): each video that starts is fitted as by the
+///     Fit button. Turned off, keep-size: loading a file never resizes the
+///     window. The picture is then the largest aspect-correct rectangle inside
+///     the video area, centred: scaled up for small videos, down for large ones.
 ///  2. Fit button: the window becomes the largest one whose video area has
 ///     exactly the video's aspect ratio and fits the screen's usable area, so
 ///     the picture fills it with no bar on any side.

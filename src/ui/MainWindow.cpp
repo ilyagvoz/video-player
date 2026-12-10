@@ -42,6 +42,7 @@ constexpr double kVolumeStep = 5.0;
 constexpr double kShortSeek = 5.0;
 constexpr double kLongSeek = 30.0;
 const char kVolumeKey[] = "playback/volume";
+const char kAutoFitKey[] = "view/autoFit";
 
 QStringList localPaths(const QMimeData *mime)
 {
@@ -242,10 +243,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_controls->setVolume(volume);
 
     // The size and place the window had last time (the default size on the
-    // first start). This window never resizes itself when a file loads; only
-    // the Fit button does (WindowSizer, docs/sizing.md).
+    // first start). From then on WindowSizer fits it to each video that
+    // starts, unless the user turned that off (docs/sizing.md).
     m_sizer = new WindowSizer(this, m_area, m_player);
     m_sizer->restore();
+    m_sizer->setAutoFit(QSettings().value(QLatin1String(kAutoFitKey), true).toBool());
+    m_actAutoFit->setChecked(m_sizer->autoFit());
     updatePictureState();
     updateNavigation();
     updateTitle();
@@ -289,28 +292,36 @@ void MainWindow::createActions()
     m_fileActions = {open, openFolder, add, nullptr, quit};
 
     QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause, {Qt::Key_Space});
-    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P});
-    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N});
+    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B});
+    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down});
+    QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
+    // Holding the key down must not race through the list.
+    m_actNext->setAutoRepeat(false);
+    previousItem->setAutoRepeat(false);
     QAction *back = make(tr("Back 5 Seconds"), [this] { seekBy(-kShortSeek); }, {Qt::Key_Left});
     QAction *forward = make(tr("Forward 5 Seconds"), [this] { seekBy(kShortSeek); }, {Qt::Key_Right});
     QAction *backLong = make(tr("Back 30 Seconds"), [this] { seekBy(-kLongSeek); },
                              {QKeySequence(Qt::SHIFT | Qt::Key_Left)});
     QAction *forwardLong = make(tr("Forward 30 Seconds"), [this] { seekBy(kLongSeek); },
                                 {QKeySequence(Qt::SHIFT | Qt::Key_Right)});
-    QAction *volUp = make(tr("Volume Up"), [this] { changeVolume(kVolumeStep); }, {Qt::Key_Up});
-    QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); }, {Qt::Key_Down});
+    QAction *volUp = make(tr("Volume Up"), [this] { changeVolume(kVolumeStep); },
+                          {QKeySequence(Qt::CTRL | Qt::Key_Up)});
+    QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); },
+                            {QKeySequence(Qt::CTRL | Qt::Key_Down)});
     m_actMute = make(tr("Mute"), &MainWindow::toggleMute, {Qt::Key_M});
     m_actMute->setCheckable(true);
     m_playbackActions = {playPause, m_actPrevious, m_actNext, nullptr, back, forward, backLong,
                          forwardLong, nullptr, volUp, volDown, m_actMute};
 
     m_actFit = make(tr("Fit Window to Video"), &MainWindow::fitWindowToVideo, {Qt::Key_F});
+    m_actAutoFit = make(tr("Fit Every Video Automatically"), &MainWindow::setAutoFit);
+    m_actAutoFit->setCheckable(true);
     m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen, {Qt::Key_Return, Qt::Key_Enter});
     m_actFullscreen->setCheckable(true);
-    m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_L});
+    m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_P});
     m_actPlaylist->setCheckable(true);
     make(tr("Leave Fullscreen"), &MainWindow::leaveFullscreen, {Qt::Key_Escape});
-    m_viewActions = {m_actFit, m_actFullscreen, m_actPlaylist};
+    m_viewActions = {m_actFit, m_actAutoFit, m_actFullscreen, m_actPlaylist};
 
     m_actAbout = make(tr("&About Video Player"), [this] {
         QMessageBox::about(this, tr("About Video Player"),
@@ -400,9 +411,22 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
     const bool slow = containsFolder(paths);
     if (slow)
         QApplication::setOverrideCursor(Qt::WaitCursor);
-    const QStringList files = media::expandPaths(paths);
+    QStringList files = media::expandPaths(paths);
     if (slow)
         QApplication::restoreOverrideCursor();
+    // One video, and nothing else in the list: its folder's videos too,
+    // starting with this one.
+    int start = 0;
+    const bool sort = m_biggestFirst && !m_exitOnEnd;
+    if (m_fillFromFolder && !m_exitOnEnd && !slow && files.size() == 1 && (replace || m_playlist->isEmpty())) {
+        const QString file = files.first();
+        files = media::videosBeside(file);
+        if (sort)
+            files = media::biggestFirst(files);
+        start = int(files.indexOf(file));
+    } else if (sort) {
+        files = media::biggestFirst(files);
+    }
 
     if (files.isEmpty()) {
         const QFileInfo one(paths.first());
@@ -421,6 +445,7 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
     if (replace) {
         m_anyFailed = false;
         m_playlist->setFiles(files);
+        m_playlist->setCurrentIndex(start);
         playCurrent();
         return;
     }
@@ -428,10 +453,16 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow)
     // "Nothing playing" includes the moment between asking for a file and
     // mpv starting it, so a drop right after opening doesn't take over.
     const bool nothingPlaying = nothingLoaded();
+    const bool atEnd = insertRow < 0 || insertRow >= m_playlist->count();
     const int first = m_playlist->insert(insertRow, files);
     if (nothingPlaying) {
         m_anyFailed = false;
-        m_playlist->setCurrentIndex(first);
+        m_playlist->setCurrentIndex(first + start);
+    }
+    // Sorts the whole list, unless the files were dropped on a row of it.
+    if (sort && atEnd)
+        m_playlist->sortBySize();
+    if (nothingPlaying) {
         playCurrent();
     } else {
         m_controls->showMessage(files.size() == 1 ? tr("Added %1 to the playlist").arg(QFileInfo(files.first()).fileName())
@@ -505,6 +536,13 @@ void MainWindow::playPrevious()
     }
     if (loaded)
         m_player->seek(0);
+}
+
+void MainWindow::playPreviousItem()
+{
+    if (m_playlist->previous())
+        playCurrent();
+    showControls();
 }
 
 void MainWindow::playRow(int row)
@@ -605,6 +643,13 @@ void MainWindow::fitWindowToVideo()
     // is the whole window below the title bar: Fit counts only the title bar.
     m_sizer->fit();
     showControls();
+}
+
+void MainWindow::setAutoFit(bool on)
+{
+    m_actAutoFit->setChecked(on);
+    QSettings().setValue(QLatin1String(kAutoFitKey), on);
+    m_sizer->setAutoFit(on);
 }
 
 // ---------------------------------------------------------------------------

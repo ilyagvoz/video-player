@@ -6,23 +6,31 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <utility>
+#include <vector>
+#include <utility>
 
 namespace media {
 
 namespace {
 
 // Extensions of formats libmpv (FFmpeg) plays, lower case.
-const QSet<QString> &mediaExtensions()
+const QSet<QString> &videoExtensions()
 {
     static const QSet<QString> set = {
-        // video
         "3g2", "3gp", "3gp2", "3gpp", "amv", "asf", "avi", "bik", "divx", "drc", "dv",
         "dvr-ms", "evo", "f4v", "flv", "h264", "h265", "hevc", "m1v", "m2t", "m2ts",
         "m2v", "m4v", "mjpeg", "mjpg", "mk3d", "mkv", "mov", "mp2v", "mp4", "mp4v",
         "mpe", "mpeg", "mpg", "mpv", "mts", "mxf", "nsv", "nut", "ogm", "ogv", "qt",
         "rm", "rmvb", "roq", "svi", "ts", "tts", "vob", "vp8", "vp9", "webm", "wmv",
         "wtv", "y4m", "av1", "ivf", "obu",
-        // audio
+    };
+    return set;
+}
+
+const QSet<QString> &audioExtensions()
+{
+    static const QSet<QString> set = {
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
         "dff", "dsf", "dts", "dtshd", "eac3", "flac", "m4a", "m4b", "m4r", "mka",
         "mlp", "mp1", "mp2", "mp3", "mpa", "mpc", "oga", "ogg", "opus", "ra", "shn",
@@ -139,7 +147,13 @@ bool hasMediaExtension(const QString &fileName)
 {
     if (baseName(fileName).startsWith(QLatin1String("._")))
         return false;
-    return mediaExtensions().contains(lowerSuffix(fileName));
+    const QString suffix = lowerSuffix(fileName);
+    return videoExtensions().contains(suffix) || audioExtensions().contains(suffix);
+}
+
+bool hasVideoExtension(const QString &fileName)
+{
+    return hasMediaExtension(fileName) && videoExtensions().contains(lowerSuffix(fileName));
 }
 
 bool isKnownNonMedia(const QString &fileName)
@@ -234,6 +248,51 @@ QStringList expandPaths(const QStringList &paths, int limit, int maxFolders)
         }
     }
     return scan.out;
+}
+
+QStringList videosBeside(const QString &file)
+{
+    const QFileInfo info(file);
+    if (!info.isFile() || !hasVideoExtension(info.fileName()))
+        return {file};
+    QStringList names;
+    const QFileInfoList entries = info.absoluteDir().entryInfoList(QDir::Files, QDir::NoSort);
+    for (const QFileInfo &entry : entries) {
+        if (isHiddenEntry(entry) || !hasVideoExtension(entry.fileName()))
+            continue;
+        // `file` itself goes in below, spelled the way it was given (which
+        // may differ in case from the folder's listing).
+        if (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info)
+            continue;
+        names.append(entry.fileName());
+    }
+    names.append(info.fileName());
+    std::sort(names.begin(), names.end(), naturalLess);
+    QStringList files;
+    for (const QString &name : std::as_const(names))
+        files.append(name == info.fileName() ? file : info.absoluteDir().absoluteFilePath(name));
+    return files;
+}
+
+qint64 fileSize(const QString &path)
+{
+    const QUrl url(path);
+    const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : path);
+    return info.isFile() ? info.size() : -1;
+}
+
+QStringList biggestFirst(const QStringList &files)
+{
+    // Each size is read once: a network drive is slow to ask.
+    std::vector<std::pair<qint64, QString>> sized;
+    sized.reserve(size_t(files.size()));
+    for (const QString &file : files)
+        sized.emplace_back(fileSize(file), file);
+    std::stable_sort(sized.begin(), sized.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    QStringList out;
+    for (const auto &entry : sized)
+        out.append(entry.second);
+    return out;
 }
 
 } // namespace media

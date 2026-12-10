@@ -34,12 +34,12 @@ ControlBar::ControlBar(QWidget *parent)
     setObjectName(QStringLiteral("ControlBar"));
     setAttribute(Qt::WA_StyledBackground);   // paints the stylesheet's gradient
 
-    m_previous = addButton(QStringLiteral("PreviousButton"), tr("Previous (%1)").arg(shortcutText("P")));
+    m_previous = addButton(QStringLiteral("PreviousButton"), tr("Previous (%1)").arg(shortcutText("B")));
     m_playPause = addButton(QStringLiteral("PlayPauseButton"), tr("Play/Pause (%1)").arg(shortcutText("Space")));
     m_next = addButton(QStringLiteral("NextButton"), tr("Next (%1)").arg(shortcutText("N")));
     m_mute = addButton(QStringLiteral("MuteButton"), tr("Mute (%1)").arg(shortcutText("M")));
     m_fit = addButton(QStringLiteral("FitButton"), tr("Fit window to video (%1)").arg(shortcutText("F")));
-    m_playlist = addButton(QStringLiteral("PlaylistButton"), tr("Playlist (%1)").arg(shortcutText("L")));
+    m_playlist = addButton(QStringLiteral("PlaylistButton"), tr("Playlist (%1)").arg(shortcutText("P")));
     m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("Return")));
 
     m_previous->setIcon(vpIcon(QStringLiteral("previous"), QStyle::SP_MediaSkipBackward));

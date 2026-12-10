@@ -25,11 +25,12 @@ class WindowSizer;
 /// the size of the window or of the video. The controls fade out after 2 s
 /// without mouse movement, and the pointer hides with them.
 ///
-/// Window size rules (owner's request, docs/sizing.md): loading a file NEVER
-/// resizes the window; the video is scaled to the window instead. Only an
-/// explicit user action (the Fit button, fullscreen) resizes it. The window
-/// comes back at the size and place it had last time. WindowSizer does all of
-/// this; the window only calls it.
+/// Window size rules (owner's request, docs/sizing.md): each video that
+/// starts gets the largest window with no black bars, as if the Fit button
+/// were pressed. With that turned off (right-click menu), loading a file
+/// NEVER resizes the window; the video is scaled to the window instead. The
+/// window comes back at the size and place it had last time. WindowSizer does
+/// all of this; the window only calls it.
 ///
 /// On macOS the commands also live in the global menu bar. Elsewhere there is
 /// no menu bar (it would be a permanent strip above the video); the same
@@ -55,6 +56,15 @@ public:
     /// For scripted runs (--exit-on-end).
     void setExitOnEnd(bool on) { m_exitOnEnd = on; }
 
+    /// Opening one video into an empty (or replaced) playlist also adds the
+    /// other videos of its folder, so next and previous go through them. On
+    /// by default; never with setExitOnEnd().
+    void setFillFromFolder(bool on) { m_fillFromFolder = on; }
+    /// What is opened or added plays from the biggest file to the smallest;
+    /// files dropped on a row of the playlist stay there. On by default; never
+    /// with setExitOnEnd().
+    void setBiggestFirst(bool on) { m_biggestFirst = on; }
+
     /// True while the control bar is shown (or fading in).
     bool controlsShown() const { return m_controlsShown; }
 
@@ -64,7 +74,8 @@ public:
 
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
-    /// their media files, recursively) and starts playing the first one.
+    /// their media files, recursively) and starts playing the first one. One
+    /// video on its own brings its folder's (setFillFromFolder()).
     void openFiles(const QStringList &paths);
     /// Adds `paths` to the end of the playlist without interrupting what
     /// plays; if nothing is playing, starts the first added file.
@@ -79,6 +90,8 @@ public slots:
     /// Back to the start of the file if more than 3 s in, else the previous
     /// item.
     void playPrevious();
+    /// The previous item, wherever the current one is (the Up key).
+    void playPreviousItem();
     void playRow(int row);
     void seekBy(double seconds);
     /// 0..100; remembered for the next start.
@@ -92,6 +105,8 @@ public slots:
     /// Fit button: resizes the window so the video fills it with no bars,
     /// as large as the screen allows; the new size is remembered.
     void fitWindowToVideo();
+    /// Fit every video by itself as it starts (on by default); remembered.
+    void setAutoFit(bool on);
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
 
@@ -146,9 +161,12 @@ private:
     bool m_controlsShown = true;
     QPoint m_lastMousePos{-1, -1};
     int m_wheelAccum = 0;
+    bool m_fillFromFolder = true;
+    bool m_biggestFirst = true;
     QString m_noVideoReason;    // set if no picture can be shown at all
 
     QAction *m_actFit = nullptr;
+    QAction *m_actAutoFit = nullptr;
     QAction *m_actFullscreen = nullptr;
     QAction *m_actPlaylist = nullptr;
     QAction *m_actNext = nullptr;

@@ -1,12 +1,16 @@
 #include "Playlist.h"
 
+#include "MediaFiles.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QFont>
+#include <QLocale>
 #include <QMimeData>
 #include <QUrl>
 
 #include <algorithm>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -47,6 +51,7 @@ void Playlist::setFiles(const QStringList &files)
 {
     beginResetModel();
     m_files = files;
+    m_sizes.clear();   // the files may have changed since
     m_current = m_files.isEmpty() ? -1 : 0;
     endResetModel();
     emit filesChanged();
@@ -163,6 +168,37 @@ int Playlist::move(const QList<int> &rows, int destination)
     return destInRest;
 }
 
+qint64 Playlist::sizeOf(const QString &path) const
+{
+    auto it = m_sizes.constFind(path);
+    if (it == m_sizes.constEnd())
+        it = m_sizes.insert(path, media::fileSize(path));
+    return *it;
+}
+
+void Playlist::sortBySize()
+{
+    std::vector<int> order(static_cast<size_t>(count()));
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [this](int a, int b) { return sizeOf(m_files.at(a)) > sizeOf(m_files.at(b)); });
+    if (std::is_sorted(order.begin(), order.end()))
+        return;
+    QStringList files;
+    int current = -1;
+    for (int row : order) {
+        if (row == m_current)
+            current = int(files.size());
+        files.append(m_files.at(row));
+    }
+    beginResetModel();
+    m_files = files;
+    m_current = current;
+    endResetModel();
+    emit filesChanged();
+    emit currentIndexChanged(m_current);
+}
+
 void Playlist::clear()
 {
     setFiles({});
@@ -249,6 +285,11 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         return path;
     case IsCurrentRole:
         return isCurrent;
+    case SizeTextRole: {
+        const qint64 size = sizeOf(path);
+        // Units of 1024, as Explorer counts.
+        return size < 0 ? QString() : QLocale().formattedDataSize(size, 2, QLocale::DataSizeTraditionalFormat);
+    }
     case Qt::FontRole:
         if (isCurrent) {
             QFont font;

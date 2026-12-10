@@ -16,10 +16,12 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 
 1. **Nothing between the user and the picture.** No permanent toolbars, no
    status bar. The controls float over the bottom of the video and fade away.
-2. **The window keeps the size the user gave it.** Loading a file never
-   resizes it; only the Fit button (or fullscreen) does. Because the controls
-   and the playlist float *over* the video, opening or hiding them never
-   changes the window or the video size either.
+2. **The largest picture with no black bars.** Each video that starts gets
+   the largest window of its shape the screen allows
+   ([sizing.md](sizing.md)); the user can turn that off, and then loading a
+   file never resizes the window. Because the controls and the playlist float
+   *over* the video, opening or hiding them never changes the window or the
+   video size.
 3. **One obvious way to do each thing**, with a tooltip that names the
    keyboard shortcut.
 4. **Dark and quiet.** Neutral near-black surfaces, light text, one warm
@@ -68,7 +70,7 @@ system title bar, which keeps the Fit rule simple.
 
 | Control | Object name | Icon | Tooltip | Behaviour |
 |---|---|---|---|---|
-| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item |
+| Previous | `PreviousButton` | `previous` | Previous (B) | Restart the item if more than 3 s in, else go to the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
 | Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
@@ -76,7 +78,7 @@ system title bar, which keeps the Fit rule simple.
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
 | Fit | `FitButton` | `fit` | **Fit window to video (F)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
-| Playlist | `PlaylistButton` | `playlist` | Playlist (L) | Checkable; shows/hides the panel |
+| Playlist | `PlaylistButton` | `playlist` | Playlist (P) | Checkable; shows/hides the panel |
 | Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (Enter) | Esc also leaves fullscreen |
 | Message | `MessageLabel` | | | Short amber notices, e.g. "Could not play clip.xyz", cleared after 6 s |
 
@@ -103,15 +105,15 @@ always reach the window's shortcuts.
 - Single click: play/pause. Double click: fullscreen on/off (delay the single
   click by the double-click interval so a double click doesn't also pause).
 - Wheel: volume up/down 5 %.
-- Right click: menu with Open files…, Open folder…, Fit window to video,
-  Fullscreen, Show playlist, About.
+- Right click: menu with Open files…, Open folder…, Fit window to video, Fit
+  every video automatically (checked), Fullscreen, Show playlist, About.
 
 ## 4. Playlist panel
 
 - Header: title "Playlist", item count, and three small buttons: **Add**
   (`add`, opens files), **Clear** (`clear`), **Close** (`close`).
-- One row per item: file name without the folder, duration on the right once
-  known. Long names are elided in the middle.
+- One row per item: file name without the folder, file size on the right
+  ("1.46 GB"). Long names are elided in the middle.
 - **Current item**: bold, accent colour, `now-playing` icon. The stylesheet
   can't tell which row plays, so the model provides it (`Qt::FontRole`,
   `Qt::ForegroundRole` `#FF8A3D`, `Qt::DecorationRole`). Give the other rows a
@@ -122,20 +124,31 @@ always reach the window's shortcuts.
 - **Delete / Backspace** removes the selected rows. Removing the playing item
   stops it and moves on to the next one.
 - **Drop target**: files or folders dropped on the panel are inserted where
-  they are dropped. Folders are added recursively, media files only, in
-  natural order ("2" before "10").
+  they are dropped. Folders are added recursively, media files only.
+- **Order**: biggest file first. Adding files sorts the whole list again and
+  what plays goes on playing; files dropped on a row stay there, and dragged
+  rows stay put until the next time files are added. Files of the same size
+  are in natural order ("2" before "10").
 - Footer hint: "Drop files or folders here to add · Drag to reorder · Delete
   removes". Empty list: "Drop files or folders here".
 
 ### Dropping on the video
 
-Dropping files or folders on the video area **adds them to the end of the
+Dropping files or folders on the video area **adds them to the
 playlist** without interrupting what plays, and a short message says how
 many were added: that is how you build a playlist by dragging. If nothing is
-playing (an empty window, or the list has finished), the first dropped file
+playing (an empty window, or the list has finished), the biggest dropped file
 starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
+
+### Opening one video
+
+A single video that starts an empty (or replaced) playlist brings the other
+videos of its folder with it, biggest first, so next and previous go
+through them and the next one follows when it ends. Not subfolders or audio
+files; not when several files or a folder are opened, or when it is added to
+a list that already has something.
 
 ## 5. Empty state
 
@@ -161,13 +174,14 @@ disabled. The window size does not change.
 | Space | Play / pause |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
-| Up / Down | Volume up / down 5 % |
+| Down / Up | Next / previous item, in the playlist's order (Up always goes to the previous one; B first goes back to the start of the file) |
+| Ctrl+Up / Ctrl+Down (Cmd) | Volume up / down 5 % (or the mouse wheel) |
 | M | Mute on/off |
 | F | Fit window to video |
 | Enter (Return) | Fullscreen on/off |
 | Esc | Leave fullscreen |
-| N / P | Next / previous item |
-| L | Show / hide playlist |
+| N / B | Next / previous item |
+| P | Show / hide playlist |
 | Delete, Backspace | Remove selected playlist items (when the list has focus) |
 | Ctrl+O (Cmd+O) | Open files |
 | Ctrl+Shift+O (Cmd+Shift+O) | Open folder |

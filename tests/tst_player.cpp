@@ -4,7 +4,9 @@
 
 #include "player/MpvPlayer.h"
 
+#include <QFile>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 namespace {
@@ -109,6 +111,60 @@ private slots:
         QVERIFY(!ended.isEmpty());
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
         QCOMPARE(ended.first().at(1).toString(), media("clip_160x90.mp4"));
+    }
+
+    // Once for each video, also one of the same size as the last; not again
+    // after a seek, and not for audio.
+    void reportsEachVideoThatStarts()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy started(&player, &MpvPlayer::videoStarted);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();   // so no clip reaches its end meanwhile
+        player.load(media("clip_30s.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 1, kTimeoutMs);
+        QCOMPARE(started.last().at(0).toSize(), QSize(160, 90));
+        QVERIFY(player.isVideoStarted());
+        player.seek(10);
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 9, kTimeoutMs);
+        QTest::qWait(200);
+        QCOMPARE(started.count(), 1);
+
+        player.load(media("clip_160x90.mp4"));   // the same size
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, kTimeoutMs);
+        QCOMPARE(started.last().at(0).toSize(), QSize(160, 90));
+        player.load(media("rotated_90.mp4"));    // another
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 3, kTimeoutMs);
+        QCOMPARE(started.last().at(0).toSize(), QSize(90, 160));
+
+        player.load(media("tone.opus"));
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 4, kTimeoutMs);
+        QTest::qWait(500);
+        QCOMPARE(started.count(), 3);
+        QVERIFY(!player.isVideoStarted());
+    }
+
+    // An audio file's cover art is a picture, but no video that started.
+    void coverArtIsNoVideo()
+    {
+        QTemporaryDir dir;
+        QFile png(dir.filePath(QStringLiteral("cover.png")));
+        QVERIFY(png.open(QIODevice::WriteOnly));
+        png.write(QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9Q"
+                                         "DwADhgGAWjR9awAAAABJRU5ErkJggg=="));
+        png.close();
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy started(&player, &MpvPlayer::videoStarted);
+        player.pause();
+        player.setMpvProperty(QStringLiteral("cover-art-files"), png.fileName());
+        player.load(media("tone.opus"));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1, 1), kTimeoutMs);
+        QTest::qWait(500);
+        QCOMPARE(started.count(), 0);
+        QVERIFY(!player.isVideoStarted());
     }
 
     void pauseAndSeek()

@@ -10,6 +10,8 @@ namespace media {
 /// True if the file name has an extension of a video or audio format libmpv
 /// plays. Case-insensitive; the path need not exist.
 bool hasMediaExtension(const QString &fileName);
+/// The same for video formats only.
+bool hasVideoExtension(const QString &fileName);
 
 /// True for files that are certainly not something to play: pictures,
 /// subtitles, text, documents, archives, programs, and dot files (such as
@@ -36,5 +38,18 @@ int naturalCompare(const QString &a, const QString &b);
 /// Stops after `limit` entries or `maxFolders` folders read, so dropping a
 /// whole disk returns in reasonable time instead of freezing the app.
 QStringList expandPaths(const QStringList &paths, int limit = 20000, int maxFolders = 5000);
+
+/// The videos in the folder of the video `file`, itself included, in natural
+/// order: no subfolders, audio or hidden files. Only `file` if it is not an
+/// existing video file.
+QStringList videosBeside(const QString &file);
+
+/// Size in bytes of a local file (a path or a file:// URL); -1 for anything
+/// else, such as a stream or a missing file.
+qint64 fileSize(const QString &path);
+
+/// `files` from the biggest to the smallest; those of the same size keep their
+/// order, and those with no size come last.
+QStringList biggestFirst(const QStringList &files);
 
 } // namespace media

@@ -14,8 +14,10 @@ class QWidget;
 /// Applies the window-size rules (docs/sizing.md) to the real window, so
 /// MainWindow only calls restore(), showRestored() and fit():
 ///
-///  1. Keep-size: nothing here ever resizes the window on its own. Loading a
-///     file changes nothing; mpv scales the picture to the video widget.
+///  1. Automatic Fit (on by default, setAutoFit()): each video is fitted as
+///     it starts, as if the Fit button were pressed. Between videos, and
+///     with it off, nothing here resizes the window on its own; mpv scales
+///     the picture to the video widget.
 ///  2. fit() (the Fit button) makes the window the largest one whose video
 ///     area has the video's exact shape on its screen, so there is no bar.
 ///  3. Every size and position the user gives the window is remembered, and
@@ -69,12 +71,20 @@ public:
     /// Rules 2 and 4: the Fit button, for the video showing now. Does nothing
     /// without a picture. From maximised or full screen the window goes back
     /// to normal first, and is fitted once the system has got there. If the
-    /// video changes meanwhile, the Fit is dropped (a new file never resizes
-    /// the window).
+    /// video changes meanwhile, the Fit is dropped (it was for the old one).
     void fit();
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
     bool fitPending() const { return m_fitPending; }
+
+    /// Rule 1: fit each video by itself as it starts (MpvPlayer::videoStarted).
+    /// - A window that already has the fitted size stays where it is.
+    /// - Full screen stays full screen and minimised stays minimised; the
+    ///   video is fitted when the window leaves that state. A maximised
+    ///   window goes back to normal.
+    /// On by default. Turning it on fits the video showing now.
+    void setAutoFit(bool on);
+    bool autoFit() const { return m_autoFit; }
 
     /// Writes a placement change that is still waiting for kSaveDelayMs.
     /// Call before the window is destroyed.
@@ -92,6 +102,8 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void fitAutomatically();
+    sizing::FitResult computeFit(const QSize &video, int sourceHeight) const;
     void applyFit(bool afterStateChange);
     void cancelFit(const char *why);
     void onWindowStateChanged(const QEvent *event);
@@ -120,6 +132,8 @@ private:
     bool m_stateUnconfirmed = false;
     bool m_restoredMaximized = false;
     bool m_maximizedBeforeFullScreen = false;
+    bool m_autoFit = true;
+    bool m_autoFitWaiting = false;   // for the end of full screen or minimised
     bool m_fitPending = false;
     bool m_fitRetried = false;
     bool m_checkFramebuffer = false;

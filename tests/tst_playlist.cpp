@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFont>
+#include <QLocale>
 #include <QMimeData>
 #include <QRandomGenerator>
 #include <QSignalSpy>
@@ -352,6 +353,53 @@ private slots:
                                         }));
         for (const QString &f : files)
             QVERIFY2(QFileInfo(f).isAbsolute(), qPrintable(f));
+    }
+
+    void videosBesideOne()
+    {
+        QTemporaryDir tmp;
+        const QString root = tmp.path();
+        for (const char *name : {"ep10.mkv", "Ep2.MP4", "ep1.avi", "song.mp3", "ep1.srt", ".hidden.mp4", "sub/ep3.mp4"})
+            touch(root, QLatin1String(name));
+        const QDir dir(root);
+        const QStringList videos = {dir.absoluteFilePath("ep1.avi"), dir.absoluteFilePath("Ep2.MP4"),
+                                    dir.absoluteFilePath("ep10.mkv")};
+        for (const QString &one : videos)
+            QCOMPARE(media::videosBeside(one), videos);
+        // Not a video, or not there: only itself.
+        for (const QString &one : {dir.absoluteFilePath("song.mp3"), dir.absoluteFilePath("gone.mp4"),
+                                   QStringLiteral("http://example.com/a.mp4")})
+            QCOMPARE(media::videosBeside(one), QStringList{one});
+    }
+
+    void biggestFirst()
+    {
+        QTemporaryDir tmp;
+        const QDir dir(tmp.path());
+        const auto make = [&](const char *name, qint64 size) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.resize(size);
+        };
+        QVERIFY(make("a.mp4", 10) && make("b.mp4", 3 << 20) && make("c.mp4", 10) && make("d.mp4", 2000));
+        const QString a = dir.filePath("a.mp4"), b = dir.filePath("b.mp4"), c = dir.filePath("c.mp4"),
+                      d = dir.filePath("d.mp4"), url = QStringLiteral("http://example.com/a.mp4");
+        const QStringList sorted = {b, d, a, c, url};
+        QCOMPARE(media::biggestFirst({url, a, b, c, d}), sorted);
+
+        Playlist p;
+        p.setFiles({url, a, b, c, d});
+        p.setCurrentIndex(3);
+        p.sortBySize();
+        QCOMPARE(p.files(), sorted);
+        QCOMPARE(p.current(), c);
+        QCOMPARE(p.currentIndex(), 3);
+        p.setCurrentIndex(0);
+        QSignalSpy changed(&p, &Playlist::filesChanged);
+        p.sortBySize();   // already sorted
+        QVERIFY(changed.isEmpty());
+        QCOMPARE(p.index(0).data(Playlist::SizeTextRole).toString(),
+                 QLocale().formattedDataSize(3 << 20, 2, QLocale::DataSizeTraditionalFormat));
+        QVERIFY(p.index(4).data(Playlist::SizeTextRole).toString().isEmpty());
     }
 
     void namedFilesAndFoldersKeepTheirOrder()

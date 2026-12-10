@@ -27,6 +27,9 @@ enum PropertyId : quint64 {
 // other commands and property writes use kOtherReply so failures get logged.
 constexpr quint64 kLoadReplyTag = quint64(1) << 62;
 constexpr quint64 kOtherReply = 1;
+// Property reads when a file starts (handleStartReply()).
+constexpr quint64 kStartTracksReply = 2;
+constexpr quint64 kStartVideoReply = 3;
 
 // mpv parses string arguments the same way in every version; seconds are
 // passed as text in the C locale.
@@ -397,6 +400,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        m_startAsked = false;
+        m_coverArt = false;
+        m_videoStarted = false;
         break;
     }
 
@@ -404,6 +410,22 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
         emit fileLoaded(m_currentFile);
+        break;
+
+    case MPV_EVENT_PLAYBACK_RESTART:
+        // The first one after loading: the file's first frame is up (later
+        // ones follow seeks). mpv keeps the last file's video size until
+        // then and reports it only if it changes, so ask for it, and
+        // whether the picture is a video at all.
+        if (m_fileWasLoaded && !m_startAsked) {
+            m_startAsked = true;
+            mpv_get_property_async(m_mpv, kStartTracksReply, "track-list", MPV_FORMAT_NODE);
+            mpv_get_property_async(m_mpv, kStartVideoReply, "video-out-params", MPV_FORMAT_NODE);
+        }
+        break;
+
+    case MPV_EVENT_GET_PROPERTY_REPLY:
+        handleStartReply(event);
         break;
 
     case MPV_EVENT_END_FILE: {
@@ -423,6 +445,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         }
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
+        m_videoStarted = false;
         if (reason == EndReason::Error)
             emit loadFailed(path, QString::fromUtf8(mpv_error_string(ef->error)));
         emit endOfFile(reason, path);
@@ -500,32 +523,58 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         }
         break;
     }
-    case PropVideoParams: {
-        QSize size;
-        int sourceHeight = 0;
-        if (has) {
-            const QVariantMap p = nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap();
-            int w = p.value(QStringLiteral("dw")).toInt();
-            int h = p.value(QStringLiteral("dh")).toInt();
-            int storedW = p.value(QStringLiteral("w")).toInt();
-            int storedH = p.value(QStringLiteral("h")).toInt();
-            const int rotate = p.value(QStringLiteral("rotate")).toInt();
-            if (((rotate % 180) + 180) % 180 == 90) {
-                std::swap(w, h);
-                std::swap(storedW, storedH);
-            }
-            if (w > 0 && h > 0) {
-                size = QSize(w, h);
-                sourceHeight = std::max(storedH, 0);
-            }
-        }
-        m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
-        updateVideoSize(size);
+    case PropVideoParams:
+        updateVideoParams(has ? nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap() : QVariantMap());
         break;
-    }
     default:
         break;
     }
+}
+
+void MpvPlayer::handleStartReply(const mpv_event &event)
+{
+    const auto *prop = static_cast<const mpv_event_property *>(event.data);
+    if (!m_startAsked || !m_fileWasLoaded)
+        return;   // for a file that is gone
+    if (event.error < 0 || prop->format != MPV_FORMAT_NODE)
+        return;   // no video (audio only)
+    const QVariant value = nodeToVariant(static_cast<mpv_node *>(prop->data));
+    if (event.reply_userdata == kStartTracksReply) {
+        for (const QVariant &v : value.toList()) {
+            const QVariantMap track = v.toMap();
+            if (track.value(QStringLiteral("type")).toString() == QLatin1String("video")
+                && track.value(QStringLiteral("selected")).toBool())
+                m_coverArt = track.value(QStringLiteral("albumart")).toBool();
+        }
+    } else if (event.reply_userdata == kStartVideoReply) {
+        updateVideoParams(value.toMap());
+        if (m_videoSize.isValid() && !m_coverArt) {
+            m_videoStarted = true;
+            emit videoStarted(m_videoSize);
+        }
+    }
+}
+
+/// `p`: mpv's video-out-params; empty without video.
+void MpvPlayer::updateVideoParams(const QVariantMap &p)
+{
+    QSize size;
+    int sourceHeight = 0;
+    int w = p.value(QStringLiteral("dw")).toInt();
+    int h = p.value(QStringLiteral("dh")).toInt();
+    int storedW = p.value(QStringLiteral("w")).toInt();
+    int storedH = p.value(QStringLiteral("h")).toInt();
+    const int rotate = p.value(QStringLiteral("rotate")).toInt();
+    if (((rotate % 180) + 180) % 180 == 90) {
+        std::swap(w, h);
+        std::swap(storedW, storedH);
+    }
+    if (w > 0 && h > 0) {
+        size = QSize(w, h);
+        sourceHeight = std::max(storedH, 0);
+    }
+    m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
+    updateVideoSize(size);
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)
@@ -536,4 +585,6 @@ void MpvPlayer::updateVideoSize(const QSize &size)
         return;
     m_videoSize = size;
     emit videoSizeChanged(size);
+    if (m_videoStarted && size.isValid())
+        emit videoStarted(size);   // it changed while playing
 }

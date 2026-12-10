@@ -1,9 +1,13 @@
-// The owner's two window-size features in the real window (docs/sizing.md):
+// The owner's window-size features in the real window (docs/sizing.md):
 //
-//  1. The window keeps the size the user gave it, whatever file is opened,
-//     and after a restart; the picture is scaled up or down to fill it.
-//  2. The Fit button makes the window as large as the screen allows with the
-//     video filling it: no black bar on any side.
+//  1. Each video that starts is fitted by itself: the window becomes as large
+//     as the screen allows with the video filling it, no black bar on any
+//     side. With that turned off, the window keeps the size the user gave
+//     it, whatever file is opened, and the picture is scaled to fill it.
+//  2. The Fit button does the same when pressed.
+//  3. The window comes back at its size and place after a restart.
+//
+// Most tests here turn the automatic Fit off, to try the rest one at a time.
 //
 // The picture is checked in the pixels mpv actually drew, with solid-colour
 // clips: a bar is a black row or column at the picture's edge.
@@ -155,8 +159,126 @@ private slots:
         QVERIFY2(available.contains(visiblePart(m_window.get())), "the new window is on screen");
     }
 
-    // Rule 1: opening files of other sizes and shapes never changes the
-    // window; the picture is scaled to it, larger or smaller than the video.
+    // Rule 1: every video is fitted as it starts, whatever its shape and
+    // however the window was left.
+    void everyVideoIsFittedAsItStarts()
+    {
+        STEP(openWindow(true));
+        STEP(setUserGeometry());
+        struct Clip { const char *file; QSize video; };
+        const Clip clips[] = {
+            {"color_3840x2160.mp4", {3840, 2160}},
+            {"color_720x1280.mp4", {720, 1280}},
+            {"color_1920x804.mp4", {1920, 804}},
+            {"color_160x90.mp4", {160, 90}},
+            {"color_160x90_rotated90.mp4", {90, 160}},
+            {"color_720x480_tallpixels.mp4", {720, 540}},
+        };
+        for (const Clip &clip : clips) {
+            STEP(play(clip.file, clip.video));
+            STEP(checkFittedByItself(clip.file, clip.video));
+        }
+
+        // Moving through a playlist too; audio leaves the window alone.
+        m_window->openFiles({data("color_1920x804.mp4"), data("color_3840x2160.mp4"), data("tone.opus")});
+        STEP(waitForPicture("color_1920x804.mp4", {1920, 804}));
+        STEP(checkFittedByItself("color_1920x804.mp4", {1920, 804}));
+        m_window->playNext();
+        STEP(waitForPicture("color_3840x2160.mp4", {3840, 2160}));
+        STEP(checkFittedByItself("color_3840x2160.mp4", {3840, 2160}));
+        const QRect before = m_window->geometry();
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("tone.opus"), 10000);
+        QTest::qWait(700);
+        QCOMPARE(m_window->geometry(), before);
+    }
+
+    // The user's own size and place last until the next video. One of the
+    // same size is fitted again, unless the window was only moved.
+    void userChangesLastUntilTheNextVideo()
+    {
+        STEP(openWindow(true));
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        STEP(checkFittedByItself("color_1920x804.mp4", {1920, 804}));
+        const QSize fittedSize = m_window->size();
+
+        STEP(setUserGeometry());
+        const QRect mine = m_window->geometry();
+        QTest::qWait(WindowSizer::kVerifyDelayMs + 200);
+        QCOMPARE(m_window->geometry(), mine);   // kept while it plays
+
+        QSignalSpy started(m_window->player(), &MpvPlayer::videoStarted);
+        STEP(play("color_1920x804.mp4", {1920, 804}));   // the same size
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 1, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), fittedSize, 5000);
+
+        const QPoint moved = m_window->pos() + QPoint(-30, 20);
+        m_window->move(moved);
+        QTRY_COMPARE(m_window->pos(), moved);
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 10000);
+        QTest::qWait(300);
+        QCOMPARE(m_window->pos(), moved);
+        QCOMPARE(m_window->size(), fittedSize);
+    }
+
+    // Full screen is the user's choice: the next video stays in it, and is
+    // fitted when the user leaves.
+    void fullScreenStaysAndIsFittedOnLeaving()
+    {
+        STEP(openWindow(true));
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        STEP(checkFittedByItself("color_1920x804.mp4", {1920, 804}));
+        m_window->toggleFullscreen();
+        QTRY_VERIFY(m_window->isFullScreen());
+        QTest::qWait(WindowSizer::kStateChangeTimeoutMs + 100);
+        QSignalSpy started(m_window->player(), &MpvPlayer::videoStarted);
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 1, 10000);
+        QTest::qWait(WindowSizer::kStateChangeTimeoutMs + 300);
+        QVERIFY(m_window->isFullScreen());
+
+        m_window->leaveFullscreen();
+        STEP(checkFittedByItself("color_720x1280.mp4", {720, 1280}));
+        QVERIFY(!m_window->isFullScreen());
+    }
+
+    // A maximised window has bars beside most videos: back to normal.
+    void maximizedIsFitted()
+    {
+        STEP(openWindow(true));
+        STEP(enterState(false));
+        STEP(play("color_3840x2160.mp4", {3840, 2160}));
+        STEP(checkFittedByItself("color_3840x2160.mp4", {3840, 2160}));
+        QVERIFY(!m_window->isMaximized());
+    }
+
+    // On unless the user turned it off, which is remembered; turning it on
+    // fits the video showing.
+    void autoFitCanBeTurnedOff()
+    {
+        QSettings().remove(QStringLiteral("view"));
+        m_window = std::make_unique<MainWindow>();
+        QVERIFY(m_window->sizer()->autoFit());
+        m_window->setAutoFit(false);
+        cleanupWindow();
+        m_window = std::make_unique<MainWindow>();
+        QVERIFY(!m_window->sizer()->autoFit());
+        cleanupWindow();
+
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        QSignalSpy started(m_window->player(), &MpvPlayer::videoStarted);
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 1, 10000);
+        m_window->setAutoFit(true);
+        STEP(checkFittedByItself("color_1920x804.mp4", {1920, 804}));
+        QSettings().remove(QStringLiteral("view"));
+    }
+
+    // With the automatic Fit off, opening files of other sizes and shapes
+    // never changes the window; the picture is scaled to it, larger or
+    // smaller than the video.
     void loadingVideosKeepsTheWindowSize()
     {
         STEP(openWindow());
@@ -511,9 +633,12 @@ private:
         m_window.reset();
     }
 
-    void openWindow()
+    void openWindow(bool autoFit = false)
     {
         m_window = std::make_unique<MainWindow>();
+        m_window->sizer()->setAutoFit(autoFit);
+        m_window->setFillFromFolder(false);   // only the clips each test opens
+        m_window->setBiggestFirst(false);     // in the order it gives them
         MpvPlayer *player = m_window->player();
         player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
         // Software OpenGL (CI machines) draws black frames without it.
@@ -600,6 +725,47 @@ private:
                 qWarning("mpv draws no picture here (software OpenGL?): pixel checks are skipped");
             }
         }
+    }
+
+    /// Without a press on Fit, the window ends up fitted to `video`: the size
+    /// Fit computes, on the screen, and no black edge in the pixels drawn.
+    void checkFittedByItself(const QString &file, QSize video)
+    {
+        const auto fits = [&] {
+            const sizing::FitResult &fit = m_window->sizer()->lastFit();
+            const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+            return fit.valid && fit.exact && m_window->size() == fit.geometry.size() && m_video->size() == fit.videoArea
+                && sizing::mpvFillsFramebuffer(video, fb, m_window->player()->videoSourceHeight());
+        };
+        bool ok = QTest::qWaitFor(fits, WindowSizer::kStateChangeTimeoutMs + 5000);
+        QTest::qWait(WindowSizer::kVerifyDelayMs + 200);   // and stays that way
+        ok = ok && fits();
+        if (!ok)
+            stop();
+        QVERIFY2(ok, qPrintable(QStringLiteral("%1 was not fitted: window %2").arg(file, describe(m_window->geometry()))));
+
+        const QRect available = m_window->screen()->availableGeometry();
+        const QRect visible = visiblePart(m_window.get());
+        const int slack = std::min(available.width() - visible.width(), available.height() - visible.height());
+        ok = available.contains(visible) && slack <= sizing::kFitSearchRange;
+        if (!ok)
+            stop();
+        QVERIFY2(ok, qPrintable(QStringLiteral("%1: window %2 in the free area %3")
+                                    .arg(file, describe(visible), describe(available))));
+        qInfo("%s fitted by itself: window %dx%d", qPrintable(file), m_window->width(), m_window->height());
+        if (!m_rendering)
+            return;
+        const QSize fb = m_window->sizer()->lastFit().framebuffer;
+        QImage img;
+        EdgeBars bars;
+        ok = QTest::qWaitFor([&] {
+            img = grabPicture();
+            bars = blackEdges(img);
+            return img.size() == fb && bars.total() == 0;
+        }, 3000);
+        if (!ok)
+            stop();
+        QVERIFY2(ok, qPrintable(file + QStringLiteral(": ") + describe(bars)));
     }
 
     QImage grabPicture()

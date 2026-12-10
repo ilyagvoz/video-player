@@ -2,10 +2,12 @@
 
 The player has two unusual sizing features, asked for by its owner:
 
-1. **The window keeps the size you give it.** Opening another file never
-   resizes the window; the picture is scaled up or down to fill it.
-2. **One Fit button** resizes the window so the video fills as much of the
-   screen as possible with no black bars at all.
+1. **Every video as large as the screen allows, with no black bars at all.**
+   Each video that starts resizes the window to fit it. Turn that off (**Fit
+   Every Video Automatically** in the right-click menu, on macOS in **View**)
+   and **the window keeps the size you give it** instead: opening another
+   file never resizes it, and the picture is scaled up or down to fill it.
+2. **One Fit button** (or **F**) does the same at any time.
 
 On top of that, the window remembers its size and position between launches,
 and after Fit the fitted size is the one it remembers.
@@ -25,7 +27,24 @@ Windows 10 and 11 they are mostly an invisible 7-8 px resize area, and a window
 snapped to half the screen already has them past the edge. macOS windows have
 no borders. `visiblePart()` gives this rectangle.
 
-## Rule 1: keep-size (the default)
+## Rule 1: automatic Fit, or keep-size
+
+Automatic Fit is on unless the user turns it off; the choice is remembered
+(`view/autoFit` in the settings).
+
+With it **on**:
+
+- Each video that starts (opened, dropped, or next in the playlist) is fitted
+  by rule 2, as if the user pressed Fit. So is a video whose size changes
+  while it plays.
+- A size or place the user gives the window lasts until the next video. If
+  the window already has the size that video needs, it also stays in place.
+- Full screen and minimised are the user's choice and stay: the video is
+  fitted when the window leaves them. A maximised window goes back to normal,
+  because it would show bars beside most videos.
+- Audio files, with cover art or without, leave the window as it is.
+
+With it **off** (keep-size):
 
 - Loading a file, or moving to the next one, never changes the window.
 - The picture is the largest rectangle with the video's shape that fits in the
@@ -34,8 +53,8 @@ no borders. `visiblePart()` gives this rectangle.
   on two opposite sides.
 - Audio-only files leave the window as it is.
 
-mpv already scales its picture to the video widget this way, so this rule
-needs no code in the window: it only must never resize on load.
+mpv already scales its picture to the video widget this way, so keep-size
+needs no code in the window: it only must not resize on load.
 `fittedVideoRect()` states the rule in numbers (for overlays, or to check),
 and `mpvPictureRect()` gives the exact pixels mpv draws.
 
@@ -155,15 +174,17 @@ is moved wholly onto one at the next start.
 
 ## Rule 4: Fit sets the remembered size
 
-After Fit is applied, `placementAfterFit()` gives the placement to save, so
-the fitted size survives a restart; keep-size then keeps it for every file
-opened afterwards. Fit that did nothing (audio) changes nothing.
+After Fit is applied, by the user or by itself, `placementAfterFit()` gives
+the placement to save, so the fitted size survives a restart; keep-size then
+keeps it for every file opened afterwards. Fit that did nothing (audio) changes nothing.
 
 ## In the app
 
 `src/ui/WindowSizer` applies these rules to the player window; `MainWindow`
-only creates it and calls it. It never resizes the window when a file loads
-(rule 1): only at start-up and when the user presses Fit.
+only creates it and calls it. It resizes the window at start-up, when the
+user presses Fit, and, with the automatic Fit on (`setAutoFit()`), when the
+player reports that a video started (`MpvPlayer::videoStarted`: the first
+frame of each file is up, or its size changed while playing).
 
 - **Start-up:** `restore()` sets the remembered geometry before the window is
   shown; `showRestored()` then shows it, maximised if it was.
@@ -191,8 +212,8 @@ only creates it and calls it. It never resizes the window when a file loads
     gets a usable window that Windows accepts, with bars at its sides.
   - From maximised or full screen the window goes back to normal first, and
     Fit runs once that change is confirmed (above). If another file starts
-    meanwhile, with a video of another size, the Fit is dropped: a new file
-    never resizes the window.
+    meanwhile, with a video of another size, the Fit is dropped: it was for
+    the old one (the automatic Fit then follows for the new one).
   - The fitted placement is saved at once (rule 4). After a Fit that
     followed leaving full screen or maximised, if 0.4 s later the window
     has a size the system put back (an animation finishing, a window
@@ -246,7 +267,7 @@ if (fit.valid) {
 // Whenever the user moves or resizes the window (debounced), and on close:
 // save {normalGeometry(), frame margins, screen()->name(), isMaximized()}.
 // Measure the frame margins while the window is normal: in full screen they
-// are zero. Never resize on file load (rule 1).
+// are zero. On file load, resize only by the automatic Fit (rule 1).
 ```
 
 Notes for that work:
