@@ -168,6 +168,75 @@ def sh(*a):
         return ""
 
 
+# xdotool's windowsize --sync and windowactivate --sync wait for the window
+# manager at most about 15 s (500 tries 30 ms apart, 15.1 s measured), then
+# return success as if it had done what was asked. That is well within
+# SH_TIMEOUT, so a resize the window manager refused, or an activate that
+# never landed (and the key press after it went elsewhere), was silent, and
+# the checks after it could pass without testing anything. So the two
+# helpers below look at what happened instead: the window's size after a
+# resize, the active window after an activate. One that didn't happen is a
+# FAIL, so the run fails. A window already at the asked size passes: xdotool
+# skips it then. (windowmove --sync has no such limit: it waits until the
+# window moves, and SH_TIMEOUT catches one that never does.)
+SYNC_GIVE_UP = 14.0   # s: a --sync call this slow was xdotool giving up
+SETTLE = 3.0          # s to wait, after xdotool returned, for the asked state
+
+
+def timed_sh(*a):
+    """sh(*a), and the seconds it took (SH_TIMEOUT or more: it was ended,
+    and sh has logged that as a FAIL already)."""
+    t0 = time.monotonic()
+    out = sh(*a)
+    return out, time.monotonic() - t0
+
+
+def resize(w, width, height):
+    """xdotool windowsize --sync, checked: the window must take the asked
+    size (the client area, as xwininfo gives it). Returns its geometry
+    afterwards."""
+    want = (int(width), int(height))
+    before = geom(w)
+    _, secs = timed_sh("xdotool", "windowsize", "--sync", w, str(want[0]), str(want[1]))
+    if (before[2], before[3]) == want or secs >= SH_TIMEOUT:
+        return geom(w)
+    end = time.monotonic() + SETTLE
+    g = geom(w)
+    while (g[2], g[3]) != want and time.monotonic() < end:
+        time.sleep(0.1)
+        g = geom(w)
+    if (g[2], g[3]) != want:
+        log(False, f"xdotool windowsize {w} {want[0]} {want[1]}: the window took that size",
+            f"{before[2]}x{before[3]} before, {g[2]}x{g[3]} after; xdotool returned after {secs:.1f} s"
+            + (" (it gives up after about 15 s and returns as if it had resized)" if secs >= SYNC_GIVE_UP else "")
+            + ". The checks after it in this phase may not test what they say")
+    return g
+
+
+def active_window():
+    return sh("xdotool", "getactivewindow")
+
+
+def activate(w):
+    """xdotool windowactivate --sync, checked: the window must be the active
+    one afterwards, so that a key press goes to it. Returns whether it is."""
+    _, secs = timed_sh("xdotool", "windowactivate", "--sync", w)
+    if secs >= SH_TIMEOUT:
+        return False
+    end = time.monotonic() + SETTLE
+    now = active_window()
+    while now != w and time.monotonic() < end:
+        time.sleep(0.1)
+        now = active_window()
+    if now != w:
+        log(False, f"xdotool windowactivate {w}: the window became the active one",
+            f"active window {now or 'none'}; xdotool returned after {secs:.1f} s"
+            + (" (it gives up after about 15 s and returns as if it had activated it)" if secs >= SYNC_GIVE_UP else "")
+            + f". A key press after it went elsewhere, so the checks after it in this phase may not test what they say")
+        return False
+    return True
+
+
 # A screenshot that doesn't return in this many seconds is ended and taken
 # once more; if that one hangs too, the check it was for fails with the reason.
 # (import -window <id> of a window that has just closed prints "no window
@@ -628,7 +697,7 @@ def edge_black(img):
 
 
 def key(w, k):
-    sh("xdotool", "windowactivate", "--sync", w)
+    activate(w)
     time.sleep(0.15)
     sh("xdotool", "key", k)
 
@@ -831,7 +900,7 @@ def window_auto_fit(a, shots):
             # The person's own size first: the automatic fit replaces it
             # when the file changes.
             sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-            sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+            resize(w, waw // 2, wah // 2)
             time.sleep(1.0)
             half = geom(w)
         if not goto(w, c):
@@ -884,7 +953,7 @@ def phase_window(a):
     note("Fit Every Video Automatically is off from here on (the app's saved choice)")
     wx, wy, waw, wah = workarea()
     sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-    sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+    resize(w, waw // 2, wah // 2)
     time.sleep(1.5)
     user = geom(w)
     note(f"user's size: {user[2]}x{user[3]} at {user[0]},{user[1]} (half the free area)")
@@ -898,19 +967,19 @@ def phase_window(a):
     for c, v in [("color_3840x2160.mp4", (3840, 2160)), ("color_720x1280.mp4", (720, 1280)),
                  ("color_1920x804.mp4", (1920, 804)), ("color_40x3200.mp4", (40, 3200))]:
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-        sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
+        resize(w, user[2], user[3])
         time.sleep(1.0)
         goto(w, c)
         key(w, "w")   # Fit (F is fullscreen since the first-use fixes)
         time.sleep(2.0)
         check_fitted(w, c, v, shots, "Fit")
-    sh("xdotool", "windowsize", "--sync", w, "700", "450")
+    resize(w, 700, 450)
     sh("xdotool", "windowmove", "--sync", w, str(wx + 100), str(wy + 120))
     time.sleep(2.0)
     g = geom(w)
     log((g[2], g[3]) == (700, 450), "a resize by hand after Fit is kept", str(g))
     sh("xdotool", "windowmove", "--sync", w, str(wx + 50), str(wy + 70))
-    sh("xdotool", "windowsize", "--sync", w, "880", "500")
+    resize(w, 880, 500)
     time.sleep(1.5)
     final = geom(w)
     rc = quit_app(w, p)
@@ -1081,7 +1150,7 @@ def phase_bars(a):
         time.sleep(2.0)   # the automatic Fit as it starts (on by default) is done
         wx, wy, waw, wah = workarea()
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-        sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+        resize(w, waw // 2, wah // 2)
         time.sleep(1.0)
         key(w, "w")   # the first press looks for the bars first: a moment
         g = geom(w)
