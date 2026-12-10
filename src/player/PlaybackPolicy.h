@@ -59,7 +59,10 @@ bool isSoftwareGlRenderer(const QByteArray &glRenderer);
 /// HDR10 whose tags a converter or muxer dropped: mpv would guess an SDR
 /// picture (BT.1886) and show it grey and washed out. The returned mpv
 /// `format` filter puts PQ back, and BT.2020 for the primaries and matrix
-/// that are untagged too; tags the file has are kept. A file with any
+/// that are untagged too; tags the file has are kept. It also repeats the
+/// file's HDR data (min-luma, max-luma, max_cll, max_fall), which mpv drops
+/// when a filter changes the transfer: without it, tone mapping assumes the
+/// brightest possible master and shows the picture too dark. A file with any
 /// transfer tag, or with no HDR data, is left alone, so a 10-bit SDR file
 /// without tags (common) is never darkened. `dolbyVision`: a Dolby Vision
 /// stream, whose own metadata decides its colours; left alone.

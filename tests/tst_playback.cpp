@@ -218,15 +218,27 @@ private slots:
                 m.insert(QStringLiteral("max-cll"), maxCll);
             return m;
         };
+        // The brightness data goes into the filter too: mpv drops a file's HDR
+        // data when a filter changes its transfer, and without it tone mapping
+        // assumes the brightest possible master and shows the picture too dark.
         const QString all = QStringLiteral("format=gamma=pq:primaries=bt.2020:colormatrix=bt.2020-ncl");
-        QTest::newRow("HDR10, tags lost, mastering data kept")
-            << params("auto", "auto", "auto", 1000, 1000) << false << all;
+        QVariantMap full = params("auto", "auto", "auto", 1000, 1000);
+        full.insert(QStringLiteral("min-luma"), 0.005);
+        full.insert(QStringLiteral("max-fall"), 400.0);
+        QTest::newRow("HDR10, tags lost, all HDR data kept")
+            << full << false << all + QStringLiteral(":min-luma=0.005:max-luma=1000:max_cll=1000:max_fall=400");
+        QTest::newRow("HDR10, tags lost, mastering peak and brightest pixel")
+            << params("auto", "auto", "auto", 1000, 1000) << false
+            << all + QStringLiteral(":max-luma=1000:max_cll=1000");
         QTest::newRow("HDR10, tags lost, only content light level")
-            << params("auto", "auto", "auto", 0, 400) << false << all;
+            << params("auto", "auto", "auto", 0, 400) << false << all + QStringLiteral(":max_cll=400");
         QTest::newRow("HDR10, tags lost, only the mastering display")
-            << params("auto", "auto", "auto", 4000, 0) << false << all;
+            << params("auto", "auto", "auto", 4000, 0) << false << all + QStringLiteral(":max-luma=4000");
+        QTest::newRow("HDR10, tags lost, fractional values")
+            << params("auto", "auto", "auto", 1000.5, 0) << false << all + QStringLiteral(":max-luma=1000.5");
         QTest::newRow("transfer lost, primaries and matrix kept")
-            << params("auto", "bt.2020", "bt.2020-ncl", 1000, 0) << false << QStringLiteral("format=gamma=pq");
+            << params("auto", "bt.2020", "bt.2020-ncl", 1000, 0) << false
+            << QStringLiteral("format=gamma=pq:max-luma=1000");
         QTest::newRow("tagged HDR10") << params("pq", "bt.2020", "bt.2020-ncl", 1000, 1000) << false << QString();
         QTest::newRow("tagged HLG with metadata") << params("hlg", "bt.2020", "bt.2020-ncl", 1000, 0) << false
                                                   << QString();
@@ -237,7 +249,8 @@ private slots:
         QTest::newRow("Dolby Vision, tags lost") << params("auto", "auto", "auto", 1000, 1000) << true << QString();
         QTest::newRow("nothing reported") << QVariantMap() << false << QString();
         QVariantMap noKeys{{QStringLiteral("max-luma"), 1000.0}};
-        QTest::newRow("older mpv without colour keys") << noKeys << false << all;
+        QTest::newRow("older mpv without colour keys") << noKeys << false
+                                                       << all + QStringLiteral(":max-luma=1000");
     }
     void untaggedHdr10()
     {

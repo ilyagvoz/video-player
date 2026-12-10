@@ -88,6 +88,13 @@ are untagged too (`playback::untaggedHdr10Filter()`, applied by
 `MpvPlayer::checkUntaggedHdr()` as a `format` video filter for that file
 alone). Tags the file has are kept; a file with no HDR metadata, such as a
 10-bit SDR encode without tags, is left alone; so is Dolby Vision.
+The filter also repeats the file's HDR metadata (`min-luma`, `max-luma`,
+`max_cll`, `max_fall`): mpv drops it when a filter changes the transfer, and
+without it the Windows build's tone mapping assumed the brightest possible
+master and showed the clip too dark (white at L* 68 against 86 for the
+tagged file, colour difference 12.2, under Wine). `max_cll` and `max_fall`
+are new in libmpv 0.38, the first version that shows the change at all;
+older libmpv refuses the filter, which changes nothing on screen.
 
 The filter is set when the decoder's first report arrives, so the first
 picture or two may show the guessed colours. With libmpv before 0.38 the

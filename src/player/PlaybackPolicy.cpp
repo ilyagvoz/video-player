@@ -72,6 +72,17 @@ QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision)
         filter += QStringLiteral(":primaries=bt.2020");
     if (untagged("colormatrix"))
         filter += QStringLiteral(":colormatrix=bt.2020-ncl");
+    // mpv forgets a file's HDR data when a filter changes its transfer, so
+    // the filter carries it on; without it, tone mapping assumes the
+    // brightest possible master and shows the picture too dark.
+    static const struct { const char *param, *option; } kHdrData[] = {
+        {"min-luma", "min-luma"}, {"max-luma", "max-luma"},
+        {"max-cll", "max_cll"}, {"max-fall", "max_fall"}};
+    for (const auto &d : kHdrData) {
+        const double v = decoderParams.value(QLatin1String(d.param)).toDouble();
+        if (v > 0)
+            filter += QLatin1Char(':') + QLatin1String(d.option) + QLatin1Char('=') + QString::number(v, 'g', 7);
+    }
     return filter;
 }
 
