@@ -51,9 +51,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
    app also writes it to its log as `Can't play <file>: <reason>`); for the
    empty file the reason must say so. A file **cut off halfway**
    (an interrupted download) must play up to the cut and the app must say
-   that it ended early. A **one-frame** file is shown for 2 s
-   (`image-display-duration=2`, the same on every mpv), so its single
-   frame stays up long enough to be checked.
+   that it ended early. A **one-frame** file plays with the app's own
+   settings (no option of the test's): mpv shows its single picture for
+   1 s (mpv 0.37, Linux) or 5 s (the newer mpv of the Windows and Mac
+   builds), long enough to be checked, and then the app must move on. If the
+   picture is still up after 20 s of playing time, the app would never get
+   past a still picture in a playlist, and the clip fails.
 
    Two **controls** must fail every time: an all-black video (it must be
    caught by the window check) and a text file named `.mp4` (the app must

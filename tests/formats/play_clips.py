@@ -248,6 +248,14 @@ def frame_stats(png):
 
 SCREEN_GRAB = False
 
+# A one-frame clip's picture must end by itself within this many seconds of
+# playing time (time this script holds it paused doesn't count, nor does it
+# for mpv). mpv's default shows it for 1 s (mpv 0.37) or 5 s (newer mpv);
+# the margin is for a busy machine. Longer means the app keeps a still
+# picture up for good, and a playlist with a photo or a one-frame file in it
+# would stop there: the clip fails then, without waiting for --timeout.
+STILL_PICTURE_LIMIT = 20.0
+
 
 def wait_for_grab(ipc, path, timeout):
     """Wait for the app's "vp-test-grab-done <path> ok|failed" message."""
@@ -298,15 +306,16 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         cmd += ["--mpv-option", o]
     for o in extra_opts:
         cmd += ["--mpv-option", o]
-    if clip.get("one_frame"):
-        # mpv shows a file of one picture and no sound as a still image for
-        # image-display-duration, then ends. Its default is 1 s in mpv 0.37
-        # (Linux) but 5 s in the newer mpv of the Windows and Mac builds,
-        # which also divides it by the playback speed: the 1/25 speed this
-        # test once used kept the picture up for 125 s there, past the 60 s
-        # limit. Set it, so every mpv shows the picture for 2 s: long enough
-        # to ask the app for a picture of it, the same on every system.
-        cmd += ["--mpv-option", "image-display-duration=2"]
+    # A one-frame clip gets no option of its own. mpv shows a file of one
+    # picture and no sound as a still image for image-display-duration of
+    # playing time (paused time doesn't count), then ends it, and the app
+    # moves on. The test must play it with the app's own settings: an option
+    # here would win over the app's (the app applies --mpv-option after its
+    # own), and so would hide an app that keeps such a picture up forever.
+    # mpv's default is 1 s in mpv 0.37 (Linux) and 5 s in the newer mpv of
+    # the Windows and Mac builds, which divides it by the playback speed, so
+    # the clip plays at normal speed. Either is long enough to pause on the
+    # picture and check it; STILL_PICTURE_LIMIT below bounds the rest.
     cmd.append(path)
 
     r = {"name": name, "file": clip["file"], "kind": clip["kind"],
@@ -340,10 +349,23 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         shot_taken = False
         hw_settled = False
         window_asked = None
+        picture_at = None     # one-frame clip: when its picture was first seen
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
             while True:
                 asked = time.monotonic()
+                if picture_at is not None and asked - picture_at - paused > STILL_PICTURE_LIMIT:
+                    # The single picture has been up, playing, for longer
+                    # than any mpv's default shows one: the app keeps it up
+                    # and would never move on to the next file.
+                    r["image_display_duration"] = ipc.get("image-display-duration")
+                    r["still_stuck"] = True
+                    r["problems"].append(
+                        f"the single picture stayed up for more than {STILL_PICTURE_LIMIT:.0f} s "
+                        "of playing time and the app did not move on to the next file "
+                        f"(its player's image-display-duration: {r['image_display_duration']})")
+                    proc.kill()
+                    break
                 pos = ipc.get("time-pos")
                 if isinstance(pos, (int, float)):
                     r["played"] = max(r["played"], float(pos))
@@ -372,6 +394,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         and ipc.get("video-params"):
                     vp = ipc.get("video-params") or {}
                     r["video_params"] = {k: vp.get(k) for k in ("w", "h", "dw", "dh", "rotate", "pixelformat", "hw-pixelformat") if k in vp}
+                    if clip.get("one_frame"):
+                        picture_at = time.monotonic()
                     # Pause, so the picture stays up while it is captured
                     # (a short clip on a slow machine could otherwise end
                     # first, and an idle player draws black).
@@ -456,7 +480,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     if refused:
         return refused_verdict(r, clip, path, app_log, killed.is_set())
     min_played = clip.get("min_played", min_played)
-    if killed.is_set():
+    if r.get("still_stuck"):
+        pass   # said above; the app was stopped then
+    elif killed.is_set():
         r["problems"].append(f"app did not finish within {timeout:.0f} s (killed)")
     elif r["exit_code"] != 0:
         r["problems"].append(f"app exit code {r['exit_code']} (it reported a playback failure)")
@@ -479,11 +505,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):
         r["problems"].append(f"playback ended with '{r['end_reason']}' {r.get('end_error', '')}".strip())
-    elif clip.get("one_frame") and r["exit_code"] == 0 and not killed.is_set():
+    elif clip.get("one_frame") and (r.get("still_stuck")
+                                    or (r["exit_code"] == 0 and not killed.is_set())):
         # A single frame has no playing time to measure (mpv's position stays
         # at 0), and the app can quit before mpv's end-of-file report reaches
         # this script. The app's exit code 0 says it played the file to its
-        # end without a failure; the picture is checked below.
+        # end without a failure; the picture is checked below. (A picture
+        # that never ended is a problem already.)
         pass
     elif r["played"] >= limit:
         pass
