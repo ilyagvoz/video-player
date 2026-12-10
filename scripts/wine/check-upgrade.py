@@ -378,8 +378,14 @@ def scenario(a, name, old_setup):
     sh("xdotool", "windowsize", "--sync", w, "701", "433")
     sh("xdotool", "windowmove", "--sync", w, "143", "121")
     time.sleep(1.0)
+    # Quieter by the mouse wheel, over the picture: every build takes it.
+    # (Plain Down was Volume Down until the new keys; it now plays the next
+    # file, and Ctrl+Down, the new Volume Down, does nothing in older builds.)
+    gx, gy, gw, gh = geom(w)
+    sh("xdotool", "mousemove", str(gx + gw // 2), str(gy + gh // 3))
+    time.sleep(0.3)
     for _ in range(3):
-        key(w, "Down")
+        sh("xdotool", "click", "5")
         time.sleep(0.3)
     time.sleep(1.0)
     size_set = geom(w)
