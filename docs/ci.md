@@ -32,20 +32,28 @@ cancels the older run on the same branch.
 
 ## How long a run takes
 
-Measured on GitHub on 6 December 2026 (pull request 23, before the newest
-tests from `main` were merged into it), job time from start to end. Before
-that change, the same workflows took 3 min 21 s-3 min 56 s (CI) and
-2 min 36 s-3 min 52 s (Format playback).
+Measured on GitHub on 10 December 2026 (pull request 209), job time from
+start to end. GitHub's runner for this repository has 4 cores
+(`ubuntu24 20261129.29.1`).
 
-| Step | CI, first run | CI, caches warm | Formats, first run | Formats, caches warm |
+| Step | CI, before | CI, snapshot made | Formats, before | Formats, snapshot made |
 |---|---|---|---|---|
-| apt install | 35-48 s | 29 s | 40-43 s | 33 s |
-| Configure and build (formats: also make the clips) | 15-25 s | 5 s | 15-25 s | 11 s |
-| Tests (CI) / play every clip (formats) | 33-36 s | 30 s | 56-60 s | 55 s |
-| **Whole job** | **1 min 46 s-1 min 58 s** | **1 min 17 s** | **2 min 7 s-2 min 26 s** | **1 min 51 s** |
+| Install the packages | 33-57 s | 64 s (apt 54 s, snapshot 10 s) | 43-55 s | 46 s (apt 38 s, snapshot 8 s) |
+| Build (formats: also make the clips) | 20-55 s | 24 s | 16-36 s | 13 s |
+| Tests (CI) / play every clip (formats) | 90-109 s | 97 s | 70-75 s | 70 s |
+| **Whole job** | **2 min 37 s-3 min 54 s** | **3 min 43 s** | **2 min 29 s-3 min 4 s** | **2 min 23 s** |
 
-"First run" is a run whose apt cache key is new (the workflow file or
-`scripts/ci/apt-install.sh` changed), so apt also updates its package lists.
+"Before" is `main` and the pull requests of 10 December (#203-#205); the
+build takes longer when a change touches a header many files include.
+"Snapshot made" is the first run on a runner image (or after the package
+list or `scripts/ci/apt-install.sh` changed): apt installs, then the
+snapshot is made. Later runs on the same image unpack the snapshot instead
+(measured in pull request 209's description).
+
+The tests are what is left. They keep the 4 cores busy (about 80 %, with
+`ctest -j 12`): a build with optimisation (`-O1`), three shares instead
+of two for the long window tests, and fewer llvmpipe threads each made no
+difference to the time locally.
 
 How the time is kept down, all inside the one job:
 
