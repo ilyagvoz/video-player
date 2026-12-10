@@ -3,6 +3,11 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
+#include <string>
+
+class QFileInfo;
+
 /// Turning what the user opened or dropped (files and folders) into the list
 /// of things to play. No widgets, so it is unit-tested headless.
 namespace media {
@@ -10,8 +15,44 @@ namespace media {
 /// True if the file name has an extension of a video or audio format libmpv
 /// plays. Case-insensitive; the path need not exist.
 bool hasMediaExtension(const QString &fileName);
+
 /// The same for video formats only.
 bool hasVideoExtension(const QString &fileName);
+
+/// The videos in the folder of the video `file`, itself included, in natural
+/// order: no subfolders, audio or hidden files. Only `file` if it is not an
+/// existing video file. Reads the disk: not on the window's thread.
+QStringList videosBeside(const QString &file);
+
+/// `files` from the biggest to the smallest; those of the same size keep
+/// their order, and those with no size (streams, missing files) come last.
+/// Reads the disk, so not on the window's thread, and remembers each size
+/// for knownSize().
+QStringList biggestFirst(const QStringList &files);
+/// The size in bytes biggestFirst() last found for `path`; -1 if it found
+/// none. Looks at no disk; any thread.
+qint64 knownSize(const QString &path);
+
+/// The extensions hasMediaExtension() accepts, and those of playlists
+/// (M3U, M3U8, PLS) and CUE sheets, as name patterns ("*.mp4"), sorted: the
+/// "Video and audio files" filter of the Open dialogs.
+QStringList mediaNamePatterns();
+
+/// True if each of `paths` is, by its name alone, a file the window can add
+/// at once with a few others: a video or audio file, a CUE sheet, a file
+/// that is certainly not media (isKnownNonMedia(): a film's subtitles,
+/// poster or notes picked with it, left out when added), or a stream (a
+/// URL). The window looks at them on the disk on a thread of its own first
+/// (FolderScan::look()), as one may be a folder after all (anyFolder()).
+/// False if one is a playlist, or has a name that tells nothing (no
+/// extension, an unknown one: it may be a folder): those are read in the
+/// background. Looks at no disk.
+bool namesOnlyFiles(const QStringList &paths);
+
+/// True if any of `paths` (local paths or file URLs; streams are skipped)
+/// is a folder. Looks at the disk for each: on a network drive each look
+/// is a round trip to the server, so never call it on the window's thread.
+bool anyFolder(const QStringList &paths);
 
 /// True for files that are certainly not something to play: pictures,
 /// subtitles, text, documents, archives, programs, and dot files (such as
@@ -19,37 +60,141 @@ bool hasVideoExtension(const QString &fileName);
 bool isKnownNonMedia(const QString &fileName);
 
 /// "Natural" order of names: digit runs compare as numbers ("ep2" before
-/// "ep10"), letters compare case-insensitively, then the plain text breaks
+/// "ep10"), letters compare case-insensitively and with accents aside ("é"
+/// sorts with "e", as Explorer and Finder sort), then the plain text breaks
 /// ties so the order is total and stable.
 bool naturalLess(const QString &a, const QString &b);
 int naturalCompare(const QString &a, const QString &b);
 
+/// naturalCompare()'s order worked out once for a name, so that a folder of
+/// tens of thousands of files sorts in a moment: two keys compare (as plain
+/// numbers, std::u32string's own order) as naturalCompare() compares the
+/// names, all but its last tie-break, the plain text, which is the
+/// caller's. naturalCompare() looks up each letter's case and accents again
+/// at every comparison; for 25,000 names that took a quarter of a second of
+/// the reading thread's time before the first file could play, and several
+/// times that on a busy computer.
+std::u32string naturalSortKey(const QString &name);
+
+/// How deep below an opened folder files are still looked for. Real media
+/// folders are a few levels deep; this only bounds a pathological tree.
+constexpr int kMaxFolderDepth = 64;
+
+/// The most files one open or drop adds, and the most folders it reads.
+/// Far past real libraries (a music library laid out artist / album has a
+/// folder per album: 400 artists with 15 albums each is 6,400 folders);
+/// they only bound a runaway walk, such as a whole drive dropped by
+/// mistake. Folders are read in the background (FolderScan), and 200,000
+/// files fill the list in a few seconds. A folder reached twice (a link
+/// that loops back) is read once and counts once.
+constexpr int kMaxFiles = 200000;
+constexpr int kMaxFolders = 50000;
+
+/// What a scan left out because it reached one of its bounds. Nothing is
+/// left out quietly: the window tells the person (MainWindow).
+struct LeftOut
+{
+    bool files = false;     ///< it stopped at `limit` files: more were there
+    bool folders = false;   ///< it stopped after `maxFolders` folders: more were there
+    bool deep = false;      ///< folders more than kMaxFolderDepth levels down weren't read
+    bool any() const { return files || folders || deep; }
+};
+
 /// Expands `paths` (files, folders, or URLs given as text) into an ordered
 /// list of things to play:
 ///  - a folder becomes its media files, in natural order, followed by each
-///    subfolder's (also in natural order), recursively; files that are not
-///    media, hidden files and hidden folders are skipped, and a folder
-///    reached twice (through a link) is read once;
+///    subfolder's (also in natural order), recursively, down to
+///    kMaxFolderDepth levels; files that are not media, hidden files and
+///    hidden folders are skipped, and a folder reached twice (through a
+///    link, or a link that loops back) is read once;
 ///  - a file named directly is kept unless it is known not to be media (an
 ///    unusual extension may still be a format mpv can play);
+///  - a playlist named directly (.m3u, .m3u8, .pls) becomes what it names,
+///    in its order, each entry taken as if named here (a relative path is
+///    relative to the playlist's folder; either kind of slash); a playlist
+///    it names is followed too, a few levels deep, each read once. A folder
+///    scan doesn't read playlists or CUE sheets (the files they name are
+///    found there anyway). Named together with files it lists (all of an
+///    album's files selected and dropped), a playlist doesn't play those
+///    files twice, and its entries for files that have gone are left out
+///    quietly (those in a folder that is there: one on an unplugged drive
+///    is kept, for mpv to report); a CUE sheet named with the file it is
+///    for is left out, and if it names other files too (one file a track),
+///    those play as a playlist's would. So is a CUE sheet named with the
+///    folder of its files (an album's folder and its own sheet): the
+///    folder's files play, each once. Named with other files (a playlist
+///    and one unrelated video), each plays. A folder named with files or
+///    playlists that give some of its files gives only the rest: each file
+///    plays once.
+///    A saved HLS stream (an .m3u8 with "#EXT-X-" lines) is one video,
+///    kept as it is;
 ///  - anything else that is not an existing path (e.g. an http:// URL) is
 ///    kept as it is;
 ///  - `paths` keeps its own order; files come back as absolute paths.
 /// Stops after `limit` entries or `maxFolders` folders read, so dropping a
-/// whole disk returns in reasonable time instead of freezing the app.
-QStringList expandPaths(const QStringList &paths, int limit = 20000, int maxFolders = 5000);
+/// whole disk ends in reasonable time; `leftOut`, if not null, says whether
+/// it stopped short (and why).
+QStringList expandPaths(const QStringList &paths, int limit = kMaxFiles, int maxFolders = kMaxFolders,
+                        LeftOut *leftOut = nullptr);
 
-/// The videos in the folder of the video `file`, itself included, in natural
-/// order: no subfolders, audio or hidden files. Only `file` if it is not an
-/// existing video file.
-QStringList videosBeside(const QString &file);
+/// expandPaths() a piece at a time, for reading big folders in the
+/// background (FolderScan): `deliver` gets the files in playlist order, a
+/// folder's worth (or one named file) per call, never an empty list. Before
+/// each folder `keepGoing` is asked; false stops the walk (and is no bound
+/// reached: nothing is marked left out for it). Returns what a bound left
+/// out.
+LeftOut scanPaths(const QStringList &paths, const std::function<void(QStringList)> &deliver,
+                  const std::function<bool()> &keepGoing, int limit = kMaxFiles, int maxFolders = kMaxFolders);
 
-/// Size in bytes of a local file (a path or a file:// URL); -1 for anything
-/// else, such as a stream or a missing file.
-qint64 fileSize(const QString &path);
+/// Tests only: the bounds FolderScan reads with, in place of kMaxFiles and
+/// kMaxFolders, so a window test can reach them with a small folder. 0
+/// (the default) for either keeps its constant. Set it while nothing is read.
+void setScanLimitsForTests(int files, int folders);
+/// The bounds FolderScan reads with: kMaxFiles and kMaxFolders, unless a
+/// test set others (setScanLimitsForTests()).
+int scanFileLimit();
+int scanFolderLimit();
 
-/// `files` from the biggest to the smallest; those of the same size keep their
-/// order, and those with no size come last.
-QStringList biggestFirst(const QStringList &files);
+/// Tests only: wait this long before reading each folder, as a slow network
+/// drive does. 0 (the default) turns it off.
+void setFolderDelayForTests(int ms);
+
+/// Tests only: called on the reading thread before each folder is read,
+/// with its path, after the delay above. A test can hold the read there,
+/// as a drive that hangs, and let it go on when it wants: no sleeping, no
+/// timing. Empty (the default) turns it off. Set it while nothing is read.
+void setFolderHookForTests(std::function<void(const QString &folder)> hook);
+
+/// Tests only: replaces QFileInfo::isHidden() for the files and folders
+/// read, so a test on Linux (where only a leading dot hides a name) can
+/// play a system where hidden is a mark of its own, as on Windows: there a
+/// ".git" folder is not hidden by its name. Empty (the default) turns it
+/// off. Set it while nothing is read.
+void setHiddenCheckForTests(std::function<bool(const QFileInfo &entry)> isHidden);
+
+/// Tests only: called each time a scan looks at the disk to tell whether
+/// a playlist's entry is a picked file reached through a link (once per
+/// entry, and once per folder), with the path looked at. A test counts
+/// the calls: a big list must cost few. Empty (the default) turns it off.
+/// Set it while nothing is read.
+void setDiskLookHookForTests(std::function<void(const QString &path)> hook);
+
+/// The order the items of one drop play in (or of one pick in a file dialog,
+/// or one batch opened from Finder), whatever order the file manager handed
+/// them over in. File managers send a selection in their own order: Windows
+/// Explorer puts the item the user grabbed first, so dragging episodes 1-10
+/// by episode 5 would start mid-series, and a "Bonus" folder could land
+/// between two episodes.
+///
+/// The order, so the same items always give the same playlist:
+///  1. loose files, by name;
+///  2. then folders, by name (each later becomes its own media files, see
+///     expandPaths());
+///  3. then anything that is not an existing file or folder (a URL, a path
+///     that has gone), by its text.
+/// Names compare with naturalCompare(); equal names (from different folders)
+/// fall back to the whole path. Local file URLs count as paths and come back
+/// as given. Where in the playlist the items go is the caller's choice.
+QStringList orderDroppedItems(const QStringList &paths);
 
 } // namespace media

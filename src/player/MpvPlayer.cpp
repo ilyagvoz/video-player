@@ -1,16 +1,52 @@
 #include "MpvPlayer.h"
 
+#include "player/DiskLooks.h"
+#include "player/EngineClose.h"
+#include "player/LocalStreams.h"
+#include "player/MediaLength.h"
+#include "player/MidiStream.h"
+#include "player/Ra144TimeFix.h"
+#include "player/RealAudio1.h"
+#include "player/WavHeaderFix.h"
+#include "player/WindowsPaths.h"
+#include "player/PlaybackPolicy.h"
+
 #include <mpv/client.h>
 
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QLoggingCategory>
+#include <QPointer>
+#include <QSettings>
+#include <QThread>
+#include <QThreadPool>
+#include <QTimer>
 #include <QMetaObject>
 #include <QVariantMap>
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <clocale>
+#include <cstring>
+#include <thread>
 #include <utility>
 
+// Every seek: asked for, sent, taken by mpv, done, and where it landed. Off
+// by default; QT_LOGGING_RULES="vp.seek.debug=true" turns it on (docs/
+// seeking.md). Each line carries the wall clock's milliseconds mod 100000,
+// as tst_seek's VP_SEEK_TRACE lines do, so the two can be read together.
+Q_LOGGING_CATEGORY(lcSeek, "vp.seek", QtInfoMsg)
+
 namespace {
+
+qint64 seekLogClock()
+{
+    return QDateTime::currentMSecsSinceEpoch() % 100000;
+}
 
 // Observed property ids (reply_userdata of mpv_observe_property).
 enum PropertyId : quint64 {
@@ -21,15 +57,112 @@ enum PropertyId : quint64 {
     PropMute,
     PropIdle,
     PropVideoParams,
+    PropHwdecCurrent,
+    PropEofReached,
 };
+static_assert(PropDuration == MpvPlayer::kLengthReportId);
+static_assert(PropVideoParams == MpvPlayer::kVideoSizeReportId);
 
 // Command replies for loadfile carry this bit so they can be told apart;
 // other commands and property writes use kOtherReply so failures get logged.
 constexpr quint64 kLoadReplyTag = quint64(1) << 62;
 constexpr quint64 kOtherReply = 1;
-// Property reads when a file starts (handleStartReply()).
-constexpr quint64 kStartTracksReply = 2;
-constexpr quint64 kStartVideoReply = 3;
+// Seek commands carry this bit and a number of their own, so the reply to
+// the newest seek can be told from an older one's.
+constexpr quint64 kSeekReplyTag = quint64(1) << 61;
+// The reply to the file-format read that checkLength() sends carries this
+// bit and the file's generation, so a reply for a file already gone is
+// dropped.
+constexpr quint64 kFormatReplyTag = quint64(1) << 60;
+// The same for the read of a new file's length when it has loaded.
+constexpr quint64 kLengthReplyTag = quint64(1) << 59;
+// The same for the read of its tracks that checkLength() sends.
+constexpr quint64 kTracksReplyTag = quint64(1) << 57;
+// The same for the read of the name mpv opened it by (a stream of the
+// app's own, LocalStreams.h).
+constexpr quint64 kOpenedAsReplyTag = quint64(1) << 56;
+// The same for the read of a new file's picture size once its first picture
+// is shown (isVideoSizeSettled()).
+constexpr quint64 kVideoParamsReplyTag = MpvPlayer::kVideoSizeReadTag;
+// A read by readMpvProperty() carries this bit and a number of its own.
+constexpr quint64 kReadReplyTag = quint64(1) << 55;
+
+// setReadDelayForTests().
+std::atomic<int> g_readDelayMs{0};
+
+#ifdef VP_TEST_HOOKS
+// setFileLookDelayForTests().
+std::atomic<int> g_fileLookDelayMs{0};
+#endif
+
+// Lives as long as the program, on the window's thread (made by the first
+// player): the answers of the threads that look at a file on disk are
+// handed to it, never to a player that may be deleted meanwhile.
+QObject *fileLookPostbox()
+{
+    static QObject *box = new QObject;
+    return box;
+}
+
+#ifdef VP_TEST_HOOKS
+// The test hooks' state, test builds only (src/CMakeLists.txt), per player.
+// Players live on the GUI thread, as their events and these calls do, so no
+// lock.
+struct TestHolds
+{
+    // holdReadAnswersForTests(): whether answers are held, and those held,
+    // in the order mpv sent them, each ready to be passed on.
+    bool holdReads = false;
+    std::vector<std::function<void()>> answers;
+    // holdPlaybackRestartsForTests(): whether restarts are held, and how
+    // many are (this file's).
+    bool holdRestarts = false;
+    int heldRestarts = 0;
+};
+std::map<const MpvPlayer *, TestHolds> g_testHolds;
+#endif
+// A read that finds no picture size, where the last file had one, is made
+// again this often, this many times in all, before the file counts as one
+// without video.
+constexpr int kVideoParamsRetryMs = 50;
+constexpr int kVideoParamsReads = 20;
+
+// A keyframe seek that hasn't shown its picture after this long no longer
+// holds back the seeks that wait for it (a picture that never comes).
+constexpr qint64 kSeekWaitMaxMs = 1500;
+
+// A seek mpv took but did nothing with (a stream that can't be seeked to
+// there: a live stream, a pipe) sends no playback-restart. Once mpv has had
+// this long since it took the seek and isn't seeking, the seek is over.
+constexpr qint64 kSeekIgnoredMs = 1000;
+constexpr int kSeekCheckMs = 250;
+
+// A seek in a raw Motion JPEG file waits for the file's first picture
+// (seekTo()) at most this long, from the first seek that waits: a picture
+// that never comes (a stalled network drive or disk) must not keep seeking
+// held. Then the seek goes, as in any other file. Measured from a seek as
+// the file loads to its first picture, on 4 cores: 10-30 ms idle, under
+// 0.1 s beside twice as many busy processes as cores, and 1.35 s at most
+// there with mpv reading 150 MB of a 1080p file before it plays (cache
+// and demuxer-cache-wait, as tst_player sets them); so well over three
+// times the slowest seen.
+constexpr int kFirstPictureWaitMaxMs = 5000;
+
+// An exact seek that shows a picture more than this after its target landed
+// on a later keyframe: the demuxer (MPEG-TS, MPEG-PS) can't find the one
+// before the target. Seeks then start this much earlier (mpv's
+// hr-seek-demuxer-offset), growing until they land, up to kMaxDemuxerOffset.
+constexpr double kLateSeek = 0.3;
+constexpr double kMaxDemuxerOffset = 60.0;
+
+// Paused on sound alone, mpv's time after an exact seek reads short of the
+// target by the sound output's buffer: 0.2 s with ao=null (mpv's
+// audio-buffer), times the speed (0.32 s at 2x). The place is the target
+// (m_seekHeld) only when mpv reads at most this much short; further short,
+// the seek didn't move the sound (a still picture with no sound has no
+// length to clamp to: Right would count up from nothing), and the place is
+// where mpv says. Well under the shortest jump (5 s).
+constexpr double kHeldShortfall = 1.0;
 
 // mpv parses string arguments the same way in every version; seconds are
 // passed as text in the C locale.
@@ -195,6 +328,34 @@ void setOption(mpv_handle *mpv, const char *name, const char *value)
         qWarning("mpv: could not set option %s=%s: %s", name, value, mpv_error_string(err));
 }
 
+// Sets the first of `names` this libmpv knows (options renamed across versions).
+void setOptionAnyName(mpv_handle *mpv, const QStringList &names, const char *value)
+{
+    for (const QString &name : names) {
+        if (mpv_set_option_string(mpv, name.toUtf8().constData(), value) >= 0)
+            return;
+    }
+    qWarning("mpv: could not set option %s=%s", qPrintable(names.join(QLatin1Char('/'))), value);
+}
+
+QString appVersion()
+{
+    return QCoreApplication::applicationVersion();
+}
+
+// A count of a file's length that gave no answer because it was told to
+// stop: says so, and why (`live` is the generation the player is at now;
+// all ones once it is closed). The checks that quit the app mid-count
+// (tests/tools/quit_during_count.py, the PC check kit) look for this line:
+// it shows that the count still ran at the quit, and was stopped by it.
+void sayIfStopped(const QString &path, quint64 live, quint64 generation)
+{
+    if (live == generation)
+        return;   // not stopped: the file has no length to count
+    qInfo("mpv: stopped counting the length of %s: %s", qPrintable(QFileInfo(path).fileName()),
+          live == ~quint64(0) ? "the player closed" : "another file started");
+}
+
 } // namespace
 
 MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
@@ -211,11 +372,25 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
 
     if (mode == Mode::Render) {
         setOption(m_mpv, "vo", "libmpv");
-        setOption(m_mpv, "hwdec", "auto-safe");
+        // A hardware decoder that fails must cost as little as possible
+        // (PlaybackPolicy.h): one decoder mode on macOS, and software after
+        // its first failed frame rather than its third. Frames sent to the
+        // failed decoder are decoded again in software, so none are lost.
+        setOption(m_mpv, "hwdec", playback::hwdecOption().toUtf8().constData());
+        setOptionAnyName(m_mpv, playback::softwareFallbackOptionNames(), "yes");
         // Otherwise mpv_render_context_render() waits for each frame's
         // display time, which would stall the GUI thread it runs on
         // (render.h, mpv_render_context_render).
         setOption(m_mpv, "video-timing-offset", "0");
+        // HDR video (phones film HLG, HDR10 and Dolby Vision) is fitted to
+        // the screen's brightness with the BT.2390 curve on every renderer
+        // (docs/hdr.md). mpv's "auto" is BT.2390 in its "gpu" renderer, which
+        // the Linux and macOS builds' libmpv draws with, but "spline" in
+        // "gpu-next", which the render API has used by default since
+        // November 2026 (the Windows build's libmpv): there HDR's white came
+        // out at half the screen's brightness, and every phone video looked
+        // dim and dull (tests/tst_hdr_colour.cpp measures it).
+        setOption(m_mpv, "tone-mapping", "bt.2390");
     } else {
         setOption(m_mpv, "vo", "null");
         setOption(m_mpv, "ao", "null");
@@ -230,6 +405,33 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
 
+    m_seekWatchdog = new QTimer(this);
+    m_seekWatchdog->setSingleShot(true);
+    m_seekWatchdog->setInterval(int(kSeekWaitMaxMs));
+    connect(m_seekWatchdog, &QTimer::timeout, this, [this] {
+        if (m_seeking && m_seekPending) {
+            qCDebug(lcSeek, "[%05lld] #%llu showed no picture in %lld ms: the waiting seek goes now", seekLogClock(),
+                    m_seekSerial, kSeekWaitMaxMs);
+            m_seekPending = false;
+            startSeek(m_pendingTarget, m_pendingExact);
+            if (!m_seeking)
+                emit positionChanged(m_position);   // skipped: the picture stays
+        }
+    });
+
+    m_firstPictureWait = new QTimer(this);
+    m_firstPictureWait->setSingleShot(true);
+    m_firstPictureWait->setInterval(kFirstPictureWaitMaxMs);
+    connect(m_firstPictureWait, &QTimer::timeout, this, [this] { endFirstPictureWait(false); });
+
+    m_seekCheck = new QTimer(this);
+    m_seekCheck->setInterval(kSeekCheckMs);
+    connect(m_seekCheck, &QTimer::timeout, this, &MpvPlayer::checkSeekIgnored);
+
+    m_bitrateTimer = new QTimer(this);
+    m_bitrateTimer->setInterval(1000);
+    connect(m_bitrateTimer, &QTimer::timeout, this, &MpvPlayer::estimateLengthFromBitrate);
+
     mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropDuration, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, PropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
@@ -237,6 +439,9 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
+    mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    if (mode == Mode::Render)
+        mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
 
     // VP_MPV_LOG=v (or debug, info, ...) shows more of mpv's log.
     const QByteArray logLevel = qgetenv("VP_MPV_LOG");
@@ -251,25 +456,166 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     const int err = mpv_initialize(m_mpv);
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
+
+    // MIDI files play through the app's own synthesizer (MidiStream.h).
+    if (!midi::registerProtocol(m_mpv))
+        qWarning("mpv: could not register the MIDI stream; MIDI files won't play");
+    // ADPCM WAVs whose header misstates their bytes per second, so seeks
+    // land where the clock says (WavHeaderFix.h), and RealMedia videos whose
+    // RealAudio 14.4 sound FFmpeg stamped 0:00, so the sound survives a skip
+    // (Ra144TimeFix.h): read through streams of the app's own, chosen as
+    // mpv opens a file (LocalStreams.h).
+    // And RealAudio's old format (".ra" 0xfd) through one that can't seek,
+    // so that mpv's first seek doesn't lose its sound (RealAudio1.h).
+    const bool wav = wavfix::registerProtocol(m_mpv);
+    const bool rm = ra144fix::registerProtocol(m_mpv);
+    const bool ra1 = realaudio1::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the three, and a file
+    // sent to one that isn't there wouldn't open at all. libmpv refuses a
+    // protocol only for a name that it or another stream already has
+    // (mpv_stream_cb_add_ro() in its client.c), which these three don't.
+    if (wav && rm && ra1) {
+        m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
+        if (!m_localStreams->ok())
+            m_localStreams.reset();
+    }
+    if (!m_localStreams)
+        qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
+                 "some RealVideo files lose their sound on a skip, and old RealAudio files may play nothing");
+
+    if (mode == Mode::Render) {
+        // Codecs whose hardware decoder already failed on this computer go
+        // straight to software (PlaybackPolicy.h, hwdecmemory).
+        if (char *codecs = mpv_get_property_string(m_mpv, "hwdec-codecs")) {
+            m_defaultHwdecCodecs = QString::fromUtf8(codecs);
+            mpv_free(codecs);
+        }
+        QSettings settings;
+        m_hwdecFailedCodecs = playback::hwdecmemory::load(
+            settings, appVersion(), QDateTime::currentDateTimeUtc());
+        m_hwdecSuspects = playback::hwdecmemory::anySuspect(settings);
+        if (!m_hwdecFailedCodecs.isEmpty())
+            applyHwdecCodecs();
+    }
 }
 
 MpvPlayer::~MpvPlayer()
 {
+    // A count of a file's length still running (Motion JPEG pictures, MPEG
+    // audio frames, AVI chunks, RealAudio packets) stops at its next check
+    // (countFramesIfNeeded()): the app's exit waits for it otherwise.
+    m_liveGeneration->store(~quint64(0));
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-    // Any MpvVideoWidget must have freed its render context before this.
-    mpv_terminate_destroy(m_mpv);
+    // Stops playback, then the app's file checks (m_localStreams), then the
+    // core, on a thread of its own: one of mpv's threads may be stuck in a
+    // read from a network share whose server went silent, and closing must
+    // not wait for it (EngineClose.h). A moment's wait covers every other
+    // close. Nothing of mpv's reaches this object any more: the wakeup
+    // callback is gone above, and the app's streams have no player of
+    // their own. Any MpvVideoWidget must have freed its render context
+    // before this.
+    // After a file played to its end (as --exit-on-end quits), mpv first
+    // plays out the sound still queued: up to 0.75 s of a short WavPack
+    // clip, whose blocks are 0.5 s long, in the format checks. No read can
+    // be stuck then (the file was read to its end), so the wait is longer.
+    engineclose::close(m_mpv, std::move(m_localStreams),
+                       m_endedAtEof ? engineclose::kAfterEndWaitMs : engineclose::kWaitMs);
+    m_mpv = nullptr;
+#ifdef VP_TEST_HOOKS
+    g_testHolds.erase(this);   // what is still held is dropped
+#endif
 }
 
 // --- generic access ---------------------------------------------------------
 
 QVariant MpvPlayer::getMpvProperty(const QString &name) const
 {
+    if (const int delay = g_readDelayMs.load())
+        QThread::msleep(delay);
     mpv_node node{};
     if (mpv_get_property(m_mpv, name.toUtf8().constData(), MPV_FORMAT_NODE, &node) < 0)
         return {};
     QVariant v = nodeToVariant(&node);
     mpv_free_node_contents(&node);
     return v;
+}
+
+void MpvPlayer::readMpvProperty(const QString &name, QObject *context, std::function<void(const QVariant &)> done)
+{
+    const quint64 id = ++m_lastRead;
+    if (mpv_get_property_async(m_mpv, kReadReplyTag | id, name.toUtf8().constData(), MPV_FORMAT_NODE) < 0) {
+        // mpv took no request (it is ending): the answer is "none", still
+        // from the event loop, as always.
+        if (context)
+            QMetaObject::invokeMethod(context, [done = std::move(done)] { done(QVariant()); }, Qt::QueuedConnection);
+        return;
+    }
+    m_reads[id] = PendingRead{context, std::move(done)};
+}
+
+void MpvPlayer::setReadDelayForTests(int ms)
+{
+    g_readDelayMs = std::max(0, ms);
+}
+
+#ifdef VP_TEST_HOOKS
+void MpvPlayer::setFileLookDelayForTests(int ms)
+{
+    g_fileLookDelayMs = std::max(0, ms);
+}
+
+void MpvPlayer::holdReadAnswersForTests(bool hold)
+{
+    g_testHolds[this].holdReads = hold;
+    if (!hold)
+        passReadAnswersForTests();
+}
+
+void MpvPlayer::passReadAnswersForTests()
+{
+    const auto it = g_testHolds.find(this);
+    if (it == g_testHolds.end())
+        return;
+    // Taken out first: an answer can ask again (and be held), or end the hold.
+    const auto held = std::exchange(it->second.answers, {});
+    for (const auto &pass : held)
+        pass();
+}
+
+int MpvPlayer::heldReadAnswersForTests() const
+{
+    const auto it = g_testHolds.find(this);
+    return it == g_testHolds.end() ? 0 : int(it->second.answers.size());
+}
+
+void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
+{
+    TestHolds &holds = g_testHolds[this];
+    holds.holdRestarts = hold;
+    if (hold)
+        return;
+    for (; holds.heldRestarts > 0; --holds.heldRestarts)
+        onPlaybackRestart();
+}
+#endif
+
+void MpvPlayer::onPlaybackRestart()
+{
+    // The new file's first picture is shown, so mpv's video output is
+    // set up for it: read its size now, without waiting for mpv's
+    // report of a change, which comes late (after all its other
+    // events), or never when the file has the last one's size.
+    if (!m_videoSizeSettled && !m_starting) {
+        m_videoParamsReads = 0;
+        readVideoParams();
+    }
+    // A raw Motion JPEG file's first picture is shown: a seek asked for
+    // meanwhile goes now (seekTo()), to the place asked for, within the
+    // length known by now. Its own playback-restart comes after mpv's
+    // reply to it, so this one doesn't end it (onSeekDone()).
+    endFirstPictureWait(true);
+    onSeekDone();
+    emit playbackRestarted();
 }
 
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
@@ -286,30 +632,263 @@ void MpvPlayer::mpvCommand(const QVariantList &args)
 
 // --- playback control ------------------------------------------------------
 
+QStringList MpvPlayer::hwdecFailedCodecs() const
+{
+    return m_hwdecFailedCodecs;
+}
+
+void MpvPlayer::applyHwdecCodecs()
+{
+    m_hwdecCodecsChanged = false;
+    if (m_defaultHwdecCodecs.isEmpty())
+        return;
+    const QString list = playback::codecListWithout(m_defaultHwdecCodecs, m_hwdecFailedCodecs);
+    // Synchronous, so it is in force before the next loadfile command.
+    const int err = mpv_set_property_string(m_mpv, "hwdec-codecs", list.toUtf8().constData());
+    if (err < 0)
+        qWarning("mpv: could not set hwdec-codecs=%s: %s", qPrintable(list), mpv_error_string(err));
+}
+
+void MpvPlayer::onHwdecCurrent(const QString &hwdec)
+{
+    // One line per file (and per change, e.g. a fall back to software), so a
+    // run's log says which decoder played it (tests/formats/measure_decoding.py).
+    const QString decoder = playback::decoderDescription(hwdec);
+    if (decoder != m_loggedHwdec) {
+        m_loggedHwdec = decoder;
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] video decoder: %1").arg(decoder));
+    }
+    using playback::HwdecFailureDetector;
+    namespace memory = playback::hwdecmemory;
+    const HwdecFailureDetector::Outcome outcome = m_hwdecDetector.hwdecReported(hwdec);
+    if (outcome == HwdecFailureDetector::Outcome::None)
+        return;
+    // The usual case, hardware works and no failure is on record: nothing
+    // to look up or write.
+    if (outcome == HwdecFailureDetector::Outcome::HardwareWorked && !m_hwdecSuspects)
+        return;
+    const QString codec = getMpvProperty(QStringLiteral("video-format")).toString();
+    if (codec.isEmpty() || m_hwdecFailedCodecs.contains(codec))
+        return;
+    // One damaged file fails in hardware just like a broken decoder, so the
+    // codec goes to software only once a second, different file fails too
+    // (PlaybackPolicy.h, hwdecmemory). Either way this file plays: mpv has
+    // already taken it over in software.
+    QSettings settings;
+    const memory::Result result = memory::record(settings, outcome, codec, memory::fileId(m_startedFile),
+                                                 appVersion(), QDateTime::currentDateTimeUtc());
+    m_hwdecSuspects = memory::anySuspect(settings);
+    if (result == memory::Result::FirstFailure) {
+        emit logMessage(QStringLiteral("warn"),
+                        QStringLiteral("[player] hardware decoding of %1 failed on this file, which "
+                                       "plays in software; if another %1 file fails too, %1 is decoded "
+                                       "in software for %2 days")
+                            .arg(codec)
+                            .arg(memory::kRememberDays));
+        return;
+    }
+    if (result != memory::Result::Remembered)
+        return;
+    emit logMessage(QStringLiteral("warn"),
+                    QStringLiteral("[player] hardware decoding of %1 failed on this computer; "
+                                   "%1 is decoded in software from now on (for %2 days)")
+                        .arg(codec)
+                        .arg(memory::kRememberDays));
+    m_hwdecFailedCodecs.append(codec);
+    m_hwdecFailedCodecs.sort();
+    // Applied before the next file: changing it now would restart the
+    // decoder of the file that is already playing in software.
+    m_hwdecCodecsChanged = true;
+}
+
 void MpvPlayer::load(const QString &path)
 {
+    if (m_hwdecCodecsChanged)
+        applyHwdecCodecs();
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
-    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), path, QStringLiteral("replace")});
+    if (const auto failing = m_failing.find(path); failing != m_failing.end())
+        failing->lastLoad = token;   // asked for again while its failure is looked at
+    m_lastLoadToken = token;
+    m_lastLoadEntry = -1;
+    m_starting = true;
+    m_videoSizeSettled = false;   // the size known is the last file's
+    m_startedSinceLoad = false;
+    // A MIDI file is notes, not sound: mpv gets the sound of those notes from
+    // the app's synthesizer (MidiStream.h). Everything reported about it
+    // still names `path`.
+#ifdef Q_OS_WIN
+    constexpr bool kWindows = true;
+#else
+    constexpr bool kWindows = false;
+#endif
+    // An ADPCM WAV whose header misstates its bytes per second goes through
+    // a stream that puts that figure right, or its seeks land late, and a
+    // RealMedia video whose 14.4 sound is all stamped 0:00 through one that
+    // stamps it right, or a skip silences it for good: that is decided as
+    // mpv opens it, on a thread of its own, since reading the header here
+    // could hold the window (LocalStreams.h, localstreams::OnLoad).
+    const bool local = !path.contains(QLatin1String("://"));
+    const QString target = local && midi::isMidiFileName(path) ? midi::streamUrl(path)
+                                                                : pathForMpv(path, kWindows);
+    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
         m_pendingLoads.remove(token);
         // Report from the event loop, like every other result, so callers
         // that load the next file on failure do not recurse.
-        QMetaObject::invokeMethod(this, [this, path, err] { failLoad(path, err); },
-                                  Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, path, err, token] {
+            if (token == m_lastLoadToken)
+                m_starting = false;
+            failLoad(path, err);
+        }, Qt::QueuedConnection);
+    }
+}
+
+QString MpvPlayer::pathForMpv(const QString &path, bool forWindows)
+{
+    return forWindows ? windowspaths::longPathForm(path) : path;
+}
+
+QString MpvPlayer::goneReason()
+{
+    return tr("the file is no longer there");
+}
+
+MpvPlayer::FileLook MpvPlayer::lookAtFile(const QString &path)
+{
+    FileLook look;
+    if (path.contains(QLatin1String("://")))
+        return look;   // a link: no file on a disk to look at
+    look.asked = true;
+    const QFileInfo info(path);
+    look.exists = info.exists();
+    look.isFile = look.exists && info.isFile();
+    look.readable = look.isFile && info.isReadable();
+    look.size = look.isFile ? info.size() : -1;
+    return look;
+}
+
+QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
+{
+    return describeLoadError(path, mpvError, lookAtFile(path));
+}
+
+QString MpvPlayer::describeLoadError(const QString &path, int mpvError, const FileLook &look)
+{
+    if (look.asked) {
+        if (!look.exists)
+            return goneReason();
+        if (look.isFile && !look.readable)
+            return tr("there is no permission to read the file");
+        if (look.isFile && look.size == 0)
+            return tr("the file is empty (0 bytes)");
+    }
+    // A local MIDI file that didn't play: either the instrument sounds are
+    // missing from this installation, or the file itself is broken. (A MIDI
+    // link that failed to load, a network error, keeps that reason.)
+    // Other failures, like a sound device that can't be opened, keep theirs.
+    if ((mpvError == MPV_ERROR_LOADING_FAILED || mpvError == MPV_ERROR_UNKNOWN_FORMAT)
+        && !path.contains(QLatin1String("://")) && midi::isMidiFileName(path)) {
+        if (midi::findSoundFont().isEmpty() || midi::soundFontUnusable()) {
+            return tr("MIDI music needs the player's instrument sounds (%1), and they are "
+                      "missing or damaged in this installation; installing the player again "
+                      "brings them back")
+                .arg(midi::soundFontFileName());
+        }
+        return tr("it is a MIDI file, but it is damaged or has no notes to play");
+    }
+    switch (mpvError) {
+    case MPV_ERROR_UNKNOWN_FORMAT:
+        return tr("it is not a video or audio file, or it is damaged or incomplete");
+    case MPV_ERROR_LOADING_FAILED:
+        return tr("it could not be opened; it may be damaged or incomplete");
+    case MPV_ERROR_NOTHING_TO_PLAY:
+        return tr("it has no picture or sound that this player can decode");
+    case MPV_ERROR_AO_INIT_FAILED:
+        return tr("the sound device could not be opened");
+    case MPV_ERROR_VO_INIT_FAILED:
+        return tr("the video output could not be started");
+    default:
+        return QString::fromUtf8(mpv_error_string(mpvError));
     }
 }
 
 void MpvPlayer::failLoad(const QString &path, int error)
 {
-    emit loadFailed(path, QString::fromUtf8(mpv_error_string(error)));
-    emit endOfFile(EndReason::Error, path);
+    // Why it failed, in words, takes a look at the file (is it still there,
+    // can it be read, is it empty). On a network share that has just
+    // dropped, that look can wait for the system's network timeout, many
+    // seconds, so it is taken on a thread of its own, as checkLength()'s
+    // is, and the window goes on meanwhile. loadFailed() and endOfFile()
+    // follow once it answers, in that order, as before.
+    if (path.contains(QLatin1String("://"))) {
+        // A link: nothing on a disk to look at.
+        emit loadFailed(path, describeLoadError(path, error, FileLook{}));
+        emit endOfFile(EndReason::Error, path);
+        return;
+    }
+    // Is it the file asked for last (started, or failed to start), or one
+    // before it whose end came late? And what has been asked since.
+    const bool ofNewest = !m_starting;
+    const Failure failure{path, error, ofNewest, m_nextLoadToken, m_stops,
+                          ofNewest ? m_lastLoadToken : m_lastLoadToken - 1};
+    ++m_failing[path].looks;
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    // Counted until it ends: the app's end doesn't wait for it, nor tear
+    // down beside it (DiskLooks.h).
+    disklooks::start(disklooks::kFailedFileName, [self, box, failure] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const FileLook look = lookAtFile(failure.path);
+        QMetaObject::invokeMethod(box, [self, failure, look] {
+            if (self)
+                self->finishFailure(failure, look);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::finishFailure(const Failure &failure, const FileLook &look)
+{
+    // Another file was asked for, or playback stopped, while the disk was
+    // asked (or the file had been replaced before it failed): its end says
+    // nothing of what plays now, so endOfFile() doesn't come. (It would have
+    // come before that, when it was answered at once; a playlist moving on
+    // now would go against the user's Next or Stop.) Its note still holds,
+    // unless the same file was asked for again, before it failed or since
+    // (that try reports for itself, and may have played), or a fresh start
+    // came since (a new list, a row picked: forgetEarlierFailures()), whose
+    // files the note says nothing of.
+    quint64 loadedSince = 0;
+    if (const auto failing = m_failing.find(failure.path); failing != m_failing.end()) {
+        loadedSince = failing->lastLoad;
+        if (--failing->looks <= 0)
+            m_failing.erase(failing);
+    }
+    const bool askedSince = !failure.ofNewest || m_nextLoadToken != failure.loads;
+    const bool forgotten = failure.ofLoad < m_freshFrom;
+    const bool replaced = askedSince || m_stops != failure.stops || forgotten;
+    const bool askedAgain = (askedSince && m_lastRequested == failure.path) || loadedSince >= failure.loads;
+    if (!askedAgain && !forgotten)
+        emit loadFailed(failure.path, describeLoadError(failure.path, failure.error, look));
+    if (!replaced)
+        emit endOfFile(EndReason::Error, failure.path);
+}
+
+void MpvPlayer::forgetEarlierFailures()
+{
+    m_freshFrom = m_nextLoadToken;
 }
 
 void MpvPlayer::stop()
 {
+    m_starting = false;   // nothing asked for starts now
+    ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
     mpvCommand({QStringLiteral("stop")});
 }
 
@@ -330,13 +909,559 @@ void MpvPlayer::togglePause()
 
 void MpvPlayer::seek(double seconds)
 {
-    mpvCommand({QStringLiteral("seek"), secondsArg(seconds), QStringLiteral("absolute")});
+    seekTo(seconds, true);
 }
 
 void MpvPlayer::seekRelative(double seconds, bool exact)
 {
-    mpvCommand({QStringLiteral("seek"), secondsArg(seconds),
-                exact ? QStringLiteral("relative+exact") : QStringLiteral("relative")});
+    seekTo(seekBase() + seconds, exact);
+}
+
+double MpvPlayer::seekBase() const
+{
+    return (m_seeking || m_lastSeekWasKeyframe || m_seekHeld || m_resumeHeld) ? m_seekTarget : m_position;
+}
+
+bool MpvPlayer::showsMovingPicture() const
+{
+    // No video track (a song), or a still one (a cover, an image): the
+    // clock is the sound's.
+    const QVariantMap video = getMpvProperty(QStringLiteral("current-tracks/video")).toMap();
+    return !video.isEmpty() && !video.value(QStringLiteral("albumart")).toBool()
+           && !video.value(QStringLiteral("image")).toBool();
+}
+
+void MpvPlayer::seekTo(double seconds, bool exact)
+{
+    if (!std::isfinite(seconds))
+        return;
+    if (!m_seekSupport.canSeek) {
+        // Any seek ends playback in this file (canSeek()): it plays on.
+        qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
+        return;
+    }
+    double target = std::max(0.0, seconds);
+    if (m_duration > 0 && !m_durationEstimated)
+        target = std::min(target, m_duration);
+    const double from = seekBase();
+    // Any seek ends the hold, also a keyframe seek that startSeek() doesn't
+    // make: the time is then mpv's reading, as after every keyframe seek
+    // paused on sound, and finishSeek() lands exactly and holds again
+    // (tst_player keyframeSeekNotMadeEndsTheHold).
+    m_seekHeld = false;
+    m_resumeHeld = false;
+    qCDebug(lcSeek, "[%05lld] asked: %.3f s %s, from %.3f s (picture at %.3f s)%s", seekLogClock(), target,
+            exact ? "exact" : "keyframe", from, m_position,
+            m_seeking && !m_seekExact ? ", waits for the running keyframe seek" : "");
+    if (target != from)
+        m_seekForward = target > from;
+    m_seekTarget = target;
+    m_lastSeekWasKeyframe = !exact;
+    m_lateRetries = 0;
+
+    // Raw Motion JPEG whose first picture mpv hasn't shown yet: the seek
+    // goes once it has (MPV_EVENT_PLAYBACK_RESTART). FFmpeg's decoder
+    // takes a first picture well under the height of the file's first one
+    // (the size the file was opened with) for one field of interlaced
+    // video: in a camera file whose pictures get smaller part way, a seek
+    // there as it opens (the way back after Undo, or a quick key on a busy
+    // computer) showed every other picture, at twice its height, with the
+    // others failing ("No JPEG data found in image"), and a seek to its last
+    // picture ended it with an error. mpv itself waits for the first picture
+    // only within 0.3 s of its last seek.
+    //
+    // Nothing is sent meanwhile: a number of its own, and not taken, so a
+    // late reply to the last file's seek doesn't end this one (or start
+    // checkSeekIgnored(), which would send it early). The wait has a limit
+    // (kFirstPictureWaitMaxMs), from the first seek that waits.
+    if (m_seekWaitsForFirstPicture) {
+        m_seeking = true;
+        m_seekExact = exact;
+        m_seekPending = true;
+        m_pendingTarget = target;
+        m_pendingExact = exact;
+        ++m_seekSerial;
+        m_seekTaken = false;
+        if (!m_firstPictureWait->isActive())
+            m_firstPictureWait->start();
+        qCDebug(lcSeek, "[%05lld] waits for the file's first picture", seekLogClock());
+        emit positionChanged(position());
+        return;
+    }
+
+    // A keyframe seek shows its picture soon: wait for it, so a burst of
+    // seeks shows pictures as it goes instead of each one cancelling the
+    // last before anything is drawn (mpv itself only does this for its own
+    // key repeats). An exact seek may decode for seconds: replace it now.
+    if (m_seeking && !m_seekExact) {
+        m_seekPending = true;
+        m_pendingTarget = target;
+        m_pendingExact = exact;
+    } else {
+        m_seekPending = false;
+        startSeek(target, exact);
+    }
+    emit positionChanged(position());
+}
+
+void MpvPlayer::endFirstPictureWait(bool shown)
+{
+    m_firstPictureWait->stop();
+    if (!m_seekWaitsForFirstPicture)
+        return;
+    // From here seeks go to mpv at once, as in any other file, and a
+    // playback-restart that comes late, after the limit, is taken as for
+    // any seek: one before mpv's reply to the seek doesn't end it
+    // (onSeekDone()).
+    m_seekWaitsForFirstPicture = false;
+    if (!m_seekPending)
+        return;
+    if (shown)
+        qCDebug(lcSeek, "[%05lld] the file's first picture is shown: the waiting seek goes", seekLogClock());
+    else
+        qCDebug(lcSeek, "[%05lld] no first picture in %d ms: the waiting seek goes now", seekLogClock(),
+                kFirstPictureWaitMaxMs);
+    m_seekPending = false;
+    m_seeking = false;
+    seekTo(m_pendingTarget, m_pendingExact);
+    if (!m_seeking)
+        emit positionChanged(position());   // not made (the file can't be seeked in)
+}
+
+void MpvPlayer::finishSeek()
+{
+    if (m_lastSeekWasKeyframe)
+        seekTo(m_seekTarget, true);
+}
+
+void MpvPlayer::startSeek(double target, bool exact)
+{
+    // Keyframes far apart: going forward from a picture at 20 s with the
+    // next keyframe at 40 s, a seek to 25 s shows 40 s, and the next one to
+    // 30 s would go back to 20 s. A keyframe seek that would move the
+    // picture against the way the seeks go is not made; the picture stays
+    // until the seeks pass it (finishSeek() lands exactly in the end).
+    // Callers clear any waiting seek before calling this, and tell the
+    // position after it.
+    if (!exact && m_fileWasLoaded && (m_seekForward ? target <= m_position : target >= m_position)) {
+        qCDebug(lcSeek, "[%05lld] keyframe seek to %.3f s not made: the picture at %.3f s is past it", seekLogClock(),
+                target, m_position);
+        m_seeking = false;
+        m_seekWatchdog->stop();
+        return;
+    }
+    sendSeek(target, exact);
+}
+
+void MpvPlayer::sendSeek(double target, bool exact)
+{
+    m_seeking = true;
+    m_seekExact = exact;
+    if (exact)
+        m_seekWatchdog->stop();
+    else
+        m_seekWatchdog->start();
+    // A keyframe seek goes to the keyframe at or before the target going
+    // back, and at or after it going forward (mpv picks that from where the
+    // picture is), so the picture always moves the way it was asked to.
+    NodeBuilder node(QVariantList{QStringLiteral("seek"), secondsArg(target),
+                                  exact ? QStringLiteral("absolute+exact")
+                                        : QStringLiteral("absolute+keyframes")});
+    // Its playback-restart is the first one after mpv's reply to this very
+    // command: one that comes before the reply belongs to something mpv did
+    // before it took the seek (the file's first picture, or a seek this one
+    // replaced), and must not end it.
+    ++m_seekSerial;
+    m_seekTaken = false;
+    qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s", seekLogClock(), m_seekSerial, target, exact ? "exact" : "keyframe");
+    const int err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
+    if (err < 0) {
+        m_seekTaken = true;
+        const quint64 serial = m_seekSerial;
+        QMetaObject::invokeMethod(this, [this, serial] {
+            if (m_seeking && m_seekSerial == serial)
+                endSeek(false);
+        }, Qt::QueuedConnection);
+    }
+}
+
+void MpvPlayer::onSeekDone()
+{
+    if (!m_seeking || !m_seekTaken) {
+        qCDebug(lcSeek, "[%05lld] playback-restart, not for #%llu (%s)", seekLogClock(), m_seekSerial,
+                m_seeking ? "mpv hasn't taken it yet" : "no seek running");
+        return;   // no seek, or a restart from before mpv took it (sendSeek())
+    }
+    endSeek(true);
+}
+
+void MpvPlayer::checkSeekIgnored()
+{
+    if (!m_seeking) {
+        m_seekCheck->stop();
+        return;
+    }
+    if (!m_seekTaken || m_seekTakenClock.elapsed() < kSeekIgnoredMs)
+        return;
+    // mpv runs a seek it took on its next turn, and is "seeking" from then
+    // until the picture is there (and its playback-restart is sent). Not
+    // seeking a second later: it dropped the seek ("Cannot seek in this
+    // stream"), or it is done and its restart waits unread. Read what it
+    // sent first, then end the seek if it is still open.
+    if (getMpvProperty(QStringLiteral("seeking")).toBool())
+        return;
+    const quint64 serial = m_seekSerial;
+    onWakeup();
+    if (m_seeking && m_seekTaken && m_seekSerial == serial) {
+        qInfo("mpv: a seek to %.1f s was not made (the file can't be seeked there)", m_seekTarget);
+        endSeek(false);
+    }
+}
+
+void MpvPlayer::endSeek(bool landed)
+{
+    // time-pos changes that came during the seek were not passed on; this
+    // is where the picture is now (it may not change again while paused).
+    double pos = 0.0;
+    if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0)
+        m_position = pos;
+    qCDebug(lcSeek, "[%05lld] #%llu %s: target %.3f s, picture at %.3f s%s", seekLogClock(), m_seekSerial,
+            landed ? "done" : "not made", m_seekTarget, m_position, m_seekPending ? ", the waiting seek goes next" : "");
+    // An exact seek that landed on a later keyframe: start further back and
+    // seek again (see kLateSeek). The position stays the target meanwhile.
+    if (landed && m_seekExact && !m_seekPending && m_position - m_seekTarget > kLateSeek
+        && m_seekTarget >= 1.0 && m_lateRetries < 3 && m_demuxerOffset < kMaxDemuxerOffset
+        && (m_duration <= 0 || m_seekTarget < m_duration - 1.0)) {
+        const double late = m_position - m_seekTarget;
+        m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(late + 1.0)));
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+        qInfo("mpv: an exact seek landed %.1f s late; seeking from %.0f s earlier", late, m_demuxerOffset);
+        ++m_lateRetries;
+        sendSeek(m_seekTarget, true);
+        return;
+    }
+    m_seeking = false;
+    m_seekWatchdog->stop();
+    m_seekCheck->stop();
+    // Paused on sound alone, mpv's time reads short of an exact seek that
+    // landed (see m_seekHeld): the place is the target. One that landed
+    // late (no more retries above) is where mpv says.
+    m_seekHeld = landed && m_seekExact && !m_seekPending && m_paused && m_position - m_seekTarget <= kLateSeek
+                 && m_seekTarget - m_position <= kHeldShortfall && !showsMovingPicture();
+    if (m_seekHeld && m_position != m_seekTarget)
+        qCDebug(lcSeek, "[%05lld] paused on sound: at the target, mpv reads %.3f s", seekLogClock(), m_position);
+    // A seek that wasn't made leaves the picture where it was: relative
+    // seeks count from there again, and there is nothing to finish.
+    if (!landed && !m_seekPending)
+        m_lastSeekWasKeyframe = false;
+    if (m_seekPending) {
+        m_seekPending = false;
+        startSeek(m_pendingTarget, m_pendingExact);
+    }
+    if (!m_seeking)
+        emit positionChanged(position());
+}
+
+void MpvPlayer::checkLength()
+{
+    if (m_currentFile.contains(QLatin1String("://")))
+        return;   // a URL: no file to count, and mpv knows how to seek it
+    const quint64 generation = m_fileGeneration;
+    m_fileSizeAsked = true;
+    // MPEG audio and AVI: count the frames, off the GUI thread (milliseconds
+    // for a song, well under a second for a file of gigabytes). A VBR MP3
+    // without a length header, or an AVI whose header was never filled in,
+    // says a wrong length.
+    //
+    // The format is asked for without waiting: right after a file loads,
+    // mpv's core is busy starting the decoders and the video output, and a
+    // plain read waits for it, freezing the window for 0.2-0.5 s at the
+    // start of every file on a slow computer. The answer comes as an event
+    // (countFramesIfNeeded()). It also says whether the file can be seeked
+    // in at all (medialength::seekingFor()), so it is asked at once, not
+    // after the look at the disk below.
+    //
+    // Its tracks first, the same way: a RealMedia file with RealAudio 14.4
+    // sound alone can't be seeked in, whatever length it states
+    // (medialength::seekingFor()), unless it is read with its sound's times
+    // put right, which the name mpv opened it by tells, asked before the
+    // others (mpv answers in the order asked). That name also tells a file
+    // read through the app's stream that can't seek (RealAudio1.h).
+    mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
+    mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
+    mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+
+    // Its size, asked on a thread of its own: on a network drive each look
+    // at the disk is a round trip to the server, which a busy share, a slow
+    // Wi-Fi or a NAS whose disks are waking up stretches to a second or
+    // more, and the window must not stop answering at the start of every
+    // file. Used once it comes, if the same file still plays.
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    disklooks::start(disklooks::kFileSizeName, [self, box, path = m_currentFile, generation] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;   // -1: gone
+        QMetaObject::invokeMethod(box, [self, generation, bytes] {
+            if (self && self->m_fileGeneration == generation)
+                self->applyFileSize(bytes);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::applyFileSize(qint64 bytes)
+{
+    m_fileSizeAsked = false;
+    if (bytes >= 0)
+        m_fileBytes = bytes;   // else gone: lengths go on as they are
+    // A length of over a day that came meanwhile (an AVI that claims years)
+    // is judged now, against the size (applyDuration()). Unless its frames
+    // were counted first: then the count stands.
+    const double held = std::exchange(m_heldDuration, -1.0);
+    if (held >= 0 && m_durationOverride < 0)
+        applyDuration(held);
+}
+
+QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
+{
+    QString codec;
+    for (const QVariant &t : tracks) {
+        const QVariantMap track = t.toMap();
+        const QString type = track.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("video") && !track.value(QStringLiteral("albumart")).toBool()
+            && !track.value(QStringLiteral("image")).toBool())
+            return {};   // a picture that moves: not sound alone
+        if (type == QLatin1String("audio") && track.value(QStringLiteral("selected")).toBool())
+            codec = track.value(QStringLiteral("codec")).toString();
+    }
+    return codec;
+}
+
+void MpvPlayer::countFramesIfNeeded(const QString &format)
+{
+    const quint64 generation = m_fileGeneration;
+    const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
+    const bool avi = format.contains(QLatin1String("avi"));
+    // RealMedia with 14.4 sound alone, read with its times put right: its
+    // header states an hour (written to a pipe) or nothing, and FFmpeg
+    // guesses from the bitrate. Its frames say (ra144fix::soundSeconds()).
+    const bool ra144 = format == QLatin1String("rm") && m_soundTimesFixed
+                       && m_audioOnlyCodec == QLatin1String("ra_144");
+    // Raw Motion JPEG, as the app opens a .mjpeg/.mjpg file: mpv's length
+    // is how far it has read (1.4 s at the start). Unknown until its
+    // pictures are counted, or their number estimated, a moment from now.
+    const bool motionJpeg = format == QLatin1String("mjpeg");
+    if (!mpegAudio && !avi && !ra144 && !motionJpeg)
+        return;
+    if (motionJpeg) {
+        setDurationOverride(0);
+        m_durationEstimated = true;
+    }
+    QPointer<MpvPlayer> self(this);
+    const QString path = m_currentFile;
+    // (The checks that quit mid-count read this and sayIfStopped()'s line.)
+    qInfo("mpv: counting the length of %s (%s)", qPrintable(QFileInfo(path).fileName()),
+          motionJpeg ? "pictures" : ra144 ? "packets" : mpegAudio ? "frames" : "chunks");
+    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg,
+                                          live = m_liveGeneration, quick = m_motionJpegQuickCountBytes,
+                                          countBig = m_motionJpegCounted] {
+        // A pipe or a device named like a film: nothing to count, and
+        // opening a pipe that nobody writes would wait for ever (and quit
+        // waits for this pool).
+        if (!QFileInfo(path).isFile())
+            return;
+        if (motionJpeg) {
+            // Estimated first where counting takes a while (a big file,
+            // maybe on a slow disk), then counted. Until then an estimate
+            // that playback, or mpv's reading, passes was short, and grows
+            // (PropTimePos, applyDuration()); a seek past the file's end
+            // ends it, as at the end of any file.
+            const auto tell = [&](double pictures, bool exact) {
+                QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, pictures, exact] {
+                    if (!self || self->m_fileGeneration != generation)
+                        return;
+                    const double s = pictures / medialength::kMotionJpegRate;
+                    qInfo("mpv: raw Motion JPEG, %s %.0f pictures: %.1f s", exact ? "counted" : "estimated",
+                          pictures, s);
+                    self->m_durationEstimated = !exact;
+                    self->setDurationOverride(exact ? s : std::max(s, self->m_position));
+                }, Qt::QueuedConnection);
+            };
+            if (QFileInfo(path).size() > quick) {
+                if (const std::optional<double> pictures = medialength::estimateMotionJpeg(
+                        path, [&] { return live->load() == generation; }))
+                    tell(*pictures, false);
+                if (!countBig)
+                    return;
+            }
+            const std::optional<double> pictures
+                = medialength::countMotionJpeg(path, [&] { return live->load() == generation; });
+            if (pictures)
+                tell(*pictures, true);
+            else
+                sayIfStopped(path, live->load(), generation);
+            return;
+        }
+        // The same for the others: on a slow drive each reads about the
+        // whole file, and stops at its next frame, chunk or packet once
+        // the player is closed or the next file starts.
+        const auto goOn = [&] { return live->load() == generation; };
+        const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path, goOn)
+                                              : mpegAudio ? medialength::scanMpegAudio(path, goOn)
+                                                          : medialength::scanAvi(path, goOn);
+        if (!seconds) {
+            sayIfStopped(path, live->load(), generation);
+            return;
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+            if (!self || self->m_fileGeneration != generation)
+                return;
+            // Only where the header's length is off (or only estimated): a
+            // file with a Xing header or an index already says it.
+            if (self->m_durationEstimated
+                || std::abs(s - self->m_duration) > std::max(0.5, self->m_duration * 0.01)) {
+                qInfo("mpv: the file says it lasts %.1f s; its frames last %.1f s", self->m_duration, s);
+                self->m_bitrateTimer->stop();
+                // An estimated length stays one: a file still being written grows.
+                self->setDurationOverride(std::max(s, self->m_position));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::startLengthEstimate(double claimed)
+{
+    qInfo("mpv: the file says it lasts %.0f hours: estimating its length from its bitrate", claimed / 3600);
+    setDurationOverride(0);   // unknown until the first estimate, a second from now
+    m_durationEstimated = true;
+    m_bitrateTicks = 0;
+    m_bitsSum = 0;
+    m_bitSamples = 0;
+    m_bitrateTimer->start();
+}
+
+void MpvPlayer::applyDuration(double seconds)
+{
+    if (m_durationOverride >= 0) {
+        // The file's own length is wrong (checkLength()). In raw Motion
+        // JPEG mpv's is how far it has read: past an estimate, the
+        // estimate was short; past a count, the file has grown since (a
+        // camera still writes it). The last picture read lasts 1/25 s.
+        const double read = seconds + 1 / medialength::kMotionJpegRate;
+        if (m_durationOverride > 0 && m_fileFormat == QLatin1String("mjpeg")
+            && read > m_durationOverride + 1e-6)
+            setDurationOverride(read);
+        return;
+    }
+    if (m_fileSizeAsked && seconds > 24 * 3600) {
+        // Over a day, while the file's size is still being looked at
+        // (checkLength()): the size tells whether it can be true, so it
+        // waits for it (applyFileSize()), and isn't shown meanwhile.
+        m_heldDuration = seconds;
+        return;
+    }
+    m_heldDuration = -1;
+    if (m_fileWasLoaded && medialength::implausibleVideoLength(seconds, m_fileBytes)) {
+        startLengthEstimate(seconds);
+        return;
+    }
+    if (seconds != m_duration) {
+        m_duration = seconds;
+        emit durationChanged(seconds);
+        updateSeeking();
+    }
+}
+
+void MpvPlayer::setDurationOverride(double seconds)
+{
+    m_durationOverride = seconds;
+    if (seconds != m_duration) {
+        m_duration = seconds;
+        emit durationChanged(seconds);
+        updateSeeking();
+    }
+}
+
+void MpvPlayer::updateSeeking()
+{
+    // Until mpv has said the format (a moment after the file loads), and
+    // between files: a seek is allowed, as before the format was asked.
+    medialength::Seeking now
+        = m_fileFormat.isEmpty() ? medialength::Seeking{}
+                                 : medialength::seekingFor(m_fileFormat, m_duration, m_audioOnlyCodec,
+                                                           m_soundTimesFixed);
+    // Read through the app's stream that can't seek (RealAudio's old
+    // format, of any sound: 28.8 and Cook get times, so their clock runs
+    // and they state a length, but FFmpeg can't seek in them either): mpv
+    // answers any seek "Cannot seek in this stream", and Play after the end
+    // must open the file again (MainWindow::playFromStart()).
+    if (m_noSeekStream)
+        now.canSeek = false;
+    if (!now.clockRuns && m_duration > 0) {
+        // Where the clock stands still, a length stated in the header (an
+        // hour, in a RealAudio file written to a pipe) is no place on it
+        // either: the length is unknown, as in the same file written to a
+        // file. setDurationOverride() comes back here with it.
+        qInfo("mpv: the file says it lasts %.0f s, but its clock doesn't run: its length is unknown", m_duration);
+        setDurationOverride(0);
+        return;
+    }
+    if (now.canSeek == m_seekSupport.canSeek && now.clockRuns == m_seekSupport.clockRuns)
+        return;
+    m_seekSupport = now;
+    if (!now.canSeek)
+        qInfo("mpv: %s can't be seeked in: the seek bar and keys leave it playing",
+              m_noSeekStream ? "a file read through the app's stream that can't seek"
+                             : qPrintable(m_fileFormat + QLatin1String(" files")));
+    emit seekingChanged();
+}
+
+void MpvPlayer::estimateLengthFromBitrate()
+{
+    // Ten seconds of measuring make a fair estimate, which then stands
+    // unless playback passes it (PropTimePos).
+    if (++m_bitrateTicks > 10 || m_fileBytes <= 0) {
+        m_bitrateTimer->stop();
+        qInfo("mpv: estimated length %.0f s", m_duration);
+        return;
+    }
+    // The bytes mpv has read ahead, over the seconds they hold: the file's
+    // own rate, whatever is in it (mpv's video-bitrate is missing for some
+    // AVI codecs). The bitrates mpv reports are the fallback.
+    if (m_seeking)
+        return;   // the cache is being refilled: this tick doesn't count
+    double bits = 0;
+    const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+    const double ahead = getMpvProperty(QStringLiteral("demuxer-cache-duration")).toDouble();
+    const double aheadBytes = cache.value(QStringLiteral("fw-bytes")).toDouble();
+    if (ahead >= 0.5 && aheadBytes > 0)
+        bits = aheadBytes * 8 / ahead;
+    else
+        bits = getMpvProperty(QStringLiteral("video-bitrate")).toDouble()
+               + getMpvProperty(QStringLiteral("audio-bitrate")).toDouble();
+    if (bits <= 0)
+        return;   // nothing measured yet: this tick doesn't count
+    m_bitsSum += bits;
+    ++m_bitSamples;
+    const double seconds = double(m_fileBytes) * 8 / (m_bitsSum / m_bitSamples);
+    if (std::abs(seconds - m_duration) > m_duration * 0.01)
+        setDurationOverride(std::max(seconds, m_position));
+}
+
+void MpvPlayer::resetSeeking()
+{
+    m_seekWatchdog->stop();
+    m_seekCheck->stop();
+    m_firstPictureWait->stop();
+    m_seeking = false;
+    m_seekPending = false;
+    m_lastSeekWasKeyframe = false;
+    m_seekHeld = false;
+    m_resumeHeld = false;
+    m_seekWaitsForFirstPicture = false;
 }
 
 void MpvPlayer::setVolume(double volume)
@@ -347,6 +1472,17 @@ void MpvPlayer::setVolume(double volume)
 void MpvPlayer::setMuted(bool muted)
 {
     setMpvProperty(QStringLiteral("mute"), muted);
+}
+
+void MpvPlayer::setHoldAtEnd(bool hold)
+{
+    if (hold == m_holdAtEnd)
+        return;
+    m_holdAtEnd = hold;
+    // Only one file is ever in mpv's own playlist (load() replaces it), so
+    // "yes" holds every file that ends. mpv reads it when the file ends, so
+    // a change counts for the file that is playing.
+    setMpvProperty(QStringLiteral("keep-open"), hold ? QStringLiteral("yes") : QStringLiteral("no"));
 }
 
 // --- events ----------------------------------------------------------------
@@ -368,6 +1504,97 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         handlePropertyChange(event);
         break;
 
+    case MPV_EVENT_GET_PROPERTY_REPLY:
+        if (event.reply_userdata & kReadReplyTag) {
+            const auto it = m_reads.find(event.reply_userdata & ~kReadReplyTag);
+            if (it == m_reads.end())
+                break;
+            const PendingRead read = std::move(it->second);
+            m_reads.erase(it);
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            QVariant value;
+            if (event.error >= 0 && prop && prop->format == MPV_FORMAT_NODE && prop->data)
+                value = nodeToVariant(static_cast<mpv_node *>(prop->data));
+            if (!read.context)
+                break;
+#ifdef VP_TEST_HOOKS
+            if (const auto held = g_testHolds.find(this);
+                held != g_testHolds.end() && held->second.holdReads) {
+                held->second.answers.push_back([read, value] {
+                    if (read.context)
+                        read.done(value);
+                });
+                break;
+            }
+#endif
+            read.done(value);
+        } else if ((event.reply_userdata & kLengthReplyTag)
+            && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_DOUBLE && prop->data)
+                applyDuration(*static_cast<double *>(prop->data));
+        } else if ((event.reply_userdata & kVideoParamsReplyTag)
+                   && (event.reply_userdata & ~kVideoParamsReplyTag) == m_fileGeneration) {
+            // A reply for this file, unless a newer one was asked for since:
+            // a read made at a seek's playback-restart can be answered after
+            // load(), with this generation still (tst_player
+            // sizeReplyAfterNextIsNotTheNextFilesSize).
+            if (m_videoSizeSettled || m_starting)
+                break;
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            const bool has = event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data;
+            if (!has && m_videoSize.isValid() && ++m_videoParamsReads < kVideoParamsReads) {
+                // No picture size although the last file had one: a file
+                // without video, or mpv's video output between two setups.
+                // Never wipe the size on one read: mpv reports a real loss
+                // of the picture itself (the observer above), and the size
+                // it then reports again would look unchanged to it. Ask
+                // again shortly; after that, it is a file without video.
+                const quint64 generation = m_fileGeneration;
+                QTimer::singleShot(kVideoParamsRetryMs, this, [this, generation] {
+                    if (generation == m_fileGeneration && !m_videoSizeSettled && !m_starting)
+                        readVideoParams();
+                });
+                break;
+            }
+            applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
+            m_videoSizeSettled = true;
+            emit videoSizeSettled();
+        } else if ((event.reply_userdata & kOpenedAsReplyTag)
+                   && (event.reply_userdata & ~kOpenedAsReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            const QString openedAs = event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data
+                                         ? QString::fromUtf8(*static_cast<char **>(prop->data))
+                                         : QString();
+            m_soundTimesFixed = ra144fix::isStreamUrl(openedAs);
+            m_noSeekStream = realaudio1::isStreamUrl(openedAs);
+            updateSeeking();
+        } else if ((event.reply_userdata & kTracksReplyTag)
+                   && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data)
+                m_audioOnlyCodec = audioOnlyCodec(nodeToVariant(static_cast<mpv_node *>(prop->data)).toList());
+            updateSeeking();
+        } else if ((event.reply_userdata & kFormatReplyTag)
+            && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            QString format;
+            if (event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data)
+                format = QString::fromUtf8(*static_cast<char **>(prop->data));
+            m_fileFormat = format;
+            if (format != QLatin1String("mjpeg") && localstreams::isMotionJpegFileName(m_currentFile)
+                && m_durationOverride == 0 && m_durationEstimated) {
+                // Named so, but not raw Motion JPEG (an AVI, say): its own
+                // length, asked for again, as at its load.
+                m_durationOverride = -1;
+                m_durationEstimated = false;
+                mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+            }
+            updateSeeking();
+            countFramesIfNeeded(format);
+        }
+        break;
+
     case MPV_EVENT_SET_PROPERTY_REPLY:
         if (event.error < 0)
             emit logMessage(QStringLiteral("error"),
@@ -376,14 +1603,35 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_COMMAND_REPLY:
-        if (!(event.reply_userdata & kLoadReplyTag)) {
+        if (event.reply_userdata & kSeekReplyTag) {
+            // Only the newest seek's reply counts. A seek that mpv refused
+            // (nothing to seek in, say) ends here; one that it took ends
+            // with the playback-restart that follows this reply.
+            qCDebug(lcSeek, "[%05lld] #%llu %s by mpv%s", seekLogClock(), event.reply_userdata & ~kSeekReplyTag,
+                    event.error < 0 ? "refused" : "taken",
+                    (event.reply_userdata & ~kSeekReplyTag) != m_seekSerial ? " (replaced since)" : "");
+            if ((event.reply_userdata & ~kSeekReplyTag) != m_seekSerial)
+                break;
+            m_seekTaken = true;
+            if (event.error < 0) {
+                if (m_seeking)
+                    endSeek(false);
+            } else {
+                m_seekTakenClock.start();
+                m_seekCheck->start();
+            }
+        } else if (!(event.reply_userdata & kLoadReplyTag)) {
             if (event.error < 0)
                 emit logMessage(QStringLiteral("error"),
                                 QStringLiteral("command failed: %1")
                                     .arg(QString::fromUtf8(mpv_error_string(event.error))));
         } else {
-            const QString path = m_pendingLoads.take(event.reply_userdata & ~kLoadReplyTag);
+            const quint64 token = event.reply_userdata & ~kLoadReplyTag;
+            const bool last = token == m_lastLoadToken;
+            const QString path = m_pendingLoads.take(token);
             if (event.error < 0) {
+                if (last)
+                    m_starting = false;
                 failLoad(path.isEmpty() ? m_lastRequested : path, event.error);
                 break;
             }
@@ -392,44 +1640,106 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             const QVariant id = result.value(QStringLiteral("playlist_entry_id"));
             if (id.isValid())
                 m_entryPaths.insert(id.toLongLong(), path);
+            // mpv starts a file only after its reply: the next start of
+            // that entry (of any, without an id) is the file asked for last.
+            if (last)
+                m_lastLoadEntry = id.isValid() ? id.toLongLong() : 0;
         }
         break;
 
     case MPV_EVENT_START_FILE: {
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        m_endedAtEof = false;
+        if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
+            m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
+        resetSeeking();
+#ifdef VP_TEST_HOOKS
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
+            held->second.heldRestarts = 0;   // the last file's (holdPlaybackRestartsForTests())
+#endif
+        ++m_fileGeneration;
+        m_liveGeneration->store(m_fileGeneration);
+        m_bitrateTimer->stop();
+        m_durationOverride = -1;
+        m_durationEstimated = false;
+        // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
+        // as mpv says it is how far it has read (1 s or so at the start).
+        // None until its pictures are counted (countFramesIfNeeded()); its
+        // format, a moment after it loads, says if it isn't one after all.
+        // And a seek waits for its first picture (seekTo()).
+        if (localstreams::isMotionJpegFileName(m_startedFile)) {
+            m_durationOverride = 0;
+            m_durationEstimated = true;
+            m_seekWaitsForFirstPicture = true;
+        }
+        m_fileBytes = 0;
+        m_fileSizeAsked = false;
+        m_heldDuration = -1;
+        m_fileFormat.clear();
+        m_audioOnlyCodec.clear();
+        m_soundTimesFixed = false;
+        m_noSeekStream = false;
+        updateSeeking();
+        if (m_demuxerOffset != 0.0) {
+            m_demuxerOffset = 0.0;
+            mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+        }
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
-        m_startAsked = false;
-        m_coverArt = false;
-        m_videoStarted = false;
+        // The picture's size stays the last file's until mpv has set up
+        // its video output for this one (isVideoSizeSettled()).
+        m_videoSizeSettled = false;
+        m_startedSinceLoad = true;
+        // The new file's length and place are not known yet. mpv reports
+        // them as gone and then as the new file's, but on a busy computer
+        // only once all its other events are read, well after "file
+        // loaded": the last file's would stand until then, and a seek made
+        // at once (the previous item, then a key) would be cut to the last
+        // file's length. As mpv says when it reports in time: no length, at
+        // the start. (The length is read again once the file has loaded.)
+        if (m_duration != 0.0) {
+            m_duration = 0.0;
+            emit durationChanged(0.0);
+        }
+        if (m_position != 0.0) {
+            m_position = 0.0;
+            emit positionChanged(0.0);
+        }
+        m_hwdecDetector.fileStarted();
+        m_loggedHwdec.clear();
+        m_fileCutShort = false;
         break;
     }
 
     case MPV_EVENT_FILE_LOADED:
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
-        emit fileLoaded(m_currentFile);
-        break;
-
-    case MPV_EVENT_PLAYBACK_RESTART:
-        // The first one after loading: the file's first frame is up (later
-        // ones follow seeks). mpv keeps the last file's video size until
-        // then and reports it only if it changes, so ask for it, and
-        // whether the picture is a video at all.
-        if (m_fileWasLoaded && !m_startAsked) {
-            m_startAsked = true;
-            mpv_get_property_async(m_mpv, kStartTracksReply, "track-list", MPV_FORMAT_NODE);
-            mpv_get_property_async(m_mpv, kStartVideoReply, "video-out-params", MPV_FORMAT_NODE);
+        // A file that has loaded plays from its start: it is neither idle
+        // nor at its end. mpv says so too, but only once all its other
+        // events are read (it sends property changes last), and on a busy
+        // computer some time after this one. Until then the file would look
+        // idle, or held at the end of the one before, and a file added in
+        // that moment would take over instead of joining the list.
+        m_atEnd = false;
+        if (m_idle) {
+            m_idle = false;
+            emit idleChanged(false);
         }
-        break;
-
-    case MPV_EVENT_GET_PROPERTY_REPLY:
-        handleStartReply(event);
+        emit fileLoaded(m_currentFile);
+        // Its length, asked for without waiting (see checkLength()). mpv
+        // reports only changes: a file as long as the one before, whose
+        // report of no length in between came too late to be seen, would
+        // get no report at all and keep the length of none set above.
+        mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+        // Asked before the format (checkLength()), so its answer comes first:
+        // a RealMedia file can be seeked in only if it has a length.
+        checkLength();
         break;
 
     case MPV_EVENT_END_FILE: {
         const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
+        resetSeeking();
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
             path = m_startedFile;
@@ -443,21 +1753,65 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             emit audioDeviceFailed();
             reason = EndReason::Eof;
         }
+        // A file cut short (an interrupted download) plays up to the cut and
+        // then ends like any other. mpv's demuxer says so in its log
+        // ("partial file", "incomplete file?"); only if playback also
+        // stopped short of the stated length is the user told, so a
+        // warning about a file that played in full says nothing.
+        const bool cutShort = reason == EndReason::Eof && m_fileWasLoaded && m_fileCutShort
+                              && (m_duration <= 0.0 || m_position < m_duration - 0.5);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
-        m_videoStarted = false;
-        if (reason == EndReason::Error)
-            emit loadFailed(path, QString::fromUtf8(mpv_error_string(ef->error)));
+        m_fileCutShort = false;
+        if (cutShort)
+            emit fileIncomplete(path);
+        if (reason == EndReason::Error) {
+            failLoad(path, ef->error);   // loadFailed(), endOfFile() once the disk has said why
+            break;
+        }
+        m_endedAtEof = reason == EndReason::Eof;
         emit endOfFile(reason, path);
         break;
     }
 
+    case MPV_EVENT_PLAYBACK_RESTART:
+#ifdef VP_TEST_HOOKS
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdRestarts) {
+            ++held->second.heldRestarts;   // holdPlaybackRestartsForTests()
+            break;
+        }
+#endif
+        onPlaybackRestart();
+        break;
+
     case MPV_EVENT_LOG_MESSAGE: {
         const auto *msg = static_cast<const mpv_event_log_message *>(event.data);
+        m_hwdecDetector.logLine(QString::fromUtf8(msg->prefix), QString::fromUtf8(msg->text));
+        // FFmpeg's MP4 reader: "stream 0, offset 0x9543: partial file";
+        // mpv's Matroska reader: "mkv metadata beyond end of file -
+        // incomplete file?".
+        if (std::strstr(msg->text, "partial file") || std::strstr(msg->text, "incomplete file"))
+            m_fileCutShort = true;
+        // mpv dropped the seek it took last: a stream it can't seek in to
+        // there (a live stream, a pipe). No playback-restart follows; the
+        // picture stays and plays on. checkSeekIgnored() catches this too,
+        // a second later, should mpv's words change.
+        if (m_seeking && m_seekTaken && std::strstr(msg->text, "Cannot seek in this stream"))
+            endSeek(false);
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
                                       QString::fromUtf8(msg->text).trimmed());
         emit logMessage(QString::fromUtf8(msg->level), text);
+        break;
+    }
+
+    case MPV_EVENT_CLIENT_MESSAGE: {
+        // "script-message" sent by any mpv client, e.g. a test over IPC.
+        const auto *msg = static_cast<const mpv_event_client_message *>(event.data);
+        QStringList args;
+        for (int i = 0; i < msg->num_args; ++i)
+            args.append(QString::fromUtf8(msg->args[i]));
+        emit clientMessage(args);
         break;
     }
 
@@ -481,23 +1835,37 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_paused) {
             m_paused = v;
+            // Playing again: from here on mpv's time is where playback is,
+            // once it has reached the target (m_resumeHeld): its first
+            // reading is still the short one.
+            if (!v && m_seekHeld) {
+                m_seekHeld = false;
+                m_resumeHeld = true;
+            }
             emit pausedChanged(v);
         }
         break;
     }
-    case PropDuration: {
-        const double v = has ? *static_cast<double *>(prop->data) : 0.0;
-        if (v != m_duration) {
-            m_duration = v;
-            emit durationChanged(v);
-        }
+    case PropDuration:
+        applyDuration(has ? *static_cast<double *>(prop->data) : 0.0);
         break;
-    }
     case PropTimePos: {
         const double v = has ? *static_cast<double *>(prop->data) : 0.0;
         if (v != m_position) {
             m_position = v;
-            emit positionChanged(v);
+            // An estimated length that playback passes was too short.
+            if (m_durationEstimated && v > m_duration && m_duration > 0)
+                setDurationOverride(v);
+            // Played on from a held seek: mpv's time is the place once it
+            // reaches the target, or turns out to be elsewhere.
+            if (m_resumeHeld && (v >= m_seekTarget || m_seekTarget - v > kHeldShortfall))
+                m_resumeHeld = false;
+            // While a seek runs, position() is where it goes (see there),
+            // and so it is paused on sound after one (m_seekHeld); played
+            // from there, it is the target until mpv's time gets there
+            // (m_resumeHeld).
+            if (!m_seeking && !m_seekHeld)
+                emit positionChanged(position());
         }
         break;
     }
@@ -519,59 +1887,73 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_idle) {
             m_idle = v;
+            if (v) {
+                m_fileFormat.clear();   // nothing plays: nothing to seek in
+                m_audioOnlyCodec.clear();
+                m_soundTimesFixed = false;
+                m_noSeekStream = false;
+                updateSeeking();
+            }
             emit idleChanged(v);
         }
         break;
     }
     case PropVideoParams:
-        updateVideoParams(has ? nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap() : QVariantMap());
+        applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
+        // A picture size reported after the file started, with no newer
+        // file asked for, is this file's: the last file's never comes back
+        // once mpv has started the next. (A file of the same size, or one
+        // without video, gets no such report; the read after its first
+        // picture settles it.)
+        if (!m_videoSizeSettled && !m_starting && m_videoSize.isValid() && m_startedSinceLoad) {
+            m_videoSizeSettled = true;
+            emit videoSizeSettled();
+        }
+        break;
+    case PropEofReached: {
+        const bool v = has && *static_cast<int *>(prop->data);
+        if (v != m_atEnd) {
+            m_atEnd = v;
+            if (v)
+                emit reachedEnd();
+        }
+        break;
+    }
+    case PropHwdecCurrent:
+        if (prop->format == MPV_FORMAT_STRING && prop->data)
+            onHwdecCurrent(QString::fromUtf8(*static_cast<char **>(prop->data)));
         break;
     default:
         break;
     }
 }
 
-void MpvPlayer::handleStartReply(const mpv_event &event)
+void MpvPlayer::readVideoParams()
 {
-    const auto *prop = static_cast<const mpv_event_property *>(event.data);
-    if (!m_startAsked || !m_fileWasLoaded)
-        return;   // for a file that is gone
-    if (event.error < 0 || prop->format != MPV_FORMAT_NODE)
-        return;   // no video (audio only)
-    const QVariant value = nodeToVariant(static_cast<mpv_node *>(prop->data));
-    if (event.reply_userdata == kStartTracksReply) {
-        for (const QVariant &v : value.toList()) {
-            const QVariantMap track = v.toMap();
-            if (track.value(QStringLiteral("type")).toString() == QLatin1String("video")
-                && track.value(QStringLiteral("selected")).toBool())
-                m_coverArt = track.value(QStringLiteral("albumart")).toBool();
-        }
-    } else if (event.reply_userdata == kStartVideoReply) {
-        updateVideoParams(value.toMap());
-        if (m_videoSize.isValid() && !m_coverArt) {
-            m_videoStarted = true;
-            emit videoStarted(m_videoSize);
-        }
-    }
+    // Without blocking, like the length: the reply settles the size.
+    mpv_get_property_async(m_mpv, kVideoParamsReplyTag | m_fileGeneration, "video-out-params", MPV_FORMAT_NODE);
 }
 
-/// `p`: mpv's video-out-params; empty without video.
-void MpvPlayer::updateVideoParams(const QVariantMap &p)
+void MpvPlayer::applyVideoParams(const mpv_node *params)
 {
+    // mpv's video-out-params: the picture as the video output shows it.
     QSize size;
     int sourceHeight = 0;
-    int w = p.value(QStringLiteral("dw")).toInt();
-    int h = p.value(QStringLiteral("dh")).toInt();
-    int storedW = p.value(QStringLiteral("w")).toInt();
-    int storedH = p.value(QStringLiteral("h")).toInt();
-    const int rotate = p.value(QStringLiteral("rotate")).toInt();
-    if (((rotate % 180) + 180) % 180 == 90) {
-        std::swap(w, h);
-        std::swap(storedW, storedH);
-    }
-    if (w > 0 && h > 0) {
-        size = QSize(w, h);
-        sourceHeight = std::max(storedH, 0);
+    if (params) {
+        const QVariantMap p = nodeToVariant(params).toMap();
+        int w = p.value(QStringLiteral("dw")).toInt();
+        int h = p.value(QStringLiteral("dh")).toInt();
+        int storedW = p.value(QStringLiteral("w")).toInt();
+        int storedH = p.value(QStringLiteral("h")).toInt();
+        const int rotate = p.value(QStringLiteral("rotate")).toInt();
+        if (((rotate % 180) + 180) % 180 == 90) {
+            std::swap(w, h);
+            std::swap(storedW, storedH);
+        }
+        if (w > 0 && h > 0) {
+            size = QSize(w, h);
+            sourceHeight = std::max(storedH, 0);
+        }
     }
     m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
     updateVideoSize(size);
@@ -585,6 +1967,4 @@ void MpvPlayer::updateVideoSize(const QSize &size)
         return;
     m_videoSize = size;
     emit videoSizeChanged(size);
-    if (m_videoStarted && size.isValid())
-        emit videoStarted(size);   // it changed while playing
 }

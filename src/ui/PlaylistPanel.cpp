@@ -1,11 +1,13 @@
 #include "PlaylistPanel.h"
 
 #include "playlist/Playlist.h"
+#include "ui/Accessibility.h"
 #include "ui/Icons.h"
 
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -21,14 +23,17 @@
 
 namespace {
 
-bool isListKey(const QKeyEvent *key)
+/// `arrows`: whether plain Up and Down belong to the list.
+bool isListKey(const QKeyEvent *key, bool arrows)
 {
+    // With Alt, Ctrl or Cmd held it is a window command (Alt+Enter is full
+    // screen); Shift still extends the selection.
+    if (key->modifiers() & (Qt::AltModifier | Qt::ControlModifier | Qt::MetaModifier))
+        return false;
     switch (key->key()) {
     case Qt::Key_Up:
     case Qt::Key_Down:
-        // Alone they play the previous and next item, as everywhere in the
-        // window; with Shift they select.
-        return key->modifiers() & Qt::ShiftModifier;
+        return arrows || (key->modifiers() & Qt::ShiftModifier);
     case Qt::Key_Home:
     case Qt::Key_End:
     case Qt::Key_PageUp:
@@ -55,8 +60,34 @@ QStringList localPaths(const QMimeData *mime)
     return paths;
 }
 
-/// A row: icon and file name, and the file's size at the right edge.
-class RowDelegate : public QStyledItemDelegate
+/// The mark of a file that could not be played: a white "!" on an amber
+/// disc (the colour of the bar's messages), drawn here so it needs no file.
+QIcon failedIcon()
+{
+    QIcon icon;
+    for (const qreal ratio : {1.0, 2.0}) {
+        QPixmap pixmap(QSize(16, 16) * ratio);
+        pixmap.setDevicePixelRatio(ratio);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xFF, 0xB5, 0x47));
+        p.drawEllipse(QRectF(1.5, 1.5, 13, 13));
+        p.setBrush(QColor(0x1A, 0x1C, 0x20));
+        p.drawRoundedRect(QRectF(7, 4, 2, 5.5), 1, 1);
+        p.drawEllipse(QRectF(7, 10.5, 2, 2));
+        p.end();
+        icon.addPixmap(pixmap);
+    }
+    return icon;
+}
+
+/// A selected row keeps its own text colour: the playing file's orange (and
+/// an unplayable file's dimmed grey) used to turn white once its row was
+/// clicked, so the file that plays no longer stood out (the first-use walk
+/// of 7 December). The file's size, if known, is at the right edge.
+class RowColourDelegate : public QStyledItemDelegate
 {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
@@ -94,6 +125,15 @@ public:
         painter->drawText(opt.rect.adjusted(0, 0, -margin, 0), Qt::AlignRight | Qt::AlignVCenter, size);
         painter->restore();
     }
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        const QVariant foreground = index.data(Qt::ForegroundRole);
+        if (foreground.canConvert<QBrush>())
+            option->palette.setBrush(QPalette::HighlightedText, qvariant_cast<QBrush>(foreground));
+    }
 };
 
 } // namespace
@@ -105,6 +145,7 @@ PlaylistView::PlaylistView(QWidget *parent)
     : QListView(parent)
 {
     setObjectName(QStringLiteral("PlaylistView"));
+    setItemDelegate(new RowColourDelegate(this));
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setDragEnabled(true);
@@ -114,11 +155,16 @@ PlaylistView::PlaylistView(QWidget *parent)
     setDragDropOverwriteMode(false);
     setDefaultDropAction(Qt::MoveAction);
     setTextElideMode(Qt::ElideMiddle);
-    setItemDelegate(new RowDelegate(this));
     setUniformItemSizes(true);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setFocusPolicy(Qt::ClickFocus);
+    // Tab reaches it too (it was a click alone), so the keyboard can pick a
+    // file, remove it and move it.
+    setFocusPolicy(Qt::StrongFocus);
     setIconSize(QSize(16, 16));
+    setAccessibleName(tr("Playlist"));
+    setAccessibleDescription(tr("Return plays the file, Delete removes it, %1 and %2 move it")
+                                 .arg(QKeySequence(Qt::ALT | Qt::Key_Up).toString(QKeySequence::NativeText),
+                                      QKeySequence(Qt::ALT | Qt::Key_Down).toString(QKeySequence::NativeText)));
     connect(this, &QListView::doubleClicked, this, [this](const QModelIndex &index) {
         if (index.isValid())
             emit playRequested(index.row());
@@ -148,10 +194,12 @@ int PlaylistView::dropRow(const QPoint &pos) const
 bool PlaylistView::event(QEvent *event)
 {
     // These keys belong to the list while it has focus, not to the window's
-    // shortcuts (Return = fullscreen, ...).
+    // shortcuts (Return = fullscreen, ...). Up and Down only after Tab
+    // brought the keyboard here; after a click they play the next and
+    // previous file, as everywhere in the window.
     if (event->type() == QEvent::ShortcutOverride) {
         auto *key = static_cast<QKeyEvent *>(event);
-        if (isListKey(key)) {
+        if (isListKey(key, m_tabbedInto)) {
             event->accept();
             return true;
         }
@@ -159,8 +207,59 @@ bool PlaylistView::event(QEvent *event)
     return QListView::event(event);
 }
 
+void PlaylistView::focusInEvent(QFocusEvent *event)
+{
+    QListView::focusInEvent(event);
+    if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason)
+        m_tabbedInto = true;
+    else if (event->reason() == Qt::MouseFocusReason)
+        m_tabbedInto = false;
+    // Reached by Tab with nothing chosen: choose the playing file (else the
+    // first), so the row the keys act on shows, as a click shows it. The
+    // list draws no focus frame of its own.
+    const bool byKeyboard = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason;
+    if (!byKeyboard || !model() || model()->rowCount() == 0 || !selectedRows().isEmpty())
+        return;
+    QModelIndex row;
+    if (auto *playlist = qobject_cast<Playlist *>(model()); playlist && playlist->currentIndex() >= 0)
+        row = model()->index(playlist->currentIndex(), 0);
+    if (!row.isValid())
+        row = model()->index(0, 0);
+    selectionModel()->setCurrentIndex(row, QItemSelectionModel::ClearAndSelect);
+    scrollTo(row);
+}
+
+void PlaylistView::moveSelected(int by)
+{
+    auto *playlist = qobject_cast<Playlist *>(model());
+    const QList<int> rows = selectedRows();
+    if (!playlist || rows.isEmpty())
+        return;
+    // One row up: before the row above the first; one down: before the row
+    // two below the last. The rows stay chosen where they land.
+    const int destination = by < 0 ? rows.first() - 1 : rows.last() + 2;
+    if (destination < 0 || destination > playlist->count())
+        return;
+    const int first = playlist->move(rows, destination);
+    if (first < 0)
+        return;
+    const QModelIndex top = playlist->index(first);
+    const QModelIndex bottom = playlist->index(first + int(rows.size()) - 1);
+    selectionModel()->select(QItemSelection(top, bottom), QItemSelectionModel::ClearAndSelect);
+    selectionModel()->setCurrentIndex(by < 0 ? top : bottom, QItemSelectionModel::NoUpdate);
+    scrollTo(by < 0 ? top : bottom);
+}
+
 void PlaylistView::keyPressEvent(QKeyEvent *event)
 {
+    // Alt+Up and Alt+Down (Option on a Mac) move the chosen rows, as a drag
+    // does with the mouse. No window key uses them.
+    if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)
+        && (event->modifiers() & ~Qt::KeypadModifier) == Qt::AltModifier) {
+        moveSelected(event->key() == Qt::Key_Up ? -1 : 1);
+        event->accept();
+        return;
+    }
     switch (event->key()) {
     case Qt::Key_Delete:
     case Qt::Key_Backspace: {
@@ -248,15 +347,10 @@ void PlaylistView::dropEvent(QDropEvent *event)
     const int row = dropRow(pos);
     const QMimeData *mime = event->mimeData();
     if (event->source() == this && mime->hasFormat(Playlist::rowsMimeType())) {
-        QList<int> rows;
-        const QList<QByteArray> parts = mime->data(Playlist::rowsMimeType()).split(',');
-        for (const QByteArray &part : parts) {
-            bool ok = false;
-            const int r = part.toInt(&ok);
-            if (ok)
-                rows.append(r);
-        }
         auto *playlist = qobject_cast<Playlist *>(model());
+        // The rows as they are now: a folder still being read may have
+        // added rows above them since the drag started.
+        const QList<int> rows = playlist ? playlist->draggedRows(mime) : QList<int>();
         if (playlist && !rows.isEmpty()) {
             const int first = playlist->move(rows, row);
             if (first >= 0) {
@@ -310,7 +404,7 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
         button->setIconSize(QSize(18, 18));
         button->setToolTip(tip);
         button->setAutoRaise(true);
-        button->setFocusPolicy(Qt::NoFocus);
+        access::makeKeyboardButton(button);
         return button;
     };
     QToolButton *add = makeButton(QStringLiteral("PlaylistAddButton"), QStringLiteral("add"),
@@ -320,6 +414,12 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     QToolButton *close = makeButton(QStringLiteral("PlaylistCloseButton"), QStringLiteral("close"),
                                     QStyle::SP_TitleBarCloseButton,
                                     tr("Hide the playlist (%1)").arg(QKeySequence(QStringLiteral("P")).toString(QKeySequence::NativeText)));
+    add->setAccessibleName(tr("Add files"));
+    clear->setAccessibleName(tr("Clear playlist"));
+    close->setAccessibleName(tr("Hide playlist"));
+    m_add = add;
+    m_clear = clear;
+    m_close = close;
     connect(add, &QToolButton::clicked, this, &PlaylistPanel::addRequested);
     connect(clear, &QToolButton::clicked, this, &PlaylistPanel::clearRequested);
     connect(close, &QToolButton::clicked, this, &PlaylistPanel::closeRequested);
@@ -341,6 +441,9 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     blank.fill(Qt::transparent);
     playlist->setOtherIcon(QIcon(blank));
     playlist->setCurrentStyle(vpIcon(QStringLiteral("now-playing"), QStyle::SP_MediaPlay), QColor(0xFF, 0x8A, 0x3D));
+    // A file that could not be played: dimmed, with a warning mark; its
+    // tooltip says why.
+    playlist->setFailedStyle(failedIcon(), QColor(0x7A, 0x80, 0x8A));
 
     m_hint->setObjectName(QStringLiteral("PlaylistDropHint"));
     m_hint->setWordWrap(true);
@@ -363,6 +466,11 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     updateCount();
 }
 
+QList<QWidget *> PlaylistPanel::tabOrder() const
+{
+    return {m_view, m_add, m_clear, m_close};
+}
+
 void PlaylistPanel::revealCurrent()
 {
     const int row = m_playlist->currentIndex();
@@ -374,8 +482,10 @@ void PlaylistPanel::updateCount()
 {
     const int n = m_playlist->count();
     m_count->setText(n == 0 ? QString() : n == 1 ? tr("1 item") : tr("%1 items").arg(n));
+    // Two lines, and a "·" never starts one: it is glued to the word before
+    // it (a no-break space), wherever the panel's width wraps the text.
     m_hint->setText(n == 0 ? tr("Drop files or folders here")
-                           : tr("Drop files or folders here to add · Drag to reorder · Delete removes"));
+                           : tr("Drop files or folders here to add\nDrag to reorder\u00A0· Delete removes"));
 }
 
 void PlaylistPanel::dragEnterEvent(QDragEnterEvent *event)

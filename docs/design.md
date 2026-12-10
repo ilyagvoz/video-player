@@ -16,12 +16,11 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 
 1. **Nothing between the user and the picture.** No permanent toolbars, no
    status bar. The controls float over the bottom of the video and fade away.
-2. **The largest picture with no black bars.** Each video that starts gets
-   the largest window of its shape the screen allows
-   ([sizing.md](sizing.md)); the user can turn that off, and then loading a
-   file never resizes the window. Because the controls and the playlist float
-   *over* the video, opening or hiding them never changes the window or the
-   video size.
+2. **The window fits the video.** Each video that starts gets the largest
+   window with no black bars, unless the user turned that off; then only the
+   Fit button (or fullscreen) resizes it. Because the controls
+   and the playlist float *over* the video, opening or hiding them never
+   changes the window or the video size either.
 3. **One obvious way to do each thing**, with a tooltip that names the
    keyboard shortcut.
 4. **Dark and quiet.** Neutral near-black surfaces, light text, one warm
@@ -65,25 +64,51 @@ system title bar, which keeps the Fit rule simple.
 
 ```
 [seek bar ─────────────────●──────────────────────────────────]
-[⏮] [⏯] [⏭]  [🔊 ───●──]  12:41 / 33:20            [Fit] [☰] [⛶]
+[⏮] [⏯] [⏭]  [🔊 ───●──]  12:41 / 33:20  2 of 8 · Ep 2.mp4  [▣ Fit] [☰] [⛶]
 ```
 
 | Control | Object name | Icon | Tooltip | Behaviour |
 |---|---|---|---|---|
-| Previous | `PreviousButton` | `previous` | Previous (B) | Restart the item if more than 3 s in, else go to the previous item |
+| Previous | `PreviousButton` | `previous` | Previous (B) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
-| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
-| Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; mouse wheel over it or over the video changes it by 5 % |
+| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute. Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
+| Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; a click jumps to the clicked level (like the seek bar); mouse wheel over it or over the video changes it by 5 % |
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
-| Fit | `FitButton` | `fit` | **Fit window to video (F)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
+| Fit | `FitButton` | `fit` (a window with a diagonal arrow) and the word **Fit** | **Fit window to video (W)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
 | Playlist | `PlaylistButton` | `playlist` | Playlist (P) | Checkable; shows/hides the panel |
-| Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (Enter) | Esc also leaves fullscreen |
-| Message | `MessageLabel` | | | Short amber notices, e.g. "Could not play clip.xyz", cleared after 6 s |
+| Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (F) | Esc also leaves fullscreen |
+| Now playing | `NowPlayingLabel` | | | "2 of 8 · name" when the list has more than one file, else the name; elided in the middle. It shows with the controls, which come up for 2 s whenever a new file starts, so the name is seen in fullscreen too |
+| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel |
+| Undo | `UndoButton` | | Undo (Ctrl+Z) | Beside "Playlist cleared" for 8 s after the playlist's Clear; brings the list back at the same file and time |
 
-All buttons are `QToolButton`s with `Qt::NoFocus`, so Space and the arrow keys
-always reach the window's shortcuts.
+A click never focuses a button or slider, so for a mouse user Space and the
+arrow keys always reach the window's shortcuts. Tab alone does (section 7,
+"Keyboard alone and screen readers").
+
+In a narrow window the least needed controls go first: the volume slider,
+then the time, Fit, the playlist button and fullscreen (each has a key, and
+the right-click menu has them). The volume slider also goes as soon as it would leave the label by the
+clock too little room to read ("2 of 8", or six letters of a single file's
+name): what plays matters more, and Ctrl+Up, Ctrl+Down and the mute button
+stand in for it. The volume button itself always stays: without the slider
+beside it, pointing at it opens the **volume pop-up** (`VolumePopup`), the
+same slider upright above the button, inside the window (shorter in a window
+too low for all of it), where a click, a drag or the wheel sets the volume.
+It closes a moment after the pointer has left it and the button, at once
+when the window is wide enough for the slider again, and with the controls;
+the controls don't fade while it is open. So after Fit on a phone video,
+whose window is too narrow for the slider, the volume is still one move of
+the mouse away. The label shows readable text or nothing: never a lone "…",
+and the place in the list whole or not at all. **Play, previous, next and the volume button
+always stay**; the window is never narrower
+than they need, and when the playlist panel would leave them too little room
+the bar keeps the full width and the panel stops above it.
+
+The stylesheet colours only the player's own widgets (the bar, the panel and
+the empty screen). Qt's own dialogs (About, message boxes, the file dialog on
+Linux) keep the system's colours, so they read in light and dark mode.
 
 ### Fading
 
@@ -105,15 +130,18 @@ always reach the window's shortcuts.
 - Single click: play/pause. Double click: fullscreen on/off (delay the single
   click by the double-click interval so a double click doesn't also pause).
 - Wheel: volume up/down 5 %.
-- Right click: menu with Open files…, Open folder…, Fit window to video, Fit
-  every video automatically (checked), Fullscreen, Show playlist, About.
+- Right click: menu with Open files…, Open folder…, Add to playlist…,
+  Play/Pause, Previous, Next, Mute, Fit window to video, Fullscreen, Show
+  playlist, About, Third-party notices and Quit, each with its key.
 
 ## 4. Playlist panel
 
 - Header: title "Playlist", item count, and three small buttons: **Add**
-  (`add`, opens files), **Clear** (`clear`), **Close** (`close`).
-- One row per item: file name without the folder, file size on the right
-  ("1.46 GB"). Long names are elided in the middle.
+  (`add`, opens files), **Clear** (`clear`: empties the list and stops, with
+  **Undo** offered in the control bar for 8 s, also Ctrl+Z / Cmd+Z), **Close**
+  (`close`).
+- One row per item: file name without the folder, duration on the right once
+  known. Long names are elided in the middle.
 - **Current item**: bold, accent colour, `now-playing` icon. The stylesheet
   can't tell which row plays, so the model provides it (`Qt::FontRole`,
   `Qt::ForegroundRole` `#FF8A3D`, `Qt::DecorationRole`). Give the other rows a
@@ -124,40 +152,137 @@ always reach the window's shortcuts.
 - **Delete / Backspace** removes the selected rows. Removing the playing item
   stops it and moves on to the next one.
 - **Drop target**: files or folders dropped on the panel are inserted where
-  they are dropped. Folders are added recursively, media files only.
-- **Order**: biggest file first. Adding files sorts the whole list again and
-  what plays goes on playing; files dropped on a row stay there, and dragged
-  rows stay put until the next time files are added. Files of the same size
-  are in natural order ("2" before "10").
-- Footer hint: "Drop files or folders here to add · Drag to reorder · Delete
-  removes". Empty list: "Drop files or folders here".
+  they are dropped. Folders are added recursively, media files only, in
+  natural order ("2" before "10"). Loose files of one drop go in that order
+  too, whichever file the drag started from.
+- Footer hint, two lines: "Drop files or folders here to add" over "Drag to
+  reorder · Delete removes". Empty list: "Drop files or folders here". A "·"
+  is glued to the word before it (a no-break space), so a narrow panel never
+  starts a line with it.
 
 ### Dropping on the video
 
-Dropping files or folders on the video area **adds them to the
-playlist** without interrupting what plays, and a short message says how
-many were added: that is how you build a playlist by dragging. If nothing is
-playing (an empty window, or the list has finished), the biggest dropped file
-starts at once. Hold **Shift** (macOS: **Option** works too) while dropping
+While files are dragged over a playing (or paused) video, the video dims
+and shows **two halves** (`DropZone`), the one under the pointer lit:
+
+- **Play now** (left): the files go right after the playing one and the first
+  plays at once; the rest of the list stays.
+- **Add to playlist** (right): the files go to the end of the list without
+  interrupting what plays, and a short message says how many were added.
+
+If nothing is playing (an empty window, or the list has finished), there is
+nothing to choose: the first dropped file starts at once. Over a finished
+list the video dims and shows one panel, **Play** ("The playlist has
+finished: this plays now"); the files go to the end of the list. Hold **Shift** (macOS: **Option** works too) while dropping
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
-### Opening one video
+The items of one drop (and of one pick in the Open or Add dialog, or one
+batch opened from Finder) play in a fixed order, whatever order the file
+manager sends them in (`media::orderDroppedItems`): first the loose files,
+in **natural name order** like a folder's; then each folder's contents,
+folders in natural name order; then anything else, such as a URL, by its
+text. Windows Explorer sends the item the drag started from first, so
+episodes dragged by "Ep 5" would otherwise start mid-series, and a "Bonus"
+folder could land between two episodes. Where the drop goes (the end of
+the list, after the current file, or the row it is dropped on) is decided
+as before; only the order within the drop is fixed.
 
-A single video that starts an empty (or replaced) playlist brings the other
-videos of its folder with it, biggest first, so next and previous go
-through them and the next one follows when it ends. Not subfolders or audio
-files; not when several files or a folder are opened, or when it is added to
-a list that already has something.
+### Big folders
+
+A folder (or more than 64 files at once, such as a whole folder selected
+and dragged) is read on a thread of its own (`FolderScan`), so the window
+keeps answering while a big folder or a slow network drive is read. The
+files join the list in batches, already in their final order: the first
+batch as soon as the first folder with media in it has been read, so its
+first file starts playing at once, then the rest at most every 100 ms (at
+once when 500 wait), even while the drive is still listing folders with
+nothing to play in them. The pointer shows a small hourglass meanwhile. A
+few files (up to 64, no folder) opened or dropped while a folder is being
+read join the list at once, and "Play now" plays them at once, right
+after the playing file, whether the folder has shown anything yet or not;
+folders wait their turn. Either way everything joins the list in the order
+it was opened: what was opened earlier and is still being read goes before
+files added later at the same place (the end, or the same row), and plays
+first if nothing played. A folder stays where it was opened even if a file
+added after it is dragged elsewhere before the folder shows, and a folder
+dropped between two rows stays together even if rows, its own included,
+are dragged around or deleted meanwhile; a drag inside the list moves the
+rows picked up, even if the folder adds rows above them during the drag,
+and files dropped between two rows land there even if the folder adds rows
+above them in the same moment. If the list runs out before the next files are found,
+the next one found plays. Opening something else in place of the list
+stops the reading; clearing the list stops it too, and Undo brings back
+the whole folder, playing on where it was; a folder opened after the
+Clear whose files hadn't come yet goes after it, and one that is showing
+already plays on, whole, with files added after it still after it. Only names are judged,
+so subtitles, pictures and `.nfo` files cost nothing beyond the folder
+listing; hidden files and folders (and, on every system, names starting
+with a dot), folders reached twice through a link (a loop included) and
+folders more than 64 levels down are skipped.
+A 2,000-file folder takes about 20 ms on a local disk; `tests/tst_big_folder`
+times it, and the same folder on a simulated slow drive, a music library
+laid out artist / album (6,400 folders, 6,000 songs, about 0.1 s) and one
+folder of 25,000 files (about 0.3 s, as the whole folder is listed before
+its first file is known).
+
+Even a few files are looked at on the disk on a thread of their own
+(`FolderScan::look()`): on a network drive one look can take a second or
+more (a NAS waking its disks, a share on busy Wi-Fi). The window waits
+for the answer 0.1 s at most; a local disk gives it in well under a
+millisecond, so there they join the list at once, as above. On a slower
+drive the window goes on, and they wait their turn as a folder being read
+does: they join when the drive answers, in the order opened, "Play now"
+plays them right after the playing file then, opening in place of the
+list replaces it then, and Clear and Undo bring them back. Only the names
+decide which files may go this way (videos, songs, CUE sheets, streams,
+and a film's subtitles, poster or notes picked with it); the look asks
+the disk only whether one of them is a folder after all ("Show.mkv"),
+which is then read as a folder. `tests/tst_big_folder` opens them on a
+drive that takes 0.6 s for each look, and wants the window never to stop
+for over 0.2 s.
+
+One open or drop adds at most 200,000 files and reads at most 50,000
+folders (`media::kMaxFiles`, `media::kMaxFolders`): far past real
+libraries, they only stop a runaway walk such as a whole drive dropped by
+mistake. Nothing is cut off without a word: when a bound is reached, or
+folders more than 64 levels down are skipped, the message line says so
+for 12 s, what was left out first, e.g. "Some files were left out: added
+the first 200,000 of Music" (a long folder name is shortened in its
+middle; the rest always shows whole in the first-run window). It says so
+only when a file was really left out: reached exactly, with nothing more
+to add after it (an empty folder, say), it says nothing.
+
+Files can go away under a playing list: deleted, renamed, a folder moved,
+a USB stick or network share gone. A file that is gone is skipped with a
+note ("Can't play 2.mp4: the file is no longer there") and marked in the
+list, and the list goes on. A run of them goes in one step, after one try:
+if the file's folder is gone, everything below the highest folder that is
+gone (a whole drive, subfolders included) is passed over without asking
+the disk again; if only files of a folder that is still there were
+deleted, the next ones in that folder are checked, for 250 ms at most at a
+time. The disk is asked on a thread of its own, so a share that takes
+long to answer never holds the window. One note says how many: "Can't play 001.mp4 or 1,999 more: they are
+no longer there". A file whose drive goes away while it plays stops where
+the drive went, and the note says "2.mp4 stopped: the file is no longer
+there", not that it is cut short. (mpv hands out its log after its other
+news, so on a busy computer its word that the data ended early can come
+after the end; then the file that stopped isn't named, and the note is
+about the next ones: "Can't play 2.mp4 or 1 more". The same for a
+transport stream, of which mpv never says so.) Rows added, removed or
+dragged while the answer is out don't stop the list: it goes on from
+where the file is then. A gone file plays again once it is back.
+`tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state
 
-When nothing is loaded the whole window is a drop target:
+When nothing is loaded the whole window is a drop target. With the list
+empty it shows (a list that stopped on a file it couldn't play: see 7a):
 
 - the app icon, 64 px, slightly dimmed;
 - **"Drop videos or a folder here"** (`EmptyHintTitle`);
 - "Ctrl+O to open files · Ctrl+Shift+O for a folder" (`EmptyHintText`,
-  Cmd on macOS);
+  Cmd on macOS; the "·" never starts a line);
 - two buttons, **Open files…** and **Open folder…** (`EmptyOpenButton`);
 - while something is dragged over the window, a dashed outline appears.
 
@@ -174,23 +299,87 @@ disabled. The window size does not change.
 | Space | Play / pause |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
-| Down / Up | Next / previous item, in the playlist's order (Up always goes to the previous one; B first goes back to the start of the file) |
-| Ctrl+Up / Ctrl+Down (Cmd) | Volume up / down 5 % (or the mouse wheel) |
+| Up / Down | Previous / next item |
+| Ctrl+Up / Ctrl+Down, mouse wheel | Volume up / down 5 % |
 | M | Mute on/off |
-| F | Fit window to video |
-| Enter (Return) | Fullscreen on/off |
+| F, F11, Enter (Return) | Fullscreen on/off; also Alt+Enter on Windows and Linux, Ctrl+Cmd+F on macOS |
+| W | Fit window to video ("window"; F is fullscreen, as in most players) |
 | Esc | Leave fullscreen |
-| N / B | Next / previous item |
+| N / B | Next / previous item (B: restart it if more than 3 s in) |
 | P | Show / hide playlist |
 | Delete, Backspace | Remove selected playlist items (when the list has focus) |
+| Alt+Up / Alt+Down (Option on a Mac) | Move the selected playlist items up / down (when the list has focus) |
+| Tab / Shift+Tab | Walk the controls (below) |
+| Menu key, Shift+F10 (Windows) | The right-click menu |
 | Ctrl+O (Cmd+O) | Open files |
 | Ctrl+Shift+O (Cmd+Shift+O) | Open folder |
+| Ctrl+Z (Cmd+Z) | Undo clearing the playlist (for 8 s) |
+| Ctrl+Q (Cmd+Q) | Quit |
+| Cmd+W (macOS) | Close the window, as its close button does (File > Close Window) |
+| Cmd+M (macOS) | Minimize to the Dock, not in full screen (Window > Minimize) |
+
+Left/Right seeks are exact (mpv's `exact` seek), so 5 s is 5 s even on files
+with keyframes far apart.
+
+### Keyboard alone and screen readers
+
+Every key above works wherever the keyboard is. Tab also walks the controls
+one by one, in reading order: the video (where the window starts), the two
+Open buttons of an empty window, the seek bar, Previous, Play/Pause, Next,
+the volume button and slider, Undo (while offered), Fit, the playlist button,
+fullscreen, then the open playlist: its list, Add, Clear and Hide. Hidden and
+disabled controls are passed over, and Tab brings faded controls back first.
+On the control Tab reached, Space or Return presses it, the volume slider
+takes Left and Right, and Home, End, Page Up and Page Down move the seek bar.
+Only Tab gives a control the focus, never a click, so the ring (white round a
+button, orange round a slider's handle) shows only then, and takes no room.
+The controls stay while the keyboard is on them; a click on the picture ends
+that. Tab into the list chooses the playing row; Up and Down then choose another (after a click in
+the list they play the previous and next item, as everywhere else),
+Return plays it. On a Mac, Tab reaches buttons and sliders only with
+"Keyboard navigation" on in its settings (the list always).
+
+The keyboard rests on the video: the window starts there and comes back to
+it after an app switch or a dialog. Without that resting place Qt would give
+a window that becomes active the first control Tab could reach, which on a
+Mac with its default setting is the open playlist, and Up, Down and Return
+would then move in the list. When an Open button the keyboard is on goes (a
+file starts), the keyboard goes back to the video too, not on to the seek bar.
+
+Screen readers (Narrator, VoiceOver, Orca) read Qt's accessible names, so
+each control has one (`src/ui/Accessibility.h`, `setAccessibleName`): the
+icon buttons say what a press does now ("Play" or "Pause", "Mute" or
+"Unmute", "Fullscreen" or "Leave fullscreen"), with the tooltip and its key as
+the description; the seek bar is "Position", its value a time ("1:05 of
+4:30") over seconds, and a value the screen reader sets seeks there; the
+playlist's rows add ", playing" or ", can't be played" (with why) to the
+name. `tests/tst_access.cpp` reads all this the way a screen reader does,
+and walks the keys.
+
+## 7a. End of the list
+
+When the last file ends, the player stays on its **last frame, paused**
+(mpv's `keep-open` for the last file only); the seek bar still works, and
+Play starts that file again. A seek past the end does the same. Files added
+then play at once.
+
+When the last file **can't be played**, the list stays, and so does what
+happened: in place of the start screen the window says "Can't play
+Song.mp3", the reason ("The sound device could not be opened") and "Space
+plays the playlist from the start". If no file of the list could be played:
+"Can't play any file in the playlist", with the last one's name and reason.
+A file alone says "Space tries it again" and keeps the two Open buttons. With
+no file current (the last row deleted while it played) it says "3 files in
+the playlist". Previous, Play, a pick in the list and a drop work as after a
+finished list. The start screen shows only once the list is empty.
 
 ## 8. App icon
 
 A dark rounded tile with a warm "viewfinder" frame around a play mark. The
 frame is the player's signature feature, fitting the window to the video;
-the `fit` control icon uses the same shape. At 32 px and below a bolder
+the `fit` control icon used the same shape until a first-use test found it
+read as the logo; it is now a window with a diagonal arrow, with the word
+"Fit" beside it. At 32 px and below a bolder
 variant (two corners, larger play mark) keeps it legible.
 
 | File | What it is |

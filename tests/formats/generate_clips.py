@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+"""Generate short sample clips in many video and audio formats with FFmpeg.
+
+Each clip is 1-2 seconds of a moving colour test pattern (video) and/or a sine
+tone (audio), small enough to make in CI on every run. A manifest.json next to
+the clips describes each one for play_clips.py:
+
+    {"clips": [{"name", "file", "kind": "video"|"audio", "container",
+                "video_codec", "audio_codec", "display_w", "display_h",
+                "duration", "note"}],
+     "controls": [same fields + "control": "black"|"unplayable"],
+     "skipped": [{"name", "reason"}]}
+
+display_w/display_h are the size the picture should be shown at (after
+rotation and pixel aspect ratio); play_clips.py checks the player's picture
+against them.
+
+Usage:
+    python3 tests/formats/generate_clips.py OUT_DIR [--ffmpeg PATH] [--only NAME,...]
+
+A clip that this FFmpeg can't encode (no such encoder) is listed under
+"skipped" with FFmpeg's reason, and the script fails, unless that clip is
+named in --allow-skip. It also fails if fewer than --min-clips (default 20)
+clips were made.
+
+    python3 tests/formats/generate_clips.py --check-encoders [--ffmpeg PATH]
+
+makes no clips: it checks that this FFmpeg has every encoder the clips ask
+for by name, prints the missing ones, and exits 1 if any is missing (2 if
+FFmpeg doesn't run). The Mac build script uses it to pick an FFmpeg that can
+make all of them (Homebrew's plain ffmpeg has no Vorbis, Theora or Speex
+encoder).
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+# Moving, colourful pattern: never black, so a black frame means a fault.
+# (testsrc2 rounds odd sizes down; scale afterwards for an odd-sized clip.)
+def vsrc(w, h, rate=25, dur=2.0):
+    return ["-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={rate}:duration={dur}"]
+
+
+def asrc(rate=48000, dur=2.0, freq=440, layout="stereo"):
+    return ["-f", "lavfi", "-i",
+            f"sine=frequency={freq}:sample_rate={rate}:duration={dur},"
+            f"aformat=channel_layouts={layout}"]
+
+
+def test_data(name):
+    """The bytes of a file in tests/data (one not made with FFmpeg)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", name), "rb") as f:
+        return f.read()
+
+
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
+X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
+AAC = ["-c:a", "aac", "-b:a", "64k"]
+
+# Fields: name, file, container, vc/ac (video/audio codec as shown in the
+# report), kind ("audio" for audio-only), size (display w, h), dur (seconds,
+# default 2.0; must match the durations in args), args.
+# `args` are FFmpeg arguments between "-y" and the output file. Inputs come
+# first (video then audio); -shortest keeps the streams the same length.
+CLIPS = [
+    # ---- video ------------------------------------------------------------
+    dict(name="mp4_h264_aac", file="mp4_h264_aac.mp4", container="MP4", vc="H.264", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X264 + AAC + ["-movflags", "+faststart"]),
+    dict(name="mp4_hevc_aac", file="mp4_hevc_aac.mp4", container="MP4", vc="HEVC (H.265)", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X265 + ["-tag:v", "hvc1"] + AAC),
+    dict(name="mp4_hevc10_aac", file="mp4_hevc10_aac.mp4", container="MP4", vc="HEVC Main 10 (10-bit)", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X265 + ["-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"] + AAC),
+    dict(name="mp4_av1_aac", file="mp4_av1_aac.mp4", container="MP4", vc="AV1", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p"] + AAC),
+    dict(name="mov_h264_aac", file="mov_h264_aac.mov", container="QuickTime MOV", vc="H.264", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X264 + AAC),
+    dict(name="mov_prores_pcm", dur=1.0, file="mov_prores_pcm.mov", container="QuickTime MOV", vc="Apple ProRes 422", ac="PCM 16-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "prores_ks", "-profile:v", "2", "-c:a", "pcm_s16le"]),
+    dict(name="mkv_vp9_opus", file="mkv_vp9_opus.mkv", container="Matroska MKV", vc="VP9", ac="Opus",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mkv_av1_opus", file="mkv_av1_opus.mkv", container="Matroska MKV", vc="AV1", ac="Opus",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mkv_h264_flac", file="mkv_h264_flac.mkv", container="Matroska MKV", vc="H.264", ac="FLAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X264 + ["-c:a", "flac"]),
+    dict(name="mkv_hevc_ac3", file="mkv_hevc_ac3.mkv", container="Matroska MKV", vc="HEVC (H.265)", ac="Dolby Digital AC-3 5.1",
+         size=(640, 360), args=vsrc(640, 360) + asrc(layout="5.1") + X265 + ["-c:a", "ac3", "-b:a", "192k"]),
+    dict(name="webm_vp8_vorbis", file="webm_vp8_vorbis.webm", container="WebM", vc="VP8", ac="Vorbis",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-c:a", "libvorbis", "-q:a", "2"]),
+    dict(name="webm_vp9_opus_odd", file="webm_vp9_opus_odd.webm", container="WebM", vc="VP9, odd size 333x187", ac="Opus",
+         size=(333, 187), args=vsrc(334, 188) + asrc() + ["-vf", "scale=333:187","-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="avi_mpeg4_mp3", file="avi_mpeg4_mp3.avi", container="AVI", vc="MPEG-4 Part 2 (XviD tag)", ac="MP3",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "mpeg4", "-q:v", "6", "-vtag", "XVID", "-c:a", "libmp3lame", "-b:a", "96k"]),
+    dict(name="avi_mjpeg_pcm", dur=1.0, file="avi_mjpeg_pcm.avi", container="AVI", vc="Motion JPEG", ac="PCM 16-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"]),
+    dict(name="wmv_wmv2_wma", file="wmv_wmv2_wma.wmv", container="Windows Media (ASF)", vc="WMV 8 (wmv2)", ac="WMA 2",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "wmv2", "-b:v", "500k", "-c:a", "wmav2", "-b:a", "64k"]),
+    dict(name="flv_flv1_mp3", file="flv_flv1_mp3.flv", container="Flash Video FLV", vc="Sorenson Spark (flv1)", ac="MP3",
+         size=(320, 240), args=vsrc(320, 240) + asrc(rate=44100) + ["-c:v", "flv", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "64k"]),
+    dict(name="flv_h264_aac", file="flv_h264_aac.flv", container="Flash Video FLV", vc="H.264", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc(rate=44100) + X264 + AAC),
+    dict(name="ts_h264_aac", file="ts_h264_aac.ts", container="MPEG-TS", vc="H.264", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X264 + AAC + ["-f", "mpegts"]),
+    dict(name="m2ts_hevc_ac3", file="m2ts_hevc_ac3.m2ts", container="MPEG-TS (Blu-ray .m2ts)", vc="HEVC (H.265)", ac="AC-3",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X265 + ["-c:a", "ac3", "-b:a", "128k", "-mpegts_m2ts_mode", "1", "-f", "mpegts"]),
+    dict(name="mpg_mpeg2_mp2_dvd", file="mpg_mpeg2_mp2_dvd.mpg", container="MPEG-2 Program Stream", vc="MPEG-2, 720x480 anamorphic 16:9", ac="MPEG Layer II",
+         size=(853, 480), args=vsrc(720, 480, rate=30) + asrc() + ["-c:v", "mpeg2video", "-q:v", "6", "-aspect", "16:9", "-c:a", "mp2", "-b:a", "128k", "-f", "vob"]),
+    dict(name="3gp_h263_aac", file="3gp_h263_aac.3gp", container="3GP (mobile)", vc="H.263", ac="AAC mono",
+         size=(176, 144), args=vsrc(176, 144, rate=15) + asrc(rate=22050, layout="mono") + ["-c:v", "h263", "-q:v", "8", "-c:a", "aac", "-b:a", "32k"]),
+    dict(name="ogv_theora_vorbis", file="ogv_theora_vorbis.ogv", container="Ogg OGV", vc="Theora", ac="Vorbis",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2"]),
+    dict(name="mp4_h264_portrait", file="mp4_h264_portrait.mp4", container="MP4", vc="H.264, portrait 360x640 (phone video)", ac="AAC",
+         size=(360, 640), args=vsrc(360, 640, rate=30) + asrc() + X264 + AAC),
+    dict(name="mp4_h264_rotated90", file="mp4_h264_rotated90.mp4", container="MP4", vc="H.264, 640x360 stored, rotated 90° by metadata", ac="AAC",
+         size=(360, 640), pre="rotate", args=vsrc(640, 360) + asrc() + X264 + AAC),
+    dict(name="mp4_h264_4k60", dur=1.0, file="mp4_h264_4k60.mp4", container="MP4", vc="H.264, 4K 3840x2160 60 fps", ac="AAC",
+         size=(3840, 2160), args=vsrc(3840, 2160, rate=60, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "40", "-pix_fmt", "yuv420p"] + AAC),
+    dict(name="mkv_hevc_4k", dur=1.0, file="mkv_hevc_4k.mkv", container="Matroska MKV", vc="HEVC, 4K 3840x2160 10-bit", ac="Opus",
+         size=(3840, 2160), args=vsrc(3840, 2160, rate=24, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mp4_h264_noaudio", file="mp4_h264_noaudio.mp4", container="MP4", vc="H.264, no sound track", ac="(none)",
+         size=(640, 360), args=vsrc(640, 360) + X264 + ["-an"]),
+    dict(name="mp4_h264_10bit", file="mp4_h264_10bit.mp4", container="MP4", vc="H.264 High 10 (10-bit)", ac="AAC",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p10le"] + AAC),
+    dict(name="mkv_hevc10_hdr10", file="mkv_hevc10_hdr10.mkv", container="Matroska MKV", vc="HEVC 10-bit HDR10 (PQ, BT.2020)", ac="Opus",
+         size=(640, 360), args=vsrc(640, 360) + asrc() + X265[:-2] + [
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+             "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:hdr10=1",
+             "-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mkv_h264_eac3", file="mkv_h264_eac3.mkv", container="Matroska MKV", vc="H.264", ac="Dolby Digital Plus E-AC-3 5.1",
+         size=(640, 360), args=vsrc(640, 360) + asrc(layout="5.1") + X264 + ["-c:a", "eac3", "-b:a", "192k"]),
+    dict(name="mkv_h264_dts", file="mkv_h264_dts.mkv", container="Matroska MKV", vc="H.264", ac="DTS 5.1",
+         size=(640, 360), args=vsrc(640, 360) + asrc(layout="5.1") + X264 + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k"]),
+    dict(name="mkv_h264_aac_srt", file="mkv_h264_aac_srt.mkv", container="Matroska MKV", vc="H.264, with an SRT subtitle track (marked default)", ac="AAC",
+         size=(640, 360), subtitle="Subtitle test line", files={"subs.srt": "1\n00:00:00,000 --> 00:00:02,000\nSubtitle test line\n"},
+         args=vsrc(640, 360) + asrc() + ["-i", "{dir}/subs.srt", "-map", "0:v", "-map", "1:a", "-map", "2:s"] + X264 + AAC + ["-c:s", "srt", "-disposition:s:0", "default"]),
+    dict(name="ts_mpeg2_interlaced", file="ts_mpeg2_interlaced.ts", container="MPEG-TS (DVB TV recording)", vc="MPEG-2, 720x576 interlaced, 4:3", ac="MPEG Layer II",
+         size=(768, 576), args=vsrc(720, 576) + asrc() + ["-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-q:v", "6", "-aspect", "4:3", "-c:a", "mp2", "-b:a", "128k", "-f", "mpegts"]),
+    # ---- audio only -------------------------------------------------------
+    dict(name="audio_mp3", file="audio_mp3.mp3", container="MP3", ac="MP3", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "libmp3lame", "-b:a", "128k"]),
+    dict(name="audio_m4a_aac", file="audio_m4a_aac.m4a", container="MPEG-4 audio M4A", ac="AAC", kind="audio",
+         args=asrc() + AAC),
+    dict(name="audio_aac_adts", file="audio_aac_adts.aac", container="raw AAC (ADTS)", ac="AAC", kind="audio",
+         args=asrc() + AAC + ["-f", "adts"]),
+    dict(name="audio_m4a_alac", file="audio_m4a_alac.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless (ALAC)", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "alac"]),
+    dict(name="audio_flac", file="audio_flac.flac", container="FLAC", ac="FLAC", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "flac"]),
+    dict(name="audio_flac_24bit_96k", file="audio_flac_24bit_96k.flac", container="FLAC", ac="FLAC 24-bit 96 kHz (hi-res)", kind="audio",
+         args=asrc(rate=96000) + ["-c:a", "flac", "-sample_fmt", "s32"]),
+    dict(name="audio_wav", file="audio_wav.wav", container="WAV", ac="PCM 16-bit", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "pcm_s16le"]),
+    dict(name="audio_aiff", file="audio_aiff.aiff", container="AIFF", ac="PCM 16-bit big-endian", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "pcm_s16be"]),
+    dict(name="audio_ogg_vorbis", file="audio_ogg_vorbis.ogg", container="Ogg", ac="Vorbis", kind="audio",
+         args=asrc() + ["-c:a", "libvorbis", "-q:a", "3"]),
+    dict(name="audio_opus", file="audio_opus.opus", container="Ogg Opus", ac="Opus", kind="audio",
+         args=asrc() + ["-c:a", "libopus", "-b:a", "64k"]),
+    dict(name="audio_wma", file="audio_wma.wma", container="Windows Media Audio (ASF)", ac="WMA 2", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "wmav2", "-b:a", "96k"]),
+    dict(name="audio_ac3", file="audio_ac3.ac3", container="raw AC-3", ac="Dolby Digital AC-3 5.1", kind="audio",
+         args=asrc(layout="5.1") + ["-c:a", "ac3", "-b:a", "192k"]),
+    dict(name="audio_eac3", file="audio_eac3.eac3", container="raw E-AC-3", ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
+         args=asrc(layout="5.1") + ["-c:a", "eac3", "-b:a", "192k"]),
+    dict(name="audio_dts", file="audio_dts.dts", container="raw DTS", ac="DTS 5.1", kind="audio",
+         args=asrc(layout="5.1") + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k"]),
+    dict(name="audio_mka_opus", file="audio_mka_opus.mka", container="Matroska audio MKA", ac="Opus", kind="audio",
+         args=asrc() + ["-c:a", "libopus", "-b:a", "64k"]),
+] + [dict(c, rare=True) for c in [
+    # ---- rarer files: the ones that commonly trip players up ---------------
+    # Small (320x180 unless the format fixes the size) and 1 s long, so the
+    # extra clips add little time to the run.
+    # HDR and high bit depth
+    dict(name="mp4_hevc10_hlg", dur=1.0, file="mp4_hevc10_hlg.mp4", container="MP4", vc="HEVC 10-bit HLG (broadcast HDR)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265[:-2] + [
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+             "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+             "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"] + AAC),
+    dict(name="mp4_hevc10_hdr10", dur=1.0, file="mp4_hevc10_hdr10.mp4", container="MP4", vc="HEVC 10-bit HDR10 (PQ, BT.2020)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265[:-2] + [
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+             "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:hdr10=1",
+             "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"] + AAC),
+    dict(name="webm_vp9_10bit", dur=1.0, file="webm_vp9_10bit.webm", container="WebM", vc="VP9 profile 2 (10-bit)", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k", "-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="webm_av1_opus", dur=1.0, file="webm_av1_opus.webm", container="WebM", vc="AV1", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mkv_av1_10bit", dur=1.0, file="mkv_av1_10bit.mkv", container="Matroska MKV", vc="AV1 10-bit", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p10le", "-c:a", "libopus", "-b:a", "48k"]),
+    # Chroma formats hardware decoders refuse (the player must fall back)
+    dict(name="mp4_h264_444", dur=1.0, file="mp4_h264_444.mp4", container="MP4", vc="H.264 High 4:4:4", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv444p"] + AAC),
+    dict(name="mov_h264_422_10bit", dur=1.0, file="mov_h264_422_10bit.mov", container="QuickTime MOV", vc="H.264 4:2:2 10-bit (camera)", ac="PCM 24-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s24le"]),
+    dict(name="mkv_hevc_444", dur=1.0, file="mkv_hevc_444.mkv", container="Matroska MKV", vc="HEVC 4:4:4 (screen recording)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv444p"] + AAC),
+    # Transparency
+    dict(name="webm_vp9_alpha", dur=1.0, file="webm_vp9_alpha.webm", container="WebM", vc="VP9 with transparency (alpha)", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-vf", "format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lt(X,W/2),255,160)'",
+             "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-c:a", "libopus", "-b:a", "48k"]),
+    dict(name="mov_prores4444_alpha", dur=1.0, file="mov_prores4444_alpha.mov", container="QuickTime MOV", vc="Apple ProRes 4444 with alpha", ac="PCM 16-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-pix_fmt", "yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4", "-c:a", "pcm_s16le"]),
+    # Professional and archival
+    dict(name="mxf_dnxhr_pcm", dur=1.0, file="mxf_dnxhr_pcm.mxf", container="MXF (broadcast/editing)", vc="Avid DNxHR LB", ac="PCM 16-bit",
+         size=(640, 360), args=vsrc(640, 360, dur=1.0) + asrc(dur=1.0) + ["-c:v", "dnxhd", "-profile:v", "dnxhr_lb", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le"]),
+    dict(name="mkv_ffv1_flac", dur=1.0, file="mkv_ffv1_flac.mkv", container="Matroska MKV", vc="FFV1 (lossless, archives)", ac="FLAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "ffv1", "-c:a", "flac"]),
+    dict(name="dv_pal", dur=1.0, file="dv_pal.dv", container="DV (camcorder tape)", vc="DV, 720x576 PAL 4:3", ac="PCM 16-bit",
+         size=(768, 576), args=vsrc(720, 576, dur=1.0) + asrc(dur=1.0) + ["-c:v", "dvvideo", "-pix_fmt", "yuv420p", "-chroma_sample_location", "topleft", "-aspect", "4:3", "-c:a", "pcm_s16le", "-f", "dv"]),
+    # TV and disc
+    dict(name="ts_h264_interlaced", dur=1.0, file="ts_h264_interlaced.ts", container="MPEG-TS (HD TV recording)", vc="H.264, 720x576 interlaced", ac="MPEG Layer II",
+         size=(720, 576), args=vsrc(720, 576, dur=1.0) + asrc(dur=1.0) + ["-vf", "interlace", "-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-flags", "+ildct+ilme", "-x264-params", "tff=1", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-b:a", "128k", "-f", "mpegts"]),
+    dict(name="vob_mpeg2_ac3", dur=1.0, file="VTS_01_1.VOB", container="DVD VOB file", vc="MPEG-2, 720x480 NTSC interlaced 16:9", ac="AC-3",
+         size=(853, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + ["-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-b:v", "3M", "-aspect", "16:9", "-c:a", "ac3", "-b:a", "192k", "-f", "vob"]),
+    dict(name="mpg_mpeg1_vcd", dur=1.0, file="mpg_mpeg1_vcd.mpg", container="MPEG-1 system stream (Video CD)", vc="MPEG-1, 352x240", ac="MPEG Layer II",
+         size=(352, 240), args=vsrc(352, 240, rate=30, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-c:v", "mpeg1video", "-q:v", "6", "-c:a", "mp2", "-b:a", "128k", "-f", "mpeg"]),
+    # Old Windows, Real and QuickTime
+    dict(name="avi_divx3_mp3", dur=1.0, file="avi_divx3_mp3.avi", container="AVI", vc="MS MPEG-4 v3 (DivX 3)", ac="MP3",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-c:v", "msmpeg4v3", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k"]),
+    dict(name="wmv_wmv1_wma1", dur=1.0, file="wmv_wmv1_wma1.wmv", container="Windows Media (ASF)", vc="WMV 7 (wmv1)", ac="WMA 1",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-c:v", "wmv1", "-b:v", "400k", "-c:a", "wmav1", "-b:a", "64k"]),
+    dict(name="rm_rv20_ra144", dur=1.0, file="rm_rv20_ra144.rm", container="RealMedia", vc="RealVideo 2 (rv20)", ac="RealAudio 14.4",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=8000, dur=1.0, layout="mono") + ["-c:v", "rv20", "-b:v", "300k", "-c:a", "real_144"]),
+    dict(name="avi_cinepak_pcm", dur=1.0, file="avi_cinepak_pcm.avi", container="AVI", vc="Cinepak (1990s CD-ROM)", ac="PCM 8-bit",
+         size=(160, 120), args=vsrc(160, 120, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + ["-c:v", "cinepak", "-c:a", "pcm_u8"]),
+    dict(name="mov_qtrle_pcm", dur=1.0, file="mov_qtrle_pcm.mov", container="QuickTime MOV", vc="QuickTime Animation (RLE)", ac="PCM 16-bit big-endian",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-c:v", "qtrle", "-c:a", "pcm_s16be"]),
+    dict(name="avi_h264_mp3", dur=1.0, file="avi_h264_mp3.avi", container="AVI", vc="H.264 in AVI", ac="MP3",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=44100, dur=1.0) + X264 + ["-c:a", "libmp3lame", "-b:a", "96k"]),
+    # Timing oddities
+    dict(name="mp4_h264_240fps", dur=1.0, file="mp4_h264_240fps.mp4", container="MP4", vc="H.264, 240 fps (slow-motion phone video)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, rate=240, dur=1.0) + asrc(dur=1.0) + X264 + AAC),
+    dict(name="mkv_h264_vfr", file="mkv_h264_vfr.mkv", container="Matroska MKV", vc="H.264, variable frame rate (30 fps, then 7.5 fps)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, rate=30) + asrc() + ["-vf", "select='lt(n\\,30)+not(mod(n\\,4))'", "-fps_mode", "vfr"] + X264 + AAC),
+    dict(name="mp4_h264_1frame", dur=0.04, file="mp4_h264_1frame.mp4", container="MP4", vc="H.264, a single frame", ac="(none)",
+         size=(320, 180), one_frame=True, args=vsrc(320, 180, dur=1.0) + ["-frames:v", "1"] + X264 + ["-an"]),
+    dict(name="mkv_h264_ass", dur=1.0, file="mkv_h264_ass.mkv", container="Matroska MKV", vc="H.264, with styled ASS subtitles (anime releases)", ac="AAC",
+         size=(320, 180), subtitle="Styled subtitle line",
+         files={"subs.ass": "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n"
+                "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                "Style: Default,Arial,20,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,10,10,10,1\n\n"
+                "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\i1}Styled{\\i0} subtitle line\n"},
+         args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + ["-i", "{dir}/subs.ass", "-map", "0:v", "-map", "1:a", "-map", "2:s"] + X264 + AAC + ["-c:s", "ass", "-disposition:s:0", "default"]),
+    # Files with the wrong name, or damaged
+    dict(name="wrongext_mkv_named_mp4", dur=1.0, file="wrongext_mkv_named_mp4.mp4", container="Matroska, named .mp4", vc="H.264", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k", "-f", "matroska"]),
+    dict(name="wrongext_mp3_named_wav", dur=1.0, file="wrongext_mp3_named_wav.wav", container="MP3, named .wav", ac="MP3", kind="audio",
+         args=asrc(rate=44100, dur=1.0) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+    # Cut off halfway (an interrupted download): plays the part that is
+    # there, then ends normally.
+    dict(name="truncated_mkv", file="truncated_mkv.mkv", container="Matroska MKV, cut off halfway", vc="H.264", ac="AAC",
+         size=(320, 180), post="truncate", min_played=0.3, cut_short=True,
+         args=vsrc(320, 180) + asrc() + X264 + AAC),
+    dict(name="truncated_mp4", file="truncated_mp4.mp4", container="MP4 (index first), cut off halfway", vc="H.264", ac="AAC",
+         size=(320, 180), post="truncate", min_played=0.3, cut_short=True,
+         args=vsrc(320, 180) + asrc() + X264 + AAC + ["-movflags", "+faststart"]),
+    # Damaged beyond use: the app must refuse it quickly with a message.
+    dict(name="truncated_mp4_no_index", dur=2.0, file="truncated_mp4_no_index.mp4", container="MP4 cut off before its index", vc="H.264", ac="AAC",
+         size=(320, 180), post="truncate", expect="refused", args=vsrc(320, 180) + asrc() + X264 + AAC),
+    dict(name="broken_header_mp4", dur=2.0, file="broken_header_mp4.mp4", container="MP4, first 4 KB overwritten", vc="H.264", ac="AAC",
+         size=(320, 180), post="zero_head", expect="refused", args=vsrc(320, 180) + asrc() + X264 + AAC + ["-movflags", "+faststart"]),
+    dict(name="empty_file", file="empty_file.mkv", container="empty file (0 bytes)", vc="—", ac="—",
+         expect="refused", message_has="empty", data=b""),
+]] + [dict(c, rare=True) for c in [
+    # ---- rarer audio --------------------------------------------------------
+    dict(name="audio_flac_24bit_192k", dur=1.0, file="audio_flac_24bit_192k.flac", container="FLAC", ac="FLAC 24-bit 192 kHz", kind="audio",
+         args=asrc(rate=192000, dur=1.0) + ["-c:a", "flac", "-sample_fmt", "s32"]),
+    dict(name="audio_alac_24bit_96k", dur=1.0, file="audio_alac_24bit_96k.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless 24-bit 96 kHz", kind="audio",
+         args=asrc(rate=96000, dur=1.0) + ["-c:a", "alac", "-sample_fmt", "s32p"]),
+    dict(name="audio_wavpack", dur=1.0, file="audio_wavpack.wv", container="WavPack", ac="WavPack (lossless)", kind="audio",
+         args=asrc(rate=44100, dur=1.0) + ["-c:a", "wavpack"]),
+    dict(name="audio_tta", file="audio_tta.tta", container="True Audio", ac="TTA (lossless)", kind="audio",
+         args=asrc(rate=44100) + ["-c:a", "tta"]),   # 2 s: one TTA frame is 1.04 s
+    dict(name="audio_wav_float_96k", dur=1.0, file="audio_wav_float_96k.wav", container="WAV", ac="PCM 32-bit float 96 kHz", kind="audio",
+         args=asrc(rate=96000, dur=1.0) + ["-c:a", "pcm_f32le"]),
+    dict(name="audio_wav_8bit_8k", dur=1.0, file="audio_wav_8bit_8k.wav", container="WAV", ac="PCM 8-bit 8 kHz mono", kind="audio",
+         args=asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_u8"]),
+    dict(name="audio_w64", dur=1.0, file="audio_w64.w64", container="Sony Wave64", ac="PCM 24-bit", kind="audio",
+         args=asrc(dur=1.0) + ["-c:a", "pcm_s24le"]),
+    dict(name="audio_au_mulaw", dur=1.0, file="audio_au_mulaw.au", container="Sun AU", ac="µ-law 8 kHz", kind="audio",
+         args=asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_mulaw"]),
+    dict(name="audio_caf_alac", dur=1.0, file="audio_caf_alac.caf", container="Apple CAF", ac="Apple Lossless (ALAC)", kind="audio",
+         args=asrc(rate=44100, dur=1.0) + ["-c:a", "alac"]),
+    dict(name="audio_m4b", dur=1.0, file="audio_m4b.m4b", container="M4B audiobook", ac="AAC", kind="audio",
+         args=asrc(dur=1.0) + AAC + ["-f", "ipod"]),
+    dict(name="audio_mp2", dur=1.0, file="audio_mp2.mp2", container="MPEG audio", ac="MPEG Layer II", kind="audio",
+         args=asrc(dur=1.0) + ["-c:a", "mp2", "-b:a", "192k"]),
+    dict(name="audio_speex", dur=1.0, file="audio_speex.spx", container="Ogg Speex", ac="Speex (speech)", kind="audio",
+         args=asrc(rate=16000, dur=1.0, layout="mono") + ["-c:a", "libspeex"]),
+    dict(name="audio_weba_opus", dur=1.0, file="audio_weba_opus.weba", container="WebM audio", ac="Opus", kind="audio",
+         args=asrc(dur=1.0) + ["-c:a", "libopus", "-b:a", "64k", "-f", "webm"]),
+    # Surround beyond 5.1
+    dict(name="audio_aac_71", dur=1.0, file="audio_aac_71.m4a", container="MPEG-4 audio M4A", ac="AAC 7.1", kind="audio",
+         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "aac", "-b:a", "256k"]),
+    dict(name="audio_flac_71", dur=1.0, file="audio_flac_71.flac", container="FLAC", ac="FLAC 7.1", kind="audio",
+         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "flac"]),
+    dict(name="audio_truehd_71", dur=1.0, file="audio_truehd_71.mka", container="Matroska audio MKA", ac="Dolby TrueHD 7.1", kind="audio",
+         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "truehd", "-strict", "-2"]),
+    dict(name="audio_opus_51", dur=1.0, file="audio_opus_51.opus", container="Ogg Opus", ac="Opus 5.1", kind="audio",
+         args=asrc(dur=1.0, layout="5.1") + ["-c:a", "libopus", "-b:a", "192k"]),
+    # Not recorded sound: notes for a synthesizer. libmpv has none; the app
+    # plays the notes with its own (src/player/MidiStream.h): 0.5 s of notes
+    # and its 1 s release tail.
+    dict(name="audio_midi", dur=1.5, file="audio_midi.mid", container="Standard MIDI file", ac="MIDI (the app's synthesizer, TimGM6mb sounds)", kind="audio",
+         data=bytes.fromhex(
+             "4d54686400000006000000010060"          # MThd: format 0, 1 track, 96 ticks/beat (120 bpm)
+             "4d54726b00000017"                      # MTrk, 23 bytes
+             "00c000" "00903c64" "30803c00"           # piano, note on C4, half a beat later off
+             "00903e64" "30803e00" "00ff2f00")),     # D4, end of track
+    # Tracker music: FFmpeg reads it only through libopenmpt, which the
+    # Mac's self-built libmpv must include (packaging/macos/build-libmpv.sh).
+    # The same file as the smoke tests' (tests/data/make_tune_mod.py).
+    dict(name="audio_mod_tracker", dur=1.9, file="audio_mod_tracker.mod", container="ProTracker module (tracker music)", ac="tracker music (libopenmpt)", kind="audio",
+         data=test_data("tune.mod")),
+]]
+
+# Controls: files that MUST fail, so every run also proves its checks can
+# fail on that machine. play_clips.py counts a control as passed only when it
+# fails for the expected reason ("black" or "unplayable").
+CONTROLS = [
+    dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
+         vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
+         args=["-f", "lavfi", "-i", "color=c=black:size=640x360:rate=25:duration=2"] + asrc() + X264 + AAC),
+    dict(name="control_not_media", file="control_not_media.mp4", container="(text file named .mp4)",
+         vc="—", ac="—", expect="unplayable", text="This is not a video file.\n"),
+]
+
+
+def damage(path, how):
+    """Break a finished file the way real files get broken."""
+    size = os.path.getsize(path)
+    if how == "truncate":
+        # An interrupted download or copy: only the first half arrived. In
+        # an MP4 written without faststart the index (moov) is at the end,
+        # so it is lost; Matroska is readable up to the cut.
+        with open(path, "r+b") as f:
+            f.truncate(size // 2)
+    elif how == "zero_head":
+        # A damaged start: the first 4 KB (file type and index) are zeros.
+        with open(path, "r+b") as f:
+            f.write(b"\0" * min(4096, size))
+    else:
+        raise ValueError(how)
+
+
+def run(cmd, log):
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log.write("$ " + " ".join(cmd) + "\n" + proc.stdout + "\n")
+    return proc
+
+
+def last_error(text):
+    lines = [l.strip() for l in text.strip().splitlines() if l.strip()]
+    for l in reversed(lines):
+        if "Unknown encoder" in l or "Encoder not found" in l or "not found" in l.lower():
+            return l
+    return lines[-1] if lines else "ffmpeg failed"
+
+
+def needed_encoders():
+    """The encoders the clips ask for by name (-c:v, -c:a, -c:s, -c)."""
+    names = set()
+    for c in CLIPS + CONTROLS:
+        a = c.get("args", [])
+        for i, x in enumerate(a[:-1]):
+            if x == "-c" or x.startswith("-c:"):
+                names.add(a[i + 1])
+    names.discard("copy")
+    return sorted(names)
+
+
+def check_encoders(ffmpeg):
+    """0: this FFmpeg has every encoder needed_encoders() names; 1: some are
+    missing (printed); 2: FFmpeg didn't run."""
+    try:
+        p = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"error: could not run {ffmpeg}: {e}", file=sys.stderr)
+        return 2
+    have, listing = set(), False
+    for line in p.stdout.splitlines():
+        if line.strip().startswith("------"):
+            listing = True
+        elif listing and line.split():
+            # " V....D msmpeg4   MPEG-4 part 2 Microsoft variant version 3 (codec msmpeg4v3)":
+            # FFmpeg takes an encoder's name, or the name of the codec it
+            # encodes (that is what -c:v msmpeg4v3 means).
+            parts = line.split()
+            if len(parts) >= 2:
+                have.add(parts[1])
+                m = re.search(r"\(codec (\S+)\)\s*$", line)
+                if m:
+                    have.add(m.group(1))
+    if p.returncode != 0 or not have:
+        print(f"error: {ffmpeg} -encoders failed: {(p.stdout.strip().splitlines() or ['no output'])[-1]}",
+              file=sys.stderr)
+        return 2
+    missing = [e for e in needed_encoders() if e not in have]
+    if missing:
+        print(f"missing encoders: {' '.join(missing)}")
+        return 1
+    print(f"all {len(needed_encoders())} encoders the clips need are there")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out_dir", nargs="?")
+    ap.add_argument("--check-encoders", action="store_true",
+                    help="make no clips: check that --ffmpeg has every encoder the clips need")
+    ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
+    ap.add_argument("--only", default="", help="comma-separated clip names")
+    ap.add_argument("--min-clips", type=int, default=20)
+    ap.add_argument("--allow-skip", default="",
+                    help="comma-separated clip names that may be skipped; any other skip fails")
+    args = ap.parse_args()
+    # On Windows, output to a pipe is in the ANSI code page, and one letter
+    # outside it (say, of a user name in a path) would stop this script.
+    sys.stdout.reconfigure(errors="replace")
+    if args.check_encoders:
+        return check_encoders(args.ffmpeg)
+    if not args.out_dir:
+        ap.error("OUT_DIR is needed (or --check-encoders)")
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    only = {n for n in args.only.split(",") if n}
+    clips, controls, skipped = [], [], []
+    log_path = os.path.join(args.out_dir, "generate.log")
+    with open(log_path, "w", encoding="utf-8") as log:
+        ver = run([args.ffmpeg, "-hide_banner", "-version"], log).stdout.splitlines()
+        print(ver[0] if ver else "ffmpeg: version unknown")
+        for c in CLIPS + CONTROLS:
+            if only and c["name"] not in only:
+                continue
+            kind = c.get("kind", "video")
+            out = os.path.join(args.out_dir, c["file"])
+            base = [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+            helpers = []
+            for fname, text in c.get("files", {}).items():   # e.g. a subtitle file
+                fpath = os.path.join(args.out_dir, fname)
+                with open(fpath, "w", encoding="utf-8") as f:
+                    f.write(text)
+                helpers.append(fpath)
+            c = dict(c, args=[a.replace("{dir}", args.out_dir) for a in c.get("args", [])])
+            if "text" in c or "data" in c:
+                with open(out, "wb") as f:
+                    f.write(c["data"] if "data" in c else c["text"].encode("utf-8"))
+                p = subprocess.CompletedProcess([], 0, "")
+            elif c.get("pre") == "rotate":
+                # Encode upright, then copy into a new file whose display
+                # matrix says "rotate 90°" (what phones write).
+                plain = out + ".plain.mp4"
+                p = run(base + c["args"] + ["-shortest", plain], log)
+                if p.returncode == 0:
+                    p = run(base + ["-display_rotation", "90", "-i", plain, "-c", "copy", out], log)
+                if os.path.exists(plain):
+                    os.remove(plain)
+            else:
+                p = run(base + c["args"] + (["-shortest"] if kind == "video" and "-an" not in c["args"] else []) + [out], log)
+            for fpath in helpers:
+                os.remove(fpath)
+            if p.returncode == 0 and os.path.exists(out) and c.get("post"):
+                damage(out, c["post"])
+            made = os.path.exists(out) and (os.path.getsize(out) > 0 or c.get("data") == b"")
+            if p.returncode != 0 or not made:
+                reason = last_error(p.stdout)
+                skipped.append({"name": c["name"], "reason": reason})
+                print(f"SKIP {c['name']}: {reason}")
+                if os.path.exists(out):
+                    os.remove(out)
+                continue
+            w, h = c.get("size", (0, 0))
+            dur = c.get("dur", 2.0)
+            entry = {
+                "name": c["name"], "file": c["file"], "kind": kind,
+                "container": c["container"], "video_codec": c.get("vc", ""),
+                "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
+                "duration": dur, "bytes": os.path.getsize(out),
+            }
+            for key in ("subtitle", "rare", "min_played", "one_frame", "cut_short", "message_has"):
+                if key in c:
+                    entry[key] = c[key]
+            if c.get("expect") == "refused":
+                # Damaged or unplayable on purpose: a test of how the app
+                # refuses it (quickly, with a message), listed with the clips.
+                entry["expect"] = "refused"
+                clips.append(entry)
+            elif "expect" in c:
+                entry["control"] = c["expect"]
+                controls.append(entry)
+            else:
+                clips.append(entry)
+            print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
+
+    with open(os.path.join(args.out_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump({"clips": clips, "controls": controls, "skipped": skipped}, f, indent=2)
+    nv = sum(1 for c in clips if c["kind"] == "video")
+    print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), "
+          f"{len(controls)} controls, {len(skipped)} skipped")
+    allowed = {n for n in args.allow_skip.split(",") if n}
+    not_allowed = [sk["name"] for sk in skipped if sk["name"] not in allowed]
+    if not_allowed:
+        print(f"error: could not make {', '.join(not_allowed)} (not on --allow-skip)", file=sys.stderr)
+        return 1
+    if len(clips) < args.min_clips:
+        print(f"error: fewer than {args.min_clips} clips were made", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

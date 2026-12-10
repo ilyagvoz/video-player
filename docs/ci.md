@@ -16,8 +16,14 @@ it (a commit message with `[skip ci]` starts nothing).
 
 | Workflow | Job | What it proves |
 |---|---|---|
-| `ci.yml` | Linux (build, tests, window test, app quits cleanly) | the notices match the build; one Debug build; `tst_player`, `tst_playlist`, `tst_sizing` (the window-size rules), `app_quit_clean` (the app plays a clip, quits and exits 0, with Debug asserts on), `tst_window` (the real window) and `tst_window_size` (the kept size and the Fit button, with `VP_REQUIRE_PIXELS=1` so a blank picture fails) on a virtual display with Mesa's software OpenGL |
+| `ci.yml` | Linux (build, tests, window test, app quits cleanly) | the notices match the build; one Debug build; `tst_player`, `tst_playlist`, `tst_sizing` (the window-size rules), `app_quit_clean` (the app plays a clip, quits and exits 0, with Debug asserts on), `app_quit_during_count` (the app quits while it still counts an MP3's length, made slow on purpose, and must exit within 5 s and say it stopped the count; tests/tools/quit_during_count.py, about 6 s), `app_close_with_drive_silent`, `app_quit_with_drive_silent` and `app_quit_with_count_stuck` (the app closes or quits while its film's, or an MP3 length count's, reads wait on a stand-in silent network share, and must exit within 1 s with its window size saved; tests/tools/close_with_drive_silent.py, about 3 s each), `tst_closing` (the same for the window itself, also after Next, about 5 s), `app_hevc_decodes` (the app plays a 10-bit HEVC clip to the end with its own decoder settings and names the decoder: software there, as the machine has no graphics chip, about 1.5 s), `tst_window` (the real window), `tst_window_size` (the kept size and the Fit button, with `VP_REQUIRE_PIXELS=1` so a blank picture fails), `tst_big_folder` (a 2,000-file folder, a 6,400-folder music library and a 25,000-file folder open whole and in order without freezing the window, also on a simulated slow drive; the message when a bound on files or folders is reached; what happens while a folder is still being read; and that, of several opens on a slow drive, the first opened plays first, in whatever order the drive answers; about 57 s alone, run as two shares of about 30-40 s each beside the other tests), `tst_single_instance` (a later start hands its files to the open app; crash leftovers don't block a start, a slow first start still gets every file, about 2 s), `tst_keep_awake` and `tst_keep_awake_dbus` (the screen stays on while a video plays and sleeps again on pause, stop, the end, a failed file, sound alone and close, on a headless player and against a stand-in screen saver on a D-Bus bus of its own; about 5 s and 2 s; [keep-awake.md](keep-awake.md)), `installer_file_types` (what the Windows installer and Info.plist register, under 1 s), `tst_open_files` (Finder's open events and handed-over files in the real window, about 4 s), `tst_launch` (the app program: launch files in order, second start hands off, several files opened at once join one list, start after a crash, and that none of those runs changed the person's own saved settings, about 11 s), `tst_seek` (the picture follows keys, clicks and drags, about 20 s; [seeking.md](seeking.md)), `tst_mixed_folder` (a folder of videos, songs with and without cover art, and empty, cut-short and misnamed files plays to its last video by itself: each bad file skipped with a note and no dialog, every good file played once and to its own end, the window kept at the user's size throughout, seeking and the volume working on a song; and a folder of only bad files stops with a note and tries nothing twice; under openbox where installed, about 10 s), `tst_vanished_files` (files that go away under a playing list: the next file deleted or renamed, a folder moved or a drive with subfolders removed while a file on it plays, 200 files of a folder deleted, a drive gone while a file on it plays (an MP4, of which mpv says the data ended early, and a transport stream, of which it says nothing), a share that stops answering, whose questions wait off the window's thread while the window runs on, the list edited while it waits (rows added, removed or dragged), and an old answer that comes after the list moved on: each gone file is skipped and marked, a run of them in one step after one try with one note, the file playing is not called cut short, the files elsewhere play, and the gone ones play again once they are back, about 28 s), `tst_odd_names` (files and folders named with accents, Japanese, Korean, Cyrillic, Hebrew, emoji, `# % & ' ; [ ]` and a path over 260 characters open, play and list in a file manager's order from the Open dialog, a drop, the command line and a second start, about 10 s), `tst_window_size_at_1.25x` to `_at_2x` (Fit and the remembered size at 125, 150, 175 and 200 % display scaling, with the screen's own pixels checked (under the openbox window manager, which CI installs), about 8 s each, side by side, and about 20 s at 150 %, which also plays a list of turned, plain and non-square-pixel video; [sizing.md](sizing.md)), `tst_access` (every control by keyboard alone, and what a screen reader gets for each through Qt's accessibility interface: names, the seek bar's time, the playlist rows, Tab order, Space and Return on the focused control, the focus ring; about 8 s; its focus ring again at 200 % display scaling, a Retina Mac's, as `tst_access_at_2x`, about 1 s) and `tst_screens` (the remembered window and Fit with two monitors, one of them unplugged at start-up or while the player runs, about 5 s, on a display split into two monitors by the build's own `vp_xrandr`, so no `xrandr` package is needed) on a virtual display with Mesa's software OpenGL |
 | `formats.yml` (with the format test) | Play formats on Linux | FFmpeg makes ~50 sample files in 20+ containers and codecs plus two controls that must fail; the real app plays each to the end |
+
+`sound_follows_output` (the sound moves to newly plugged-in headphones and
+back, about 8 s, [sound-output.md](sound-output.md)) is in CI's test list
+and runs there: CI's package list installs `pulseaudio` and
+`pulseaudio-utils`, which it needs. Without them it reports itself
+skipped.
 
 Both run on pushes to `main`, on pull requests, and by hand (Actions tab →
 the workflow → **Run workflow**). A change that touches only documentation
@@ -26,49 +32,65 @@ cancels the older run on the same branch.
 
 ## How long a run takes
 
-Measured on 6 December 2026 on a 2-core Ubuntu 24.04 machine, the size of
-GitHub's standard Linux runner for a private repository, running each
-workflow's own `run:` steps. GitHub adds roughly 15-30 s per job for setting
-up the machine, checking out, and restoring and saving the caches.
+Measured on GitHub on 6 December 2026 (pull request 23, before the newest
+tests from `main` were merged into it), job time from start to end. Before
+that change, the same workflows took 3 min 21 s-3 min 56 s (CI) and
+2 min 36 s-3 min 52 s (Format playback).
 
-`ci.yml`:
+| Step | CI, first run | CI, caches warm | Formats, first run | Formats, caches warm |
+|---|---|---|---|---|
+| apt install | 35-48 s | 29 s | 40-43 s | 33 s |
+| Configure and build (formats: also make the clips) | 15-25 s | 5 s | 15-25 s | 11 s |
+| Tests (CI) / play every clip (formats) | 33-36 s | 30 s | 56-60 s | 55 s |
+| **Whole job** | **1 min 46 s-1 min 58 s** | **1 min 17 s** | **2 min 7 s-2 min 26 s** | **1 min 51 s** |
 
-| Step | First run (no caches) | Typical run (caches warm) |
-|---|---|---|
-| Notices check | 0.1 s | 0.1 s |
-| apt install (Qt 6, libmpv, Ninja, Xvfb, ccache) | 30 s | 12 s |
-| Configure | 0.6 s | 0.7 s |
-| Build (Debug, with tests) | 26 s | 3 s |
-| Tests (5, under Xvfb; `tst_window` is 26 s of it) | 32 s | 32 s |
-| **Steps in total** | **89 s** | **47 s** |
-| With GitHub's overhead, about | 2 min | 1-1.5 min |
+"First run" is a run whose apt cache key is new (the workflow file or
+`scripts/ci/apt-install.sh` changed), so apt also updates its package lists.
 
-`formats.yml` (all 48 sample files and 2 controls):
+How the time is kept down, all inside the one job:
 
-| Step | First run | Typical run |
-|---|---|---|
-| apt install (as above, plus FFmpeg) | 32 s | 11 s |
-| Generate clips | 11 s | 11 s |
-| Build the app (Release) | 17 s | 2 s |
-| Play every clip, in two halves at once | 68 s | 68 s |
-| **Steps in total** | **128 s** | **92 s** |
-| With GitHub's overhead, about | 2.5 min | 2 min |
-
-Playing the clips one after another takes ~130 s: playback is real-time, so
-the machine is mostly idle, and the workflow plays two halves of the list at
-once on two virtual displays and joins their results.
+- **CI tests run side by side** (`ctest -j 12`). Every test that opens a
+  window gets a virtual display of its own (`tests/tools/with-xvfb.sh`,
+  `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
+  error output and starts it once more before the test fails (when both
+  starts hang, measured 23 s lost on an idle machine and about 29 s under
+  heavy CPU load). `tst_window`, `tst_window_size` and `tst_big_folder`,
+  mostly real-time waits, run as two processes each that share out their
+  test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=2`), each
+  with its own home folder so saved settings stay apart; together they run
+  every function. `tst_seek` is split the same way. `tst_player` (about
+  85 s one function after another, headless) runs as three: in two, its
+  functions fell 55 s and 30 s, and the 55 s share was the last busy test
+  to end. The timing-sensitive tests
+  (`tst_playlist`, whose background-scan test expects the window's thread to
+  keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
+  tests: they run together once every other test has ended (`DEPENDS` in
+  `tests/CMakeLists.txt`). The longest mostly-waiting tests are started first
+  (`COST`). One after another the tests take ~130 s; side by side about 46 s.
+- **The clips play in four lanes** (`tests/formats/play_lanes.py`), each on
+  its own display; the step fails unless every clip has exactly one result.
+  One after another they take ~200 s; six lanes on two cores slowed each clip
+  down, so four it is. FFmpeg makes the clips while the app builds.
+- **apt installs from the cache alone** when it can (below).
 
 ## Caches
 
-- **apt**: the downloaded `.deb` files, so apt only unpacks them. The key
-  changes with the workflow file (where the package list is).
+- **apt**: the downloaded `.deb` files and the package lists that chose
+  them (`~/apt-cache`, see `scripts/ci/apt-install.sh`). With both cached,
+  apt installs without `apt-get update` and without downloading; without
+  them, or for a package new to the list, it updates and installs as before.
+  The key changes with the workflow file (where the package list is) and the
+  install script. The runner's own package lists can't be used: they are
+  older than the cached files.
 - **ccache**: the compiler cache, saved after every run and restored from the
-  newest one. A pull request's cache is visible only to that pull request;
-  `main`'s to all.
+  newest one. A pull request's caches are visible only to that pull request
+  (a run started by hand on its branch doesn't see them); `main`'s to all.
 
 ## Adding to a workflow
 
-Add steps to the existing job rather than a new job. Time the new step on a
-2-core Linux machine first and keep the run under 3 minutes of steps, which
+Add steps to the existing job rather than a new job, and new tests to the
+existing `ctest` run, which runs them side by side. A new test program that
+opens a window needs `${VP_DISPLAY_LAUNCHER}` in front of its command (see
+`tests/CMakeLists.txt`). Time the new step on a 2-core Linux machine first and keep the run under 3 minutes of steps, which
 leaves room for GitHub's overhead under the 4-minute timeout. Anything that
 needs Windows or macOS goes into the scripts run on the owner's computers.

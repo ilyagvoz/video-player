@@ -42,6 +42,7 @@ MAC_VERSION_VARS = {
     "mpv": ["MPV_VER"], "ffmpeg": ["FFMPEG_VER"], "dav1d": ["DAV1D_VER"],
     "libplacebo": ["LIBPLACEBO_VER", "LIBPLACEBO_COMMIT"], "libass": ["LIBASS_VER"],
     "harfbuzz": ["HARFBUZZ_VER"], "freetype": ["FREETYPE_VER"], "fribidi": ["FRIBIDI_VER"],
+    "libopenmpt": ["LIBOPENMPT_VER"],
 }
 
 COMMON = {
@@ -55,7 +56,7 @@ COMMON = {
 }
 
 QT_MODULES = {
-    "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt D-Bus "
+    "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network and Qt D-Bus "
              "(frameworks in Contents/Frameworks) and their plug-ins (Contents/PlugIns)",
     "windows": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt Network "
                "(Qt6*.dll) and their plug-ins (plugins folder)",
@@ -129,8 +130,20 @@ GROUP_TITLES = {
                "windows": "Video engine (libmpv-2.dll)"},
     "qt": {"macos": f"User interface: Qt {QT_VERSION} and the third-party code inside it",
            "windows": f"User interface: Qt {QT_VERSION} and the third-party code inside it"},
+    "midi": {"macos": "MIDI music: the synthesizer (in the app) and its instrument sounds "
+                      "(Contents/Resources/TimGM6mb.sf2)",
+             "windows": "MIDI music: the synthesizer (in VideoPlayer.exe) and its instrument "
+                        "sounds (TimGM6mb.sf2)"},
     "windows-files": {"windows": "Other files in the install folder"},
 }
+
+MIDI_INTRO = """
+MIDI music files are played by a synthesizer compiled into the app,
+TinySoundFont (MIT licence, with its MIDI file reader under the zlib
+licence), with the instrument sounds of the TimGM6mb SoundFont, a separate
+data file under the GNU General Public License, version 2, that the app
+reads at run time.
+"""
 
 RULE = "=" * 78
 THIN = "-" * 78
@@ -170,7 +183,7 @@ def render(platform, comps, qt_main, qt_parts):
     parts_here = [q for q in qt_parts if platform in q["platforms"]]
     out = []
     title = f"Video Player for {'macOS' if platform == 'macos' else 'Windows'}: third-party software notices"
-    out += [RULE, title, RULE, INTRO[platform].strip("\n"), ""]
+    out += [RULE, title, RULE, INTRO[platform].strip("\n"), "", MIDI_INTRO.strip("\n"), ""]
 
     # Part 1: the list.
     out += [RULE, "PART 1. WHAT IS INCLUDED", RULE, ""]
@@ -192,7 +205,7 @@ def render(platform, comps, qt_main, qt_parts):
             lines.append(wrap("Note:", c["note"]))
         return lines + [""]
 
-    for group in ("engine", "qt", "windows-files"):
+    for group in ("engine", "midi", "qt", "windows-files"):
         if platform not in GROUP_TITLES[group]:
             continue
         out += [GROUP_TITLES[group][platform], THIN, ""]
@@ -211,7 +224,8 @@ def render(platform, comps, qt_main, qt_parts):
     # Part 2: per-component texts.
     out += [RULE, "PART 2. COPYRIGHT NOTICES AND LICENCE TEXTS, BY PART", RULE, ""]
     used_common = []
-    ordered = [c for c in mine if c["group"] == "engine"] + [qt_main] + parts_here + \
+    ordered = [c for c in mine if c["group"] == "engine"] + \
+              [c for c in mine if c["group"] == "midi"] + [qt_main] + parts_here + \
               [c for c in mine if c["group"] == "windows-files"]
     for c in ordered:
         name = c["name"] + (f" {c['version']}" if c.get("version") and not c["version"].startswith("as ") else "")

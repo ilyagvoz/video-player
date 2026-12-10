@@ -1,58 +1,55 @@
 #include "SeekSlider.h"
 
+#include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 
 #include <QMouseEvent>
 #include <QStyle>
-#include <QStyleOptionSlider>
 #include <QToolTip>
 
 SeekSlider::SeekSlider(QWidget *parent)
-    : QSlider(Qt::Horizontal, parent)
+    : JumpSlider(parent)
 {
-    setFocusPolicy(Qt::NoFocus);
+    // Screen readers get its value as a time (ui/Accessibility.h); Tab
+    // reaches it (ControlBar).
+    access::installFactory();
     setMouseTracking(true);   // for the hover time
     setRange(0, 0);
     setSingleStep(5000);
     setPageStep(30000);
 }
 
-int SeekSlider::valueAt(int x) const
+void SeekSlider::setSeekable(bool seekable)
 {
-    QStyleOptionSlider opt;
-    initStyleOption(&opt);
-    const QRect groove = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderGroove, this);
-    const QRect handle = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
-    const int span = groove.width() - handle.width();
-    const int pos = x - groove.x() - handle.width() / 2;
-    if (span <= 0)
-        return minimum();
-    return QStyle::sliderValueFromPosition(minimum(), maximum(), pos, span, opt.upsideDown);
+    if (seekable == m_seekable)
+        return;
+    m_seekable = seekable;
+    if (!seekable && isSliderDown())
+        setSliderDown(false);
+    setToolTip(seekable ? QString() : tr("This file can't be skipped through"));
+    // The style sheet draws it by this property (SeekSlider[seekable="false"]).
+    setProperty("seekable", seekable);
+    style()->unpolish(this);
+    style()->polish(this);
+    update();
 }
 
 void SeekSlider::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && maximum() > minimum()) {
-        QStyleOptionSlider opt;
-        initStyleOption(&opt);
-        const QRect handle = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
-        if (!handle.contains(event->position().toPoint())) {
-            // Jump to the click first; the handle is then under the pointer,
-            // so QSlider grabs it and a drag from here scrubs.
-            const int value = valueAt(qRound(event->position().x()));
-            setSliderPosition(value);   // reported as a SliderMove action
-        }
+    if (!m_seekable) {
+        event->accept();   // taken, so it doesn't reach the window (a click there pauses)
+        return;
     }
-    QSlider::mousePressEvent(event);
+    JumpSlider::mousePressEvent(event);
 }
 
 void SeekSlider::mouseMoveEvent(QMouseEvent *event)
 {
-    if (maximum() > minimum()) {
+    QSlider::mouseMoveEvent(event);   // first, so a drag's tip shows where the handle is now
+    if (m_seekable && maximum() > minimum()) {
         const int value = isSliderDown() ? sliderPosition() : valueAt(qRound(event->position().x()));
         QToolTip::showText(event->globalPosition().toPoint(), ControlBar::formatTime(value / 1000.0), this);
     }
-    QSlider::mouseMoveEvent(event);
 }
 
 void SeekSlider::wheelEvent(QWheelEvent *event)

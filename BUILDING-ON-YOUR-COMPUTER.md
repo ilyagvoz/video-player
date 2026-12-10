@@ -12,10 +12,6 @@ command on each. That command:
   copy, and checks the window-size rules in real windows,
 - prints **PASS** or **FAIL**, with one line per step.
 
-> **For now:** until the pull request that adds these scripts is merged, type
-> `git checkout claude/local-installers` once after getting the project (step
-> 4 below), so the scripts are there. After the merge, `main` has them.
-
 Everything it downloads or builds stays inside the project folder. Nothing is
 installed elsewhere, except the tools in "Before the first run" and, on
 Windows, a test install that is removed again.
@@ -24,25 +20,49 @@ Windows, a test install that is removed again.
 
 ### Before the first run (once)
 
+You need a Windows account that is an administrator: Microsoft's C++
+compiler and 7-Zip always install for all users, so Windows asks an
+administrator to allow them (on a standard account, that box asks for an
+administrator's password). The build needs a 64-bit Intel or AMD PC
+(x64), not an ARM one, and winget, Windows' own installer (in Windows 11
+and current Windows 10).
+
 1. Open the **Start** menu, type `PowerShell`, and open **Windows PowerShell**.
 2. Copy each line below into the window, press **Enter**, and wait for it to
-   finish. Each one installs a tool with Windows' own installer (winget). The
-   first may ask you to accept the terms of winget's catalogue: type `Y`. The
-   first line takes the longest (20–40 minutes; it is Microsoft's C++
-   compiler, about 7 GB).
+   finish. Each one installs a tool with winget, from its own catalogue. The
+   first may ask you to accept the terms of winget's catalogue: type `Y`.
+   Windows may ask whether to allow an installer to make changes: click
+   **Yes**. The first line takes the longest (20–40 minutes; it is
+   Microsoft's C++ compiler, about 7 GB on drive C:). If it says a restart
+   is needed, restart Windows before you go on.
 
    ```powershell
-   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-   winget install Git.Git
-   winget install Python.Python.3.12
-   winget install 7zip.7zip
-   winget install JRSoftware.InnoSetup
-   winget install Gyan.FFmpeg
+   winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --source winget --override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install --id Git.Git --exact --source winget
+   winget install --id Python.Python.3.12 --exact --source winget
+   winget install --id 7zip.7zip --exact --source winget
+   winget install --id JRSoftware.InnoSetup --exact --source winget
+   winget install --id Gyan.FFmpeg --exact --source winget
    ```
 
+   If winget says a package is already installed, that one is done. If
+   Visual Studio is already there without its C++ part, winget can't add
+   it: open **Visual Studio Installer**, click **Modify**, tick **Desktop
+   development with C++**, and click **Modify**.
    Python 3.12 is the version the script looks for first, even if you have
-   others. FFmpeg is only for the format test (about 48 kinds of video and audio
-   file); without it, that test is skipped and everything else still runs.
+   others. Inno Setup must be version 6 (Inno Setup 7 is a separate
+   program; 6 installs beside it). FFmpeg is only for the format test
+   (about 100 kinds of video and audio file) and the 4K decoding check;
+   without it, those two are skipped and everything else still runs. The
+   format test needs an FFmpeg with every encoder its clips ask for (among
+   them Vorbis, Theora and Speex), which winget's Gyan.FFmpeg has. The
+   script uses the first FFmpeg that has them all (the one in the
+   `VP_FFMPEG` environment variable if you set one, else each `ffmpeg` on
+   the PATH, then winget's), so an older or smaller FFmpeg earlier on the
+   PATH doesn't get in the way. If none has them all, the tool check's
+   FFmpeg line says which encoders are missing and what fixes it (when
+   winget can, the line says MISSING, with the winget command), and the
+   format test fails with the same words before it makes any clip.
 3. Close the PowerShell window and open a new one, so it finds the new tools.
 4. Get the project (about 30 MB):
 
@@ -51,7 +71,16 @@ Windows, a test install that is removed again.
    git clone https://github.com/ilyagvoz/video-player.git
    ```
 
-You need about 12 GB of free disk space in all.
+You need about 12 GB of free disk space in all (7 GB of it on drive C:,
+for the compiler).
+
+To see what is still missing, without changing anything, run this in the
+`video-player` folder; it prints one line per tool, with the command that
+installs each missing one:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckTools
+```
 
 ### Each run
 
@@ -66,17 +95,24 @@ You need about 12 GB of free disk space in all.
    (`-ExecutionPolicy Bypass` lets this one script run; it changes no
    setting.)
    If Video Player is already installed for you, it asks first: the test
-   install has to uninstall your copy, and the new build then takes its
-   place. Type `y` and **Enter** for that; just **Enter** keeps your copy as
-   it is and skips that one test.
-2. Leave the computer awake and unlocked. Near the end, small windows open,
-   play short clips and resize themselves for about half a minute: don't touch
-   the mouse or keyboard then.
+   install puts the new build over your copy, in its folder, as an upgrade
+   (your settings, such as the window size and volume, and the "Open with"
+   entries stay), checks it there and leaves it installed, even if a later
+   check fails. Type `y` and **Enter** for that; just **Enter** keeps your
+   copy as it is and skips that one test.
+2. Plug a laptop in, and leave the computer unlocked. The script asks
+   Windows not to sleep or turn the screen off while it runs (a lock that
+   your organisation forces may still happen). Once the player is built,
+   windows open now and then until the end (the tests, then the installer
+   test), play short clips and resize themselves: don't touch the mouse or
+   keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
    just above the line "Summary to paste".
 
-The first run takes about 20–30 minutes (it downloads Qt, about 1 GB, and
-libmpv, the playback engine). Later runs take about 5–10 minutes.
+The first run takes about 40–60 minutes (it downloads Qt, about 1 GB, and
+libmpv, the playback engine, then makes the 4K clips and about 100 format
+clips once). Later runs take about 15–25 minutes (an estimate: the checks
+play every clip each time).
 
 **Where the installer ends up:**
 `video-player\dist\VideoPlayer-0.1.0-windows-x64-setup.exe` (the number is
@@ -90,7 +126,8 @@ script install it for you at the end, add `-Install` to the last command.
 1. Open **Terminal** (in Applications, Utilities).
 2. Install Apple's command-line developer tools: type
    `xcode-select --install`, press **Enter**, and click **Install** in the
-   window that appears (about 10 minutes).
+   window that appears (about 10 minutes). You don't need Apple's full Xcode
+   app: these tools are enough to build the player.
 3. Install Homebrew, a tool installer for the Mac: open https://brew.sh, copy
    the one command shown under "Install Homebrew" into Terminal, press
    **Enter**, and follow what it prints (it asks for your Mac password, and
@@ -105,8 +142,23 @@ script install it for you at the end, add `-Install` to the last command.
    ```
 
 The script installs the rest itself with Homebrew (meson, ninja, pkgconf,
-nasm, and FFmpeg for the format test). You need about 10 GB of free disk space
-in all.
+nasm, and FFmpeg for the 4K check and the format test). You need about 15 GB
+of free disk space in all.
+
+The format test needs an FFmpeg with Vorbis, Theora and Speex encoders, which
+Homebrew's plain `ffmpeg` leaves out. On an Apple Silicon Mac with macOS 15 or
+later the script installs Homebrew's `ffmpeg-full` for it (ready-made, about
+100 packages; to have that done before a run: `brew install ffmpeg-full`). On
+an Intel Mac, or macOS 13 or 14, Homebrew would compile `ffmpeg-full` and
+most of what it needs from source, which takes hours, so the script instead
+installs `libvorbis theora speex` and builds a small FFmpeg itself, once,
+into `deps/ffmpeg-clips` (5–20 minutes, from the same source as Homebrew's
+FFmpeg, checked by its SHA-256 before anything is installed or built).
+
+On an Apple Silicon Mac, run it from Terminal as it is, not under Rosetta.
+If the Terminal it runs in does use Rosetta ("Open using Rosetta" in
+Terminal's Get Info), the script notices and starts itself again as Apple
+Silicon code; if it can't, it stops at once and says how to run it.
 
 ### Each run
 
@@ -118,9 +170,9 @@ in all.
    scripts/local/build-macos.sh
    ```
 
-2. Leave the Mac awake and unlocked. Near the end, small windows open, play
-   short clips and resize themselves for about half a minute: don't touch the
-   mouse or keyboard then.
+2. Leave the Mac awake and unlocked. Once the player is built, windows open
+   now and then until the end (the tests, then the disk image's test), play
+   short clips and resize themselves: don't touch the mouse or keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
    just above the line "Summary to paste".
 
@@ -138,16 +190,57 @@ installs a test copy in a temporary folder, which it deletes.
 - The summary is also saved in `dist/local-build-summary.txt`
   (`dist\local-build-summary.txt` on Windows). Paste that file's text into the
   mission's "Ask or tell" box, especially after a FAIL.
+- Under each **FAIL** line the summary has one to three `why:` lines: the
+  lines of that step's own output that say why it failed (its error line, a
+  check's own FAIL line, a crash), so the summary alone is enough to fix it.
+  Which lines count is set in `scripts/local/failure-causes.txt`.
 - The full log is `dist/local-build-log.txt`, for when someone asks for it.
 - **SKIPPED** means the code doesn't have that test yet (for example, before
   the window-size or format test is merged), or a tool for it is missing; the
   line says which. It doesn't make the run fail.
+- On the Mac, under **Tests (ctest)** and **Window-size test on the desktop**,
+  a line `not tested:` names each test that didn't run on this Mac and why
+  (for example `tst_window`, which needs the keyboard's focus and runs on
+  Linux only). A step can say PASS while some of its tests didn't run: those
+  were not tested, not passed. When any test didn't run, the summary's second
+  line says so. A line `note:` says how a test measured or pressed keys: the
+  HDR colour test measures the screen's pixels, or mpv's own picture when
+  Terminal has no Screen Recording access; the key tests say whether macOS
+  brought their window to the front or, when Terminal stayed in front, the
+  window was made active inside the player alone (the keys then still go
+  through the player's own shortcuts; pressing an arrow key in the installed
+  player shows that macOS hands it the keys).
+- On the PC, under **Tests (ctest)** and **Window-size test on the desktop**,
+  a line `not tested:` names each test that didn't run on this PC and why
+  (for example `tst_window`, which needs the keyboard's focus and runs on
+  Linux only, or a test that ctest skipped). A step can say PASS while some
+  of its tests didn't run: those were not tested, not passed. When any test
+  didn't run, the summary's second line says so. A line `note:` says how a
+  test measured or pressed keys.
 - The Mac summary has a line **Decoding** that says whether an ordinary
   H.264 video was decoded by the Mac's hardware (normal on every Mac that runs
-  macOS 13) and gives three times for a 1-second ProRes video: the first
-  play, a second play, and one with hardware decoding turned off. About 1–2
-  seconds each is normal. **SLOW** means the second play still took over 6
-  seconds: please paste the summary.
+  macOS 13) and gives four times for a 1-second ProRes video: the first
+  play, a second play, one with hardware decoding turned off, and a third
+  file. About 1–2 seconds each is normal. After "app said" it gives, for the
+  first, second and third file, the decoder the app used and what the app
+  noted: if the Mac's hardware decoder failed on the first two, the second
+  says "remembered" and the third "hardware not tried". **SLOW** means the
+  second or third play took over 6 seconds: please paste the summary.
+- The line **4K decoding** says, for a 4K HEVC 10-bit video and a 4K AV1
+  video, which decoder played it and how hard the processor worked (100% is
+  one core busy all the time), first with the app's settings, then with
+  hardware decoding turned off. With the graphics chip decoding, expect a
+  "hardware" decoder, a small fraction of the processor use with it off, and
+  no or few dropped frames. "software" for HEVC means the graphics chip
+  didn't take it: please paste the summary. (AV1 needs a recent chip: an
+  Apple M3 or newer, an NVIDIA RTX 30, AMD RX 6000 or Intel 11th-generation
+  or newer; on older ones "software" for AV1 is normal.) The full table is in
+  `dist/decoding-4k/decoding.md`. The first run makes the two clips, which
+  takes a minute or two; the check then takes about two minutes. If FFmpeg
+  can make only the HEVC clip, the line says "4K AV1: not measured" and the
+  check still passes. **FAIL: NOT MEASURED** means FFmpeg could make neither
+  clip, so nothing was checked; the line gives FFmpeg's reason: please paste
+  the summary.
 - If the window-size test crashes on the Mac, the script saves the crash
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger
@@ -160,12 +253,15 @@ branch is put in `work/` inside the project folder; your own folder stays as
 it is.
 
 ```sh
-scripts/local/build-macos.sh --branch claude/hwdec-fast-fallback      # Mac
+scripts/local/build-macos.sh --branch BRANCH-NAME      # Mac
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch claude/size-lock-fit   # Windows
+powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch BRANCH-NAME   # Windows
 ```
+
+Put the branch's name, as the pull request on GitHub shows it, in place of
+`BRANCH-NAME`.
 
 A branch that doesn't have the installer files yet is still built and tested;
 the installer steps then show SKIPPED.
@@ -193,7 +289,8 @@ checksummed sources by `packaging/macos/build-libmpv.sh` on the Mac,
 installers' smoke tests (`packaging/windows/smoke-test.ps1`,
 `packaging/macos/smoke-test.sh`). They add the window-size test on the real
 desktop (`tst_window_size` with `VP_REQUIRE_PIXELS=1`), the format test
-(`tests/formats/`) when present, and on the Mac the ProRes start-up timing
+(`tests/formats/`) when present, the 4K decoding check
+(`tests/formats/measure_decoding.py`) when present, and on the Mac the ProRes start-up timing
 (`tests/data/prores_1s.mov`). Each script's header lists its steps; `--help`
 (Mac) or `Get-Help scripts\local\build-windows.ps1 -Detailed` (Windows) shows
 it. See [packaging/README.md](packaging/README.md) for what the installers

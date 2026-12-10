@@ -1,0 +1,111 @@
+name: Format playback
+
+# Proves the player plays the formats people actually have: FFmpeg makes ~50
+# short sample files (video in many containers and codecs, audio-only files,
+# and two controls that must fail), then the real app plays each one.
+# See tests/formats/README.md.
+#
+# Linux only, one job, about 2-3 minutes. The owner's rule for this
+# repository: no macOS or Windows runners (those runs are done on the owner's
+# own computers), and no workflow run may take more than 4 minutes in total
+# across its jobs. One job, because GitHub bills each job rounded up to a
+# whole minute. The clips play in four lanes at once, each on a virtual
+# display of its own (playback is real-time, so the 2 cores are mostly idle):
+# about 60 s for all of them, instead of ~200 s one after another. The job's
+# timeout is the hard cap.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
+  pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - '**/README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formats-${{ github.ref }}
+  cancel-in-progress: true   # a newer push stops the older run
+
+jobs:
+  linux:
+    name: Play formats on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      APT_PACKAGES: >-
+        qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+        xvfb xauth libgl1-mesa-dri ccache ffmpeg python3-pil
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 200M
+    steps:
+      - uses: actions/checkout@v5
+
+      # The .deb files and the package lists that chose them are cached, so
+      # apt only unpacks them. The key changes with the package list (in this
+      # file) and with the install script.
+      - name: Restore apt packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-cache
+          key: apt-formats-ubuntu-24.04-${{ hashFiles('.github/workflows/formats.yml', 'scripts/ci/apt-install.sh') }}
+          restore-keys: apt-formats-ubuntu-24.04-
+
+      # From the cached lists and .deb files alone when they cover the
+      # packages (no 'apt-get update', no download); else update and install
+      # as before. dpkg skips fsync (a throwaway machine).
+      - name: Install Qt 6, libmpv, FFmpeg, Xvfb, ccache
+        run: bash scripts/ci/apt-install.sh $APT_PACKAGES
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-formats-release-${{ github.sha }}
+          restore-keys: ccache-formats-release-
+
+      # FFmpeg makes the clips while the app builds (mostly compiler-cache
+      # hits); the step fails if either fails.
+      - name: Generate clips and build the app
+        run: |
+          python3 tests/formats/generate_clips.py clips > generate.log 2>&1 &
+          gen=$!
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --target VideoPlayer
+          rc=0; wait "$gen" || rc=$?
+          echo "== clips"; cat generate.log
+          exit "$rc"
+
+      # Software OpenGL (Mesa llvmpipe) on virtual displays: mpv needs
+      # gpu-dumb-mode there or frames come out black. Four lanes play a
+      # quarter of the clips each, every lane on a display of its own; their
+      # results are joined into one results.json (one Linux column below),
+      # and the step fails unless every clip has exactly one result.
+      - name: Play every clip in the app
+        run: |
+          python3 tests/formats/play_lanes.py --lanes 4 --clips clips \
+            --out results --lanes-dir lanes -- \
+            --app build/bin/VideoPlayer --label Linux --screen-grab \
+            --mpv-option gpu-dumb-mode=yes
+
+      - name: Results table
+        if: always() && hashFiles('results/results.json') != ''
+        run: python3 tests/formats/summarize.py results --out results/format-results.md --expect Linux
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: format-results-linux
+          path: |
+            results/
+            lanes/
+          retention-days: 14

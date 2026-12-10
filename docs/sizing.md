@@ -2,12 +2,11 @@
 
 The player has two unusual sizing features, asked for by its owner:
 
-1. **Every video as large as the screen allows, with no black bars at all.**
-   Each video that starts resizes the window to fit it. Turn that off (**Fit
-   Every Video Automatically** in the right-click menu, on macOS in **View**)
-   and **the window keeps the size you give it** instead: opening another
-   file never resizes it, and the picture is scaled up or down to fill it.
-2. **One Fit button** (or **F**) does the same at any time.
+1. **Every video is fitted as it starts**, as if Fit were pressed. With that
+   turned off (right-click menu), **the window keeps the size you give it**:
+   opening another file never resizes it; the picture is scaled to fill it.
+2. **One Fit button** resizes the window so the video fills as much of the
+   screen as possible with no black bars at all.
 
 On top of that, the window remembers its size and position between launches,
 and after Fit the fitted size is the one it remembers.
@@ -21,40 +20,46 @@ All sizes are Qt *logical* pixels (what `QWidget::geometry()` and
 `QScreen::availableGeometry()` use) unless they say *physical*: logical times
 the screen's scaling (1.5 at 150 %, 2 on a Retina display).
 
-**What counts as the window.** Only the client area and the title bar must be
-on screen. The side and bottom borders may reach past a screen's edge: on
-Windows 10 and 11 they are mostly an invisible 7-8 px resize area, and a window
-snapped to half the screen already has them past the edge. macOS windows have
-no borders. `visiblePart()` gives this rectangle.
+**What counts as the window.** Everything of it that shows: the client area,
+the title bar and the borders. Fit keeps all of that on screen. Only a part of
+the frame that is drawn with nothing may reach past a screen's edge: on
+Windows 10 and 11 the side and bottom borders Qt reports are 8 px, of which a
+1 px line shows and the rest is an invisible resize area (`WindowSizer` asks
+Windows' desktop window manager for the visible bounds; with no such answer,
+all of the frame Qt reports counts). Linux window managers draw all of their
+frame, and macOS windows have only a title bar. Under Wine the app sees no
+side borders at all: Wine doesn't tell Windows programs about the frame its
+Linux window manager draws, so Fit can't keep that frame on screen there. `visiblePart()` gives this
+rectangle. (Remembered placements, rule 3, still need only the client area and
+title bar on screen: a window the user snapped half off the edge stays there.)
 
-## Rule 1: automatic Fit, or keep-size
+## Rule 1: the automatic Fit, and keep-size
 
-Automatic Fit is on unless the user turns it off; the choice is remembered
-(`view/autoFit` in the settings).
+The app starts with the automatic Fit on (`WindowSizer::setAutoFit()`, kept in
+the setting `view/autoFit`): each video is fitted (rule 2) once its size is
+known. Not an audio file's cover art; a window that already has the fitted
+size stays where it is; full screen and minimised stay, and the video is
+fitted when the window leaves them.
 
-With it **on**:
-
-- Each video that starts (opened, dropped, or next in the playlist) is fitted
-  by rule 2, as if the user pressed Fit. So is a video whose size changes
-  while it plays.
-- A size or place the user gives the window lasts until the next video. If
-  the window already has the size that video needs, it also stays in place.
-- Full screen and minimised are the user's choice and stay: the video is
-  fitted when the window leaves them. A maximised window goes back to normal,
-  because it would show bars beside most videos.
-- Audio files, with cover art or without, leave the window as it is.
-
-With it **off** (keep-size):
+With it off, and for everything it doesn't fit, keep-size applies:
 
 - Loading a file, or moving to the next one, never changes the window.
 - The picture is the largest rectangle with the video's shape that fits in the
   video area, centred. A small video is enlarged, a large one shrunk. If the
   video's shape differs from the window's, the leftover space is black bars
   on two opposite sides.
-- Audio-only files leave the window as it is.
+- Audio-only files leave the window as it is, and show the file's name
+  where the picture would be. An audio file with cover art shows the cover
+  as its picture, scaled the same way.
+- A picture that changes size part-way through a file (a TV recording, a
+  stream changing quality) doesn't resize the window either: the new picture
+  fills it with its own shape.
+- What counts is the picture as shown: turned by the file's rotation flag
+  (a phone video stored 1280 x 720 is shown 720 x 1280) and stretched by its
+  pixel shape (a 16:9 DVD stores 720 x 480 and is shown 853 x 480).
 
-mpv already scales its picture to the video widget this way, so keep-size
-needs no code in the window: it only must not resize on load.
+mpv already scales its picture to the video widget this way, so this rule
+needs no code in the window: it only must never resize on load.
 `fittedVideoRect()` states the rule in numbers (for overlays, or to check),
 and `mpvPictureRect()` gives the exact pixels mpv draws.
 
@@ -70,9 +75,9 @@ has exactly the video's shape, so the picture fills it to the last pixel.
 - **Which screen:** the one the window is mostly on (largest overlap; on a
   tie, the one holding the window's centre; off every screen, the nearest).
 - **Free space:** that screen's available area (without the taskbar, Dock or
-  menu bar), minus the title bar's height, minus any part of the window that
-  is not video (a menu bar inside the window, a docked control bar). Controls
-  that overlay the video take no space.
+  menu bar), minus the frame that shows (title bar and borders), minus any
+  part of the window that is not video (a menu bar inside the window, a
+  docked control bar). Controls that overlay the video take no space.
 - **Size:** the video's shape decides which side limits. A video relatively
   wider than the free space gets the full width; a taller one the full
   height. That side is made as long as possible; the other follows from the
@@ -90,6 +95,8 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   on where the window is now and moved only enough to stay on screen).
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
+  The button is greyed out while an audio file without cover art plays. With
+  cover art, Fit sizes the window to the cover.
 - **Very tall or very wide video:** if the bar-free window would be smaller
   than the window's minimum size, the window takes the minimum on that side
   and the picture gets bars there (`FitResult::exact` is false).
@@ -98,6 +105,28 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   when the video is turned 90 or 270 degrees), the height before any crop.
   It differs from the shown height for DVD video with tall pixels (480 lines
   shown as 540) and for cropped video (a crop in the file, or `--video-crop`).
+- **Turned and non-square-pixel video:** Fit goes by the picture as shown,
+  as rule 1 does: a phone video stored 1280 x 720 and turned upright gets a
+  portrait window, an HDV video stored 1440 x 1080 a 16:9 one.
+- **Pressed while the next file starts:** mpv tells the new picture's size
+  only once that picture is shown, a moment after the file has loaded (longer
+  for large files), and until then the size known is the last file's. A Fit
+  pressed then waits for the new size and fits the new picture
+  (`MpvPlayer::isVideoSizeSettled()`). If yet another file is opened before
+  that (Next again), the Fit is dropped: it was for the
+  other file.
+  The guards behind that wait are each checked by `tst_player`, made to
+  happen rather than left to timing: a read that finds no size where the
+  last file had one is read again (the test turns the new file's picture
+  off for its first read, then on), and those reads stop after about a
+  second (picture left off, mpv's own size reports turned off); a reply to
+  a read made for the last file that comes once the next has started is
+  dropped, and so is a reply that comes after the next file was asked for
+  and before it starts (Next pressed between a read and its reply), and a
+  size report that comes before the next file starts, or while an older
+  file starts after a newer one was asked for (the test stands in for these
+  with mpv's `user-data`, and holds mpv with `tests/HoldMpv.h`). mpv got
+  `user-data` in 0.36: on an older mpv those four tests skip and say so.
 
 How close Fit gets, measured on 4,000 random screens at each of eight scaling
 levels (100 % to 300 %):
@@ -114,26 +143,59 @@ levels (100 % to 300 %):
 
 ### Fit, in numbers
 
-1920 x 1080 screen at 100 %, 40 px taskbar, Windows 31 px title bar (free
-space for the video 1920 x 1009):
+1920 x 1080 screen at 100 %, 40 px taskbar, Windows 31 px title bar and 1 px
+visible borders (free space for the video 1918 x 1008):
 
 | Video | Video area | Why |
 |---|---|---|
-| 1920 x 1080 (16:9) | 1793 x 1009 | height limits; mpv shrinks to 1009 / 1080 x 1920 = 1793.8, truncated to 1793 |
-| 1280 x 720 (16:9) | 1794 x 1009 | enlarged: mpv computes the height from the width (1009.1, truncated to 1009) |
-| 1440 x 1080 (4:3) | 1345 x 1009 | |
-| 2560 x 1080 (21:9) | 1920 x 810 | width limits |
-| 1920 x 804 (2.39:1) | 1920 x 804 | |
-| 1080 x 1920 (9:16) | 567 x 1009 | portrait |
-| 3840 x 400 | 1920 x 200 | very wide |
+| 1920 x 1080 (16:9) | 1792 x 1008 | height limits; 1008 / 1080 x 1920 = 1792 exactly |
+| 1280 x 720 (16:9) | 1792 x 1008 | |
+| 1440 x 1080 (4:3) | 1344 x 1008 | |
+| 640 x 480 (4:3) | 1345 x 1008 | enlarged: at 1344 mpv draws 1007 high, a 1 px bar |
+| 2560 x 1080 (21:9) | 1917 x 809 | width limits; at 1918 mpv draws 1917 wide |
+| 1920 x 804 (2.39:1) | 1917 x 803 | the window, borders included, spans x 0 to 1918 |
+| 1080 x 1920 (9:16) | 567 x 1008 | portrait |
+| 3840 x 400 | 1910 x 199 | very wide; the first bar-free size 8 px in |
+
+On Linux, with a frame drawn in full (say 1 px borders and a 24 px title
+bar), the 1920 x 804 clip gets the same 1917 x 803 and the window spans x 0 to
+1918; before, it was 1920 wide and its borders sat 1 px past each edge of the
+screen. Under Wine it is still 1920 wide with its borders 1 px past each edge
+(the Wine check shows "spare -2 px across"): the app is never told about the
+frame the Linux window manager draws there.
 
 2560 x 1440 screen at 150 % (1707 x 960 logical, 48 px taskbar): 16:9 gives
-1567 x 881 logical = 2351 x 1322 physical; 4:3 gives 1175 x 881; 21:9 gives
-1707 x 720.
+1565 x 880 logical = 2348 x 1320 physical; 4:3 gives 1173 x 880; 21:9 gives
+1701 x 718.
 
 MacBook Pro 14" Retina (1512 x 982 points, 38 pt menu bar, 28 pt title bar):
 16:9 gives 1510 x 849 points (3020 x 1698 physical). The full 1512 or 1511
 would need an odd physical height, which a 2x screen cannot have.
+
+### Measured at 100-200 % scaling
+
+The real app on a 1920 x 1080 virtual screen at Qt's scale factors 1, 1.25,
+1.5, 1.75 and 2, with six clips (2.39:1, 4K 16:9, 9:16 portrait, DVD with
+tall pixels, 160 x 90, PAL with wide pixels), Fit pressed, and the screen's
+own pixels read afterwards:
+
+| | 100 % | 125 % | 150 % | 175 % | 200 % |
+|---|---|---|---|---|---|
+| No window manager (as Windows sizes windows) | 6 of 6 bar-free | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
+| openbox, before the step fix | 6 of 6 | 6 of 6 | 1 of 6 (1-2 px bars) | 4 of 6 | 6 of 6 |
+| openbox, after | 6 of 6 | 6 of 6 | 6 of 6 | 5 of 6 | 6 of 6 |
+
+The one left is the 2.39:1 clip at 175 % under openbox: no size within reach
+is both bar-free and a whole step there, so it gets a 1 px bar, and Fit says
+so (`exact` false). Over random screens, Fit in whole steps is bar-free in
+100 % of common-shape cases at 150 % and 98 % at 175 % (`tst_sizing`).
+
+Restarts, same clips and screen: at the same scaling the window comes back
+to the pixel. Across scalings, before the fix a fitted 1920 x 804 window
+saved at 125 % came back 1920 x 803 with a 1-2 px bar at 150 %, and
+1600 x 669 back at 125 %; a half-screen 958 x 1000 window came back
+841 x 879. After: 1920 x 804 at every scaling and back, and the half-screen
+window within 2 px at 150, 175, 200 and 100 %, exactly back at 125 %.
 
 The tests hold more: two monitors with different scaling, a menu bar and a
 docked control bar, minimum sizes, tall-pixel DVD video, thousands of random
@@ -143,8 +205,26 @@ exists.
 ## Rule 3: remembered size and position
 
 Saved: the window's client geometry (its normal geometry while maximised or
-full screen), its frame margins, the name of its screen, and whether it was
-maximised. At start-up, `restorePlacement()` decides where it goes:
+full screen), its frame margins, the name of its screen, that screen's
+scaling and top-left corner, and whether it was maximised. At start-up,
+`restorePlacement()` decides where it goes:
+
+0. If that screen has moved since (`followedScreen()`), the window moves
+   with it. Global coordinates start at the primary screen's corner (on
+   macOS the display with the menu bar), so every screen's position changes
+   when another one becomes primary: a MacBook closed with an external
+   display attached, the menu bar dragged to another display, a laptop
+   unplugged from its big screen. The window then comes back at the same
+   place on the same screen, rather than at its old coordinates. Not when
+   two screens share the name (two monitors of one model), or for settings
+   saved before the corner was.
+
+   If that screen's scaling has changed since (Windows' display settings
+   went from 125 % to 150 %, say), the window keeps its *physical* size and
+   place on it (`rescaledPlacement()`): a window that filled the left half
+   of the screen still fills the left half, instead of coming back a fifth
+   larger and being shrunk to fit. Settings saved before the scaling was
+   remembered come back as before.
 
 1. If the saved window (client area and title bar) lies wholly on the screens'
    available areas as they are now, including across two monitors side by
@@ -163,8 +243,45 @@ maximised. At start-up, `restorePlacement()` decides where it goes:
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
 
+**While the player runs**, a monitor can go too (a laptop unplugged from its
+big screen, a resolution lowered, the screens rearranged). Windows and macOS
+move windows off a monitor that is gone; X11 window managers may not. So
+after any change to the screens, once they have kept still for 0.3 s, a
+normal window that is lost (`isWindowLost()`: less than half of it on the
+screens' available areas, or under 100 px of its title bar, so it can't be
+grabbed) is placed again by the same steps 2-4. So is a window now larger
+than the screen it is on (`isWindowTooLarge()`: its client area and title
+bar wider or taller than that screen's available area, and not wholly on
+the screens): the screen got smaller under it, by a lower resolution, a
+larger scaling (Windows keeps a window's logical size then, while the
+screen's shrinks), a smaller monitor in place of a larger one, or one of
+two monitors the window was stretched across unplugged. It is shrunk onto
+that screen, keeping its shape, as a start-up would do, instead of sticking
+out past the screen's edges with its controls out of sight; as at a
+start-up, the size the user chose stays the remembered one (below), so a
+screen that is smaller only for a while doesn't take it away. A window the
+user left hanging partly off an edge, title bar in reach, stays where it
+is, and so does one across two monitors side by side, wholly on them.
+Maximised and full-screen windows are left to the system, until they are
+made normal again: the system then puts back the normal place it
+remembered, which may be on the monitor that went (X11 window managers do
+this), so the same check runs 0.3 s after any change back to normal (from
+maximised, full screen or minimised).
+
+**What is saved stays until the user changes the window.** If the start had
+to adjust the saved placement (another scaling, other screens), the window
+saves nothing until it is moved, resized, maximised or fitted: a start at the
+old scaling, or with the old screens, gets the old placement back exactly,
+rather than a size rounded or shrunk at each start. The same holds after a
+window was shrunk onto a screen that got smaller while the player ran: with
+the larger screen back, the next start opens at the size the user chose. (A
+window manager that nudges the window by a pixel or two doesn't count as a
+change.) A window moved because it was lost is different: its new place is
+saved.
+
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
-`window/` (x, y, width, height, frame margins, screen, maximized). Missing or
+`window/` (x, y, width, height, frame margins, screen, scale, screenX,
+screenY, maximized). Missing or
 absurd positions and sizes count as nothing saved; unreadable frame margins
 as none; anything but `true` as not maximised.
 
@@ -174,20 +291,22 @@ is moved wholly onto one at the next start.
 
 ## Rule 4: Fit sets the remembered size
 
-After Fit is applied, by the user or by itself, `placementAfterFit()` gives
-the placement to save, so the fitted size survives a restart; keep-size then
-keeps it for every file opened afterwards. Fit that did nothing (audio) changes nothing.
+After Fit is applied, `placementAfterFit()` gives the placement to save, so
+the fitted size survives a restart; keep-size then keeps it for every file
+opened afterwards. Fit that did nothing (audio) changes nothing.
 
 ## In the app
 
 `src/ui/WindowSizer` applies these rules to the player window; `MainWindow`
-only creates it and calls it. It resizes the window at start-up, when the
-user presses Fit, and, with the automatic Fit on (`setAutoFit()`), when the
-player reports that a video started (`MpvPlayer::videoStarted`: the first
-frame of each file is up, or its size changed while playing).
+only creates it and calls it. It resizes the window
+only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
 
 - **Start-up:** `restore()` sets the remembered geometry before the window is
   shown; `showRestored()` then shows it, maximised if it was.
+- **Monitors changing:** it listens for screens added or removed and for
+  screens' geometry and available-area changes, and 0.3 s after the last one
+  (`kScreenSettleMs`) brings a lost window back (rule 3, above). The move is
+  saved like any other.
 - **Remembering:** it watches the window's moves, resizes and state changes
   and saves the placement 0.4 s after they stop, on close, and when the
   window is destroyed. A minimised window is not saved. In full screen it
@@ -199,10 +318,13 @@ frame of each file is up, or its size changed while playing).
   state, or 2 s pass on macOS (0.3 s elsewhere, where some changes are
   never reported: Windows leaving full screen, Linux without a window
   manager), the change is unconfirmed: the placement is not saved and a Fit
-  waits.
-- **Fit** (the control bar's button, **F**, the right-click and macOS menus):
-  - Only the title bar counts as chrome: the controls and the playlist float
-    over the video. Chrome is measured as whatever the window holds around
+  waits. If the system reports the state while the change is being made
+  (Qt on macOS un-zooms a maximised window at once, and says so before the
+  window's own state event), the change counts as done straight away, so a
+  Fit from maximised doesn't wait the 2 s.
+- **Fit** (the control bar's button, **W**, the right-click and macOS menus):
+  - Nothing inside the window counts as chrome: the controls and the
+    playlist float over the video. Chrome is measured as whatever the window holds around
     the video area, so a menu bar or a docked panel would be counted.
   - `sourceHeight` comes from mpv's `video-out-params` (`h`, or `w` when the
     video is turned by 90 or 270 degrees): what the video output uses.
@@ -212,8 +334,8 @@ frame of each file is up, or its size changed while playing).
     gets a usable window that Windows accepts, with bars at its sides.
   - From maximised or full screen the window goes back to normal first, and
     Fit runs once that change is confirmed (above). If another file starts
-    meanwhile, with a video of another size, the Fit is dropped: it was for
-    the old one (the automatic Fit then follows for the new one).
+    meanwhile, with a video of another size, the Fit is dropped: it was
+    for the other file.
   - The fitted placement is saved at once (rule 4). After a Fit that
     followed leaving full screen or maximised, if 0.4 s later the window
     has a size the system put back (an animation finishing, a window
@@ -222,13 +344,41 @@ frame of each file is up, or its size changed while playing).
     full-screen or maximised size, or a frame filling the free screen area
     (2 px of slack for rounding). A move, or a resize to any other size,
     even within those 0.4 s, is the user's and is kept.
+  - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
+    the window in steps of one logical pixel, which are 2 physical pixels
+    there, and the window manager cuts any other size down by a pixel: a bar
+    again. Fit then picks only sizes that are whole steps
+    (`FitRequest::logicalPixelSteps`), looking up to 32 logical pixels in,
+    and `WindowSizer` makes the window's minimum size a whole number of
+    steps too (window managers such as openbox count the steps from it).
+    Windows and macOS make any size asked for, so nothing changes there.
   - Each Fit logs the video size, the window chosen, the screen and whether
     there is a bar, and warns if the video area's physical size differs from
-    the one Fit computed.
+    the one Fit computed, or if 1 s later the window system has made the
+    video area another size than asked.
 
 `tests/tst_window_size.cpp` tests all this in the real window: on Linux
 under a virtual display (CI does), and on Windows and macOS on the real
-desktop (BUILDING.md, "Tests").
+desktop (BUILDING.md, "Tests"). `tests/tst_screens.cpp` does the same with
+two monitors (Linux only: one virtual display split into two RandR monitors,
+which it unplugs and plugs back in with the build's own `vp_xrandr`, or
+`xrandr` where that is missing): restored on the second
+monitor; restored after that monitor is gone, at its size or shrunk to the
+screen that is left; brought back when the monitor is unplugged while the
+player runs, also when the window was maximised or full screen there and
+is made normal afterwards (by the player, or by the window manager, which the
+test plays by setting `_NET_WM_STATE`), including when the player's change
+back to normal is confirmed only after the check that follows it, as on
+macOS (`WindowSizer::setStateChangeTimeoutForTests()` makes confirmation
+slower than `kScreenSettleMs`); shrunk onto its monitor when that monitor is
+swapped for a smaller one while the player runs (Qt 6.4 on X11 doesn't
+report a monitor's new size when it is resized in place, so the test plugs
+a smaller one in over it and unplugs it), its title bar counted (a
+frame remembered from the last run stands in for the window manager's),
+the size the user chose still the remembered one when the larger monitor
+comes back, a change of theirs after the shrink remembered again, and left
+alone across both monitors; and Fit sized to the screen holding most of the
+window.
 
 ## Calling the rules directly
 
@@ -267,7 +417,7 @@ if (fit.valid) {
 // Whenever the user moves or resizes the window (debounced), and on close:
 // save {normalGeometry(), frame margins, screen()->name(), isMaximized()}.
 // Measure the frame margins while the window is normal: in full screen they
-// are zero. On file load, resize only by the automatic Fit (rule 1).
+// are zero. Never resize on file load (rule 1).
 ```
 
 Notes for that work:

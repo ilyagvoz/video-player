@@ -6,10 +6,10 @@
 # of the machine that installs them (macOS 26 on GitHub's macos-latest), so an
 # app that bundles them refuses to start on older Macs.
 #
-# Result: one self-contained libmpv.2.dylib (FFmpeg, libplacebo, libass and
-# the rest linked in statically, like the Windows libmpv-2.dll) plus headers,
-# in <out>/<arch>/ for each architecture, and in <out>/universal/ one copy
-# holding every architecture built. Configure the app with
+# Result: one self-contained libmpv.2.dylib (FFmpeg, libplacebo, libass,
+# libopenmpt and the rest linked in statically, like the Windows
+# libmpv-2.dll) plus headers, in <out>/<arch>/ for each architecture, and in
+# <out>/universal/ one copy holding every architecture built. Configure the app with
 # -DMPV_DIR=<out>/universal.
 #
 # Usage:  packaging/macos/build-libmpv.sh [--out DIR] [--min-macos 13.0] [--arch arm64] [--arch x86_64]
@@ -62,6 +62,8 @@ FRIBIDI_VER=1.0.16
 FRIBIDI_SHA256=1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c
 DAV1D_VER=1.5.1
 DAV1D_SHA256=401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21
+LIBOPENMPT_VER=0.8.10   # the same release as in the Windows libmpv
+LIBOPENMPT_SHA256=976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2
 
 # --- helpers --------------------------------------------------------------------
 log() { printf '\n=== %s\n' "$*"; }
@@ -184,11 +186,47 @@ build_dav1d() {   # AV1 decoder (FFmpeg's own AV1 decoder needs hardware support
     stamp_set dav1d "$id"
 }
 
+build_libopenmpt() {   # tracker music (.mod, .xm, .it, .s3m); FFmpeg has no reader of its own
+    local id="libopenmpt-$LIBOPENMPT_VER-1"
+    stamp_ok libopenmpt "$id" && return 0
+    fetch "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-$LIBOPENMPT_VER+release.autotools.tar.gz" \
+        "libopenmpt-$LIBOPENMPT_VER.tar.gz" "$LIBOPENMPT_SHA256"
+    unpack "libopenmpt-$LIBOPENMPT_VER.tar.gz" libopenmpt
+    local host=()
+    [[ $CROSS == 1 ]] && host=(--host="$HOST_TRIPLE")
+    fresh_dir "$BUILD/libopenmpt"
+    # The library alone. Its optional libraries (zlib, mpg123, Ogg Vorbis)
+    # only unpack sounds inside rarer kinds of module (MO3, OXM, J2B), not
+    # .mod, .xm, .it or .s3m, so the build needs nothing more.
+    # libopenmpt is C++: CXXSTDLIB_PCLIBSPRIVATE puts the C++ library
+    # (libc++ on macOS) in libopenmpt.pc, so the C code that links it
+    # statically (FFmpeg's configure check, libmpv) links that too.
+    (cd "$BUILD/libopenmpt" && "$SRC/libopenmpt/configure" \
+        --prefix="$PREFIX" --disable-shared --enable-static \
+        --disable-openmpt123 --disable-examples --disable-tests \
+        --disable-doxygen-doc --disable-doxygen-html \
+        --without-zlib --without-mpg123 --without-ogg --without-vorbis --without-vorbisfile \
+        CXXSTDLIB_PCLIBSPRIVATE="-lc++" \
+        ${host[@]+"${host[@]}"})
+    make -C "$BUILD/libopenmpt" -j "$JOBS"
+    make -C "$BUILD/libopenmpt" install
+    stamp_set libopenmpt "$id"
+}
+
 build_ffmpeg() {
-    local id; id="$(recipe "ffmpeg-$FFMPEG_VER-1" dav1d)"
+    local id; id="$(recipe "ffmpeg-$FFMPEG_VER-2" dav1d libopenmpt)"
     stamp_ok ffmpeg "$id" && return 0
     fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" "ffmpeg-$FFMPEG_VER.tar.xz" "$FFMPEG_SHA256"
     unpack "ffmpeg-$FFMPEG_VER.tar.xz" ffmpeg
+    # FFmpeg's check for libopenmpt links "-lstdc++", which macOS no longer
+    # has (Apple's C++ library is libc++), so the check would fail. Drop it:
+    # libopenmpt.pc already names libc++ (see build_libopenmpt).
+    local conf="$SRC/ffmpeg/configure"
+    perl -pi -e 's/(openmpt_module_create) -lstdc\+\+ && append libopenmpt_extralibs "-lstdc\+\+"/$1/' "$conf"
+    if grep -n 'libopenmpt.*-lstdc++' "$conf"; then
+        echo "error: could not remove -lstdc++ from FFmpeg's libopenmpt check in $conf" >&2
+        exit 1
+    fi
     local cross=()
     if [[ $CROSS == 1 ]]; then
         cross=(--enable-cross-compile --target-os=darwin --arch="$ARCH")
@@ -203,7 +241,7 @@ build_ffmpeg() {
         --disable-autodetect \
         --enable-zlib --enable-bzlib --enable-iconv \
         --enable-videotoolbox --enable-audiotoolbox \
-        --enable-libdav1d \
+        --enable-libdav1d --enable-libopenmpt \
         --cc="clang -arch $ARCH" --cxx="clang++ -arch $ARCH" \
         --extra-cflags="-mmacosx-version-min=$MIN_MACOS -I$PREFIX/include" \
         --extra-ldflags="-mmacosx-version-min=$MIN_MACOS -L$PREFIX/lib" \
@@ -380,6 +418,7 @@ for a in "${ARCHS[@]}"; do
     log "building libmpv for $a, minimum macOS $MIN_MACOS"
     setup_arch "$a"
     build_dav1d
+    build_libopenmpt
     build_ffmpeg
     build_freetype
     build_fribidi

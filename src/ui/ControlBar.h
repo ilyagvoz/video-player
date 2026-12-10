@@ -1,9 +1,14 @@
 #pragma once
 
+#include <QDeadlineTimer>
+#include <QFont>
 #include <QWidget>
 
+class JumpSlider;
+class QHBoxLayout;
+class QFontMetrics;
 class QLabel;
-class QSlider;
+class QSpacerItem;
 class QTimer;
 class QToolButton;
 class SeekSlider;
@@ -11,7 +16,14 @@ class SeekSlider;
 /// The controls, overlaid on the bottom of the video (docs/design.md, 3):
 ///
 ///   [seek bar ───────────────────●─────────────────────────────────]
-///   [⏮] [⏯] [⏭]  [🔊 ──●──]  12:41 / 33:20   message    [Fit] [☰] [⛶]
+///   [⏮] [⏯] [⏭]  [🔊 ──●──]  12:41 / 33:20  2 of 8 · name  [▣ Fit] [☰] [⛶]
+///
+/// The spot after the time shows what plays ("2 of 8 · name", or just the
+/// name for a single file); a short message (an error, the volume, "Undo")
+/// takes its place for a moment.
+///
+/// In a window too narrow for the volume slider, the volume button stays, and
+/// pointing at it opens the slider upright above it (the volume pop-up).
 ///
 /// It only shows state and reports clicks; MainWindow decides what they do.
 /// Every button is Qt::NoFocus, so Space and the arrow keys always reach the
@@ -25,6 +37,11 @@ public:
     void setPaused(bool paused);
     void setDuration(double seconds);
     void setPosition(double seconds);
+    /// A file that can't be seeked in (`seekable` false): the seek bar takes
+    /// no clicks or drags (SeekSlider::setSeekable()), and a length of 0 is
+    /// shown as unknown, "–:––", not as 0:00. `clockRuns` false: the file's
+    /// clock stands still, so the time played is unknown too.
+    void setSeekable(bool seekable, bool clockRuns = true);
     /// 0..100
     void setVolume(double volume);
     void setMuted(bool muted);
@@ -33,15 +50,65 @@ public:
     void setFitEnabled(bool enabled);
     void setPlaylistVisible(bool visible);
     void setFullscreen(bool fullscreen);
-    /// Shows a short message (e.g. a file that could not be played) for a
-    /// few seconds.
-    void showMessage(const QString &text);
+    /// Shows a short message (e.g. a file that could not be played) for
+    /// `ms` milliseconds, in place of what plays. If `name` (a file name) is
+    /// part of `text`, a message too long for the bar shortens the name and
+    /// keeps the rest whole. Shown over an Undo offer, it leaves the Undo
+    /// button in place, and the offer's message returns after it.
+    void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString());
+    /// The whole message showing now (the short one, else the Undo offer's);
+    /// empty with none.
     QString message() const;
+    /// The text the bar draws for it now, shortened to fit if need be.
+    QString shownMessage() const;
+    /// A message with an Undo button beside it, for `ms` milliseconds;
+    /// undoClicked() if it is pressed. Later short messages don't hide it.
+    void showUndo(const QString &text, int ms = kUndoMs);
+    /// Takes the Undo button (and its message) away now.
+    void hideUndo();
+    bool isUndoShown() const;
+    /// What plays: "2 of 8 · name", or the name alone; empty with nothing.
+    /// If `name` (the file name) is part of `text`, a bar too narrow for it
+    /// all shortens the name only and keeps "2 of 8 · " whole.
+    void setNowPlaying(const QString &text, const QString &name = QString());
+    QString nowPlaying() const { return m_nowPlayingText; }
 
-    /// True while the user drags the seek or volume slider.
+    static constexpr int kMessageMs = 6000;
+    static constexpr int kUndoMs = 8000;
+
+    /// True while the user drags the seek or volume slider, the volume
+    /// pop-up is open (it closes itself once the pointer has left it), or
+    /// one of the bar's controls has the keyboard focus.
     bool isInteracting() const;
+    /// True while one of the bar's controls has the focus (only Tab gives
+    /// it one): the bar stays shown meanwhile.
+    bool hasKeyboardFocus() const;
+    /// The bar's controls in the order Tab walks them.
+    QList<QWidget *> tabOrder() const;
+
+    /// Whether the volume pop-up is open now.
+    bool isVolumePopupShown() const;
+
+    /// The narrowest the bar can be with play, previous, next and the volume
+    /// button all shown (the controls that are never hidden). The window
+    /// keeps at least this much room for the bar.
+    int essentialWidth() const;
 
     static QString formatTime(double seconds);
+    /// `text` shortened to `room` pixels in `fm`: if `name` is part of it,
+    /// the name is shortened in the middle and the rest kept whole (while a
+    /// few letters of the name still fit); otherwise the end is cut. For
+    /// "2 of 8 · name", fewer than kNameLetters letters of the name leave
+    /// "2 of 8" alone.
+    /// Too little room for even that many letters (or all of a shorter
+    /// text) gives an empty string, never a stub like "…" or "3 o…"; and
+    /// the place in the list shows whole or not at all.
+    static constexpr int kNameLetters = 6;
+    static QString fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room);
+    /// The narrowest room in which fitText() shows `text` readably (0 for
+    /// none): what the bar keeps for the label before it shows the volume
+    /// slider.
+    static int readableRoom(const QFontMetrics &fm, const QString &text, const QString &name);
 
 signals:
     void playPauseClicked();
@@ -56,38 +123,83 @@ signals:
     void fitClicked();
     void playlistClicked();
     void fullscreenClicked();
+    void undoClicked();
+    /// The Undo offer's time ran out (showUndo()): the button has gone.
+    /// Not sent when hideUndo() or a press takes it away.
+    void undoExpired();
     /// Something the user should see appeared (a message).
     void attentionNeeded();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void moveEvent(QMoveEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private:
-    /// In a narrow window, hides the least needed controls (volume slider,
-    /// time, Fit, previous/next) so the rest, fullscreen and playlist
-    /// included, stay usable.
+    /// In a narrow window, hides the least needed controls first: the volume
+    /// slider (as soon as it would leave what plays no readable room), then
+    /// the time, Fit, the playlist button and fullscreen (each has a key).
+    /// Play, previous, next and the volume button are never hidden: without
+    /// the slider, the button opens the volume pop-up.
     void fitControlsToWidth();
+
+    /// The volume pop-up: opened by pointing at the volume button while the
+    /// slider beside it is hidden; closed a moment after the pointer has
+    /// left both, or at once when the slider shows again.
+    void showVolumePopup();
+    void placeVolumePopup();
+    void hideVolumePopup();
+    bool pointerOnVolume() const;
 
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
     void updateTime();
     void updateVolumeIcon();
+    void updateInfo();
+    void clearMessage();
 
     SeekSlider *m_seek;
     QToolButton *m_previous;
     QToolButton *m_playPause;
     QToolButton *m_next;
     QToolButton *m_mute;
-    QSlider *m_volume;
+    JumpSlider *m_volume;
+    QWidget *m_volumePopup = nullptr;      // a sibling of the bar, over the video
+    JumpSlider *m_popupVolume = nullptr;   // the upright slider in it
+    QTimer *m_popupCloseTimer = nullptr;
     QLabel *m_time;
     QLabel *m_message;
+    QLabel *m_nowPlaying;
+    QToolButton *m_undo;
+    QString m_nowPlayingText;
+    QString m_nowPlayingName;   // the file name within it
     QToolButton *m_fit;
     QToolButton *m_playlist;
     QToolButton *m_fullscreen;
+    QHBoxLayout *m_buttons = nullptr;
+    QSpacerItem *m_gapAfterNext = nullptr;   // before mute and volume
+    QSpacerItem *m_gapAfterVolume = nullptr; // before the time
+    QSpacerItem *m_gapAfterTime = nullptr;
     QTimer *m_messageTimer;
+    QTimer *m_undoTimer;
+    QString m_messageText;      // the short message, while it shows
+    QString m_messageName;      // the file name in it, shortened first
+    QString m_undoText;         // the Undo offer's message, while offered
+    QString m_heldText;         // a longer message a brief one interrupted
+    QString m_heldName;
+    QDeadlineTimer m_heldUntil; // when it would have ended
+    int m_messageRoom = 0;      // room made for the message showing
+    int m_labelNeed = 0;        // readableRoom() of what plays, for:
+    QString m_labelNeedText;
+    QString m_labelNeedName;
+    QFont m_labelNeedFont;
     double m_duration = 0.0;
     double m_position = 0.0;
+    bool m_seekable = true;
+    bool m_clockRuns = true;
+    bool m_seekDragged = false;   // the handle moved since it was grabbed
     double m_volumeLevel = 100.0;
     bool m_muted = false;
 };

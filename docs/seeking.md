@@ -1,0 +1,399 @@
+# Seeking: keys, the seek bar, and files that are hard to seek in
+
+What happens when the user moves through a file, why, and how it is
+measured. The numbers are in the pull request that brought this in and in
+the project's seeking report; `tests/tst_seek.cpp` reproduces them.
+
+## The rules
+
+| Input | What the player does |
+|---|---|
+| Right / Left, one press | An **exact** seek 5 s on (Shift: 30 s). 5 s is 5 s, even where keyframes are far apart. |
+| Right / Left **held down** (or pressed faster than every 200 ms) | Each repeat is a **keyframe** seek, which shows a picture fast however far apart keyframes are; every press still counts 5 s. 250 ms after the last repeat, an exact seek lands exactly where the presses lead (ten repeats: exactly 50 s on). |
+| A click on the seek bar | One exact seek to the clicked time (it used to seek twice, on press and on release). |
+| Dragging the handle | Keyframe seeks while it moves, so the picture follows; letting go lands exactly where the handle is. |
+
+Two things make bursts (a held key, a drag) show pictures as they go:
+
+- **Pacing** (`MpvPlayer::seekTo`). While a keyframe seek runs, the next
+  one waits for it to show its picture, and only the newest waiting seek is
+  kept. Without this, each new seek cancels the one before it before
+  anything is drawn: holding Right on a 4K file with keyframes 20 s apart
+  showed no picture for as long as the key was held. An exact seek, which
+  can decode for seconds, is replaced at once by the next one instead.
+- **Never backwards.** Going forward from a picture at 20 s with the next
+  keyframe at 40 s, a keyframe seek to 25 s shows 40 s; the one to 30 s
+  would show 20 s again. A keyframe seek that would move the picture
+  against the way the seeks go is skipped; the picture waits until the
+  seeks pass it, and the final exact seek lands on the target.
+
+## The bar and the time stay honest
+
+- While a seek runs, the bar and the time show **where it goes**
+  (`MpvPlayer::position()`), and never jump back to where the picture was
+  before the seek finished. Once it is done they show where the picture is.
+- **Paused on a song** (no picture, or a still one like a cover), mpv's
+  time after an exact seek reads short of where the seek went by the sound
+  output's buffer (0.2 s with `ao=null`; not measured on real Windows or
+  Mac sound devices), though playback resumes at the target. Counting each
+  press from that reading lost the buffer every time: five presses of Right
+  went 24.0 s, not 25. So, paused on sound alone after an exact seek that
+  landed, the bar, the time and the next press go by the target, until
+  playback or the next seek (`MpvPlayer::m_seekHeld`). Video goes by its
+  picture's time, as before. The next seek ends the hold even when it
+  isn't made: a drag back from a held jump to a place between mpv's short
+  reading and the target is a keyframe seek back that mpv's reading has
+  already passed, so it isn't sent and nothing moves. The time is then mpv's reading, as after every
+  keyframe seek paused on a song (under 0.2 s from the target with
+  `ao=null`), until the drag ends and its exact seek lands and holds again.
+- **Played again** from there, mpv's first time is still the short one and
+  its next is the target, so the bar flicked back about 0.15 s for a moment.
+  Now the bar, the time and a press keep the target until mpv's time
+  reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
+  short of it (mpv was moved without the player asking), or the next seek
+  or file comes.
+- **Only a little short:** the target counts only while mpv reads at most
+  1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
+  is 5 s or more). Further short, the seek didn't move the sound, and the
+  place is where mpv says. So on a **still picture** with no sound (an image
+  behind a video file's name; the app skips picture files when they are
+  opened), Right and Left do nothing: the time stays 0:00, as Right at the
+  end of a song stays at the end. Before, five presses showed 0:25 on a
+  picture with no length. (For the 15 ms the seek takes, the time shows the
+  5 s it asked for, as it did before the hold was added.)
+- **MPEG-TS and MPEG-PS** files have no index; FFmpeg finds the keyframe
+  after the target, not before it, so an exact seek showed a picture up to
+  a keyframe gap too late (9 s in a TS with 10 s between keyframes). When an
+  exact seek lands more than 0.3 s late, the player seeks again starting
+  earlier (mpv's `hr-seek-demuxer-offset`: the lateness plus 1 s, doubling,
+  at most 60 s, for that file only). From then on that file's seeks land on
+  the first try.
+- **ADPCM WAVs whose header misstates their bytes per second** (IMA and
+  Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
+  that figure alone, and FFmpeg's own encoder (every release up to 8.1)
+  writes 16000 there whatever the codec makes. In a 30 s IMA ADPCM WAV it
+  made, a skip to 20 s read from 29 s while the clock showed 20 s, and the
+  file ended 0.7 s later; in an 8 kHz Microsoft ADPCM WAV the same skip
+  went past the end and playback stood still. For these two codecs the true
+  figure follows from the header (block size, samples per block, rate), so
+  the player hands such a file to mpv through a read-only stream of its own
+  (`vpwav://`, `src/player/WavHeaderFix.h`) that reads it as it is, with
+  only those four header bytes put right; files whose figure is within 2 %
+  open as before, and the file on disk is never changed.
+- **RealMedia with RealAudio 14.4 sound, as FFmpeg writes it** (videos,
+  and sound alone, .rm or .ra by FFmpeg's name):
+  FFmpeg's RealMedia writer stamps every 14.4 sound packet 0:00 (it gets
+  the codec's frame length as 0; FFmpeg 6.1, and its code as of December
+  2026). mpv then hears the sound stand still at the start: the picture
+  fell about half a second behind the sound in the first seconds, and after
+  any skip mpv threw away every sound packet as "before the place skipped
+  to", so the rest of the film, and every later skip, played silent. Each
+  14.4 frame is 20 bytes and 20 ms of sound, so the player hands such a
+  file to mpv through a read-only stream of its own (`vpra144://`,
+  `src/player/Ra144TimeFix.h`) that reads it as it is, with only those
+  packets' times put right: 20 ms for each frame before them. It finds the
+  packets as mpv reads, so a file opens as fast as before. With sound
+  alone the clock stood still and any skip ended the file, so it couldn't
+  be skipped through at all (below); read this way its clock runs, a skip
+  lands where it was asked to (to 1, 2.5, 3.5, 5 and 7 s in an 8 s
+  file, paused, each second's tone in place after it), and its length is
+  counted from its frames (`ra144fix::soundSeconds`): its header states
+  an hour (written to a pipe) or none (written to a file). Only files whose
+  first 14.4 packets all say 0:00 go this way; sound whose packets carry
+  their times, as the format means them to, other sound, and RealAudio 1.0
+  (below) open as before, and the file on disk is never changed. Which files go through either stream is
+  decided as mpv opens them, on a thread of their own
+  (`src/player/LocalStreams.h`), so a file on a stalled drive doesn't
+  hold the window.
+- **RealMedia written by FFmpeg** (any sound: 14.4, AC-3, ...) has no
+  index: the header's index offset is 0. FFmpeg then finds a place by a
+  search that reads from the middle of a packet, and it can take bytes of
+  a picture or of the sound for a packet header: the skip lands late, or
+  runs off the end and ends the file (in an 8 s film with AC-3 sound,
+  paused skips to 4.5, 5.5 and 6.5 s did). Reading the whole file ahead
+  is not enough (5.5 s still failed: FFmpeg searches between the
+  keyframes it knows). So for a RealMedia file whose header names no
+  index the player has mpv read it whole ahead of play and find the place
+  among the packets it holds (`demuxer-readahead-secs` and
+  `demuxer-seekable-cache`, for that file only;
+  `src/player/RealMediaIndex.h`). mpv holds at most 150 MB ahead of the
+  place played and 50 MB behind it; a skip further away than that goes
+  to FFmpeg's search, as before. A file whose header names an index
+  (RealProducer's) is opened as any other.
+- **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
+  FFmpeg guesses from its first frames' bitrate: an hour-long file that is
+  quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
+  of the bar went past the end. The player counts the MP3's frames in the
+  background (`medialength::scanMpegAudio`, milliseconds per song) and uses
+  that length when it differs. Seeking itself is exact in those files
+  (checked by ear, see below).
+- **An AVI whose header was never filled in** (written to a pipe or by a
+  capture that stopped) claims 2^30 frames and has no index; FFmpeg then
+  says anything from an hour to 1035 hours. The player counts the AVI's
+  video frames in the background (`medialength::scanAvi`: it reads each
+  chunk's 8-byte header, 0.3 s for a 370 MB file read from disk) and uses
+  that length when it differs. Until the count is in, a length that claims
+  over a day at under 2 KB a second is replaced by an estimate from the
+  rate mpv reads the file at. The length grows if playback passes it (a
+  file still being written). Seeking in such a file works: FFmpeg reads
+  forward to the target, so a click far into a big one can take a few
+  seconds. A merely truncated AVI (an interrupted download) already gets a
+  sensible length from FFmpeg.
+- **Raw Motion JPEG** (.mjpeg, .mjpg: JPEG pictures one after another, as
+  webcams and IP cameras save them) says no length and has no index. The
+  player opens it with FFmpeg's raw Motion JPEG reader (see "Files no seek
+  works in" for the other way FFmpeg reads it), which numbers the pictures
+  25 a second as it reads them and finds a place by reading on to it, once:
+  with mpv 0.37 and 0.42, a seek forward or back lands on the picture at
+  that time (in a 60 s file whose noise changes with every picture, the
+  one FFmpeg decodes there: 26-27 dB alike, 16 dB for the pictures either
+  side of it), in 0.1 s through 150 MB and 1.2-3.6 s through 1.5-3.3 GB in the
+  disk cache, and at once after that. mpv's length is how far it has read
+  (1.4 s at the start). The player counts the pictures in the background
+  (`medialength::countMotionJpeg`: a picture's start marker, skipping its
+  header, so a thumbnail in it doesn't count; about 0.3 s a GB from the
+  disk cache, the disk's own speed otherwise) and shows no length until
+  then. A file over 256 MB first gets an estimate, in milliseconds: the
+  pictures a byte holds, measured at 256 places, times the file's size
+  (`medialength::estimateMotionJpeg`; within 0.3 % in camera-like files of
+  60 s to 10 min, 3-20 % off in files whose scene swaps between still and
+  busy many times). Until the count replaces it, an estimate that playback
+  or mpv's reading passes grows; a seek past the true end ends the file,
+  as at the end of any file. A seek asked for before the file's first
+  picture is shown waits for it (FFmpeg's decoder otherwise takes smaller
+  pictures that follow for one field of interlaced video), but at most
+  5 s: a picture that never comes (a stalled drive) doesn't keep seeking
+  held. The first picture came within 0.1 s of a seek as the file loaded,
+  also beside heavy CPU load, and within 1.35 s with mpv reading 150 MB of
+  the file before it plays (`tst_player`
+  `rawMotionJpegSeekWaitForTheFirstPictureEnds`).
+
+Each of these counts reads about the whole file, which on a slow drive (a
+network share, an old USB stick) takes as long as the drive takes to read
+it: at 10 MB/s, 14 s for a 2-hour MP3, 37 s for a 390 MB AVI, 10 s for a
+96 MB RealAudio file. The app's exit waits for a count still running, so
+each one stops when the player closes or the next file starts: it asks at
+every frame, chunk, packet or picture, every 64 KB across damage in an
+MP3 and every 2 MB across a stretch with no picture in Motion JPEG. On
+such a drive the app then quits within half a second during any of them
+(it waited 6-34 s for these three before). `tst_player`'s
+`lengthScanStopsWithThePlayer` and `motionJpegCountStopsWithThePlayer`
+slow each count down with a pause at each step to show it.
+
+## A seek that can't be made
+
+A live stream, or a file read from a pipe, can be seeked only within what
+mpv has already read. Farther, mpv drops the seek ("Cannot seek in this
+stream" in its log) and never says it is done. The player ends such a seek
+itself, so the clock and the bar go back to where the picture is and play on:
+at once when mpv's log says so, and otherwise a second after mpv took the
+seek, once mpv is no longer seeking (`MpvPlayer::checkSeekIgnored`; a long
+exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
+
+## Files no seek works in
+
+Some formats have no index and no timestamps to find a place by, and
+FFmpeg can't seek in them at all, though mpv calls every local file
+seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac,
+MJPEG under another name than .mjpeg/.mjpg (FFmpeg's guess, "jpeg_pipe";
+see above for those two), Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
+files that start ".ra" 0xfd: 14.4 sound with no packets, an older format
+than the RealMedia FFmpeg writes, with nothing to put right; and RealMedia
+with 14.4 sound alone that isn't read through the stream above). A seek there, even back to the start, ends playback: the
+picture froze, paused, and Play after the end did nothing. Measured with
+mpv 0.37 and FFmpeg 6.1 on 30-second files; a list, not a test seek, since
+a failed seek can't be undone (`medialength::seekingFor`).
+
+In these files the player makes no seek (`MpvPlayer::canSeek`). The arrow
+keys leave the file playing and say "This file can't be skipped through" in
+the bar; the seek bar shows how far the file has played, in grey and with no
+handle, takes no click or drag, and says the same when hovered; an unknown
+length shows as "–:––", not 0:00; and Play after the end, or Previous,
+opens the file again. RealAudio 1.0's clock stands still while it plays
+(mpv reports about -0.3 s throughout), so its time played is "–:––" too,
+and so is a length its header states. RealMedia with RealVideo, or with
+AC-3 sound alone, seeks, also with a stated hour, and FFmpeg's RealMedia with
+14.4 sound, alone too, is read with its times put right and seeks (above).
+
+The same old format holds other sound too: a bare .ra of RealAudio 2 to 5
+(header version 4 or 5) with 28.8, Cook, Sipro or ATRAC3 sound. Its sound
+gets times, so its clock runs and the length its header's bitrate gives
+shows, but FFmpeg can't seek in it either, and the app reads every file of
+the old format through a stream of its own that can't seek (`RealAudio1.h`):
+mpv answers any seek "Cannot seek in this stream". So a file read through
+that stream can't be seeked in, whatever its format says
+(`MpvPlayer::updateSeeking`): no seek bar to click, and Play after the end
+opens it again (`noise_ra288_v4.ra`, tst_player and tst_window).
+
+## What stays slow
+
+An exact seek must decode every frame from the keyframe before the target.
+In a 4K 10-bit HEVC file with 20 s between keyframes, decoded in software
+on a 4-core machine, that is 2-4 s per press, and up to 6 s for the exact
+landing after a held key or a drag (the target can be nearly 20 s past the
+keyframe); the bar and time move at once, the picture follows when it is
+decoded. With hardware decoding (the default
+on Windows and macOS) it is several times faster, and ordinary files (a
+keyframe every 1-10 s) take a few hundred milliseconds or less. Showing a
+keyframe's picture first would jump the picture back or forward by up to
+the keyframe gap and then again, which is worse than waiting.
+
+## Measuring
+
+`tst_seek` drives the real window and times each input to the first new
+picture on screen (mpv's playback-restart, and the frame the video widget
+drew for it; see "A busy machine" below):
+
+```sh
+VP_SEEK_FILES=/path/a.mkv,/path/b.ts VP_SEEK_REPORT=seek.jsonl \
+QTEST_FUNCTION_TIMEOUT=3600000 xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./build/bin/tst_seek measure
+```
+
+Scenarios, per file: five single presses of Right, of Left and of
+Shift+Right; Right held for 3 s (a press every 33 ms after 500 ms, as a
+keyboard repeats); five clicks on the bar; a 2 s drag over half the bar.
+It prints one line each: time to the first picture (median and worst),
+pictures shown while a key was held or the handle dragged (and how many of
+them were new: a burst of keyframe seeks can show one keyframe many times;
+with `VP_SEEK_PIXELS=1` "new" is judged by what was on screen), the longest
+wait between them, the time from letting go to the last picture, and how
+far from the asked-for place it landed. The time to the last picture
+counts until the exact seek that ends a burst is done, which on a slow file
+can be seconds after the last keyframe picture. The harness reads where a
+seek landed when mpv says it is done, never with a call that waits on mpv:
+such a call waits for the next seek to finish, and held the window, and the
+input being measured, for 0.2 s at a time. `VP_SEEK_MPV="name=value ..."` sets
+mpv options for a run; `VP_SEEK_ONLY=drag` runs only the scenarios with
+that in their name; `VP_SEEK_TRACE=1` prints every picture.
+
+`QT_LOGGING_RULES="vp.seek.debug=true"` (the app, or any test) logs every
+seek the player handles: asked for (exact or keyframe, and from where),
+sent to mpv, taken, done, and where the picture landed; keyframe seeks not
+made because the picture is already past them; and seeks that waited too
+long for a picture. Its `[12345]` is the clock that `VP_SEEK_TRACE` prints
+too (milliseconds), so the two read together. That log is how a check that
+failed on a busy machine is told apart from a seek that was lost: see
+"A busy machine" below.
+
+The files we measure with are made with FFmpeg (they are too big for the
+repository):
+
+```sh
+# a normal 1080p H.264 film-like file, 10 min
+ffmpeg -f lavfi -i "testsrc2=s=1920x1080:r=25,noise=alls=8:allf=t" -t 600 \
+  -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p base_1080p_h264.mp4
+# 4K 10-bit HEVC, 20 s between keyframes, 3 min
+ffmpeg -f lavfi -i "testsrc2=s=3840x2160:r=24,noise=alls=6:allf=t,format=yuv420p10le" -t 180 \
+  -c:v libx265 -preset ultrafast -crf 26 \
+  -x265-params "keyint=480:min-keyint=480:scenecut=0" -tag:v hvc1 hevc_4k_10bit_longgop.mp4
+# 2 hours, small
+ffmpeg -f lavfi -i "testsrc2=s=320x180:r=25" -f lavfi -i "sine=f=440:r=44100" -t 7200 \
+  -c:v libx264 -preset ultrafast -crf 28 -c:a aac -b:a 64k long_2h_180p.mp4
+# AVI with no index at all (written to a pipe)
+ffmpeg -f lavfi -i "testsrc2=s=640x360:r=25" -f lavfi -i "sine=f=440:r=44100" -t 1800 \
+  -c:v mpeg4 -q:v 5 -g 250 -c:a libmp3lame -b:a 128k -f avi pipe:1 > noindex_360p_mpeg4.avi
+# MPEG-TS, 720p, 10 s between keyframes, 30 min
+ffmpeg -f lavfi -i "testsrc2=s=1280x720:r=25,noise=alls=6:allf=t" -f lavfi -i "sine=f=440:r=48000" \
+  -t 1800 -c:v libx264 -preset ultrafast -crf 26 -g 250 -c:a aac -b:a 128k ts_720p_h264.ts
+# VBR MP3 without a Xing header, 60 min: a rising tone (its pitch tells the
+# true time: 100 + 3t Hz), quiet first half, noisy second half
+ffmpeg -f lavfi -i "aevalsrc='0.3*sin(2*PI*(100*t+1.5*t*t))+if(gte(t,1800),0.25*(2*random(0)-1),0)':s=44100:d=3600" \
+  -c:a libmp3lame -q:a 2 -write_xing 0 vbr_noxing_60min.mp3
+```
+
+The MP3's true position after a seek is checked by ear, in effect: decode
+half a second there (`mpv --start=T --length=0.6 --af=format=s16 --ao=pcm`)
+and read the tone's pitch; it matched every asked-for time to 0.3 s.
+
+## In CI
+
+`tst_seek` without `VP_SEEK_FILES` runs on `tests/data/seek_longgop.mp4`
+(640x360, a keyframe every 20 s, 540 KB), a small stand-in for big files, in
+about 20 s. It checks what can't depend on the machine's speed: a held key
+shows at least three new pictures and then lands exactly, a click seeks once, the bar
+shows the target at once and never jumps back, a drag shows pictures and
+lands on the handle; and, with loose limits, that a single exact press takes
+less than 4 s; and that a held key's repeats ask for keyframe seeks, not
+exact ones. `tst_player` checks that exact seeks land in an MPEG-TS
+(`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
+target-while-seeking position, and the AVI frame count (`noindex.avi`).
+In a few milliseconds it checks that a skip to 1 s in a 6 s IMA ADPCM WAV
+with FFmpeg's header (written by the test, a different tone each second)
+plays the last 5 s with each second's tone in place (the sound goes to a
+file, mpv's `ao=pcm`; before the fix 2.1 s were heard), and which WAV
+headers get put right; the same for a skip to 5 s in an 8 s RealVideo
+file with 14.4 sound written by FFmpeg (`rv10_ra144_piped.rm`: the last
+3 s, each second's tone in place; before the fix none was heard; it also
+checks that such a file is read to its end ahead, and the next file
+isn't), and which RealMedia files get their sound's times put right;
+for 14.4 sound alone (`tone_steps_ra144_piped.rm`), that skips paused
+(one, back, and three in a row) end where asked, each second's tone in
+place after them, that its length is its frames' and not the stated hour,
+and that RealAudio 1.0 (`tone_ra144_v1.ra`) still can't seek (Windows'
+newer libmpv plays no RealAudio 1.0 at all: its first seek, to the start,
+fails and the file ends with nothing played; that part is skipped there);
+and that neither check holds the window (a FIFO named `.wav` or `.rm`).
+`tst_window` checks that the arrow key skips 5 s in that file, landing
+there, and its sound plays on from there, and that the arrow keys skip 5 s
+there and back in the file of 14.4 sound alone, which shows its length. It
+also checks, in about 6 s, what holds on any machine and fails if its part
+of the player is taken out: pacing (three keyframe seeks at once show the
+first one's picture, then the last one's) and the skipped backward keyframe
+seek; that during playback the bar is never sent the old place while a seek
+runs; that a seek sent as a file opens isn't ended by the file's first
+picture (made sure with `tests/HoldMpv.h`, not left to timing); that exact
+seeks a few milliseconds apart aren't taken for late ones; and that a seek
+in a stream that can't be seeked there ends, with mpv's log on and off (not
+sooner than a second without it), after which relative seeks count from the
+picture again. In about 4 s it checks that five 5 s presses paused on a song
+(a 40 s WAV it writes) go 25 s and five back return, also on a 2 s FLAC
+with a cover, with the bar on the target, and that after playing a press
+counts from where playback is. In about 9 s more it checks the rest of
+that hold, each part made to happen, not left to timing: on a still picture
+with no length seven presses leave the time at 0; played again after
+paused jumps, three times, no time the bar or `position()` is given goes
+back; the moment playback starts again the time is the target and a jump
+then counts from it; mpv's time coming in up to 1 s below the target
+(mpv moved there behind the player's back) never sends the bar back, and
+mpv moved further away is followed at once; a jump on a
+playing song isn't held (the bar moves on); and a new file, opened while
+paused after a jump or the moment playback starts again, has its own time
+and its first jump counts from there; and a keyframe seek that isn't made
+ends the hold, after which finishing it lands exactly. In about 2 s more it checks that a slow exact seek isn't cut
+short: a filter (`vf=lavfi=[realtime=speed=10]`, with
+`hr-seek-framedrop=no`) lets mpv decode at most ten times as fast as the file
+plays, so a seek 195 frames past its keyframe takes about 2 s on any machine,
+twice the player's wait for a seek mpv dropped.
+
+The small file decodes fast, so the held-key and drag checks there pass on
+the old player too; the difference they guard shows only on big files
+(measured above). What the small file does catch: a click that seeks twice,
+a bar that lags its seek, and a burst that doesn't land exactly.
+
+### A busy machine
+
+Beside full CPU load on the two cores it ran on, `heldKeyShowsPicturesThenLandsExactly`
+and `timeShowsTheTargetAtOnce` failed in most runs: a held key "landed" 10.8
+or 15.8 s short, or the time check waited 20 s for a picture. The seek log
+showed the player right every time: the last seek landed exactly on its
+target and mpv drew it. The harness missed that picture. mpv sends
+playback-restart only once the window has drawn the seek's picture (it
+waits up to 0.2 s for that), so that frame came first; the harness counted
+the next one, and while paused there was a next one only if something else
+made the window draw again (on an idle machine something usually did,
+30-100 ms later; on a busy one often nothing did). Then the time check
+never saw its picture, and the held key's landing was read from the
+keyframe picture before it.
+
+The harness never asks for a repaint: one would draw mpv's newest frame
+itself and hide a video widget that stops drawing them (paused, the old
+picture would stay on screen while the checks passed). It counts only
+frames the widget drew for mpv. `MpvVideoWidget` counts mpv's requests to
+draw (its update callback) and how many of them its last render answered;
+a frame swap counts if that paint answered new requests, so a repaint of
+the window for the seek bar or the time doesn't. At playback-restart the
+seek's picture is the last such frame since the restart before, if every
+request is answered by then; otherwise it is the next one the widget
+draws. A widget that ignores mpv's requests while paused, or repaints
+without drawing mpv's frame, fails both checks.

@@ -18,10 +18,9 @@ class QScreen;
 /// logical size times the screen's device pixel ratio.
 ///
 /// The owner's rules:
-///  1. Automatic Fit (default): each video that starts is fitted as by the
-///     Fit button. Turned off, keep-size: loading a file never resizes the
-///     window. The picture is then the largest aspect-correct rectangle inside
-///     the video area, centred: scaled up for small videos, down for large ones.
+///  1. Keep-size (default): loading a file never resizes the window. The
+///     picture is the largest aspect-correct rectangle inside the video area,
+///     centred: scaled up for small videos, down for large ones.
 ///  2. Fit button: the window becomes the largest one whose video area has
 ///     exactly the video's aspect ratio and fits the screen's usable area, so
 ///     the picture fills it with no bar on any side.
@@ -52,12 +51,17 @@ using Screens = QVector<Screen>;
 Screens currentScreens();
 Screen screenFromQt(const QScreen &screen, bool primary = false);
 
-/// The part of a window that must stay on a screen's available area: its
-/// client area (`geometry`) plus the title bar. The side and bottom borders
-/// may reach past the edges, as they do when Windows snaps or maximises a
-/// window: on Windows 10 and 11 Qt counts about 8 px of invisible resize
-/// border on those sides as frame. (On macOS there are no side borders.)
-QRect visiblePart(const QRect &geometry, const QMargins &frameMargins);
+/// The whole window as the user sees it: its client area (`geometry`) plus
+/// the frame (title bar and borders), less `hiddenFrame`, the part of the
+/// frame the window system draws nothing in. On Windows 10 and 11 Qt counts
+/// about 8 px of invisible resize border on the left, right and bottom as
+/// frame, of which only a 1 px line shows; WindowSizer measures it. Linux
+/// window managers draw all of their frame, and macOS has only a title bar,
+/// so there it is none. Fit keeps all of this on the screen's available area.
+QRect visiblePart(const QRect &geometry, const QMargins &frameMargins, const QMargins &hiddenFrame = QMargins());
+
+/// `frameMargins` less `hiddenFrame`, side by side, never below 0.
+QMargins visibleFrame(const QMargins &frameMargins, const QMargins &hiddenFrame);
 
 /// Index into `screens` of the screen a window with frame geometry `frame` is
 /// mostly on: the one with the largest overlap. Ties go to the screen holding
@@ -128,9 +132,12 @@ struct FitRequest
     int sourceHeight = 0;
     /// The window's current QWidget::frameGeometry(): picks the screen.
     QRect frameGeometry;
-    /// frameGeometry() minus geometry(): title bar and borders. Only the
-    /// title bar (top) must fit on the screen; see visiblePart().
+    /// frameGeometry() minus geometry(): title bar and borders.
     QMargins frameMargins;
+    /// The part of frameMargins nothing is drawn in (Windows 10 and 11's
+    /// invisible resize borders); it may reach past the screen's edge. All
+    /// the rest of the frame stays on screen; see visiblePart().
+    QMargins hiddenFrame;
     /// Space inside the window around the video widget that is not video:
     /// e.g. a menu bar inside the window (Windows) or a control bar docked
     /// under the video. None when the controls overlay the video.
@@ -140,6 +147,13 @@ struct FitRequest
     /// that large and the picture gets bars (FitResult::exact is false).
     QSize minimumSize;
     FitPlacement placement = FitPlacement::CenterOnScreen;
+    /// The window system makes only client areas whose physical size is a
+    /// whole number of logical pixels' worth: a multiple of qRound(dpr) on
+    /// each side (sizeStepFor()). True on Linux with X11, where Qt asks the
+    /// window manager for resize steps of one logical pixel and the window
+    /// manager cuts any other size down, a bar again (2 at 150 % and 175 %).
+    /// Fit then picks only such sizes. False on Windows and macOS: any size.
+    bool logicalPixelSteps = false;
 };
 
 struct FitResult
@@ -150,9 +164,9 @@ struct FitResult
     /// For QWidget::setGeometry(): client area, logical pixels.
     QRect geometry;
     /// geometry plus the frame margins. Its visiblePart() (client area and
-    /// title bar) lies inside the screen's available area, unless
-    /// minimumSize is larger than that area; side and bottom borders may
-    /// reach past it.
+    /// the frame that shows) lies inside the screen's available area, unless
+    /// minimumSize is larger than that area; only hiddenFrame may reach past
+    /// it.
     QRect frameGeometry;
     /// Logical size of the video widget.
     QSize videoArea;
@@ -163,9 +177,36 @@ struct FitResult
     /// The screen the window was fitted to (index into the screens given).
     int screenIndex = -1;
     QString screenName;
+    /// That screen's top-left corner, remembered with the size so the window
+    /// follows its screen if the screens' positions change (WindowMemory.h).
+    QPoint screenOrigin;
     /// Copied from the request, so the result can be remembered (rule 4).
     QMargins frameMargins;
+    QMargins hiddenFrame;
+    /// That screen's device pixel ratio, remembered with the size so a later
+    /// start at another scaling keeps the physical size (WindowMemory.h).
+    qreal devicePixelRatio = 1.0;
 };
+
+/// FitRequest::logicalPixelSteps for a platform (QGuiApplication::
+/// platformName()): true for X11 ("xcb"). Qt sets an X11 window's resize
+/// increment to one logical pixel in physical ones, qRound(dpr), with a base
+/// size of minus that, and window managers (openbox, KWin, Mutter...) honour
+/// it.
+bool usesLogicalPixelSteps(const QString &platformName);
+
+/// The physical step a client size snaps to: qRound(dpr) with
+/// logicalPixelSteps (2 at 150 % and 175 %, 3 at 250 %), else 1. At whole
+/// ratios every size is a multiple anyway.
+int sizeStepFor(bool logicalPixelSteps, qreal dpr);
+
+/// The smallest size at least `minimum` whose physical size is a multiple of
+/// `step` on each side. For the window's minimum size on X11: window managers
+/// count resize steps from Qt's base size (minus one step) or, if they take
+/// that for unset as openbox does, from the minimum size. With a minimum
+/// that is a whole number of steps both count the same, and Fit's sizes
+/// (logicalPixelSteps) are made exactly.
+QSize steppedMinimum(const QSize &minimum, qreal dpr, int step);
 
 /// How much the Fit window may give up to avoid a 1-pixel bar: the side that
 /// limits it (height for a video relatively wider than the free area, else
@@ -182,7 +223,7 @@ constexpr int kFitSearchRange = 16;
 /// The window geometry for the Fit button.
 ///
 /// The video area gets the largest size, within the available area of the
-/// screen the window is mostly on (minus the title bar and chrome), for which
+/// screen the window is mostly on (minus the visible frame and chrome), for which
 /// mpv's picture fills it to the last physical pixel (see kFitSearchRange for
 /// the rare exception). One side of the window then reaches across the
 /// available area, and the window is centred along the other.

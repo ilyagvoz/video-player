@@ -1,7 +1,9 @@
 #include "MpvVideoWidget.h"
 
 #include "player/MpvPlayer.h"
+#include "player/PlaybackPolicy.h"
 
+#include <mpv/client.h>
 #include <mpv/render_gl.h>
 
 #include <QMetaObject>
@@ -59,6 +61,18 @@ void MpvVideoWidget::initializeGL()
     // widget moves to another top-level window); free the old one first.
     destroyRenderContext();
 
+    // On an OpenGL that draws on the CPU (no GPU driver, a virtual machine,
+    // Xvfb), mpv's full renderer showed some formats black or misshapen;
+    // its simple mode draws them correctly (PlaybackPolicy.h). Set before
+    // the render context exists, so its first frame already uses it.
+    const QByteArray renderer = reinterpret_cast<const char *>(
+        context()->functions()->glGetString(GL_RENDERER));
+    if (playback::isSoftwareGlRenderer(renderer)) {
+        qInfo("OpenGL renderer \"%s\" draws in software: using mpv's gpu-dumb-mode",
+              renderer.constData());
+        mpv_set_property_string(m_player->handle(), "gpu-dumb-mode", "yes");
+    }
+
     mpv_opengl_init_params glInit{};
     glInit.get_proc_address = &getProcAddress;
 
@@ -81,6 +95,7 @@ void MpvVideoWidget::initializeGL()
     // Called from mpv's render thread whenever a new frame is due.
     mpv_render_context_set_update_callback(m_ctx, [](void *ctx) {
         auto *self = static_cast<MpvVideoWidget *>(ctx);
+        self->m_framesAsked.fetch_add(1);
         QMetaObject::invokeMethod(self, [self] { self->update(); }, Qt::QueuedConnection);
     }, this);
 
@@ -92,26 +107,37 @@ void MpvVideoWidget::initializeGL()
 
 void MpvVideoWidget::paintGL()
 {
+    if (m_ctx) {
+        // The asks made before this call are the ones it answers: mpv hands
+        // over each frame before it asks for it to be drawn.
+        const quint64 asked = m_framesAsked.load();
+        // Always let mpv draw the frame it has ready, even when it is cleared
+        // away below: mpv waits for each frame it hands over to be drawn (up
+        // to 200 ms, "mpv_render_context_render() not being called"), and
+        // holds up playback, pausing and seeking meanwhile. The first frame
+        // of a file often comes before its size is known here.
+        const qreal dpr = devicePixelRatioF();
+        mpv_opengl_fbo fbo{};
+        fbo.fbo = int(defaultFramebufferObject());
+        fbo.w = qRound(width() * dpr);
+        fbo.h = qRound(height() * dpr);
+        int flipY = 1;
+
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+            {MPV_RENDER_PARAM_INVALID, nullptr},
+        };
+        mpv_render_context_render(m_ctx, params);
+        m_framesAnswered = asked;
+    }
     if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
+        // Nothing loaded, or no video (an audio file): black, so the last
+        // picture does not linger.
         QOpenGLFunctions *f = context()->functions();
         f->glClearColor(0.f, 0.f, 0.f, 1.f);
         f->glClear(GL_COLOR_BUFFER_BIT);
-        return;
     }
-
-    const qreal dpr = devicePixelRatioF();
-    mpv_opengl_fbo fbo{};
-    fbo.fbo = int(defaultFramebufferObject());
-    fbo.w = qRound(width() * dpr);
-    fbo.h = qRound(height() * dpr);
-    int flipY = 1;
-
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-        {MPV_RENDER_PARAM_FLIP_Y, &flipY},
-        {MPV_RENDER_PARAM_INVALID, nullptr},
-    };
-    mpv_render_context_render(m_ctx, params);
 }
 
 // Note: freeing the render context while a file plays makes mpv drop that

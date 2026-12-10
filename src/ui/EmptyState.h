@@ -15,10 +15,16 @@ class EmptyState : public QWidget
 public:
     explicit EmptyState(QWidget *parent = nullptr);
 
+    /// The Open buttons in the order Tab walks them.
+    QList<QWidget *> tabOrder() const;
+
     /// Nothing loaded: the drop hint and the two Open buttons.
     void showWelcome();
     /// An audio file (or video that can't be shown) is playing: its name.
     void showNowPlaying(const QString &title, const QString &detail);
+    /// Nothing plays, but the list has files: what happened (`title`), and
+    /// what to do (`detail`). The Open buttons show only if `openButtons`.
+    void showStoppedList(const QString &title, const QString &detail, bool openButtons);
     /// Highlights the area while files are dragged over the window.
     void setDragHighlight(bool on);
 

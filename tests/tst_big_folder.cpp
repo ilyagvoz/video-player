@@ -1,0 +1,2451 @@
+// Opening a big folder: 2,000 files in subfolders, with the other things
+// such folders hold (tests/BigFolder.h). Times how long it takes until the
+// list shows and the first file plays, and how long the window stops
+// answering meanwhile and for half a second after the reading ends. Holds
+// each open and drop to the owner's bar: the first file plays within 2 s,
+// and the window never stops answering for more than 0.25 s at a time (it
+// takes about 0.1 s and 0.08 s here).
+//
+// A few files on a network drive that is slow to answer (SlowDrive.h, Linux)
+// are held to the same kind of bar: the window never waits for the drive
+// more than a moment (kNetworkStallMs, kNetworkBusyMs), and they join the
+// list in the order they were opened once it answers.
+//
+// Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
+// under xvfb-run). Sound goes nowhere (ao=null). Set VP_BIG_FOLDER_REPORT=1
+// to print the times.
+
+#include "DragPoint.h"
+#include "OwnSettings.h"
+#include "BigFolder.h"
+#include "HoldMpv.h"
+#include "LoadsSince.h"
+#include "SlowDrive.h"
+
+#include "playlist/MediaFiles.h"
+#include "player/MpvPlayer.h"
+#include "player/MpvVideoWidget.h"
+#include "playlist/Playlist.h"
+#include "ui/ControlBar.h"
+#include "ui/EmptyState.h"
+#include "ui/MainWindow.h"
+#include "ui/PlaylistPanel.h"
+#include "ui/WindowSizer.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QElapsedTimer>
+#include <QLabel>
+#include <QMimeData>
+#include <QScopeGuard>
+#include <QSet>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QStandardPaths>
+#include <QSurfaceFormat>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <QUrl>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+
+/// Lets the window run until it has read mpv's report that `path` loaded.
+/// Before a Clear that Undo will take back: then no late report of this
+/// load can come after the Clear and pass for the load Undo asks for.
+bool untilLoaded(MpvPlayer &player, const QString &path, int ms = 10000)
+{
+    return QTest::qWaitFor([&] { return !player.isIdle() && holdmpv::sameFile(player.currentFile(), path); }, ms);
+}
+
+/// After Undo: true once the first file the player reports loaded since
+/// `loaded` started is `path`. The player's currentFile() can't tell this
+/// alone: it keeps the last file's name after a stop, so an Undo that
+/// loads nothing again leaves the right name there.
+bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
+{
+    if (!QTest::qWaitFor([&] { return !loaded.isEmpty(); }, ms)) {
+        qWarning("No file loaded again; expected %s", qPrintable(path));
+        return false;
+    }
+    const QString first = loaded.first().first().toString();
+    if (!holdmpv::sameFile(first, path)) {
+        qWarning("First file loaded again: %s; expected %s", qPrintable(first), qPrintable(path));
+        return false;
+    }
+    return true;
+}
+
+/// Longest time the event loop went without running, while it is watched.
+///
+/// On Linux, the time the window's thread was ready to run but waited for
+/// a CPU (the kernel's run-queue wait, /proc/thread-self/schedstat) is left
+/// out: on a busy machine the scheduler alone can hold a thread back for
+/// 200 ms or more, which is the machine, not the app. What is left is the
+/// thread's own work and the time it was blocked: reading a folder on the
+/// window's thread, or waiting for one to be read, still counts in full.
+/// Elsewhere (no schedstat) the plain wall-clock time is used.
+///
+/// On Linux it also keeps the longest single wait of the window's thread
+/// (longestWait()): the longest time it sat blocked at a stretch, neither
+/// working nor waiting for a CPU. Waiting for a slow drive is one such wait,
+/// as long as the drive takes to answer. The window's other waits are short
+/// ones on its helpers (mpv and the graphics driver drawing the video, the
+/// X server): a few ms each on an idle machine, 5-25 ms each on a busy one,
+/// where those helpers wait for a CPU too. They add up in longest() (to
+/// 0.2 s here on a busy machine, with the window's own 0.1 s wait for the
+/// drive), but not in longestWait().
+class StallMeter : public QObject
+{
+public:
+    StallMeter()
+    {
+        m_timer.setInterval(2);
+        connect(&m_timer, &QTimer::timeout, this, [this] { tick(); });
+    }
+    ~StallMeter() override { stopWatching(); }
+    void start()
+    {
+        m_longest = 0;
+        m_longestWall = 0;
+        m_clock.start();
+        m_last = 0;
+        m_lastWaitNs = runQueueWaitNs();
+        m_timer.start();
+        startWatching();
+    }
+    /// Counts the time since the last tick too (a call that has just
+    /// returned without letting the loop run).
+    void tick()
+    {
+        const qint64 now = m_clock.elapsed();
+        const qint64 wall = now - m_last;
+        qint64 own = wall;
+        const qint64 waitNs = runQueueWaitNs();
+        if (waitNs >= 0 && m_lastWaitNs >= 0)
+            own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000);
+        m_longest = std::max(m_longest, own);
+        m_longestWall = std::max(m_longestWall, wall);
+        m_last = now;
+        m_lastWaitNs = waitNs;
+    }
+    /// The longest stall, waits for a CPU left out where they can be told.
+    qint64 longest() const { return m_longest; }
+    /// The same, as the wall clock saw it.
+    qint64 longestWall() const { return m_longestWall; }
+    /// The window's thread's longest single wait, in ms, or -1 where it
+    /// can't be watched (not Linux). Read it after stop().
+    qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
+    void stop()
+    {
+        m_timer.stop();
+        stopWatching();
+    }
+
+private:
+    /// Nanoseconds this thread has spent ready to run but waiting for a
+    /// CPU, or -1 where that can't be read.
+    static qint64 runQueueWaitNs()
+    {
+#ifdef Q_OS_LINUX
+        if (std::FILE *f = std::fopen("/proc/thread-self/schedstat", "r")) {
+            long long onCpu = 0;
+            long long waiting = -1;
+            if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) != 2)
+                waiting = -1;
+            std::fclose(f);
+            return waiting;
+        }
+#endif
+        return -1;
+    }
+
+#ifdef Q_OS_LINUX
+    /// The window's thread as the kernel sees it now: blocked (asleep or
+    /// waiting for the disk), and the time it has run on a CPU.
+    struct Seen
+    {
+        bool blocked = false;
+        long long onCpuNs = -1;
+    };
+    static bool readSeen(int statFd, int schedFd, Seen &seen)
+    {
+        char buf[1024];
+        ssize_t n = ::pread(statFd, buf, sizeof buf - 1, 0);
+        if (n <= 0)
+            return false;
+        buf[n] = '\0';
+        // "tid (name) S ...": the state follows the name's last ')'.
+        const char *close = std::strrchr(buf, ')');
+        if (!close || close[1] != ' ' || close[2] == '\0')
+            return false;
+        seen.blocked = close[2] == 'S' || close[2] == 'D';
+        n = ::pread(schedFd, buf, sizeof buf - 1, 0);
+        if (n <= 0)
+            return false;
+        buf[n] = '\0';
+        return std::sscanf(buf, "%lld", &seen.onCpuNs) == 1;
+    }
+#endif
+
+    /// A thread of the test's own reads the window's thread's state every
+    /// millisecond. A wait is a stretch of readings that saw it blocked
+    /// without its having run in between; one that starts between two
+    /// readings counts from the second, so a reading late (this thread
+    /// waiting for a CPU) can shorten a wait, never lengthen one.
+    void startWatching()
+    {
+        stopWatching();
+        m_longestWaitNs = 0;
+        m_watched = false;
+#ifdef Q_OS_LINUX
+        const long tid = ::syscall(SYS_gettid);
+        const QByteArray dir = "/proc/self/task/" + QByteArray::number(qlonglong(tid));
+        const int statFd = ::open((dir + "/stat").constData(), O_RDONLY | O_CLOEXEC);
+        const int schedFd = ::open((dir + "/schedstat").constData(), O_RDONLY | O_CLOEXEC);
+        Seen first;
+        if (statFd < 0 || schedFd < 0 || !readSeen(statFd, schedFd, first)) {
+            if (statFd >= 0)
+                ::close(statFd);
+            if (schedFd >= 0)
+                ::close(schedFd);
+            return;
+        }
+        m_watched = true;
+        m_watching = true;
+        m_watcher = std::thread([this, statFd, schedFd] {
+            QElapsedTimer clock;
+            clock.start();
+            Seen last;
+            qint64 since = 0;   // the wait seen now started by then
+            bool waiting = false;
+            while (m_watching.load(std::memory_order_relaxed)) {
+                Seen now;
+                if (!readSeen(statFd, schedFd, now))
+                    break;
+                const qint64 t = clock.nsecsElapsed();
+                if (now.blocked && waiting && now.onCpuNs == last.onCpuNs) {
+                    m_longestWaitNs = std::max(m_longestWaitNs.load(), t - since);
+                } else {
+                    waiting = now.blocked;
+                    since = t;
+                }
+                last = now;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ::close(statFd);
+            ::close(schedFd);
+        });
+#endif
+    }
+    void stopWatching()
+    {
+        m_watching = false;
+        if (m_watcher.joinable())
+            m_watcher.join();
+    }
+
+    QTimer m_timer;
+    QElapsedTimer m_clock;
+    qint64 m_last = 0;
+    qint64 m_lastWaitNs = -1;
+    qint64 m_longest = 0;
+    qint64 m_longestWall = 0;
+    std::thread m_watcher;
+    std::atomic<bool> m_watching{false};
+    std::atomic<qint64> m_longestWaitNs{0};
+    bool m_watched = false;
+};
+
+/// A drive that hangs where a test says: the reading stops before each
+/// folder it holds, until the test lets it go. No sleeping and no timing,
+/// so each test knows exactly how far the reading has got.
+class DriveGate
+{
+public:
+    DriveGate()
+    {
+        media::setFolderHookForTests([this](const QString &folder) { arrive(folder); });
+    }
+    ~DriveGate()
+    {
+        releaseAll();
+        // Readings let go, stopped or not, end before the hook (which
+        // points here) goes: a reading still using it would crash later.
+        if (!FolderScan::waitForAllThreads(30000))
+            qFatal("a folder reading did not end");
+        media::setFolderHookForTests({});
+    }
+    void hold(const QString &folder)
+    {
+        const std::lock_guard<std::mutex> lock(m_lock);
+        m_held.insert(folder);
+    }
+    void releaseAll()
+    {
+        const std::lock_guard<std::mutex> lock(m_lock);
+        m_open = true;
+        m_changed.notify_all();
+    }
+    /// Lets the reading go on past `folder` alone.
+    void release(const QString &folder)
+    {
+        const std::lock_guard<std::mutex> lock(m_lock);
+        m_held.remove(folder);
+        m_changed.notify_all();
+    }
+    /// Waits (without running the window's event loop) until a reading
+    /// stops at `folder`. True if it did within `ms`.
+    bool waitUntilHeldAt(const QString &folder, int ms = 10000)
+    {
+        std::unique_lock<std::mutex> lock(m_lock);
+        return m_changed.wait_for(lock, std::chrono::milliseconds(ms), [&] { return m_waiting.contains(folder); });
+    }
+
+private:
+    void arrive(const QString &folder)
+    {
+        std::unique_lock<std::mutex> lock(m_lock);
+        if (m_open || !m_held.contains(folder))
+            return;
+        m_waiting.insert(folder);
+        m_changed.notify_all();
+        m_changed.wait(lock, [&] { return m_open || !m_held.contains(folder); });
+        m_waiting.remove(folder);
+    }
+
+    std::mutex m_lock;
+    std::condition_variable m_changed;
+    QSet<QString> m_held;
+    QSet<QString> m_waiting;
+    bool m_open = false;
+};
+
+/// Where the big trees of the library tests go: memory (/dev/shm) where
+/// Linux has it, as tens of thousands of files are made there in a moment
+/// rather than seconds; the system's temporary folder elsewhere. Read back
+/// right after they are made, they come from memory either way.
+QString fastTempTemplate()
+{
+#ifdef Q_OS_LINUX
+    const QFileInfo shm(QStringLiteral("/dev/shm"));
+    if (shm.isDir() && shm.isWritable())
+        return QStringLiteral("/dev/shm/tst_big_folder-XXXXXX");
+#endif
+    return QDir::tempPath() + QStringLiteral("/tst_big_folder-XXXXXX");
+}
+
+/// Makes the media file `path` (and its folder): a copy of a real clip, or
+/// an empty file.
+bool makeFile(const QString &path, const QString &copyOf = QString())
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    return copyOf.isEmpty() ? bigfolder::touchFile(path) : QFile::copy(copyOf, path);
+}
+
+// The owner's bar for opening or dropping a big folder.
+constexpr qint64 kFirstFileMs = 2000;   // the first file plays within this
+constexpr qint64 kStallMs = 250;        // the window never stops answering longer
+
+// A network drive that is slow to answer (SlowDrive.h): each look at a path
+// on it takes this long, and a film's first look is several of them (a
+// share at a 100 ms round trip took 0.8-1.8 s for it). Meanwhile the
+// window never waits longer than kNetworkStallMs at a stretch
+// (StallMeter::longestWait()). It waits 0.1 s at most for the drive, by
+// design; a window that waited for even one look would wait longer than
+// that bar. Nor does it stop answering for longer than kNetworkBusyMs all
+// told (StallMeter::longest()): its 0.1 s wait, its own work, and its short
+// waits for the helpers that draw the video, which on a busy machine wait
+// for a CPU themselves. That is the owner's bar for big folders (kStallMs,
+// 0.25 s). The most seen was 0.17 s, here beside the whole test suite or
+// a CPU hog, and in three runs of the whole suite on GitHub's machine. A
+// window that waited for a drive that hangs (kHeldLookMs), kept asking a
+// slow one in a loop for a film's first look, or did 0.15 s of its own work
+// after its 0.1 s wait, stops longer than that.
+constexpr int kSlowLookMs = 300;
+constexpr qint64 kNetworkStallMs = 200;
+constexpr qint64 kNetworkBusyMs = kStallMs;
+static_assert(kSlowLookMs > kNetworkStallMs, "a look the window waits for must fail the bar");
+// A drive that hangs until the test lets it go; at most this long, so a
+// window that waits for it fails the test rather than hang it.
+constexpr int kHeldLookMs = 2000;
+// Each look 0.12 s, over the window's 0.1 s wait: a look at one file
+// answers well before a look at six.
+constexpr int kOutOfOrderLookMs = 120;
+
+/// In a test function: the slow drive works where the tests run on CI
+/// (Linux), and there a test that needs it fails without it, rather than
+/// pass without a slow drive. Elsewhere it is skipped.
+#ifdef Q_OS_LINUX
+#define REQUIRE_SLOW_DRIVE() \
+    QVERIFY2(slowdrive::available(), "the stand-in for a slow network drive doesn't work in this build")
+#else
+#define REQUIRE_SLOW_DRIVE() \
+    do { \
+        if (!slowdrive::available()) \
+            QSKIP("the stand-in for a slow network drive is for Linux"); \
+    } while (false)
+#endif
+
+struct Times
+{
+    qint64 call = -1;        // the open or drop call itself
+    qint64 firstRow = -1;    // the first file is in the list
+    qint64 allRows = -1;     // all of them
+    qint64 playing = -1;     // the first file plays
+    qint64 longestStall = -1;      // waits for a CPU left out (see StallMeter)
+    qint64 longestStallWall = -1;  // as the wall clock saw it
+};
+
+} // namespace
+
+class TestBigFolder : public QObject
+{
+    Q_OBJECT
+private slots:
+    void cleanupTestCase()
+    {
+        ownsettings::remove();
+    }
+
+    void initTestCase()
+    {
+#ifdef Q_OS_MACOS
+        QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        QSurfaceFormat::setDefaultFormat(format);
+#endif
+        // Settings of this process alone, in a test folder (OwnSettings.h).
+        ownsettings::use(QStringLiteral("tst_big_folder"));
+
+        QVERIFY(m_dir.isValid());
+        QElapsedTimer made;
+        made.start();
+        m_tree = bigfolder::make(m_dir.path(), kData + QStringLiteral("/clip_160x90.mp4"));
+        QVERIFY(m_tree.ok);
+        report(QStringLiteral("made the folder: %1 media files, %2 other entries, %3 ms")
+                   .arg(m_tree.expected.size()).arg(m_tree.otherEntries).arg(made.elapsed()));
+
+        // The first picture a process draws has the graphics driver build
+        // the player's shaders, on the window's thread: with software
+        // OpenGL, 70-90 ms more on an idle machine and well over 100 ms
+        // more on a busy one, like GitHub's, where the first case here
+        // twice stopped the window for 266-276 ms. The driver keeps them
+        // on disk for every later window. That is not the reading of a
+        // folder, which these cases hold to the owner's bar (kStallMs), so
+        // a clip of the folder's kind is drawn first, in a window of its
+        // own.
+        QElapsedTimer warm;
+        warm.start();
+        {
+            MainWindow window;
+            window.player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            window.player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            auto *video = window.findChild<MpvVideoWidget *>();
+            QVERIFY(video);
+            QTRY_VERIFY_WITH_TIMEOUT(video->isReady() || video->hasFailed(), 10000);
+            window.openFiles({kData + QStringLiteral("/clip_160x90.mp4")});
+            MpvPlayer *player = window.player();
+            QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->position() > 0.2, 10000);
+        }
+        ownsettings::remove();
+        ownsettings::use(QStringLiteral("tst_big_folder"));
+        report(QStringLiteral("drew a first picture: %1 ms").arg(warm.elapsed()));
+    }
+
+    void init()
+    {
+        m_window = std::make_unique<MainWindow>();
+        m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        // A file that plays runs on until the test is over: the tests'
+        // clips last 1-2 s, and a check made once a folder is read ("the
+        // first file still plays") must not depend on the reading beating
+        // the clip's end, which it may not on a busy machine. A file that
+        // can't play still fails at once.
+        m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        m_window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(video);
+        QTRY_VERIFY_WITH_TIMEOUT(video->isReady() || video->hasFailed(), 10000);
+    }
+
+    void cleanup() { m_window.reset(); }
+
+    void openBigFolder()
+    {
+        const Times t = measure([this] { m_window->openFiles({m_tree.root}); });
+        check(t, QStringLiteral("open"));
+    }
+
+    void dropBigFolder()
+    {
+        const Times t = measure([this] {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(m_tree.root)});
+            const QPoint pos(m_window->width() / 2, m_window->height() / 2);
+            QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(m_window.get(), &enter);
+            QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(m_window.get(), &drop);
+        });
+        check(t, QStringLiteral("drop"));
+    }
+
+    void openAWholeMusicLibrary()
+    {
+        // A music library laid out artist / album: 400 artists with 15
+        // albums each, 6,400 folders and 6,000 songs. The whole of it is
+        // listed, held to the same bar. (It once stopped after 5,000
+        // folders, at 4,687 songs, and said nothing.)
+        QTemporaryDir tmp(fastTempTemplate());
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Music");
+        QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QDir dir;
+        QVERIFY(dir.mkpath(root));
+        for (int artist = 1; artist <= 400; ++artist) {
+            const QString artistDir = root + QStringLiteral("/Artist %1").arg(artist);
+            QVERIFY(dir.mkdir(artistDir));
+            for (int album = 1; album <= 15; ++album) {
+                const QString albumDir = artistDir + QStringLiteral("/Album %1").arg(album);
+                QVERIFY(dir.mkdir(albumDir));
+                const QString song = albumDir + QStringLiteral("/01 Song.ogg");
+                QVERIFY(expected.isEmpty() ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song)
+                                           : bigfolder::touchFile(song));
+                expected.append(song);
+            }
+        }
+        report(QStringLiteral("made the library: %1 ms").arg(made.elapsed()));
+        const Times t = measure([&] { m_window->openFiles({root}); }, expected);
+        check(t, QStringLiteral("open, music library"), expected);
+        QVERIFY(!shownMessage().contains(QLatin1String("left out")));
+    }
+
+    void openAFolderOf25000Files()
+    {
+        // 25,000 songs in one folder: all are listed, held to the same bar.
+        // (It once stopped at 20,000.)
+        QTemporaryDir tmp(fastTempTemplate());
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/All");
+        QStringList expected;
+        QElapsedTimer made;
+        made.start();
+        QVERIFY(QDir().mkpath(root));
+        for (int i = 1; i <= 25000; ++i) {
+            const QString song = root + QStringLiteral("/Track %1.mp3").arg(i);
+            QVERIFY(i == 1 ? QFile::copy(kData + QStringLiteral("/clip_160x90.mp4"), song) : bigfolder::touchFile(song));
+            expected.append(song);
+        }
+        report(QStringLiteral("made the folder: %1 ms").arg(made.elapsed()));
+        const Times t = measure([&] { m_window->openFiles({root}); }, expected);
+        check(t, QStringLiteral("open, 25,000 files"), expected);
+        QVERIFY(!shownMessage().contains(QLatin1String("left out")));
+    }
+
+    void aBoundReachedIsSaid()
+    {
+        // The bounds (200,000 files, 50,000 folders) only stop a runaway
+        // walk, such as a whole drive dropped by mistake. When one is
+        // reached the window says what was left out. Here the bounds are
+        // set low, so a small folder reaches them.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString many = tmp.path() + QStringLiteral("/Many Songs");
+        QVERIFY(makeFile(many + QStringLiteral("/song 1.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 30; ++i)
+            QVERIFY(makeFile(many + QStringLiteral("/song %1.mp4").arg(i)));
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        m_window->openFiles({many});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->count(), 20);
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Some files were left out: added the first 20 of Many Songs"));
+        // And it shows whole in a window of the default size.
+        QTRY_COMPARE(m_window->controls()->shownMessage(), shownMessage());
+
+        // Too many folders: the top one and two albums are read.
+        const QString lib = tmp.path() + QStringLiteral("/Lib");
+        QVERIFY(makeFile(lib + QStringLiteral("/Album 1/song.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 5; ++i)
+            QVERIFY(makeFile(lib + QStringLiteral("/Album %1/song.mp4").arg(i)));
+        media::setScanLimitsForTests(0, 3);
+        m_window->openFiles({lib});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 2, 10000);
+        QTRY_COMPARE(shownMessage(), QStringLiteral("Some folders were left out: read the first 3 of Lib"));
+    }
+
+    void limitReachedExactlyIsNotSaid()
+    {
+        // The limit reached exactly, then an empty folder: nothing was left
+        // out, and nothing is said of it (it once was).
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const QString exact = tmp.path() + QStringLiteral("/Exactly");
+        QVERIFY(makeFile(exact + QStringLiteral("/song 1.mp4"), kData + QStringLiteral("/clip_160x90.mp4")));
+        for (int i = 2; i <= 20; ++i)
+            QVERIFY(makeFile(exact + QStringLiteral("/song %1.mp4").arg(i)));
+        QVERIFY(QDir().mkpath(exact + QStringLiteral("/Empty")));
+        media::setScanLimitsForTests(20, 0);
+        m_window->openFiles({exact});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && m_window->playlist()->count() == 20, 10000);
+        QTest::qWait(200);
+        QVERIFY2(!shownMessage().contains(QLatin1String("left out")), qPrintable(shownMessage()));
+    }
+
+    void leftOutMessageFitsTheFirstWindow()
+    {
+        // What was left out comes first and shows whole in a window of the
+        // first-run size, for the biggest numbers the bounds give: with a
+        // folder name of 8 letters all of it shows (once "The rest were
+        // left out", at its end, was cut off); with a long name only the
+        // name is shortened, in its middle.
+        m_window->resize(WindowSizer::kDefaultSize);
+        QTRY_COMPARE(m_window->size(), WindowSizer::kDefaultSize);
+        ControlBar *bar = m_window->controls();
+        media::LeftOut files;
+        files.files = true;
+        media::LeftOut folders;
+        folders.folders = true;
+        media::LeftOut deep;
+        deep.deep = true;
+        const QString longName = QStringLiteral("My Whole Music Collection From Every Old Drive");
+        for (const media::LeftOut &kind : {files, folders, deep}) {
+            for (const QString &name : {QStringLiteral("Over200k"), QStringLiteral("ManyFolders"), longName}) {
+                const QString text = MainWindow::leftOutMessage(name, kind, media::kMaxFiles);
+                QVERIFY(text.startsWith(QLatin1String("Some ")));
+                QVERIFY(text.contains(QLatin1String(" left out: ")));
+                QVERIFY(text.endsWith(name));
+                bar->showMessage(text, 2 * ControlBar::kMessageMs, name);
+                QCoreApplication::processEvents();
+                const QString shown = bar->shownMessage();
+                if (name != longName) {
+                    QVERIFY2(shown == text, qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+                } else {
+                    // All but the name whole, and a few letters of it.
+                    const QString before = text.chopped(name.size());
+                    QVERIFY2(shown.startsWith(before) && shown.contains(QChar(0x2026))
+                                 && shown.size() >= before.size() + ControlBar::kNameLetters,
+                             qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+                }
+            }
+            // With no name (several things opened at once) too.
+            const QString text = MainWindow::leftOutMessage(QString(), kind, media::kMaxFiles);
+            bar->showMessage(text, 2 * ControlBar::kMessageMs);
+            QCoreApplication::processEvents();
+            QVERIFY2(bar->shownMessage() == text, qPrintable(bar->shownMessage()));
+        }
+    }
+
+    void bigFolderOnASlowDrive()
+    {
+        // As on a network drive: each folder takes 50 ms to list, 0.8 s for
+        // the 16 folders. The window must keep answering all the while, and
+        // the list must start filling (and the first file playing) long
+        // before the last folder is read.
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        const Times t = measure([this] { m_window->openFiles({m_tree.root}); });
+        check(t, QStringLiteral("open, slow drive"));
+        QVERIFY2(t.allRows >= 16 * 50, "the slow drive was not slow");
+        QVERIFY2(t.firstRow < t.allRows / 2, "the list did not fill as the folders were read");
+        // Read on the window's own thread, the window would stop for 800 ms
+        // or more; read in the background, it stops for a few ms at a time
+        // (adding rows, starting the file): under 100 ms even beside full
+        // CPU load on 2 cores, once the waits for a CPU are left out (with
+        // them, up to ~150 ms there). check() holds it to the owner's bar,
+        // kStallMs. (It once saw 439 ms on GitHub: the window waited for mpv
+        // to answer a property read as the first file started, 0.2-0.5 s on
+        // a busy machine. MpvPlayer now asks without waiting.)
+    }
+
+    void clearWhileReadingStopsIt()
+    {
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        m_window->openFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        m_window->clearPlaylist();
+        QVERIFY(!m_window->isReadingFolders());
+        QTest::qWait(300);
+        QVERIFY(m_window->playlist()->isEmpty());
+    }
+
+    void openingSomethingElseWhileReadingReplacesIt()
+    {
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        m_window->openFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        const QString clip = kData + QStringLiteral("/clip_30s.mp4");
+        m_window->openFiles({clip});
+        QCOMPARE(m_window->playlist()->files(), QStringList({clip}));
+        QTest::qWait(300);
+        QCOMPARE(m_window->playlist()->files(), QStringList({clip}));
+        QVERIFY(!m_window->isReadingFolders());
+    }
+
+    void dropOnAPlayingVideoAddsAfterIt()
+    {
+        // Something plays; a big folder dropped on "Add to playlist" goes
+        // after it, in order, without interrupting it.
+        const QString clip = kData + QStringLiteral("/clip_30s.mp4");
+        m_window->openFiles({clip});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), clip, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        m_window->addFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({clip}) + m_tree.expected);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(m_window->player()->currentFile(), clip);
+    }
+
+    // --- while a folder is still being read (slow drive) -------------------
+
+    void movingRowsWhileReadingKeepsTheFolderTogether()
+    {
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        // Dropped on the panel between A and B.
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 2, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        // A dragged to the end while the folder is still being read.
+        m_window->playlist()->move({0}, m_window->playlist()->count());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected + QStringList({b, a}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void dropsJoinInTheOrderMade()
+    {
+        // A folder still being read, then a file right after: it comes
+        // after the whole folder, as it was dropped after it.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        m_window->addFiles({b});
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + QStringList({b}));
+        QCOMPARE(m_window->player()->currentFile(), a);
+    }
+
+    void replaceThenAddKeepsBoth()
+    {
+        // Open (replace) a folder, then add a file before its first files
+        // are found: the file is not lost, and it shows as soon as the
+        // folder's first files do, not only once the whole folder is read.
+        const QString b = kData + QStringLiteral("/tone.opus");
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(m_tree.root);
+        gate.hold(extras);
+        m_window->openFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        m_window->addFiles({b});
+        QVERIFY(m_window->playlist()->isEmpty());   // waits for the list it joins
+        gate.release(m_tree.root);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13) + QStringList({b}));
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected + QStringList({b}));
+    }
+
+    void undoAfterClearWhileReadingBringsBackTheWholeFolder()
+    {
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(untilLoaded(*player, m_tree.expected.first()));
+        QVERIFY(m_window->isReadingFolders());
+        m_window->clearPlaylist();
+        QVERIFY(m_window->playlist()->isEmpty());
+        LoadsSince loads(*player);
+        m_window->undoClear();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected);
+        QVERIFY(loadedFirst(loads.spy(), m_tree.expected.first()));
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.first(), LoadsSince::kQuietMs));
+    }
+
+    void playingGoesOnWhenTheListRanOutWhileReading()
+    {
+        // The top folder holds one file that can't play; the real one is
+        // in a subfolder that takes a while to read (held here until the
+        // first has failed). When the first fails the list has run out, and
+        // the next file found must still play.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Mix");
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/sub")));
+        QFile broken(root + QStringLiteral("/a broken.mp4"));
+        QVERIFY(broken.open(QIODevice::WriteOnly));
+        broken.write("not a video");
+        broken.close();
+        const QString good = root + QStringLiteral("/sub/clip.mp4");
+        QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), good));
+        DriveGate gate;
+        gate.hold(root + QStringLiteral("/sub"));
+        m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/sub")));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(broken.fileName()).isEmpty(), 10000);
+        QVERIFY(m_window->isReadingFolders());
+        QCOMPARE(m_window->playlist()->count(), 1);   // the list has run out
+        gate.releaseAll();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), good, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+    }
+
+    void closingWhileReadingDoesNotWait()
+    {
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        m_window->openFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        QElapsedTimer clock;
+        clock.start();
+        m_window.reset();
+        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        QVERIFY(FolderScan::waitForAllThreads(2000));
+        init();   // a window for cleanup()
+    }
+
+    // --- what happens while the drive is held at a folder (DriveGate) ------
+    // The big folder's 13 loose files come first; holding the reading at
+    // its "Extras" folder leaves exactly those in the list.
+
+    void firstFilesAreSentAtOnce()
+    {
+        // The first files go to the list as soon as they are read, not on
+        // the next batch timer, so the first can start playing at once.
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        m_window->openFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        // Only what was posted to the window, no timer.
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13));
+    }
+
+    void filesFoundAreNotHeldBackByFoldersWithNothingToPlay()
+    {
+        // A file found just after the first ones went to the list, then
+        // folders with only pictures on a drive that takes its time: the
+        // file shows within a moment (the next batch, 100 ms on), not when
+        // the next file to play is found.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Photos and clips");
+        const QString one = root + QStringLiteral("/a/1.mp4");
+        const QString two = root + QStringLiteral("/b/2.mp4");
+        QVERIFY(makeFile(one, kData + QStringLiteral("/clip_160x90.mp4")));
+        QVERIFY(makeFile(two));
+        for (int i = 1; i <= 20; ++i)
+            QVERIFY(makeFile(root + QStringLiteral("/p%1/poster.jpg").arg(i, 2, 10, QLatin1Char('0'))));
+        DriveGate gate;
+        const QString b = root + QStringLiteral("/b");
+        const QString hung = root + QStringLiteral("/p03");
+        gate.hold(b);
+        gate.hold(hung);
+        m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(b));
+        QCoreApplication::sendPostedEvents();   // the first batch: 1.mp4 alone
+        QCOMPARE(m_window->playlist()->files(), QStringList({one}));
+        // 2.mp4 is found a moment after the first batch went, so it waits
+        // for the next; then the drive hangs.
+        gate.release(b);
+        QVERIFY(gate.waitUntilHeldAt(hung));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({one, two}), 2000);
+        QVERIFY(m_window->isReadingFolders());
+    }
+
+    void dotNamesAreSkippedWhereHiddenIsAMarkOfItsOwn()
+    {
+        // On Windows a ".git" folder or a ".x.mp4" file is not hidden by
+        // its name: the name alone must leave it out. Played here by a
+        // hidden check that knows only its own mark.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Library");
+        const QString one = root + QStringLiteral("/1.mp4");
+        const QString plain = root + QStringLiteral("/Plain/2.mp4");
+        QVERIFY(makeFile(one, kData + QStringLiteral("/clip_160x90.mp4")));
+        QVERIFY(makeFile(plain));
+        QVERIFY(makeFile(root + QStringLiteral("/.git/objects/x.mp4")));
+        QVERIFY(makeFile(root + QStringLiteral("/.secret.mp4")));
+        QVERIFY(makeFile(root + QStringLiteral("/Marked/3.mp4")));
+        QVERIFY(makeFile(root + QStringLiteral("/marked 4.mp4")));
+        media::setHiddenCheckForTests([](const QFileInfo &entry) {
+            return entry.fileName().startsWith(QLatin1String("Marked"), Qt::CaseInsensitive);
+        });
+        const auto undo = qScopeGuard([] {
+            if (!FolderScan::waitForAllThreads(30000))
+                qFatal("a folder reading did not end");
+            media::setHiddenCheckForTests({});
+        });
+        m_window->openFiles({root});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({one, plain}));
+    }
+
+    void undoAfterClearAndOpeningAnotherFolderKeepsBoth()
+    {
+        // Clear while the big folder is read, open another folder, and
+        // Undo before that folder's first files come: the big folder comes
+        // back whole and plays on, and the other goes after it.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString other = tmp.path() + QStringLiteral("/Other");
+        const QStringList otherFiles = {other + QStringLiteral("/a.mp4"), other + QStringLiteral("/b.mp4")};
+        QVERIFY(makeFile(otherFiles.at(0), kData + QStringLiteral("/clip_30s.mp4")));
+        QVERIFY(makeFile(otherFiles.at(1)));
+
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        gate.hold(other);
+        m_window->openFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 13);
+        QVERIFY(untilLoaded(*m_window->player(), m_tree.expected.at(0)));
+        m_window->clearPlaylist();
+        m_window->openFiles({other});
+        QVERIFY(gate.waitUntilHeldAt(other));
+        LoadsSince loads(*m_window->player());
+        m_window->undoClear();
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13));
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected + otherFiles);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QVERIFY(loadedFirst(loads.spy(), m_tree.expected.at(0)));
+        QVERIFY(loads.onlyOnceAfterReading(m_tree.expected.at(0)));
+        QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), m_tree.expected.at(0)));
+    }
+
+    void undoAfterClearAndOpeningAnotherFolderKeepsTheOrderMade()
+    {
+        // A plays; the big folder is added, and cleared before any of its
+        // files came; another folder is opened, and Undo comes before its
+        // files do: A, then the big folder, then the other.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString other = tmp.path() + QStringLiteral("/Other");
+        const QStringList otherFiles = {other + QStringLiteral("/a.mp4")};
+        QVERIFY(makeFile(otherFiles.at(0)));
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        m_window->openFiles({a});
+        QVERIFY(untilLoaded(*m_window->player(), a));
+
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        gate.hold(other);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        m_window->clearPlaylist();
+        m_window->openFiles({other});
+        QVERIFY(gate.waitUntilHeldAt(other));
+        LoadsSince loads(*m_window->player());
+        m_window->undoClear();
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + otherFiles);
+        QVERIFY(loadedFirst(loads.spy(), a));
+        QVERIFY(loads.onlyOnceAfterReading(a));
+        QVERIFY(holdmpv::sameFile(m_window->player()->currentFile(), a));
+    }
+
+    void undoBeforeMpvsReportsAreReadKeepsTheFileBroughtBack()
+    {
+        // A plays; the big folder is added, and the list cleared before any
+        // of its files came. Undo comes before the window has read mpv's
+        // reports that A loaded and then stopped, and mpv is slow to start A
+        // again: a busy computer. Those reports are about A before the
+        // Clear, not A asked for again, so A is still on its way: the
+        // folder's first files, read again meanwhile, join the list after A
+        // rather than taking over as if nothing played.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({a});
+        QVERIFY(holdmpv::untilPlaying(*player, a));   // its reports wait unread
+
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        m_window->clearPlaylist();
+        QVERIFY(holdmpv::untilIdle(*player));   // so does its report of that
+
+        holdmpv::BeforeNextFile hold(*player);
+        m_window->undoClear();
+        QVERIFY(hold.reached());
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 1, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+
+        LoadsSince loads(*player);
+        hold.release();
+        QVERIFY(loads.spy().wait(10000));
+        QCOMPARE(loads.spy().first().first().toString(), a);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QVERIFY(loads.onlyOnceAfterReading(a));
+        QCOMPARE(player->currentFile(), a);
+    }
+
+    void movingTheLastFileAddedWhileReadingKeepsTheFolderTogether()
+    {
+        // The folder is dropped between A and B; its last file found so far
+        // is dragged to the top. The rest of the folder stays with the
+        // folder, not with the file that was moved.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QStringList folder = m_tree.expected;
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13);
+        QCOMPARE(m_window->playlist()->fileAt(13), folder.at(12));
+        m_window->playlist()->move({13}, 0);
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(),
+                 QStringList({folder.at(12), a}) + folder.mid(0, 12) + folder.mid(13) + QStringList({b}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void deletingTheLastFileAddedWhileReadingKeepsTheFolderTogether()
+    {
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QStringList folder = m_tree.expected;
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13);
+        m_window->playlist()->remove({13});
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + folder.mid(0, 12) + folder.mid(13) + QStringList({b}));
+    }
+
+    void movingAnotherOfItsFilesOrDroppingBetweenKeepsTheFolderTogether()
+    {
+        // The folder is dropped between A and B. While it is read, its
+        // next-to-last file found is dragged to the top, and a file is
+        // dropped just before its last one. The rest still follows the
+        // folder's last file.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString f = kData + QStringLiteral("/tone.opus");
+        const QStringList folder = m_tree.expected;
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13);
+        QCOMPARE(m_window->playlist()->fileAt(12), folder.at(11));
+        m_window->playlist()->move({12}, 0);   // A is now at row 1, the folder's last at row 13
+        emit m_window->playlistPanel()->pathsDropped({f}, 13);
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13 + 1);
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(),
+                 QStringList({folder.at(11), a}) + folder.mid(0, 11) + QStringList({f}) + folder.mid(12)
+                     + QStringList({b}));
+    }
+
+    void aFileAddedAfterAFolderWithNothingToPlayStillPlays()
+    {
+        // Nothing plays; a folder is added, then a file while it is read:
+        // the folder plays first if it has anything, and if it hasn't,
+        // the file plays.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString empty = tmp.path() + QStringLiteral("/Notes");
+        QVERIFY(makeFile(empty + QStringLiteral("/readme.txt")));
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        DriveGate gate;
+        gate.hold(empty);
+        m_window->addFiles({empty});
+        QVERIFY(gate.waitUntilHeldAt(empty));
+        m_window->addFiles({a});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}));
+        // Not started: the folder may come first. (Asked by what the
+        // window shows as playing, set as a file is asked for; the
+        // player's own file name comes only once mpv has loaded it.)
+        QCOMPARE(m_window->controls()->nowPlaying(), QString());
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+    }
+
+    void filesDroppedWhileReadingJoinAtOnce()
+    {
+        // A plays; the big folder is added and its reading hangs. A file
+        // dropped on "Play now" plays at once, right after A, whether the
+        // folder has shown anything yet or not; one dropped on "Add to
+        // playlist" shows at once. The folder still lands in one piece,
+        // after what plays now and before the file added after it.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString added = kData + QStringLiteral("/tone.opus");
+        const QString now = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString now2 = kData + QStringLiteral("/color_160x90.mp4");
+        m_window->openFiles({a});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(m_tree.root);
+        gate.hold(extras);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+
+        // Nothing of the folder shows yet.
+        dropAt({now}, 0.25);     // left half: "Play now"
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), now, 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}));
+        gate.release(m_tree.root);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}) + m_tree.expected.mid(0, 13));
+
+        dropAt({added}, 0.75);   // right half: "Add to playlist"
+        QTRY_COMPARE(m_window->playlist()->files(),
+                     QStringList({a, now}) + m_tree.expected.mid(0, 13) + QStringList({added}));
+        QCOMPARE(m_window->player()->currentFile(), now);
+
+        // Its first files show now.
+        dropAt({now2}, 0.25);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), now2, 10000);
+        QCOMPARE(m_window->playlist()->fileAt(2), now2);
+        QVERIFY(m_window->isReadingFolders());
+
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now, now2}) + m_tree.expected + QStringList({added}));
+        QCOMPARE(m_window->playlist()->current(), now2);
+    }
+
+    void filmDroppedWithItsSubtitlesWhileReadingPlaysAtOnce()
+    {
+        // As above, with the film's .srt dropped beside it, as one drags a
+        // film and its subtitles from a file manager: it plays at once, and
+        // the subtitles don't join the list, while the folder still reads.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString now = kData + QStringLiteral("/clip_160x90.mp4");
+        QTemporaryDir side;
+        QVERIFY(side.isValid());
+        const QString srt = side.path() + QStringLiteral("/clip_160x90.srt");
+        {
+            QFile f(srt);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("1\n00:00:00,000 --> 00:00:01,000\nhi\n");
+        }
+        m_window->openFiles({a});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+
+        dropAt({now, srt}, 0.25);   // left half: "Play now"
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), now, 5000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}));
+        QVERIFY(m_window->isReadingFolders());
+
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, now}) + m_tree.expected);
+    }
+
+    void filesAddedBeforeAFolderShowsKeepTheOrderMade()
+    {
+        // A plays, B is next. The big folder is dropped between them and
+        // its reading hangs before anything shows; x, then y, are dropped
+        // at the same place: they go after the folder, in the order made.
+        // Then x is dragged to the top: the folder stays where it was
+        // dropped, and doesn't follow x.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        const QString y = kData + QStringLiteral("/tone.flac");
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        emit m_window->playlistPanel()->pathsDropped({x}, 1);
+        QTRY_COMPARE(m_window->playlist()->count(), 3);
+        emit m_window->playlistPanel()->pathsDropped({y}, 2);
+        QTRY_COMPARE(m_window->playlist()->files(), QStringList({a, x, y, b}));
+        m_window->playlist()->move({1}, 0);
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({x, a}) + m_tree.expected + QStringList({y, b}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void undoAfterOpeningAFolderAndAddingAFileKeepsTheFolderWhole()
+    {
+        // Clear, open the big folder, which shows its first files and
+        // hangs; add a file; Undo. The list comes back in front, the folder
+        // stays whole and plays on, and the file stays after it.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a});
+        m_window->clearPlaylist();
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
+        m_window->openFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE(m_window->playlist()->count(), 13);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), m_tree.expected.first(), 10000);
+        m_window->addFiles({x});
+        QCOMPARE(m_window->playlist()->count(), 14);
+        m_window->undoClear();
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + QStringList({x}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QCOMPARE(m_window->player()->currentFile(), m_tree.expected.first());
+    }
+
+    void aFileDroppedElsewhereThanAFolderStillToComeStaysApart()
+    {
+        // A plays, B is next. The big folder is added at the end and hangs
+        // before anything shows; x is dropped between A and B. The folder
+        // still lands at the end, not beside x.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        emit m_window->playlistPanel()->pathsDropped({x}, 1);
+        QTRY_COMPARE(m_window->playlist()->files(), QStringList({a, x, b}));
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, x, b}) + m_tree.expected);
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void aFileDroppedAtARowWhileAFolderAddsRowsLandsThere()
+    {
+        // A plays, then B and C. The big folder is dropped between A and B;
+        // its first files are found and on their way to the list when x is
+        // dropped between B and C. x lands between B and C, where it was
+        // dropped, not among the rows the folder added above it meanwhile.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString c = kData + QStringLiteral("/color_160x90.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a, b, c});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(m_tree.root);
+        gate.hold(extras);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        // The folder's first 13 files are posted to the window, not yet in
+        // the list; x is dropped in that same moment.
+        gate.release(m_tree.root);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, b, c}));
+        emit m_window->playlistPanel()->pathsDropped({x}, 2);
+        QTRY_COMPARE(m_window->playlist()->count(), 3 + 13 + 1);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected.mid(0, 13) + QStringList({b, x, c}));
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + QStringList({b, x, c}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void aFileDroppedBelowTheLastRowWhileAFolderAddsRowsLandsLast()
+    {
+        // A plays, then B. The big folder is dropped between A and B; its
+        // first files are found and on their way to the list when x is
+        // dropped below the last row. x lands at the very end, after B, not
+        // among the rows the folder added above it meanwhile.
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString x = kData + QStringLiteral("/tone.opus");
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(m_tree.root);
+        gate.hold(extras);
+        emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
+        QTRY_VERIFY(m_window->isReadingFolders());   // the drop is handled on the next turn of the loop
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        // The folder's first 13 files are posted to the window, not yet in
+        // the list; x is dropped below the last row in that same moment.
+        gate.release(m_tree.root);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, b}));
+        emit m_window->playlistPanel()->pathsDropped({x}, 2);
+        QTRY_COMPARE(m_window->playlist()->count(), 2 + 13 + 1);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected.mid(0, 13) + QStringList({b, x}));
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}) + m_tree.expected + QStringList({b, x}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void playingGoesOnWhenTheOnlyFileEndsWhileReading()
+    {
+        // The only file found so far plays to its end while a subfolder is
+        // still being read (held here until then); the next file found
+        // must still play, and at once: a second subfolder is still held
+        // then, so the reading is not over (on a slow drive the next file
+        // must not wait for the whole folder to be read). The tests of the
+        // folder's end alone let their file end.
+        m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Mix");
+        const QString first = root + QStringLiteral("/a.mp4");
+        const QString next = root + QStringLiteral("/sub/b.mp4");
+        QVERIFY(makeFile(first, kData + QStringLiteral("/h264_640x360.mp4")));   // 1 s
+        QVERIFY(makeFile(next, kData + QStringLiteral("/clip_30s.mp4")));
+        QVERIFY(makeFile(root + QStringLiteral("/zz/c.mp4"), kData + QStringLiteral("/clip_30s.mp4")));
+        DriveGate gate;
+        gate.hold(root + QStringLiteral("/sub"));
+        gate.hold(root + QStringLiteral("/zz"));
+        QSignalSpy ended(m_window->player(), &MpvPlayer::reachedEnd);
+        m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/sub")));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), first, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        gate.release(root + QStringLiteral("/sub"));
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/zz")));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), next, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QVERIFY(m_window->isReadingFolders());   // it did not wait for the end
+        gate.releaseAll();
+    }
+
+    void playingGoesOnWhenTheReadingEndsWithNothingNew()
+    {
+        // The only file found so far has ended and the app waits for the
+        // next one found; a file added meanwhile waits behind it. The last
+        // subfolder holds nothing to play, so no file found starts: once the
+        // reading ends, the added file must play.
+        m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + QStringLiteral("/Mix");
+        const QString first = root + QStringLiteral("/a.mp4");
+        const QString added = tmp.path() + QStringLiteral("/added.mp4");
+        QVERIFY(makeFile(first, kData + QStringLiteral("/h264_640x360.mp4")));   // 1 s
+        QVERIFY(makeFile(root + QStringLiteral("/sub/notes.txt")));
+        QVERIFY(makeFile(added, kData + QStringLiteral("/clip_30s.mp4")));
+        DriveGate gate;
+        gate.hold(root + QStringLiteral("/sub"));
+        QSignalSpy ended(m_window->player(), &MpvPlayer::reachedEnd);
+        m_window->openFiles({root});
+        QVERIFY(gate.waitUntilHeldAt(root + QStringLiteral("/sub")));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), first, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        m_window->addFiles({added});
+        QCOMPARE(m_window->playlist()->count(), 2);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);   // the folder's files come first
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), added, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QCOMPARE(m_window->playlist()->count(), 2);
+    }
+
+    // ----- A few files on a network drive that is slow to answer -----
+
+    void aFilmOnASlowNetworkDriveDoesNotHoldTheWindow()
+    {
+        // One film opened from a network drive that takes 0.3 s to answer
+        // each look at it (a NAS waking its disks, a share on busy Wi-Fi):
+        // the window goes on answering while the drive is asked about it,
+        // then the film joins the list and plays. The window's own thread
+        // never looks at the drive, also once the film plays (the drive
+        // stays slow throughout: mpv opens it on a thread of its own).
+        REQUIRE_SLOW_DRIVE();
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Films/Big Film (1080p).mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        StallMeter stall;
+        stall.start();
+        m_window->openFiles({film});
+        stall.tick();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->files() == QStringList({film})
+                                     && m_window->player()->requestedFile() == film,
+                                 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), film, 20000);
+        QTest::qWait(500);
+        stall.tick();
+        stall.stop();
+        const int onWindow = slowdrive::looksOnMainThread();
+        QVERIFY(slowdrive::looks() > 0);
+        report(QStringLiteral("a film on a slow drive: the window stopped answering for %1 ms at most "
+                              "(%2 ms with waits for a CPU)").arg(stall.longest()).arg(stall.longestWall()));
+        QCOMPARE(onWindow, 0);
+        checkNetworkStall(stall);
+    }
+
+    void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("gone") << QStringLiteral("gone");
+        QTest::newRow("gone, and the next with it") << QStringLiteral("two gone");
+        QTest::newRow("damaged") << QStringLiteral("damaged");
+    }
+    void aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow()
+    {
+        // A plays; the next episodes are on a network drive that is slow to
+        // answer, and one is gone (deleted, or its server dropped) or
+        // damaged. Next: the episode fails, and the window goes on
+        // answering while the drive is asked why (MpvPlayer::failLoad());
+        // then the episode is marked with the reason, as on a local disk, a
+        // second gone episode right after it is passed over with it, and B,
+        // after them, plays. The window's own thread never looks at the
+        // drive.
+        QFETCH(QString, kind);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString e2 = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        const QString e3 = share.path() + QStringLiteral("/Show/Show S01E03.mp4");
+        QVERIFY(makeFile(e2, b));
+        QVERIFY(makeFile(e3, b));
+        const bool two = kind == QLatin1String("two gone");
+        const QStringList list = two ? QStringList({a, e2, e3, b}) : QStringList({a, e2, b});
+        m_window->openFiles(list);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), list, 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        const QString reason = MpvPlayer::goneReason();
+        if (kind == QLatin1String("damaged")) {
+            // A download that stopped and kept its name: not a video.
+            QFile file(e2);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+            file.close();
+        } else {
+            QVERIFY(QFile::remove(e2));
+            if (two)
+                QVERIFY(QFile::remove(e3));
+        }
+        QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        StallMeter stall;
+        stall.start();
+        m_window->playNext();
+        stall.tick();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 20000);
+        stall.tick();
+        stall.stop();
+        const int onWindow = slowdrive::looksOnMainThread();
+        QVERIFY(slowdrive::looks() > 0);
+        slowdrive::reset();
+        report(QStringLiteral("a file that fails on a slow drive (%1): the window stopped answering for %2 ms "
+                              "at most (%3 ms with waits for a CPU)")
+                   .arg(kind).arg(stall.longest()).arg(stall.longestWall()));
+        QCOMPARE(failed.count(), 1);   // mpv was asked for the first only
+        QCOMPARE(failed.first().at(0).toString(), e2);
+        if (kind == QLatin1String("damaged")) {
+            // Not called gone: the drive answered that it is there.
+            QVERIFY2(failed.first().at(1).toString() != MpvPlayer::goneReason(),
+                     qPrintable(failed.first().at(1).toString()));
+            QVERIFY2(!m_window->playlist()->failureOf(e2).isEmpty(), "the damaged episode is not marked");
+        } else {
+            QCOMPARE(failed.first().at(1).toString(), reason);
+            QCOMPARE(m_window->playlist()->failureOf(e2), reason);
+        }
+        if (two)
+            QCOMPARE(m_window->playlist()->failureOf(e3), MpvPlayer::goneReason());
+        QCOMPARE(m_window->playlist()->current(), b);
+        QCOMPARE(onWindow, 0);
+        checkNetworkStall(stall);
+    }
+
+    void theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen_data()
+    {
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("gone") << true;
+        QTest::newRow("damaged") << false;
+    }
+    void theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen()
+    {
+        // A plays; the last file of the list, on a network drive that is
+        // slow to answer, is gone or damaged. Next: it fails, and mpv is
+        // idle long before the drive has said why. Once it has, the list is
+        // over: the window says which file couldn't be played and why, with
+        // the list still there, as on a local disk, not a black picture with
+        // the last file's name.
+        QFETCH(bool, gone);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString last = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(last, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a, last});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, last}), 10000);
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        QVERIFY(!empty->isVisible());
+        if (gone) {
+            QVERIFY(QFile::remove(last));
+        } else {
+            QFile file(last);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        QSignalSpy failed(m_window->player(), &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(failed.count() == 1, 20000);
+        slowdrive::reset();
+        QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible(), 5000);
+        QVERIFY(m_window->player()->isIdle());
+        QCOMPARE(m_window->windowTitle(), QStringLiteral("Video Player"));
+        QVERIFY(!m_window->playlist()->failureOf(last).isEmpty());
+        auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        QCOMPARE(title->text(), QStringLiteral("Can't play Show S01E02.mp4"));
+    }
+
+    void aLateFailureIsNotReportedOverANewList()
+    {
+        // A plays; the next file, on a network drive that is slow to
+        // answer, is gone. Next: it fails, and while the drive is asked
+        // why, a new list is opened, from the local disk. The drive's late
+        // answer says nothing of the new list: no "Can't play" shows over
+        // it, and a scripted run (--exit-on-end) whose new list all played
+        // ends with 0, not 1.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString gone = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(gone, kData + QStringLiteral("/clip_160x90.mp4")));
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString film = local.path() + QStringLiteral("/New List/Film.mp4");
+        QVERIFY(makeFile(film, a));
+        m_window->openFiles({a, gone});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, gone}), 10000);
+        MpvPlayer *player = m_window->player();
+        QVERIFY(untilLoaded(*player, a));
+        QVERIFY(QFile::remove(gone));
+        player->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));   // the new list ends
+        QSignalSpy log(player, &MpvPlayer::logMessage);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        m_window->playNext();
+        // mpv's own word that it couldn't open it: the drive is asked why now.
+        QTRY_VERIFY_WITH_TIMEOUT(std::any_of(log.cbegin(), log.cend(),
+                                             [](const QList<QVariant> &args) {
+                                                 return args.at(1).toString().contains(QLatin1String("Failed to open"));
+                                             }),
+                                 20000);
+        QCOMPARE(failed.count(), 0);
+        m_window->setExitOnEnd(true);
+        const auto exitOff = qScopeGuard([this] { m_window->setExitOnEnd(false); });
+        m_window->openFiles({film});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({film}), 10000);
+        QVERIFY(untilLoaded(*player, film));
+        // Well past the drive's answer (one look at the file, 0.3 s).
+        QTest::qWait(3 * kSlowLookMs);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY2(!m_window->controls()->message().contains(QLatin1String("Can't play")),
+                 qPrintable(m_window->controls()->message()));
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+        // The new list plays to its end: the scripted run's exit, and its code.
+        QTimer giveUp;
+        giveUp.setSingleShot(true);
+        connect(&giveUp, &QTimer::timeout, qApp, [] { QApplication::exit(99); });
+        giveUp.start(20000);
+        player->seek(29.5);
+        const int code = QApplication::exec();
+        giveUp.stop();
+        QCOMPARE(code, 0);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void filesOnASlowNetworkDriveJoinInTheOrderMade()
+    {
+        // A plays. Two episodes on a drive that hangs are dropped on "Add
+        // to playlist", then a song from the local disk is added: the song
+        // joins at once, A playing on. Once the drive answers, the episodes
+        // join in name order, before the song, as they were dropped first.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString e1 = share.path() + QStringLiteral("/Show/Show S01E01.mkv");
+        const QString e2 = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(e1, kData + QStringLiteral("/hevc10_160x90.mkv")));
+        QVERIFY(makeFile(e2, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs);
+        StallMeter stall;
+        stall.start();
+        dropAt({e2, e1}, 0.75);   // right half: "Add to playlist"; handled on the next turn of the loop
+        QTRY_VERIFY(slowdrive::waitUntilHeld(0));
+        stall.tick();
+        m_window->addFiles({song});
+        stall.tick();
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, song}));
+        QVERIFY(m_window->isReadingFolders());
+        QTest::qWait(300);
+        QCOMPARE(m_window->player()->currentFile(), a);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        stall.tick();
+        stall.stop();
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, e1, e2, song}));
+        QCOMPARE(m_window->playlist()->current(), a);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+        checkNetworkStall(stall);
+    }
+
+    void aFilmOnASlowNetworkDriveFromAnotherStartPlaysNow()
+    {
+        // A plays, B is next. A later start of the app (a double-click in
+        // Explorer or Finder) hands over a film on a drive that hangs: A
+        // plays on meanwhile; once the drive answers, the film plays, right
+        // after A, and B is still next.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mkv");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/hevc10_160x90.mkv")));
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs);
+        StallMeter stall;
+        stall.start();
+        m_window->openFromOutside({film}, FolderScan::Order::AsGiven);
+        stall.tick();
+        QVERIFY(slowdrive::waitUntilHeld());
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, b}));
+        QTest::qWait(300);
+        QCOMPARE(m_window->player()->currentFile(), a);
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), film, 10000);
+        stall.tick();
+        stall.stop();
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, film, b}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+        checkNetworkStall(stall);
+    }
+
+    void aFilmAndItsSubtitlesOnASlowNetworkDrivePlayNowWhileAFolderIsRead()
+    {
+        // A plays; the big folder is added and its reading hangs. A film
+        // and its subtitles, on a drive that is slow to answer, are dropped
+        // on "Play now": once the drive answers, the film plays right after
+        // A, without waiting for the folder; the subtitles aren't added.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mkv");
+        const QString subtitles = share.path() + QStringLiteral("/Film.srt");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/hevc10_160x90.mkv")));
+        QVERIFY(makeFile(subtitles));
+        m_window->openFiles({a});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        gate.hold(m_tree.root);
+        m_window->addFiles({m_tree.root});
+        QVERIFY(gate.waitUntilHeldAt(m_tree.root));
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        StallMeter stall;
+        stall.start();
+        dropAt({subtitles, film}, 0.25);   // left half: "Play now"
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->requestedFile(), film, 20000);
+        stall.tick();
+        stall.stop();
+        const int onWindow = slowdrive::looksOnMainThread();
+        slowdrive::reset();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), film, 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, film}));
+        QVERIFY(m_window->isReadingFolders());   // it did not wait for the folder
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, film}) + m_tree.expected);
+        QCOMPARE(onWindow, 0);
+        checkNetworkStall(stall);
+    }
+
+    void openingFromASlowNetworkDriveReplacesTheListOnceItAnswers()
+    {
+        // A plays. A film on a drive that hangs is opened in place of the
+        // list, then a song added: A plays on until the drive answers; then
+        // the film is the list and plays, and the song joins after it.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs);
+        m_window->openFiles({film});
+        QVERIFY(slowdrive::waitUntilHeld());
+        m_window->addFiles({song});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}));   // the song waits for the list it joins
+        QVERIFY(m_window->isReadingFolders());
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), film, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({film, song}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+    }
+
+    void aFolderNamedLikeAFilmOnASlowNetworkDriveIsRead()
+    {
+        // "Show.mkv" on a slow drive is a folder (a download that kept its
+        // name): once the drive answers, its episodes play, in order, and
+        // the window never waited for the drive.
+        REQUIRE_SLOW_DRIVE();
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString folder = share.path() + QStringLiteral("/Show.mkv");
+        const QString e1 = folder + QStringLiteral("/Episode 1.mp4");
+        const QString e2 = folder + QStringLiteral("/Episode 2.mp4");
+        QVERIFY(makeFile(e2, kData + QStringLiteral("/clip_160x90.mp4")));
+        QVERIFY(makeFile(e1, kData + QStringLiteral("/clip_30s.mp4")));
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kSlowLookMs);
+        StallMeter stall;
+        stall.start();
+        m_window->openFiles({folder});
+        stall.tick();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 20000);
+        stall.tick();
+        stall.stop();
+        const int onWindow = slowdrive::looksOnMainThread();
+        slowdrive::reset();
+        QCOMPARE(m_window->playlist()->files(), QStringList({e1, e2}));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), e1, 10000);
+        QCOMPARE(onWindow, 0);
+        checkNetworkStall(stall);
+    }
+
+    void undoAfterClearWhileASlowNetworkDriveIsAskedBringsTheFilmBack()
+    {
+        // A plays; a film on a drive that hangs is added, and the list is
+        // cleared before the drive answers. Undo brings A back, playing on,
+        // and the film after it once the drive answers.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a});
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs);
+        m_window->addFiles({film});
+        QVERIFY(slowdrive::waitUntilHeld());
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}));
+        m_window->clearPlaylist();
+        QCOMPARE(m_window->playlist()->count(), 0);
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        m_window->undoClear();
+        QCOMPARE(m_window->playlist()->files(), QStringList({a}));
+        QVERIFY(loadedFirst(loaded, a));
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, film}));
+        QCOMPARE(m_window->playlist()->current(), a);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+    }
+
+
+    void lateAnswersOutOfOrderStillPlayTheFirstOpened()
+    {
+        // Nothing plays. Six episodes on a slow drive are added, then a
+        // film from it, then a song from the local disk. The film's look
+        // asks the drive fewer times than the episodes', so it answers
+        // first. As on a local disk: the list is episodes, film, song, and
+        // the first episode plays, as it was opened first (the start held
+        // for it moves up to the film when the film goes in above the song).
+        REQUIRE_SLOW_DRIVE();
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QStringList episodes;
+        for (int i = 1; i <= 6; ++i) {
+            const QString episode = share.path() + QStringLiteral("/Show/Show S01E0%1.mp4").arg(i);
+            QVERIFY(makeFile(episode, kData + QStringLiteral("/clip_160x90.mp4")));
+            episodes << episode;
+        }
+        const QString film = share.path() + QStringLiteral("/Films/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        QCOMPARE(m_window->playlist()->count(), 0);
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kOutOfOrderLookMs);
+        m_window->addFiles(episodes);
+        m_window->addFiles({film});
+        m_window->addFiles({song});
+        QVERIFY(m_window->isReadingFolders());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 30000);
+        slowdrive::reset();
+        QCOMPARE(m_window->playlist()->files(), episodes + QStringList({film, song}));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->requestedFile().isEmpty(), 10000);
+        QTest::qWait(300);   // nothing else starts
+        QCOMPARE(m_window->player()->requestedFile(), episodes.first());
+        QCOMPARE(m_window->playlist()->current(), episodes.first());
+    }
+
+    void episodesDroppedAboveStillPlayFirst()
+    {
+        // A and B are in the list, stopped. Six episodes on a slow drive are
+        // dropped above A, then a film from it is added at the end, then a
+        // song from the local disk. The film's look answers first (fewer
+        // files to look at) and goes in at the end, elsewhere than the
+        // episodes. As on a local disk, the first episode plays: it was
+        // opened first. (The film used to: the start held for the episodes
+        // moved to it, and only files going to the same place held it.)
+        lateAnswersElsewhere(true);
+    }
+
+    void aFilmDroppedAboveStillLetsTheFirstOpenedPlay()
+    {
+        // As above, but the episodes are added at the end and the film is
+        // dropped above A: the film answers first, and still the first
+        // episode plays, not the film.
+        lateAnswersElsewhere(false);
+    }
+
+    void theFirstOpenedPlaysInWhateverOrderTheDriveAnswers_data()
+    {
+        QTest::addColumn<QString>("episodes");   // files, nothing (to play), folder, filmNamedFolder
+        QTest::addColumn<bool>("episodesAbove");
+        QTest::addColumn<QString>("film");       // file, nothing (to play)
+        QTest::addColumn<bool>("filmAbove");
+        QTest::addColumn<bool>("filmFirst");     // the drive answers for the film first
+        QTest::addColumn<QString>("plays");      // episode, film, song
+
+        const QString files = QStringLiteral("files");
+        const QString nothing = QStringLiteral("nothing");
+        const QString folder = QStringLiteral("folder");
+        const QString film = QStringLiteral("file");
+        const QString episode = QStringLiteral("episode");
+        QTest::newRow("episodes above, film at the end answers first")
+            << files << true << film << false << true << episode;
+        QTest::newRow("episodes above, film at the end answers last")
+            << files << true << film << false << false << episode;
+        QTest::newRow("episodes at the end, film above answers first")
+            << files << false << film << true << true << episode;
+        QTest::newRow("both at the end, film answers first")
+            << files << false << film << false << true << episode;
+        QTest::newRow("both above, film answers first")
+            << files << true << film << true << true << episode;
+        QTest::newRow("a folder above being read, film at the end answers first")
+            << folder << true << film << false << true << episode;
+        QTest::newRow("a folder named like a film above, film at the end answers first")
+            << QStringLiteral("filmNamedFolder") << true << film << false << true << episode;
+        QTest::newRow("nothing to play in the episodes above, film answers first")
+            << nothing << true << film << false << true << QStringLiteral("film");
+        QTest::newRow("nothing to play in the episodes above, film answers last")
+            << nothing << true << film << false << false << QStringLiteral("film");
+        QTest::newRow("nothing to play in either, the song plays")
+            << nothing << true << nothing << false << true << QStringLiteral("song");
+    }
+
+    void theFirstOpenedPlaysInWhateverOrderTheDriveAnswers()
+    {
+        // A and B are in the list, stopped. From a drive that hangs, the
+        // episodes are opened, dropped above A or added at the end, then a
+        // film, above A or at the end; then a song from the local disk is
+        // added at the end. Nothing starts while the drive hangs. The drive
+        // answers for one of them, then for the other, as the test chooses.
+        // What plays is what plays on a local disk, where each open joins
+        // the list at once: the first opened that has something to play,
+        // wherever in the list it goes.
+        REQUIRE_SLOW_DRIVE();
+        QFETCH(QString, episodes);
+        QFETCH(bool, episodesAbove);
+        QFETCH(QString, film);
+        QFETCH(bool, filmAbove);
+        QFETCH(bool, filmFirst);
+        QFETCH(QString, plays);
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        // The episodes: three files; or their subtitles alone (nothing to
+        // play); or a folder of them (read in the background); or a folder
+        // named like a film ("Show.mkv", read once the drive tells it is a
+        // folder).
+        const bool noEpisodes = episodes == QLatin1String("nothing");
+        const QString show = share.path()
+                             + (episodes == QLatin1String("filmNamedFolder") ? QStringLiteral("/Show.mkv")
+                                                                             : QStringLiteral("/Show"));
+        QStringList episodeFiles;
+        for (int i = 1; i <= 3; ++i) {
+            const QString e = show + QStringLiteral("/Show S01E0%1.%2").arg(i).arg(noEpisodes ? "srt" : "mp4");
+            QVERIFY(makeFile(e, noEpisodes ? QString() : kData + QStringLiteral("/clip_160x90.mp4")));
+            episodeFiles << e;
+        }
+        const QStringList episodesOpened = episodes == QLatin1String("files") || noEpisodes ? episodeFiles
+                                                                                            : QStringList({show});
+        const QString films = share.path() + QStringLiteral("/Films");
+        const bool noFilm = film == QLatin1String("nothing");
+        const QString filmFile = films + (noFilm ? QStringLiteral("/Film.srt") : QStringLiteral("/Film.mp4"));
+        QVERIFY(makeFile(filmFile, noFilm ? QString() : kData + QStringLiteral("/clip_30s.mp4")));
+        const QString wanted = plays == QLatin1String("episode") ? episodeFiles.first()
+                               : plays == QLatin1String("film")  ? filmFile
+                                                                 : song;
+
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        QTest::qWait(200);
+        const QString before = m_window->player()->requestedFile();
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        const auto open = [this](const QStringList &paths, bool above) {
+            if (above)
+                emit m_window->playlistPanel()->pathsDropped(paths, 0);
+            else
+                m_window->addFiles(paths);
+            QCoreApplication::processEvents();
+        };
+        open(episodesOpened, episodesAbove);
+        open({filmFile}, filmAbove);
+        m_window->addFiles({song});
+        QVERIFY(m_window->isReadingFolders());
+        QCOMPARE(m_window->player()->requestedFile(), before);   // the song waits for what was opened before
+
+        // The drive answers for one; its files join the list (or it is said
+        // that nothing in it plays).
+        const auto answer = [&](bool forFilm) {
+            m_window->controls()->showMessage(QString());
+            slowdrive::letGo(forFilm ? films : show);
+            const QString joins = forFilm ? (noFilm ? QString() : filmFile) : (noEpisodes ? QString() : episodeFiles.first());
+            if (joins.isEmpty())
+                QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"),
+                                          10000);
+            else
+                QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->files().contains(joins), 10000);
+        };
+        answer(filmFirst);
+        if (QTest::currentTestFailed())
+            return;
+        // Only the episodes, opened first, may start before the drive has
+        // answered for both: anything else waits for them. (A start would
+        // come with the answer, in the same turn of the event loop.)
+        if (plays != QLatin1String("episode") || filmFirst) {
+            QTest::qWait(50);
+            QCOMPARE(m_window->player()->requestedFile(), before);
+        }
+        answer(!filmFirst);
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        slowdrive::reset();
+        qInfo("list: %s", qPrintable(m_window->playlist()->files().join(QLatin1String(" | "))));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->requestedFile() != before, 10000);
+        QTest::qWait(300);   // nothing else starts
+        QCOMPARE(m_window->player()->requestedFile(), wanted);
+        QCOMPARE(m_window->playlist()->current(), wanted);
+    }
+
+    void aHeldFilmTakenOutOfTheListLetsTheNextOpenedPlay()
+    {
+        // A is in the list, stopped. From a drive that hangs, the subtitles
+        // of a show are added (nothing to play in them, but only the drive
+        // can tell), then a film; then a song from the local disk. The
+        // drive answers for the film first: it joins the list and waits
+        // for the subtitles, opened first. It is taken out of the list
+        // meanwhile. Once the drive says the subtitles have nothing to
+        // play, the song plays: the next opened, as when the film is taken
+        // out while it plays.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QStringList subtitles;
+        for (int i = 1; i <= 3; ++i) {
+            const QString s = share.path() + QStringLiteral("/Show/Show S01E0%1.srt").arg(i);
+            QVERIFY(makeFile(s));
+            subtitles << s;
+        }
+        const QString film = share.path() + QStringLiteral("/Films/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        m_window->openFiles({a});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        QTest::qWait(200);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        m_window->addFiles(subtitles);
+        m_window->addFiles({film});
+        m_window->addFiles({song});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, song}));
+        slowdrive::letGo(share.path() + QStringLiteral("/Films"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({a, film, song}), 10000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->player()->requestedFile(), a);   // the subtitles were opened first
+        m_window->playlist()->remove({1});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, song}));
+        m_window->controls()->showMessage(QString());
+        slowdrive::letGo(share.path() + QStringLiteral("/Show"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        slowdrive::reset();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->requestedFile(), song, 10000);
+        QCOMPARE(m_window->playlist()->current(), song);
+    }
+
+    void nothingWaitingStartsAfterThePersonsOwnStop_data()
+    {
+        QTest::addColumn<QString>("way");   // how the person starts something
+        QTest::newRow("a row picked") << QStringLiteral("row");
+        QTest::newRow("Next pressed") << QStringLiteral("next");
+        QTest::newRow("Play pressed") << QStringLiteral("play");
+        QTest::newRow("Previous pressed") << QStringLiteral("previous");
+        QTest::newRow("Open Files") << QStringLiteral("open");
+        QTest::newRow("folder opened") << QStringLiteral("folder");
+    }
+
+    void nothingWaitingStartsAfterThePersonsOwnStop()
+    {
+        // A and B are in the list, stopped. From a drive that hangs, the
+        // subtitles of a show are added, then a song from the local disk:
+        // the song waits for the subtitles, opened first. Meanwhile the
+        // person starts something (picks B's row, presses Next, Play or
+        // Previous, or opens a file or a folder of the local disk) and
+        // stops it. Once the drive says the subtitles have nothing to play,
+        // nothing starts: the song stopped waiting when the person's own
+        // choice played.
+        REQUIRE_SLOW_DRIVE();
+        QFETCH(QString, way);
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString subtitles = share.path() + QStringLiteral("/Show/Show S01E01.srt");
+        QVERIFY(makeFile(subtitles));
+        const QString c = local.path() + QStringLiteral("/c.mp4");
+        QVERIFY(makeFile(c, b));
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        const bool previous = way == QLatin1String("previous");
+        if (previous) {   // B plays, so Previous has A to go back to
+            m_window->playRow(1);
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), b, 10000);
+        }
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        m_window->addFiles({subtitles});
+        m_window->addFiles({song});
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, b, song}));
+        QCOMPARE(m_window->player()->requestedFile(), previous ? b : a);   // the song waits
+        QString expected = b;
+        if (way == QLatin1String("row")) {
+            m_window->playRow(1);
+        } else if (way == QLatin1String("next")) {
+            m_window->playNext();
+        } else if (way == QLatin1String("play")) {
+            m_window->togglePlayPause();
+            expected = a;
+        } else if (previous) {
+            m_window->playPrevious();
+            expected = a;
+        } else if (way == QLatin1String("open")) {
+            m_window->openFiles({c});
+            expected = c;
+        } else {
+            m_window->openFiles({local.path()});
+            expected = c;
+        }
+        // Until the window has read that the file loaded: currentFile()
+        // alone keeps the stopped file's name, so after Play (A again) it
+        // would be true at once, and the Stop below could come before
+        // Play's load is under way.
+        QVERIFY(untilLoaded(*m_window->player(), expected));
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        slowdrive::reset();
+        QTest::qWait(200);
+        QCOMPARE(m_window->player()->requestedFile(), expected);
+        QVERIFY(m_window->player()->isIdle());
+    }
+
+    void undoAfterTheSlowDriveAnsweredWhileClearedBringsTheFilmBack()
+    {
+        // As above, but the drive answers between the Clear and the Undo:
+        // its answer went to nobody, so the film is looked at again (read in
+        // the background) and joins after A.
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_160x90.mp4")));
+        m_window->openFiles({a});
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs);
+        m_window->addFiles({film});
+        QVERIFY(slowdrive::waitUntilHeld());
+        m_window->clearPlaylist();
+        QCOMPARE(m_window->playlist()->count(), 0);
+        QVERIFY(!m_window->isReadingFolders());
+        slowdrive::letGo();
+        QVERIFY(FolderScan::waitForAllThreads(10000));
+        QCoreApplication::processEvents();   // the late answer, for nobody
+        QCOMPARE(m_window->playlist()->count(), 0);
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        m_window->undoClear();
+        QVERIFY(loadedFirst(loaded, a));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, film}));
+        QCOMPARE(m_window->playlist()->current(), a);
+    }
+
+    void playingGoesOnWhenTheListRanOutWhileASlowDriveIsAsked()
+    {
+        // A (1 s) plays to its end while the look at a film on a drive that
+        // hangs is still out: once the drive answers, the film plays, as
+        // the next file found of a folder being read would.
+        REQUIRE_SLOW_DRIVE();
+        m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("no"));
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString a = local.path() + QStringLiteral("/a.mp4");
+        QVERIFY(makeFile(a, kData + QStringLiteral("/h264_640x360.mp4")));   // 1 s
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        QSignalSpy ended(m_window->player(), &MpvPlayer::reachedEnd);
+        m_window->openFiles({a});
+        QVERIFY(untilLoaded(*m_window->player(), a));
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs * 5);
+        m_window->addFiles({film});
+        QVERIFY(slowdrive::waitUntilHeld());
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 10000);
+        QVERIFY(m_window->isReadingFolders());
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), film, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({a, film}));
+        QVERIFY(!m_window->isReadingFolders());
+    }
+
+    void nothingToPlaySaysWhichFolder()
+    {
+        // One folder with nothing to play in it is named; anything else
+        // gets the general line (the folder is told apart on the reading
+        // thread now, not by the window: FolderScan::askedOneFolder()).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString empty = dir.path() + QStringLiteral("/Empty Shelf");
+        QVERIFY(QDir().mkpath(empty));
+        QVERIFY(makeFile(empty + QStringLiteral("/notes.txt"), kData + QStringLiteral("/not_media.txt")));
+        m_window->addFiles({empty});
+        QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("No video or audio files in Empty Shelf"), 10000);
+        m_window->controls()->showMessage(QString());
+        m_window->addFiles({empty, empty + QStringLiteral("/notes.txt")});
+        QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"), 10000);
+        QCOMPARE(m_window->playlist()->count(), 0);
+    }
+
+private:
+    /// The message the bar has to say, whole (it may show it shortened).
+    QString shownMessage() const { return m_window->controls()->message(); }
+
+    /// A and B are in the list, stopped. Six episodes on a slow drive
+    /// (each look kOutOfOrderLookMs) and a film from it are opened, one
+    /// dropped above A and the other added at the end: the episodes above
+    /// (`episodesAbove`), or the film. Then a song from the local disk is
+    /// added at the end. The film's look asks the drive fewer times, so it
+    /// answers first. The episodes were opened first: the first episode
+    /// plays, as on a local disk.
+    void lateAnswersElsewhere(bool episodesAbove)
+    {
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/clip_30s.mp4");
+        const QString b = kData + QStringLiteral("/clip_160x90.mp4");
+        const QString song = kData + QStringLiteral("/tone.opus");
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QStringList episodes;
+        for (int i = 1; i <= 6; ++i) {
+            const QString episode = share.path() + QStringLiteral("/Show/Show S01E0%1.mp4").arg(i);
+            QVERIFY(makeFile(episode, kData + QStringLiteral("/clip_160x90.mp4")));
+            episodes << episode;
+        }
+        const QString film = share.path() + QStringLiteral("/Films/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_30s.mp4")));
+        m_window->openFiles({a, b});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        m_window->player()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isIdle(), 10000);
+        QTest::qWait(200);
+        const QString before = m_window->player()->requestedFile();
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kOutOfOrderLookMs);
+        if (episodesAbove) {
+            emit m_window->playlistPanel()->pathsDropped(episodes, 0);
+            QCoreApplication::processEvents();
+            m_window->addFiles({film});
+        } else {
+            m_window->addFiles(episodes);
+            emit m_window->playlistPanel()->pathsDropped({film}, 0);
+            QCoreApplication::processEvents();
+        }
+        m_window->addFiles({song});
+        QVERIFY(m_window->isReadingFolders());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 30000);
+        slowdrive::reset();
+        const QStringList list = m_window->playlist()->files();
+        QCOMPARE(list, episodesAbove ? episodes + QStringList({a, b, film, song})
+                                     : QStringList({film, a, b}) + episodes + QStringList({song}));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->requestedFile() != before, 10000);
+        QTest::qWait(300);   // nothing else starts
+        QCOMPARE(m_window->player()->requestedFile(), episodes.first());
+        QCOMPARE(m_window->playlist()->current(), episodes.first());
+    }
+
+    Times measure(const std::function<void()> &act) { return measure(act, m_tree.expected); }
+
+    Times measure(const std::function<void()> &act, const QStringList &expected)
+    {
+        Times t;
+        Playlist *list = m_window->playlist();
+        MpvPlayer *player = m_window->player();
+        StallMeter stall;
+        QElapsedTimer clock;
+        bool loaded = false;
+        auto conn = connect(player, &MpvPlayer::fileLoaded, this, [&] {
+            if (player->currentFile() == expected.first() && t.playing < 0)
+                t.playing = clock.elapsed();
+            loaded = true;
+        });
+        const auto look = [&] {
+            const int n = list->count();
+            if (n > 0 && t.firstRow < 0)
+                t.firstRow = clock.elapsed();
+            if (n >= int(expected.size()) && t.allRows < 0)
+                t.allRows = clock.elapsed();
+        };
+        auto rows = connect(list, &Playlist::rowsInserted, this, look);
+        auto reset = connect(list, &Playlist::modelReset, this, look);
+
+        stall.start();
+        clock.start();
+        act();
+        t.call = clock.elapsed();
+        stall.tick();
+        QElapsedTimer limit;
+        limit.start();
+        while ((t.allRows < 0 || t.playing < 0) && limit.elapsed() < 60000)
+            QTest::qWait(5);
+        look();
+        // Keep watching a little past the end of the reading: a freeze the
+        // end of a reading leaves behind (work it queues, or the first file
+        // settling) is as bad for the viewer as one during it. Then one last
+        // reading, so a freeze still going on now counts too.
+        while (m_window->isReadingFolders() && limit.elapsed() < 60000)
+            QTest::qWait(5);
+        QTest::qWait(500);
+        stall.tick();
+        stall.stop();
+        t.longestStall = stall.longest();
+        t.longestStallWall = stall.longestWall();
+        disconnect(conn);
+        disconnect(rows);
+        disconnect(reset);
+        return t;
+    }
+
+    void check(const Times &t, const QString &how) { check(t, how, m_tree.expected); }
+
+    void check(const Times &t, const QString &how, const QStringList &expected)
+    {
+        report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6 ms, "
+                              "longest the window stopped answering %7 ms (%8 ms with waits for a CPU)")
+                   .arg(how).arg(t.call).arg(t.firstRow).arg(expected.size()).arg(t.allRows)
+                   .arg(t.playing).arg(t.longestStall).arg(t.longestStallWall));
+        // The whole list, in natural order, and the first file plays.
+        QCOMPARE(m_window->playlist()->files(), expected);
+        QVERIFY2(t.playing >= 0, "the first file never played");
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+
+        // The owner's bar (kFirstFileMs, kStallMs). Here the first file
+        // plays after about 0.05 s and the window stops for 0.08 s at most,
+        // also beside full CPU load (most of it in the half second after the
+        // reading ends), so a miss is a real slowdown,
+        // not a slow machine (VP_BIG_FOLDER_REPORT=1 prints the times). A
+        // folder of 25,000 files takes longer: all of its names are read and
+        // sorted before the first can play. About 0.16 s here, 0.3-0.4 s
+        // beside the whole test suite and a CPU hog on 4 cores, under 1 s
+        // beside a heavier hog (it was 0.8-1.3 s, and over 2 s, before the
+        // names sorted by naturalSortKey(); tst_playlist holds that work to
+        // a budget of the reading thread's own time). The waits for a CPU are
+        // left out of the stall (StallMeter): they are the machine's, not
+        // the app's.
+        QVERIFY2(t.call < kStallMs, qPrintable(QStringLiteral("the %1 call itself took %2 ms").arg(how).arg(t.call)));
+        QVERIFY2(t.playing < kFirstFileMs,
+                 qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
+        QVERIFY2(t.longestStall < kStallMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU) "
+                                           "while the folder was read or just after (%3)")
+                                .arg(t.longestStall).arg(t.longestStallWall).arg(how)));
+        QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
+    }
+
+    /// A drop from a file manager over the playing video, at `x` of its
+    /// width: the left half is "Play now", the right "Add to playlist".
+    void dropAt(const QStringList &paths, double x)
+    {
+        QMimeData mime;
+        QList<QUrl> urls;
+        for (const QString &p : paths)
+            urls.append(QUrl::fromLocalFile(p));
+        mime.setUrls(urls);
+        const QPoint pos(int(m_window->width() * x), m_window->height() / 2);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(m_window.get(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(m_window.get(), &drop);
+        QVERIFY(drop.isAccepted());
+    }
+
+    /// The bars of a window while a network drive is slow (kNetworkStallMs,
+    /// kNetworkBusyMs), after stall.stop().
+    static void checkNetworkStall(const StallMeter &stall)
+    {
+        report(QStringLiteral("slow drive: the longest single wait %1 ms, the window stopped answering for %2 ms "
+                              "(%3 ms with waits for a CPU)")
+                   .arg(stall.longestWait()).arg(stall.longest()).arg(stall.longestWall()));
+#ifdef Q_OS_LINUX
+        QVERIFY2(stall.longestWait() >= 0, "the window's thread could not be watched");
+#endif
+        QVERIFY2(stall.longestWait() < kNetworkStallMs,
+                 qPrintable(QStringLiteral("the window waited %1 ms at a stretch (for the drive, or for "
+                                           "something else)").arg(stall.longestWait())));
+        QVERIFY2(stall.longest() < kNetworkBusyMs,
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
+                                .arg(stall.longest()).arg(stall.longestWall())));
+    }
+
+    static void report(const QString &line)
+    {
+        if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))
+            qInfo("%s", qPrintable(line));
+    }
+
+    QTemporaryDir m_dir;
+    bigfolder::Tree m_tree;
+    std::unique_ptr<MainWindow> m_window;
+};
+
+QTEST_MAIN(TestBigFolder)
+#include "tst_big_folder.moc"

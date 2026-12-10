@@ -31,6 +31,7 @@ signals:
 
 protected:
     bool event(QEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void startDrag(Qt::DropActions supportedActions) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -39,6 +40,9 @@ protected:
 
 private:
     bool acceptable(const QMimeData *mime) const;
+    bool m_tabbedInto = false;   // Tab brought the keyboard here, not a click
+    /// Moves the chosen rows one place up (-1) or down (1).
+    void moveSelected(int by);
 };
 
 /// The playlist, overlaid on the right edge of the video (docs/design.md, 4).
@@ -50,6 +54,8 @@ public:
     explicit PlaylistPanel(Playlist *playlist, QWidget *parent = nullptr);
 
     PlaylistView *view() const { return m_view; }
+    /// The panel's controls in the order Tab walks them.
+    QList<QWidget *> tabOrder() const;
     /// Scrolls so the current entry can be seen.
     void revealCurrent();
 
@@ -75,4 +81,7 @@ private:
     PlaylistView *m_view;
     QLabel *m_count;
     QLabel *m_hint;
+    QToolButton *m_add = nullptr;
+    QToolButton *m_clear = nullptr;
+    QToolButton *m_close = nullptr;
 };

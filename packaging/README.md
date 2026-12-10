@@ -39,10 +39,37 @@ What it does:
 - Start menu shortcut; desktop shortcut if ticked (off by default).
 - "Add Video Player to Open with" (on by default): the app shows up in the
   **Open with** menu of the video and audio types listed in
-  `cmake/Packaging.cmake`, and in **Settings > Apps > Default apps**. It does
-  not make itself the default app for anything; people choose that.
+  `cmake/FileTypes.cmake` (every format the format test plays), and in
+  **Settings > Apps > Default apps**. It does not make itself the default
+  app for anything; people choose that (there is no installer option for
+  it: Windows 10 and 11 let only the person set a default app). Several
+  files selected in Explorer and opened together play as one playlist in
+  one window, any number of them.
 - An uninstaller (Settings > Apps, or the Start menu), which removes the app
-  and those entries. Settings the app saved (window size) stay.
+  and those entries. Settings the app saved (window size and place, volume,
+  in the registry under `HKCU\Software\VideoPlayer`) stay, so a later
+  install remembers them.
+- Upgrades: a newer installer, run over an installed copy, installs into the
+  same folder with the same choices (it keeps the app id). Just before it
+  copies its files, it sets the installed version's program folder aside
+  and installs into an empty one, so nothing the new build no longer ships
+  stays behind. Once the install succeeds it deletes the set-aside folder;
+  if the install fails or is cancelled, it puts it back, so the installed
+  version stays whole. This needs room for both versions for a moment
+  (about 160 MB more). The settings stay. Only the player's own files are
+  ever set aside: Setup keeps a list of them in the program folder
+  (`VideoPlayer.files`), and when the folder holds anything else (your own
+  files, or other programs if you chose a shared folder such as `D:\Apps`),
+  it replaces the player's files in place instead, as installers before
+  this did, and keeps everything else. A setup stopped half way (killed, a
+  power cut) can leave a set-aside folder, `Video Player.previous`, behind:
+  the next install that succeeds deletes it, if every file in it is on its
+  own list. Setup closes an open copy of the
+  app first, where Windows lets it; if the app is still open, Setup stops
+  at its first file, the app itself, before any other file changes (Retry
+  once it is closed; a silent install ends with an error).
+  [`../scripts/wine/check-upgrade.sh`](../scripts/wine/check-upgrade.sh)
+  checks all this under Wine on Linux.
 
 Silent install, for scripts: `VideoPlayer-...-setup.exe /VERYSILENT /CURRENTUSER /TASKS="openwith"`.
 
@@ -53,15 +80,17 @@ libmpv, FFmpeg and friends are built for the macOS of the machine that
 installs them (macOS 26 on GitHub's `macos-latest`), so an app that bundles
 them refuses to start on older Macs. So
 [`macos/build-libmpv.sh`](macos/build-libmpv.sh) builds libmpv from source,
-with every library under it (FFmpeg, dav1d, libplacebo, libass, HarfBuzz,
-FreeType, FriBidi) built for macOS 13 and linked into one
+with every library under it (FFmpeg, dav1d, libopenmpt, libplacebo, libass,
+HarfBuzz, FreeType, FriBidi) built for macOS 13 and linked into one
 `libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It is built
 for Apple Silicon and, cross-compiled on the same machine, for Intel; the
 two are joined into one universal library and the app is built universal
 too. mpv's macOS code includes some Swift, which is compiled with the same
 macOS 13 target. One small patch is applied to mpv 0.42 (in the script): its
 Swift view code refers to a Metal layer that exists only in Vulkan builds,
-and this build uses OpenGL.
+and this build uses OpenGL. And one to FFmpeg's `configure`: its check for
+libopenmpt (tracker music: .mod, .xm, .it, .s3m) links `-lstdc++`, which
+macOS doesn't have; libopenmpt's own pkg-config file names `-lc++` instead.
 
 ```sh
 brew install meson ninja pkgconf nasm
@@ -74,16 +103,53 @@ packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg --min-macos 1
 ```
 
 `make-dmg.sh` names the app "Video Player.app", runs
+[`macos/check-bundle-libs.py`](macos/check-bundle-libs.py) and
 [`macos/macho-report.sh`](macos/macho-report.sh) over the bundle, signs it ad
 hoc (Apple Silicon runs only signed code; an ad-hoc signature is not a
 Developer ID signature) and writes the .dmg with a link to Applications.
-The report fails the build if any file in the bundle links to something
-outside the bundle and macOS itself (such as `/opt/homebrew`), or needs a
-newer macOS than `--min-macos`. It reads the minimum version straight from
-each binary (`LC_BUILD_VERSION` / `minos`).
+
+`check-bundle-libs.py` proves the app needs nothing from the Mac it was built
+on. It reads every Mach-O file in the bundle (each architecture of a
+universal file) and resolves each library it loads the way dyld does,
+`@executable_path`, `@loader_path` and `@rpath` included. The build fails,
+naming each file, if a library resolves outside the bundle and macOS
+(`/usr/lib`, `/System`), such as `/opt/homebrew`, `/usr/local` or the build
+folder, also through a symlink or an `LC_RPATH` entry; if a library named by
+`@rpath`, `@loader_path` or `@executable_path` is missing from the bundle; or
+if the same library is in it twice. Before checking, it deletes `LC_RPATH`
+entries that point outside the bundle (that can only turn a hidden
+dependence into a "missing" failure, never hide one); the app is signed
+after that. The smoke test runs the same check on the app installed from the
+.dmg, and runs the app with `DYLD_PRINT_LIBRARIES=1`, failing on any image
+dyld really loaded from outside the app and macOS: on a Mac with Homebrew, an
+app that still pointed at it would otherwise start and play. Add-ons that
+macOS itself may load into any app from the Mac's own add-on folders (input
+methods, audio, camera and professional video plug-ins and the like, in
+`/Library` or `~/Library`) belong to other programs on that Mac, so they are
+listed as notes, not failures; a library from Homebrew, MacPorts, a build
+folder or anywhere else still fails, naming the file (also `/Users/Shared`,
+which is no one's home, and a path through the data volume,
+`/System/Volumes/Data/...`, which is judged as the same path without that
+prefix, never as part of macOS). The check's own
+test, `tests/packaging/check_bundle_libs_test.py`, runs in `ctest` on any
+machine.
+
+`macho-report.sh` fails the build if any file in the bundle needs a newer
+macOS than `--min-macos`. It reads the minimum version straight from each
+binary (`LC_BUILD_VERSION` / `minos`).
 
 The app registers for video and audio files in Finder's **Open With** menu
-(`macos/Info.plist.in`) without becoming the default app.
+(`macos/Info.plist.in`: all video and audio types, the extensions of
+`cmake/FileTypes.cmake`, and type declarations for Matroska, WebM, Ogg and
+Opus, which macOS has no name for) without becoming the default app. Files
+opened in Finder or dropped on the Dock icon play in the one window. It also
+declares folders, at rank `None`, so that a folder dropped on the Dock icon
+opens as a playlist, as Open Folder does, while Finder stays every folder's
+default app.
+
+`tests/packaging/check_file_types.py` (run by `ctest` on any machine) checks
+what both installers register: every format the format test plays, no
+default taken over, and on Windows that the uninstaller removes it all.
 
 ## Licences and third-party notices
 
@@ -108,12 +174,22 @@ PC and a real Mac:
 - Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
   install for the current user, check the "Open with" entries and that no
   default app changed, play sample files with the installed app, uninstall,
-  check that the app and its entries are gone. It also checks that the
+  check that the app and its entries are gone (with `-Upgrade <folder>`:
+  install over the copy installed there and keep it, no uninstall). It also checks that the
   notices file is installed, matches the one in the repository, and is the
   one the app finds.
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
-  the app out, check its signature and its notices file (as on Windows),
-  play sample files with it, natively and (its Intel half) under Rosetta.
+  the app out, check its signature, its libraries (all inside the app or
+  macOS) and its notices file (as on Windows), play sample files with it,
+  natively (listing every library dyld loads, all of which must be inside
+  the app or macOS) and (its Intel half) under Rosetta. Then
+  ([`macos/finder-open-test.sh`](macos/finder-open-test.sh)) open the first
+  sample in that app the way Finder does: `open -n -W -a <app> <file>`, so
+  LaunchServices hands the file over as an open-documents Apple Event, not
+  on the command line, with the run's own settings folder (`--env`) and its
+  log caught by `--stdout`/`--stderr`. It fails unless the file arrives and
+  plays to the end; when that Mac's `open` can't start the app with the
+  run's own settings folder, it opens no file and says "not tested".
 
 ## Which macOS versions it runs on
 

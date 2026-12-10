@@ -7,6 +7,8 @@
 #include <QFont>
 #include <QLocale>
 #include <QMimeData>
+#include <QPersistentModelIndex>
+#include <QSet>
 #include <QUrl>
 
 #include <algorithm>
@@ -15,6 +17,15 @@
 #include <vector>
 
 namespace {
+
+// A drag of rows also knows the entries themselves, so the drop moves them
+// wherever rows added meanwhile have pushed them. Inside the app the drop
+// gets this very object; anything else reads the row numbers.
+class RowsMimeData : public QMimeData
+{
+public:
+    QList<QPersistentModelIndex> entries;
+};
 
 QString displayName(const QString &path)
 {
@@ -51,7 +62,6 @@ void Playlist::setFiles(const QStringList &files)
 {
     beginResetModel();
     m_files = files;
-    m_sizes.clear();   // the files may have changed since
     m_current = m_files.isEmpty() ? -1 : 0;
     endResetModel();
     emit filesChanged();
@@ -131,72 +141,72 @@ int Playlist::move(const QList<int> &rows, int destination)
         return -1;
     destination = std::clamp(destination, 0, count());
 
-    // Rebuild the order with the current entry marked, then find it again.
-    std::vector<std::pair<QString, bool>> moved;
-    std::vector<std::pair<QString, bool>> rest;
+    // The new order, as old row numbers.
+    std::vector<int> moved;
+    std::vector<int> rest;
     int destInRest = 0;
     for (int i = 0; i < count(); ++i) {
-        std::pair<QString, bool> entry{m_files.at(i), i == m_current};
         if (std::binary_search(sorted.cbegin(), sorted.cend(), i)) {
-            moved.push_back(std::move(entry));
+            moved.push_back(i);
         } else {
-            rest.push_back(std::move(entry));
+            rest.push_back(i);
             if (i < destination)
                 ++destInRest;
         }
     }
     rest.insert(rest.begin() + destInRest, moved.begin(), moved.end());
-
-    QStringList files;
-    int current = -1;
-    for (int i = 0; i < int(rest.size()); ++i) {
-        files.append(rest[size_t(i)].first);
-        if (rest[size_t(i)].second)
-            current = i;
-    }
-    if (files == m_files && current == m_current)
+    bool same = true;
+    for (int i = 0; i < int(rest.size()); ++i)
+        same = same && rest[size_t(i)] == i;
+    if (same)
         return destInRest;
-
-    const int oldCurrent = m_current;
-    beginResetModel();
-    m_files = files;
-    m_current = current;
-    endResetModel();
-    emit filesChanged();
-    if (m_current != oldCurrent)
-        emit currentIndexChanged(m_current);
+    emit rowsAboutToMove(sorted);
+    reorder(rest);
     return destInRest;
-}
-
-qint64 Playlist::sizeOf(const QString &path) const
-{
-    auto it = m_sizes.constFind(path);
-    if (it == m_sizes.constEnd())
-        it = m_sizes.insert(path, media::fileSize(path));
-    return *it;
 }
 
 void Playlist::sortBySize()
 {
-    std::vector<int> order(static_cast<size_t>(count()));
+    std::vector<qint64> sizes;
+    sizes.reserve(static_cast<size_t>(count()));
+    for (const QString &file : std::as_const(m_files))
+        sizes.push_back(media::knownSize(file));
+    std::vector<int> order(sizes.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(),
-                     [this](int a, int b) { return sizeOf(m_files.at(a)) > sizeOf(m_files.at(b)); });
-    if (std::is_sorted(order.begin(), order.end()))
-        return;
+                     [&sizes](int a, int b) { return sizes[size_t(a)] > sizes[size_t(b)]; });
+    if (!std::is_sorted(order.begin(), order.end()))
+        reorder(order);
+}
+
+void Playlist::reorder(const std::vector<int> &order)
+{
+    // A layout change, not a reset: rows that others keep track of (the
+    // panel's selection, where a folder still being read adds its files)
+    // follow their entries.
+    emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+    std::vector<int> newRow(order.size());
     QStringList files;
-    int current = -1;
-    for (int row : order) {
-        if (row == m_current)
-            current = int(files.size());
-        files.append(m_files.at(row));
+    files.reserve(qsizetype(order.size()));
+    for (int i = 0; i < int(order.size()); ++i) {
+        newRow[size_t(order[size_t(i)])] = i;
+        files.append(m_files.at(order[size_t(i)]));
     }
-    beginResetModel();
+    const int oldCurrent = m_current;
     m_files = files;
-    m_current = current;
-    endResetModel();
+    if (m_current >= 0)
+        m_current = newRow[size_t(m_current)];
+    const QModelIndexList from = persistentIndexList();
+    QModelIndexList to;
+    to.reserve(from.size());
+    for (const QModelIndex &index : from)
+        to.append(index.isValid() && index.row() < int(newRow.size()) ? this->index(newRow[size_t(index.row())])
+                                                                      : QModelIndex());
+    changePersistentIndexList(from, to);
+    emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
     emit filesChanged();
-    emit currentIndexChanged(m_current);
+    if (m_current != oldCurrent)
+        emit currentIndexChanged(m_current);
 }
 
 void Playlist::clear()
@@ -265,6 +275,59 @@ void Playlist::setOtherIcon(const QIcon &icon)
         emit dataChanged(index(0), index(count() - 1), {Qt::DecorationRole});
 }
 
+void Playlist::setFailedStyle(const QIcon &icon, const QColor &color)
+{
+    m_failedIcon = icon;
+    m_failedColor = color;
+    if (!m_failed.isEmpty() && count() > 0)
+        emit dataChanged(index(0), index(count() - 1));
+}
+
+void Playlist::setFailed(const QString &path, const QString &reason)
+{
+    if (path.isEmpty() || m_failed.value(path) == reason)
+        return;
+    m_failed.insert(path, reason);
+    for (int row = 0; row < count(); ++row) {
+        if (m_files.at(row) == path)
+            emitRowChanged(row);
+    }
+}
+
+void Playlist::setFailed(const QStringList &paths, const QString &reason)
+{
+    QSet<QString> changed;
+    for (const QString &path : paths) {
+        if (path.isEmpty() || m_failed.value(path) == reason)
+            continue;
+        m_failed.insert(path, reason);
+        changed.insert(path);
+    }
+    if (changed.isEmpty())
+        return;
+    int first = -1;
+    int last = -1;
+    for (int row = 0; row < count(); ++row) {
+        if (changed.contains(m_files.at(row))) {
+            if (first < 0)
+                first = row;
+            last = row;
+        }
+    }
+    if (first >= 0)
+        emit dataChanged(index(first), index(last));
+}
+
+void Playlist::clearFailed(const QString &path)
+{
+    if (m_failed.remove(path) == 0)
+        return;
+    for (int row = 0; row < count(); ++row) {
+        if (m_files.at(row) == path)
+            emitRowChanged(row);
+    }
+}
+
 int Playlist::rowCount(const QModelIndex &parent) const
 {
     return parent.isValid() ? 0 : count();
@@ -276,20 +339,38 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         return {};
     const QString &path = m_files.at(index.row());
     const bool isCurrent = index.row() == m_current;
+    // A file that could not be played: nothing plays from it, so its mark
+    // shows even on the current row (which stays bold).
+    const auto failed = m_failed.constFind(path);
+    const bool isFailed = failed != m_failed.constEnd();
     switch (role) {
     case Qt::DisplayRole:
         return displayName(path);
+    case SizeTextRole: {
+        const qint64 size = media::knownSize(path);
+        // Units of 1024, as Explorer counts.
+        return size < 0 ? QString() : QLocale().formattedDataSize(size, 2, QLocale::DataSizeTraditionalFormat);
+    }
+    case Qt::AccessibleTextRole:
+        // What a screen reader says of the row: the playing file and one
+        // that can't be played are told apart by colour and a mark alone.
+        if (isFailed)
+            return tr("%1, can't be played").arg(displayName(path));
+        if (isCurrent)
+            return tr("%1, playing").arg(displayName(path));
+        return displayName(path);
+    case Qt::AccessibleDescriptionRole:
+        if (isFailed)
+            return tr("Can't play: %1").arg(failed.value());
+        return {};
     case Qt::ToolTipRole:
+        if (isFailed)
+            return tr("%1\nCan't play: %2").arg(QDir::toNativeSeparators(path), failed.value());
         return QDir::toNativeSeparators(path);
     case PathRole:
         return path;
     case IsCurrentRole:
         return isCurrent;
-    case SizeTextRole: {
-        const qint64 size = sizeOf(path);
-        // Units of 1024, as Explorer counts.
-        return size < 0 ? QString() : QLocale().formattedDataSize(size, 2, QLocale::DataSizeTraditionalFormat);
-    }
     case Qt::FontRole:
         if (isCurrent) {
             QFont font;
@@ -298,10 +379,14 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
         }
         return {};
     case Qt::ForegroundRole:
+        if (isFailed && m_failedColor.isValid())
+            return m_failedColor;
         if (isCurrent && m_currentColor.isValid())
             return m_currentColor;
         return {};
     case Qt::DecorationRole:
+        if (isFailed && !m_failedIcon.isNull())
+            return m_failedIcon;
         if (isCurrent && !m_currentIcon.isNull())
             return m_currentIcon;
         if (!m_otherIcon.isNull())
@@ -353,7 +438,31 @@ QMimeData *Playlist::mimeData(const QModelIndexList &indexes) const
     sorted = validSortedRows(sorted, count());
     for (int row : sorted)
         rows.append(QString::number(row));
-    auto *mime = new QMimeData;
+    auto *mime = new RowsMimeData;
     mime->setData(rowsMimeType(), rows.join(QLatin1Char(',')).toLatin1());
+    for (int row : sorted)
+        mime->entries.append(QPersistentModelIndex(index(row)));
     return mime;
+}
+
+QList<int> Playlist::draggedRows(const QMimeData *mime) const
+{
+    QList<int> rows;
+    if (!mime)
+        return rows;
+    if (const auto *ours = dynamic_cast<const RowsMimeData *>(mime)) {
+        for (const QPersistentModelIndex &entry : ours->entries) {
+            if (entry.isValid() && entry.model() == this)
+                rows.append(entry.row());
+        }
+        return validSortedRows(rows, count());
+    }
+    const QList<QByteArray> parts = mime->data(rowsMimeType()).split(',');
+    for (const QByteArray &part : parts) {
+        bool ok = false;
+        const int r = part.toInt(&ok);
+        if (ok)
+            rows.append(r);
+    }
+    return validSortedRows(rows, count());
 }

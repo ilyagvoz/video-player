@@ -1,0 +1,125 @@
+#pragma once
+
+#include <QString>
+
+#include <functional>
+#include <optional>
+
+/// Lengths of files whose own headers don't say, or say it wrong, so the
+/// seek bar can be honest about them (see docs/seeking.md).
+namespace medialength {
+
+/// The exact length of an MP3 (or other MPEG audio) file, in seconds, by
+/// counting its frames: a VBR MP3 without a Xing or VBRI header doesn't say
+/// how long it is, and FFmpeg guesses from the bitrate of its first frames,
+/// which can be off by half or more. Reads the whole file, which takes
+/// milliseconds for a song from the disk cache, and as long as the disk
+/// takes to read it otherwise (14 s for 2 hours of audio at 10 MB/s), so
+/// call it off the GUI thread. Asks `goOn` at every frame, and every 64 KB
+/// where there is none, and stops (nothing) when it says no: the app's exit
+/// waits for it otherwise. Nothing if `path` isn't MPEG audio.
+std::optional<double> scanMpegAudio(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The length of an AVI file, in seconds, by counting its video frames:
+/// an AVI whose header was never filled in (written to a pipe, or by a
+/// capture that stopped) claims 2^30 frames, and has no index to count.
+/// Reads each chunk's 8-byte header, which on a slow drive takes about as
+/// long as reading the file, so call it off the GUI thread. Asks `goOn` at
+/// every chunk, and stops (nothing) when it says no. Nothing if `path`
+/// isn't an AVI with a video stream.
+std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn = {});
+
+/// FFmpeg's raw Motion JPEG reader gives a file no rate of its own: it
+/// reads every one at its "framerate" option's default, 25 pictures a
+/// second (mpv's container-fps), which the app leaves as it is.
+constexpr double kMotionJpegRate = 25.0;
+
+/// countMotionJpeg() searches a stretch with no picture in it this much at
+/// a time: 0.2 s's reading on a slow drive (10 MB/s), well under a
+/// millisecond's from the disk cache.
+constexpr qint64 kMotionJpegSearchPart = 2LL * 1024 * 1024;
+
+/// How many pictures a raw Motion JPEG file holds (JPEG pictures one after
+/// another, as webcams and IP cameras save them to .mjpeg/.mjpg), which
+/// says no length of its own: mpv's grows as it reads the file. Counted:
+/// the whole file is read, which takes about 0.3 s a GB from the disk
+/// cache, as long as the disk takes to read it otherwise. Pictures start
+/// with a JPEG start marker followed by another marker; one inside a
+/// picture's header (a thumbnail) isn't counted. Asks `goOn` at every
+/// picture, and every kMotionJpegSearchPart bytes where there is none, and
+/// stops (nothing) when it says no. Call it off the GUI thread.
+/// Nothing if `path` doesn't start with a JPEG picture.
+std::optional<double> countMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The same number, estimated in milliseconds from a few MB of the file:
+/// the pictures a byte holds, measured at 256 places spread over it, times
+/// its size. Within 0.1% where the pictures' size changes little over the
+/// file (a camera's recording of one scene); off by a fifth or more where
+/// it changes many times over (a scene that goes from still to busy).
+/// Asks `goOn` at each place, and stops (nothing) when it says no: on a
+/// slow drive the 256 reads can take seconds.
+std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
+
+/// For tests: each count of a file's length (countMotionJpeg(),
+/// scanMpegAudio(), scanAvi(), ra144fix::soundSeconds()) waits this long
+/// at each step (a picture, a frame, a chunk, a packet), so a small file
+/// counts as slowly as a big one on a slow drive. 0, the default, waits
+/// not at all.
+void setScanPauseForTests(int microseconds);
+
+/// Waits as setScanPauseForTests() says: each count calls it at each step.
+void pauseForTests();
+
+/// For tests: called with the file's path, on the thread that counts, right
+/// after countMotionJpeg(), estimateMotionJpeg(), scanMpegAudio() or
+/// scanAvi() has opened the file and taken its size, before it reads any of
+/// it, so a test can write more to it then, as a camera that still records
+/// it does, or cut it shorter, as one that starts again under the same name
+/// does. Null, the default, calls nothing.
+///
+/// What a count looks at is what the file held when it was opened: what is
+/// written after isn't counted. A file cut shorter meanwhile gives nothing
+/// (the count is of no file there is now), and never crashes the app: the
+/// counts read the file a window at a time, and map none of it (a mapped
+/// page that the file no longer holds is a SIGBUS on Linux and macOS).
+void setOpenedHookForTests(void (*hook)(const QString &path));
+
+/// A raw Motion JPEG file up to this size is counted at once; a bigger one
+/// is estimated first, then counted (MpvPlayer).
+constexpr qint64 kMotionJpegQuickCountBytes = 256LL * 1024 * 1024;
+
+/// True if `seconds` can't be the length of a video file of `bytes` bytes:
+/// over a day at under 2 KB a second. An AVI written where the writer
+/// couldn't go back to fill in its header (a capture to a pipe, say) claims
+/// 2^30 frames, about 1.4 years at 25 frames a second.
+bool implausibleVideoLength(double seconds, qint64 bytes);
+
+/// What a seek and the clock can do in a file (see docs/seeking.md).
+struct Seeking {
+    /// A seek lands where it was asked to. False: any seek, even back to
+    /// the start, ends playback there and then.
+    bool canSeek = true;
+    /// mpv's time moves as the file plays. False: it stays where it is.
+    bool clockRuns = true;
+};
+
+/// Seeking in a file of FFmpeg's format `format` (mpv's file-format), whose
+/// length is `seconds` (0 if unknown), and whose only sound, in a file
+/// without video, is in FFmpeg's codec `audioOnlyCodec` (empty for a file
+/// with video, or while unknown). Raw video streams (H.264, HEVC, Dirac,
+/// and MJPEG as FFmpeg guesses it, "jpeg_pipe"), Flash .swf and id's .roq game videos have no index and no
+/// timestamps to find a place by: FFmpeg can't seek in them, though mpv
+/// calls every local file seekable. Nor in RealAudio 1.0 (.ra: "rm" without
+/// a length, or RealAudio 14.4 sound alone), whose clock doesn't move
+/// either: a .ra written to a pipe, as a stream recorder writes it, states
+/// an hour in its header. A RealMedia file with a length and other sound or
+/// a picture (.rm, .rmvb) has an index and seeks. `soundTimesFixed`: the
+/// file is RealMedia whose 14.4 sound the app reads with its times put
+/// right (Ra144TimeFix.h); its clock runs and it seeks, sound alone too,
+/// whatever length it states. Raw MJPEG read with FFmpeg's raw Motion JPEG
+/// reader ("mjpeg", as the app opens a .mjpeg/.mjpg file) seeks: a seek
+/// lands on the picture at that time, 25 a second.
+Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec = {},
+                   bool soundTimesFixed = false);
+
+} // namespace medialength

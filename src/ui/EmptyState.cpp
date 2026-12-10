@@ -1,5 +1,7 @@
 #include "EmptyState.h"
 
+#include "ui/Accessibility.h"
+
 #include <QApplication>
 #include <QFile>
 #include <QHBoxLayout>
@@ -47,7 +49,7 @@ EmptyState::EmptyState(QWidget *parent)
 
     for (QPushButton *button : {m_openFiles, m_openFolder}) {
         button->setObjectName(QStringLiteral("EmptyOpenButton"));
-        button->setFocusPolicy(Qt::NoFocus);
+        access::makeKeyboardButton(button);
         button->setCursor(Qt::PointingHandCursor);
     }
     connect(m_openFiles, &QPushButton::clicked, this, &EmptyState::openFilesClicked);
@@ -75,12 +77,19 @@ EmptyState::EmptyState(QWidget *parent)
     showWelcome();
 }
 
+QList<QWidget *> EmptyState::tabOrder() const
+{
+    return {m_openFiles, m_openFolder};
+}
+
 void EmptyState::showWelcome()
 {
     m_title->setText(tr("Drop videos or a folder here"));
     const QString open = QKeySequence(QKeySequence::Open).toString(QKeySequence::NativeText);
     const QString folder = QKeySequence(QStringLiteral("Ctrl+Shift+O")).toString(QKeySequence::NativeText);
-    m_text->setText(tr("%1 to open files · %2 for a folder").arg(open, folder));
+    // In a narrow window the line wraps: the "·" stays at the end of the
+    // first part (a no-break space before it), never at the start of a line.
+    m_text->setText(tr("%1 to open files\u00A0· %2 for a folder").arg(open, folder));
     m_openFiles->show();
     m_openFolder->show();
 }
@@ -91,6 +100,14 @@ void EmptyState::showNowPlaying(const QString &title, const QString &detail)
     m_text->setText(detail);
     m_openFiles->hide();
     m_openFolder->hide();
+}
+
+void EmptyState::showStoppedList(const QString &title, const QString &detail, bool openButtons)
+{
+    m_title->setText(title);
+    m_text->setText(detail);
+    m_openFiles->setVisible(openButtons);
+    m_openFolder->setVisible(openButtons);
 }
 
 void EmptyState::setDragHighlight(bool on)

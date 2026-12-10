@@ -1,0 +1,295 @@
+// The app itself, started as Explorer, Finder or a command line starts it:
+//  - files given at launch play, in the order given;
+//  - a later start hands its files to the window already open and ends at
+//    once (no second window), and they play there at once;
+//  - after a crash, nothing left behind stops the next start.
+//
+// Runs the built VideoPlayer program, so it needs a display (on Linux:
+// xvfb-run). Each test uses its own VP_INSTANCE_KEY, so it never reaches a
+// player the person has open, and VP_SETTINGS_DIR, so it never changes the
+// window size, place or volume that the person's own player remembers (the
+// last test checks that, on every system).
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QMap>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QUuid>
+
+#include <memory>
+#include <vector>
+
+namespace {
+
+const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+const QString kApp = QStringLiteral(VP_APP_PATH);
+
+QString data(const char *name)
+{
+    return kData + QLatin1Char('/') + QLatin1String(name);
+}
+
+} // namespace
+
+class TestLaunch : public QObject
+{
+    Q_OBJECT
+
+    QTemporaryDir m_settings;   // VP_SETTINGS_DIR: the settings of the app under test
+    // Linux: a stand-in for the person's own ~/.config (XDG_CONFIG_HOME),
+    // with settings in it, which no run of the app may change.
+    QTemporaryDir m_home;
+    QByteArray m_homeSettingsBefore;
+    // macOS and Windows: what the person's own player has saved (the Mac's
+    // preferences, the registry), read here and never written.
+    QMap<QString, QVariant> m_nativeBefore;
+    QString m_key;
+
+    QString homeSettingsFile() const
+    {
+        return m_home.filePath(QStringLiteral("VideoPlayer/Video Player.conf"));
+    }
+
+    static QMap<QString, QVariant> nativeSettings()
+    {
+        QMap<QString, QVariant> out;
+#ifndef Q_OS_LINUX
+        const QSettings s(QStringLiteral("VideoPlayer"), QStringLiteral("Video Player"));
+        for (const QString &k : s.allKeys())
+            out.insert(k, s.value(k));
+#endif
+        return out;
+    }
+
+    QProcessEnvironment env() const
+    {
+        QProcessEnvironment e = QProcessEnvironment::systemEnvironment();
+        e.insert(QStringLiteral("VP_INSTANCE_KEY"), m_key);
+        e.insert(QStringLiteral("VP_PLAIN_OPEN"), QStringLiteral("1"));
+        e.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
+        e.insert(QStringLiteral("XDG_CONFIG_HOME"), m_home.path());
+        e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_settings.path());
+        return e;
+    }
+
+    std::unique_ptr<QProcess> start(const QStringList &args, const QString &workDir = QString())
+    {
+        auto p = std::make_unique<QProcess>();
+        p->setProcessEnvironment(env());
+        p->setProcessChannelMode(QProcess::MergedChannels);
+        if (!workDir.isEmpty())
+            p->setWorkingDirectory(workDir);
+        p->start(kApp, QStringList{QStringLiteral("--mpv-option"), QStringLiteral("ao=null")} + args);
+        return p;
+    }
+
+    // The app logs "Playing <n>/<count>: <path>" for each file it starts.
+    static QStringList played(const QString &log)
+    {
+        QStringList out;
+        static const QRegularExpression re(QStringLiteral("^Playing \\d+/\\d+: (.*)$"),
+                                           QRegularExpression::MultilineOption);
+        for (auto it = re.globalMatch(log); it.hasNext();)
+            out.append(it.next().captured(1).trimmed());
+        return out;
+    }
+
+    // Reads what the app has printed so far, until `pred` holds.
+    template <typename Pred>
+    static bool waitLog(QProcess *p, QString *log, Pred pred, int timeoutMs = 20000)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            p->waitForReadyRead(100);
+            *log += QString::fromUtf8(p->readAll());
+            if (pred(*log))
+                return true;
+            if (p->state() == QProcess::NotRunning)
+                break;
+        }
+        *log += QString::fromUtf8(p->readAll());
+        return pred(*log);
+    }
+
+    static void stop(QProcess *p)
+    {
+        if (p->state() == QProcess::NotRunning)
+            return;
+        p->terminate();
+        if (!p->waitForFinished(5000)) {
+            p->kill();
+            p->waitForFinished(5000);
+        }
+    }
+
+private slots:
+    void initTestCase()
+    {
+        QVERIFY2(QFileInfo(kApp).isExecutable(), qPrintable(kApp));
+        QVERIFY(m_home.isValid() && m_settings.isValid());
+        // A person who sized the window and set the volume before.
+        QVERIFY(QDir(m_home.path()).mkpath(QStringLiteral("VideoPlayer")));
+        QFile f(homeSettingsFile());
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        m_homeSettingsBefore = "[playback]\nvolume=37\n\n[window]\nx=11\ny=22\nwidth=777\nheight=555\n";
+        f.write(m_homeSettingsBefore);
+        f.close();
+        m_nativeBefore = nativeSettings();
+    }
+
+    void init()
+    {
+        m_key = QStringLiteral("vp-test-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+    }
+
+    // Files given at launch (a command line, or several files opened at
+    // once) play, in the order given; the app quits after the last one with
+    // --exit-on-end.
+    void launchWithFilesPlaysThemInOrder()
+    {
+        // At four times normal speed: the files end sooner, in the same order.
+        auto app = start({QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=4"),
+                          data("tone.mp3"), data("clip_160x90.mp4")});
+        QVERIFY(app->waitForFinished(60000));
+        const QString log = QString::fromUtf8(app->readAll());
+        QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(log));
+        QCOMPARE(played(log), (QStringList{data("tone.mp3"), data("clip_160x90.mp4")}));
+    }
+
+    // A start while the app is open: its files go to the open window, which
+    // plays them at once (after the current file, as "Play now"), and the
+    // start ends without a window of its own. A path relative to where it
+    // was started still finds the file.
+    void secondStartHandsFilesToOpenWindow()
+    {
+        auto first = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), data("clip_30s.mp4")});
+        QString log;
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+
+        QElapsedTimer timer;
+        timer.start();
+        auto second = start({QStringLiteral("tone.mp3"), data("clip_160x90.mp4")}, kData);
+        QVERIFY(second->waitForFinished(15000));
+        const QString secondLog = QString::fromUtf8(second->readAll());
+        QVERIFY2(second->exitCode() == 0, qPrintable(secondLog));
+        QVERIFY2(timer.elapsed() < 8000, "a start that hands its files over must end at once");
+        QVERIFY2(played(secondLog).isEmpty(), "the second start must not play anything itself");
+
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 2; }), qPrintable(log));
+        QCOMPARE(played(log).at(1), data("tone.mp3"));
+        QVERIFY(log.contains(QStringLiteral("Playing 2/3: ")));   // clip_30s, tone, clip_160x90
+        QCOMPARE(first->state(), QProcess::Running);
+        stop(first.get());
+    }
+
+    // Several files selected in Explorer and opened together: Explorer
+    // starts the app once per file ("%1"), all at once. With the player
+    // open, they join its list as one batch, in name order, right after the
+    // current file, and the first of them plays; none replaces another.
+    void severalFilesOpenedTogetherJoinOneList()
+    {
+        auto first = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), data("clip_30s.mp4")});
+        QString log;
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+
+        const QStringList picked{data("tone.mp3"), data("clip_160x90.mp4"), data("color_160x90.mp4")};
+        std::vector<std::unique_ptr<QProcess>> starts;
+        for (const QString &f : picked)
+            starts.push_back(start({f}));
+        for (auto &p : starts) {
+            QVERIFY(p->waitForFinished(15000));
+            QCOMPARE(p->exitCode(), 0);
+        }
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 2; }), qPrintable(log));
+        // One list of four: what played, then the three by name.
+        QVERIFY2(log.contains(QStringLiteral("Playing 2/4: ") + data("clip_160x90.mp4")), qPrintable(log));
+        stop(first.get());
+    }
+
+    // The same with no player open yet: one of the starts opens the window
+    // and the others' files join its own, one list in name order.
+    void severalFilesOpenedTogetherStartOneWindow()
+    {
+        const QStringList picked{data("tone.mp3"), data("color_160x90.mp4"), data("clip_160x90.mp4")};
+        std::vector<std::unique_ptr<QProcess>> starts;
+        for (const QString &f : picked)
+            starts.push_back(start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), f}));
+        // Two hand over their file and end; one stays open and plays.
+        QElapsedTimer timer;
+        timer.start();
+        QProcess *window = nullptr;
+        while (timer.elapsed() < 20000) {
+            int ended = 0;
+            for (auto &p : starts)
+                ended += p->state() == QProcess::NotRunning;
+            if (ended == 2)
+                break;
+            QTest::qWait(50);
+        }
+        for (auto &p : starts) {
+            if (p->state() == QProcess::NotRunning)
+                QCOMPARE(p->exitCode(), 0);
+            else
+                window = p.get();
+        }
+        QVERIFY2(window, "one start must stay open with the window");
+        QString log;
+        QVERIFY2(waitLog(window, &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("Playing 1/3: ") + data("clip_160x90.mp4")), qPrintable(log));
+        for (auto &p : starts)
+            stop(p.get());
+    }
+
+    // A crash (killed, no clean-up) leaves the lock and the socket behind:
+    // the next start must open and play as normal.
+    void startAfterCrash()
+    {
+        auto first = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), data("clip_30s.mp4")});
+        QString log;
+        QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+        first->kill();
+        QVERIFY(first->waitForFinished(5000));
+
+        QElapsedTimer timer;
+        timer.start();
+        auto next = start({QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=4"),
+                           data("clip_160x90.mp4")});
+        QVERIFY(next->waitForFinished(60000));
+        const QString nextLog = QString::fromUtf8(next->readAll());
+        QVERIFY2(next->exitCode() == 0, qPrintable(nextLog));
+        QCOMPARE(played(nextLog), QStringList{data("clip_160x90.mp4")});
+        QVERIFY2(timer.elapsed() < 30000, "what a crash left must not hold up the next start");
+    }
+
+    // Last, after every run above: the person's own settings are as they
+    // were, and the runs kept theirs in VP_SETTINGS_DIR instead. No app run
+    // of its own; the runs above saved their window size as they quit.
+    void runsLeaveThePersonsSettingsAlone()
+    {
+        QFile f(homeSettingsFile());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), m_homeSettingsBefore);
+        QCOMPARE(QDir(m_home.filePath(QStringLiteral("VideoPlayer"))).entryList(QDir::Files | QDir::Hidden),
+                 QStringList{QStringLiteral("Video Player.conf")});
+        // (A player of the person's own, open meanwhile and moved, would
+        // also change these.)
+        QVERIFY2(nativeSettings() == m_nativeBefore, "the person's own saved settings changed");
+
+        // ... because the app kept them here, in VideoPlayer/Video Player.ini.
+        const QString ownFile = m_settings.filePath(QStringLiteral("VideoPlayer/Video Player.ini"));
+        QVERIFY2(QFileInfo::exists(ownFile), qPrintable(ownFile));
+        const QSettings own(ownFile, QSettings::IniFormat);
+        QVERIFY2(own.contains(QStringLiteral("window/width")), qPrintable(own.allKeys().join(u' ')));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestLaunch)
+#include "tst_launch.moc"

@@ -26,6 +26,12 @@ License, version 3. Qt's libraries are included unmodified, as separate
 frameworks in the app, so they can be replaced with other builds of the same
 Qt version.
 
+MIDI music files are played by a synthesizer compiled into the app,
+TinySoundFont (MIT licence, with its MIDI file reader under the zlib
+licence), with the instrument sounds of the TimGM6mb SoundFont, a separate
+data file under the GNU General Public License, version 2, that the app
+reads at run time.
+
 ==============================================================================
 PART 1. WHAT IS INCLUDED
 ==============================================================================
@@ -46,6 +52,11 @@ Video engine (Contents/Frameworks/libmpv.2.dylib)
     What:    Audio and video decoding
     Licence: LGPL-2.1-or-later (built without --enable-gpl)
     Source:  https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz
+    Note:    Built with one change: in configure, the check for libopenmpt no
+             longer adds "-lstdc++" (macOS has no such library; libopenmpt's
+             pkg-config file names Apple's C++ library instead). The change is
+             made by packaging/macos/build-libmpv.sh in Video Player's source
+             code.
 
   3. libplacebo 7.387.0 (commit 275f7dea27924cdd34ab2e6c20e448b6bc4fab65)
     What:    Video rendering
@@ -67,251 +78,293 @@ Video engine (Contents/Frameworks/libmpv.2.dylib)
     Licence: BSD-2-Clause
     Source:  https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz
 
-  7. libass 0.17.3
+  7. libopenmpt 0.8.10
+    What:    Tracker music (MOD, S3M, XM, IT)
+    Licence: BSD-3-Clause
+    Source:  https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz
+
+  8. libass 0.17.3
     What:    Subtitle rendering
     Licence: ISC
     Source:  https://github.com/libass/libass/releases/download/0.17.3/libass-0.17.3.tar.xz
 
-  8. HarfBuzz 10.4.0
+  9. HarfBuzz 10.4.0
     What:    Text shaping for subtitles
     Licence: MIT (Old MIT)
     Source:  https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz
 
-  9. FreeType 2.13.3
+ 10. FreeType 2.13.3
     What:    Font rendering for subtitles
     Licence: FTL (FreeType License)
     Source:  https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
     Note:    Portions of this software are copyright (C) 2024 The FreeType
              Project (https://freetype.org). All rights reserved.
 
- 10. GNU FriBidi 1.0.16
+ 11. GNU FriBidi 1.0.16
     What:    Right-to-left text for subtitles
     Licence: LGPL-2.1-or-later
     Source:  https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz
 
+MIDI music: the synthesizer (in the app) and its instrument sounds (Contents/Resources/TimGM6mb.sf2)
+------------------------------------------------------------------------------
+
+ 12. TinySoundFont 0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+    What:    MIDI synthesizer (tsf.h), compiled into the app
+    Licence: MIT
+    Source:  https://github.com/schellingb/TinySoundFont (commit
+             a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+
+ 13. TinyMidiLoader 0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+    What:    MIDI file reader (tml.h, part of TinySoundFont), compiled into
+             the app
+    Licence: Zlib
+    Source:  https://github.com/schellingb/TinySoundFont (commit
+             a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+
+ 14. TimGM6mb 1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)
+    What:    General MIDI instrument sounds (SoundFont), the file TimGM6mb.sf2
+    Licence: GPL-2.0-only
+    Source:  https://github.com/musescore/musescore-old/commit/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef
+             (the SoundFont file is its own source: the installed TimGM6mb.sf2
+             is that file, unchanged)
+    Note:    A data file the app reads at run time to play MIDI music; it is
+             not linked into the program.
+
 User interface: Qt 6.10.1 and the third-party code inside it
 ------------------------------------------------------------------------------
 
- 11. Qt 6.10.1
-    What:    Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG
-             and Qt D-Bus (frameworks in Contents/Frameworks) and their
-             plug-ins (Contents/PlugIns).
+ 15. Qt 6.10.1
+    What:    Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt
+             SVG, Qt Network and Qt D-Bus (frameworks in Contents/Frameworks)
+             and their plug-ins (Contents/PlugIns).
     Licence: LGPL-3.0-only
     Source:  https://download.qt.io/official_releases/qt/6.10/6.10.1/single/qt-everywhere-src-6.10.1.tar.xz
 
      Third-party code inside these Qt libraries and plug-ins:
 
- 12. Adobe Glyph List For New Fonts 1.7
+ 16. Adobe Glyph List For New Fonts 1.7
     What:    Used by PDF generator to make it easier for reader applications
              to resolve the original contents of rendered text.
     Licence: BSD-3-Clause
     Source:  https://github.com/adobe-type-tools/agl-aglfn
 
- 13. Anti-aliasing rasterizer from FreeType 2
+ 17. Anti-aliasing rasterizer from FreeType 2
     What:    Used in Qt GUI.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 14. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
+ 18. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
     What:    Qt Core uses a copy of the Apache Tika MimeType Definitions if
              shared-mime-info isn't installed on the system.
     Licence: Apache-2.0
     Source:  https://github.com/apache/tika/tree/main/tika-core/src/main/resources/org/apache/tika/mime
 
- 15. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
+ 19. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0 OR Apache-2.0
     Source:  https://blake2.net/
 
- 16. Cocoa Platform Plugin
+ 20. Cocoa Platform Plugin
     What:    Code used in the Qt Platform Abstraction (QPA) for macOS.
     Licence: BSD-3-Clause
 
- 17. Data Compression Library (zlib) 1.3.1
+ 21. Data Compression Library (zlib) 1.3.1
     What:    Optionally used in Qt Core and development tools.
     Licence: Zlib
     Source:  https://zlib.net/
 
- 18. Easing Equations by Robert Penner
+ 22. Easing Equations by Robert Penner
     What:    Used in Qt Core (QEasingCurve).
     Licence: BSD-3-Clause
     Source:  http://robertpenner.com/easing/
 
- 19. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
+ 23. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
     What:    Used in Qt Core.
     Licence: BSD-3-Clause
     Source:  https://github.com/google/double-conversion
 
- 20. Emoji Segmenter 0.4.0
+ 24. Emoji Segmenter 0.4.0
     What:    Used in QtGui for parsing complex emoji sequences.
     Licence: Apache-2.0
     Source:  https://github.com/google/emoji-segmenter
 
- 21. forkfd
+ 25. forkfd
     What:    Used on most Unix platforms in Qt Core.
     Licence: MIT
 
- 22. Freetype 2 2.14.1
+ 26. Freetype 2 2.14.1
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 23. Freetype 2 - Bitmap Distribution Format (BDF) support
+ 27. Freetype 2 - Bitmap Distribution Format (BDF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT
     Source:  http://www.freetype.org
 
- 24. Freetype 2 - Portable Compiled Format (PCF) support
+ 28. Freetype 2 - Portable Compiled Format (PCF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT AND MIT-open-group
     Source:  http://www.freetype.org
 
- 25. Freetype 2 - zlib
+ 29. Freetype 2 - zlib
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: Zlib
     Source:  http://www.freetype.org
 
- 26. HarfBuzz-NG 12.2.0
+ 30. HarfBuzz-NG 12.2.0
     What:    Optionally used in Qt GUI.
     Licence: MIT
     Source:  http://harfbuzz.org
 
- 27. libdus-1 headers dbus-1.13.12
+ 31. libdus-1 headers dbus-1.13.12
     What:    Qt D-Bus uses constants and typedefs from libdbus-1 headers.
     Licence: AFL-2.1 OR GPL-2.0-or-later
     Source:  https://www.freedesktop.org/wiki/Software/dbus/
 
- 28. LibJPEG-turbo 3.1.2
+ 32. LibJPEG-turbo 3.1.2
     What:    Used in the qjpeg image plugin.
     Licence: IJG AND BSD-3-Clause
     Source:  http://libjpeg-turbo.virtualgl.org/
 
- 29. LibPNG 1.6.50
+ 33. LibPNG 1.6.50
     What:    Used in the qpng image plugin.
     Licence: Libpng AND libpng-2.0
     Source:  http://www.libpng.org/pub/png/libpng.html
 
- 30. MD4
+ 34. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
+    What:    Used to compress the embedded copy of publicsuffix list and to
+             lookup entries in it.
+    Licence: BSD-3-Clause
+    Source:  https://github.com/rockdaboot/libpsl
+
+ 35. MD4
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
- 31. MD4C 0.5.2
+ 36. MD4C 0.5.2
     What:    Optionally used in QTextDocument if configured with
              textmarkdownreader.
     Licence: MIT
     Source:  https://github.com/mity/md4c
 
- 32. MD5
+ 37. MD5
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
- 33. OpenGL ES 2 Headers Revision 27673
+ 38. OpenGL ES 2 Headers Revision 27673
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
- 34. OpenGL Headers Revision 27684
+ 39. OpenGL Headers Revision 27684
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
- 35. PCRE2 10.47
+ 40. PCRE2 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception
     Source:  http://www.pcre.org/
 
- 36. PCRE2 - Stack-less Just-In-Time Compiler 10.47
+ 41. PCRE2 - Stack-less Just-In-Time Compiler 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: BSD-2-Clause
     Source:  http://www.pcre.org/
 
- 37. Pixman 0.17.12
+ 42. Pixman 0.17.12
     What:    Used in Qt GUI on ARM NEON.
     Licence: MIT
     Source:  http://www.pixman.org/
 
- 38. QEventDispatcher on macOS
+ 43. QEventDispatcher on macOS
     What:    Used in Qt Core on macOS.
     Licence: BSD-3-Clause
 
- 39. Secure Hash Algorithm SHA-1
+ 44. Secure Hash Algorithm SHA-1
     What:    Used in Qt Core (QCryptographicHash).
     Licence: LicenseRef-SHA1-Public-Domain
     Source:  http://www.dominik-reichl.de/projects/csha1/
 
- 40. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
+ 45. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
     What:    Used in Qt Core (QCryptographicHash).
     Licence: BSD-2-Clause
 
- 41. Secure Hash Algorithm SHA-3 - Keccak 3.2
+ 46. Secure Hash Algorithm SHA-3 - Keccak 3.2
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
- 42. Secure Hash Algorithms SHA-384 and SHA-512
+ 47. Secure Hash Algorithms SHA-384 and SHA-512
     What:    Used in Qt Core (QCryptographicHash and
              QMessageAuthenticationCode).
     Licence: BSD-3-Clause
 
- 43. SipHash Algorithm
+ 48. SipHash Algorithm
     What:    Used in Qt Core (QHash).
     Licence: CC0-1.0
     Source:  https://131002.net/siphash/
 
- 44. Smooth Scaling Algorithm
+ 49. Smooth Scaling Algorithm
     What:    Used in Qt Gui (QImage::transformed() functions).
     Licence: BSD-2-Clause AND Imlib2
 
- 45. sRGB color profile icc file
+ 50. sRGB color profile icc file
     What:    Used in Qt Gui (Embedded into PDF/A-1b files generated by
              QPrinter/QPdfWriter).
     Licence: LicenseRef-ICC-License
     Source:  http://www.color.org/
 
- 46. TinyCBOR 0.6.1
+ 51. The Public Suffix List 2025-06-16_09-45-02_UTC
+    What:    Used in Qt Network to avoid setting "supercookies" in the cookie
+             jar supported by Qt (by the QNetworkCookieJar class).
+    Licence: MPL-2.0
+    Source:  http://publicsuffix.org/
+
+ 52. TinyCBOR 0.6.1
     What:    Used for QCborStreamReader and QCborStreamWriter.
     Licence: MIT
     Source:  https://github.com/intel/tinycbor
 
- 47. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
+ 53. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
     What:    Available as a private type in all Qt modules.
     Licence: CC0-1.0
     Source:  https://github.com/TartanLlama/expected/
 
- 48. Unicode Character Database (UCD) 34
+ 54. Unicode Character Database (UCD) 34
     What:    Qt Core uses data obtained from UCD files for working with
              characters and strings.
     Licence: Unicode-3.0
     Source:  https://www.unicode.org/ucd/
 
- 49. Unicode Common Locale Data Repository (CLDR) v47
+ 55. Unicode Common Locale Data Repository (CLDR) v47
     What:    Used in Qt Core (QTimeZone, QLocale).
     Licence: Unicode-3.0
     Source:  https://cldr.unicode.org/
 
- 50. Vulkan API Registry 1.4.308
+ 56. Vulkan API Registry 1.4.308
     What:    Used to dynamically generate the sources for the
              QVulkan(Device)Functions classes.
     Licence: Apache-2.0 OR MIT
     Source:  https://www.khronos.org/
 
- 51. Vulkan Memory Allocator 3.2.1
+ 57. Vulkan Memory Allocator 3.2.1
     What:    Memory management for the Vulkan backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
 
- 52. WebGradients
+ 58. WebGradients
     What:    Used in Qt GUI to provide presets for QGradient.
     Licence: MIT
     Source:  https://webgradients.com/
 
- 53. X Server helper
+ 59. X Server helper
     What:    Used in Qt GUI (QRegion).
     Licence: X11 AND HPND
     Source:  https://www.x.org/
 
- 54. XSVG
+ 60. XSVG
     What:    Used in the Qt SVG library.
     Licence: HPND-sell-variant
 
@@ -412,6 +465,11 @@ General Public License, version 2.1. Full texts in part 3.
 ------------------------------------------------------------------------------
 FFmpeg 8.0
 ------------------------------------------------------------------------------
+
+Built with one change: in configure, the check for libopenmpt no longer adds
+"-lstdc++" (macOS has no such library; libopenmpt's pkg-config file names
+Apple's C++ library instead). The change is made by packaging/macos/build-
+libmpv.sh in Video Player's source code.
 
 # License
 
@@ -680,6 +738,36 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
 ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------------
+libopenmpt 0.8.10
+------------------------------------------------------------------------------
+
+Copyright (c) 2004-2026, OpenMPT Project Developers and Contributors
+Copyright (c) 1997-2003, Olivier Lapicque
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the OpenMPT project nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
 libass 0.17.3
@@ -1228,6 +1316,90 @@ GNU FriBidi 1.0.16
 
 Licensed under the terms of: GNU Lesser General Public License, version 2.1.
 Full text in part 3.
+
+------------------------------------------------------------------------------
+TinySoundFont 0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+------------------------------------------------------------------------------
+
+LICENSE (MIT)
+
+Copyright (C) 2017-2025 Bernhard Schelling
+Based on SFZero, Copyright (C) 2012 Steve Folta (https://github.com/stevefolta/SFZero)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to deal in the Software
+without restriction, including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+TinyMidiLoader 0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+------------------------------------------------------------------------------
+
+LICENSE (ZLIB)
+
+Copyright (C) 2017, 2018, 2020 Bernhard Schelling
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+------------------------------------------------------------------------------
+TimGM6mb 1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)
+------------------------------------------------------------------------------
+
+A data file the app reads at run time to play MIDI music; it is not linked
+into the program.
+
+Files: TimGM6mb.sf2
+Copyright: 2004 Tim Brechbill <https://www.timbrechbill.com>
+  2010 David Bolton <davidkbolton@gmail.com>
+License: GPL-2
+ This package is free software; you can redistribute it and/or modify
+ it under the terms of the GNU General Public License version 2.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <https://www.gnu.org/licenses/>
+ .
+ On Debian systems, the complete text of the GNU General
+ Public License version 2 can be found in "/usr/share/common-licenses/GPL-2".
+Comment:
+ Thomas • Dec 6, 2009 - 16:51
+ Tim came back to me with some more information about the soundfont: "I created
+ some of the samples myself and all others are either public domain or fall
+ under the terms of the GNU General Public License." For me this is enough to
+ add his soundfont to the repository.
+ <https://musescore.org/en/node/1463#comment-9168>
+
+Licensed under the terms of: GNU General Public License, version 2. Full text
+in part 3.
 
 ------------------------------------------------------------------------------
 Qt 6.10.1
@@ -3748,6 +3920,43 @@ this source code in a product, acknowledgment is not required but would
 be appreciated.
 
 ------------------------------------------------------------------------------
+libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
+------------------------------------------------------------------------------
+
+Copyright 2014-2016 The Chromium Authors. All rights reserved.
+
+* The following License is for the source code files
+  psl-make-dafsa and lookup_string_in_fixed_set.c.
+
+// Copyright 2015 The Chromium Authors. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//    * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//    * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//    * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------------
 MD4
 ------------------------------------------------------------------------------
 
@@ -4690,6 +4899,387 @@ profile shall have the original identification and copyright information removed
 shall not be misrepresented as the original profile.
 
 (original source location: http://www.color.org/srgbprofiles.xalter)
+
+------------------------------------------------------------------------------
+The Public Suffix List 2025-06-16_09-45-02_UTC
+------------------------------------------------------------------------------
+
+The list was originally provided by Jo Hermans <jo.hermans@gmail.com>.
+It is now maintained on github (https://github.com/publicsuffix/list).
+
+Mozilla Public License Version 2.0
+==================================
+
+1. Definitions
+--------------
+
+1.1. "Contributor"
+    means each individual or legal entity that creates, contributes to
+    the creation of, or owns Covered Software.
+
+1.2. "Contributor Version"
+    means the combination of the Contributions of others (if any) used
+    by a Contributor and that particular Contributor's Contribution.
+
+1.3. "Contribution"
+    means Covered Software of a particular Contributor.
+
+1.4. "Covered Software"
+    means Source Code Form to which the initial Contributor has attached
+    the notice in Exhibit A, the Executable Form of such Source Code
+    Form, and Modifications of such Source Code Form, in each case
+    including portions thereof.
+
+1.5. "Incompatible With Secondary Licenses"
+    means
+
+    (a) that the initial Contributor has attached the notice described
+        in Exhibit B to the Covered Software; or
+
+    (b) that the Covered Software was made available under the terms of
+        version 1.1 or earlier of the License, but not also under the
+        terms of a Secondary License.
+
+1.6. "Executable Form"
+    means any form of the work other than Source Code Form.
+
+1.7. "Larger Work"
+    means a work that combines Covered Software with other material, in
+    a separate file or files, that is not Covered Software.
+
+1.8. "License"
+    means this document.
+
+1.9. "Licensable"
+    means having the right to grant, to the maximum extent possible,
+    whether at the time of the initial grant or subsequently, any and
+    all of the rights conveyed by this License.
+
+1.10. "Modifications"
+    means any of the following:
+
+    (a) any file in Source Code Form that results from an addition to,
+        deletion from, or modification of the contents of Covered
+        Software; or
+
+    (b) any new file in Source Code Form that contains any Covered
+        Software.
+
+1.11. "Patent Claims" of a Contributor
+    means any patent claim(s), including without limitation, method,
+    process, and apparatus claims, in any patent Licensable by such
+    Contributor that would be infringed, but for the grant of the
+    License, by the making, using, selling, offering for sale, having
+    made, import, or transfer of either its Contributions or its
+    Contributor Version.
+
+1.12. "Secondary License"
+    means either the GNU General Public License, Version 2.0, the GNU
+    Lesser General Public License, Version 2.1, the GNU Affero General
+    Public License, Version 3.0, or any later versions of those
+    licenses.
+
+1.13. "Source Code Form"
+    means the form of the work preferred for making modifications.
+
+1.14. "You" (or "Your")
+    means an individual or a legal entity exercising rights under this
+    License. For legal entities, "You" includes any entity that
+    controls, is controlled by, or is under common control with You. For
+    purposes of this definition, "control" means (a) the power, direct
+    or indirect, to cause the direction or management of such entity,
+    whether by contract or otherwise, or (b) ownership of more than
+    fifty percent (50%) of the outstanding shares or beneficial
+    ownership of such entity.
+
+2. License Grants and Conditions
+--------------------------------
+
+2.1. Grants
+
+Each Contributor hereby grants You a world-wide, royalty-free,
+non-exclusive license:
+
+(a) under intellectual property rights (other than patent or trademark)
+    Licensable by such Contributor to use, reproduce, make available,
+    modify, display, perform, distribute, and otherwise exploit its
+    Contributions, either on an unmodified basis, with Modifications, or
+    as part of a Larger Work; and
+
+(b) under Patent Claims of such Contributor to make, use, sell, offer
+    for sale, have made, import, and otherwise transfer either its
+    Contributions or its Contributor Version.
+
+2.2. Effective Date
+
+The licenses granted in Section 2.1 with respect to any Contribution
+become effective for each Contribution on the date the Contributor first
+distributes such Contribution.
+
+2.3. Limitations on Grant Scope
+
+The licenses granted in this Section 2 are the only rights granted under
+this License. No additional rights or licenses will be implied from the
+distribution or licensing of Covered Software under this License.
+Notwithstanding Section 2.1(b) above, no patent license is granted by a
+Contributor:
+
+(a) for any code that a Contributor has removed from Covered Software;
+    or
+
+(b) for infringements caused by: (i) Your and any other third party's
+    modifications of Covered Software, or (ii) the combination of its
+    Contributions with other software (except as part of its Contributor
+    Version); or
+
+(c) under Patent Claims infringed by Covered Software in the absence of
+    its Contributions.
+
+This License does not grant any rights in the trademarks, service marks,
+or logos of any Contributor (except as may be necessary to comply with
+the notice requirements in Section 3.4).
+
+2.4. Subsequent Licenses
+
+No Contributor makes additional grants as a result of Your choice to
+distribute the Covered Software under a subsequent version of this
+License (see Section 10.2) or under the terms of a Secondary License (if
+permitted under the terms of Section 3.3).
+
+2.5. Representation
+
+Each Contributor represents that the Contributor believes its
+Contributions are its original creation(s) or it has sufficient rights
+to grant the rights to its Contributions conveyed by this License.
+
+2.6. Fair Use
+
+This License is not intended to limit any rights You have under
+applicable copyright doctrines of fair use, fair dealing, or other
+equivalents.
+
+2.7. Conditions
+
+Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
+in Section 2.1.
+
+3. Responsibilities
+-------------------
+
+3.1. Distribution of Source Form
+
+All distribution of Covered Software in Source Code Form, including any
+Modifications that You create or to which You contribute, must be under
+the terms of this License. You must inform recipients that the Source
+Code Form of the Covered Software is governed by the terms of this
+License, and how they can obtain a copy of this License. You may not
+attempt to alter or restrict the recipients' rights in the Source Code
+Form.
+
+3.2. Distribution of Executable Form
+
+If You distribute Covered Software in Executable Form then:
+
+(a) such Covered Software must also be made available in Source Code
+    Form, as described in Section 3.1, and You must inform recipients of
+    the Executable Form how they can obtain a copy of such Source Code
+    Form by reasonable means in a timely manner, at a charge no more
+    than the cost of distribution to the recipient; and
+
+(b) You may distribute such Executable Form under the terms of this
+    License, or sublicense it under different terms, provided that the
+    license for the Executable Form does not attempt to limit or alter
+    the recipients' rights in the Source Code Form under this License.
+
+3.3. Distribution of a Larger Work
+
+You may create and distribute a Larger Work under terms of Your choice,
+provided that You also comply with the requirements of this License for
+the Covered Software. If the Larger Work is a combination of Covered
+Software with a work governed by one or more Secondary Licenses, and the
+Covered Software is not Incompatible With Secondary Licenses, this
+License permits You to additionally distribute such Covered Software
+under the terms of such Secondary License(s), so that the recipient of
+the Larger Work may, at their option, further distribute the Covered
+Software under the terms of either this License or such Secondary
+License(s).
+
+3.4. Notices
+
+You may not remove or alter the substance of any license notices
+(including copyright notices, patent notices, disclaimers of warranty,
+or limitations of liability) contained within the Source Code Form of
+the Covered Software, except that You may alter any license notices to
+the extent required to remedy known factual inaccuracies.
+
+3.5. Application of Additional Terms
+
+You may choose to offer, and to charge a fee for, warranty, support,
+indemnity or liability obligations to one or more recipients of Covered
+Software. However, You may do so only on Your own behalf, and not on
+behalf of any Contributor. You must make it absolutely clear that any
+such warranty, support, indemnity, or liability obligation is offered by
+You alone, and You hereby agree to indemnify every Contributor for any
+liability incurred by such Contributor as a result of warranty, support,
+indemnity or liability terms You offer. You may include additional
+disclaimers of warranty and limitations of liability specific to any
+jurisdiction.
+
+4. Inability to Comply Due to Statute or Regulation
+---------------------------------------------------
+
+If it is impossible for You to comply with any of the terms of this
+License with respect to some or all of the Covered Software due to
+statute, judicial order, or regulation then You must: (a) comply with
+the terms of this License to the maximum extent possible; and (b)
+describe the limitations and the code they affect. Such description must
+be placed in a text file included with all distributions of the Covered
+Software under this License. Except to the extent prohibited by statute
+or regulation, such description must be sufficiently detailed for a
+recipient of ordinary skill to be able to understand it.
+
+5. Termination
+--------------
+
+5.1. The rights granted under this License will terminate automatically
+if You fail to comply with any of its terms. However, if You become
+compliant, then the rights granted under this License from a particular
+Contributor are reinstated (a) provisionally, unless and until such
+Contributor explicitly and finally terminates Your grants, and (b) on an
+ongoing basis, if such Contributor fails to notify You of the
+non-compliance by some reasonable means prior to 60 days after You have
+come back into compliance. Moreover, Your grants from a particular
+Contributor are reinstated on an ongoing basis if such Contributor
+notifies You of the non-compliance by some reasonable means, this is the
+first time You have received notice of non-compliance with this License
+from such Contributor, and You become compliant prior to 30 days after
+Your receipt of the notice.
+
+5.2. If You initiate litigation against any entity by asserting a patent
+infringement claim (excluding declaratory judgment actions,
+counter-claims, and cross-claims) alleging that a Contributor Version
+directly or indirectly infringes any patent, then the rights granted to
+You by any and all Contributors for the Covered Software under Section
+2.1 of this License shall terminate.
+
+5.3. In the event of termination under Sections 5.1 or 5.2 above, all
+end user license agreements (excluding distributors and resellers) which
+have been validly granted by You or Your distributors under this License
+prior to termination shall survive termination.
+
+************************************************************************
+*                                                                      *
+*  6. Disclaimer of Warranty                                           *
+*  -------------------------                                           *
+*                                                                      *
+*  Covered Software is provided under this License on an "as is"       *
+*  basis, without warranty of any kind, either expressed, implied, or  *
+*  statutory, including, without limitation, warranties that the       *
+*  Covered Software is free of defects, merchantable, fit for a        *
+*  particular purpose or non-infringing. The entire risk as to the     *
+*  quality and performance of the Covered Software is with You.        *
+*  Should any Covered Software prove defective in any respect, You     *
+*  (not any Contributor) assume the cost of any necessary servicing,   *
+*  repair, or correction. This disclaimer of warranty constitutes an   *
+*  essential part of this License. No use of any Covered Software is   *
+*  authorized under this License except under this disclaimer.         *
+*                                                                      *
+************************************************************************
+
+************************************************************************
+*                                                                      *
+*  7. Limitation of Liability                                          *
+*  --------------------------                                          *
+*                                                                      *
+*  Under no circumstances and under no legal theory, whether tort      *
+*  (including negligence), contract, or otherwise, shall any           *
+*  Contributor, or anyone who distributes Covered Software as          *
+*  permitted above, be liable to You for any direct, indirect,         *
+*  special, incidental, or consequential damages of any character      *
+*  including, without limitation, damages for lost profits, loss of    *
+*  goodwill, work stoppage, computer failure or malfunction, or any    *
+*  and all other commercial damages or losses, even if such party      *
+*  shall have been informed of the possibility of such damages. This   *
+*  limitation of liability shall not apply to liability for death or   *
+*  personal injury resulting from such party's negligence to the       *
+*  extent applicable law prohibits such limitation. Some               *
+*  jurisdictions do not allow the exclusion or limitation of           *
+*  incidental or consequential damages, so this exclusion and          *
+*  limitation may not apply to You.                                    *
+*                                                                      *
+************************************************************************
+
+8. Litigation
+-------------
+
+Any litigation relating to this License may be brought only in the
+courts of a jurisdiction where the defendant maintains its principal
+place of business and such litigation shall be governed by laws of that
+jurisdiction, without reference to its conflict-of-law provisions.
+Nothing in this Section shall prevent a party's ability to bring
+cross-claims or counter-claims.
+
+9. Miscellaneous
+----------------
+
+This License represents the complete agreement concerning the subject
+matter hereof. If any provision of this License is held to be
+unenforceable, such provision shall be reformed only to the extent
+necessary to make it enforceable. Any law or regulation which provides
+that the language of a contract shall be construed against the drafter
+shall not be used to construe this License against a Contributor.
+
+10. Versions of the License
+---------------------------
+
+10.1. New Versions
+
+Mozilla Foundation is the license steward. Except as provided in Section
+10.3, no one other than the license steward has the right to modify or
+publish new versions of this License. Each version will be given a
+distinguishing version number.
+
+10.2. Effect of New Versions
+
+You may distribute the Covered Software under the terms of the version
+of the License under which You originally received the Covered Software,
+or under the terms of any subsequent version published by the license
+steward.
+
+10.3. Modified Versions
+
+If you create software not governed by this License, and you want to
+create a new license for such software, you may create and use a
+modified version of this License if you rename the license and remove
+any references to the name of the license steward (except to note that
+such modified license differs from this License).
+
+10.4. Distributing Source Code Form that is Incompatible With Secondary
+Licenses
+
+If You choose to distribute Source Code Form that is Incompatible With
+Secondary Licenses under the terms of this version of the License, the
+notice described in Exhibit B of this License must be attached.
+
+Exhibit A - Source Code Form License Notice
+-------------------------------------------
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+If it is not possible or desirable to put the notice in a particular
+file, then You may include the notice in a location (such as a LICENSE
+file in a relevant directory) where a recipient would be likely to look
+for such a notice.
+
+You may add additional accurate notices of copyright ownership.
+
+Exhibit B - "Incompatible With Secondary Licenses" Notice
+---------------------------------------------------------
+
+  This Source Code Form is "Incompatible With Secondary Licenses", as
+  defined by the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
 TinyCBOR 0.6.1

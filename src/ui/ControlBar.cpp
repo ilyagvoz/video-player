@@ -1,20 +1,40 @@
 #include "ControlBar.h"
 
+#include "ui/Accessibility.h"
 #include "ui/Icons.h"
+#include "ui/JumpSlider.h"
 #include "ui/SeekSlider.h"
+#include "ui/UiTiming.h"
 
+#include <QApplication>
+#include <QCursor>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
-#include <QSlider>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
+
+constexpr int kGapAfterNext = 10;
+constexpr int kGapAfterVolume = 10;
+constexpr int kGapAfterTime = 8;
+// While a message shows, the bar makes up to this much room for it by
+// hiding its least needed controls for that moment (the volume slider, then
+// the time), so a message reads in a narrow window too.
+constexpr int kMessageRoom = 260;
+// The volume pop-up of a narrow window: its height (less in a window too low
+// for it), and how long it stays after the pointer has left it, so a path
+// from the button that strays a little doesn't close it.
+constexpr int kPopupHeight = 132;
+constexpr int kPopupMinHeight = 56;
+constexpr int kPopupCloseMs = 400;
 
 QString shortcutText(const QString &key)
 {
@@ -26,25 +46,45 @@ QString shortcutText(const QString &key)
 ControlBar::ControlBar(QWidget *parent)
     : QWidget(parent)
     , m_seek(new SeekSlider(this))
-    , m_volume(new QSlider(Qt::Horizontal, this))
+    , m_volume(new JumpSlider(this))
     , m_time(new QLabel(this))
     , m_message(new QLabel(this))
+    , m_nowPlaying(new QLabel(this))
     , m_messageTimer(new QTimer(this))
+    , m_undoTimer(new QTimer(this))
 {
     setObjectName(QStringLiteral("ControlBar"));
     setAttribute(Qt::WA_StyledBackground);   // paints the stylesheet's gradient
 
-    m_previous = addButton(QStringLiteral("PreviousButton"), tr("Previous (%1)").arg(shortcutText("B")));
+    // Past its first 3 seconds Previous starts the file again, as in most
+    // players: say so, or the first press looks like it did nothing.
+    m_previous = addButton(QStringLiteral("PreviousButton"),
+                           tr("Back to the start, or the previous file (%1)").arg(shortcutText("B")));
     m_playPause = addButton(QStringLiteral("PlayPauseButton"), tr("Play/Pause (%1)").arg(shortcutText("Space")));
     m_next = addButton(QStringLiteral("NextButton"), tr("Next (%1)").arg(shortcutText("N")));
     m_mute = addButton(QStringLiteral("MuteButton"), tr("Mute (%1)").arg(shortcutText("M")));
-    m_fit = addButton(QStringLiteral("FitButton"), tr("Fit window to video (%1)").arg(shortcutText("F")));
+    m_fit = addButton(QStringLiteral("FitButton"), tr("Fit window to video (%1)").arg(shortcutText("W")));
     m_playlist = addButton(QStringLiteral("PlaylistButton"), tr("Playlist (%1)").arg(shortcutText("P")));
-    m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("Return")));
+    m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("F")));
+    m_undo = addButton(QStringLiteral("UndoButton"), tr("Undo (%1)").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
+    m_undo->setText(tr("Undo"));
+    // What a screen reader says for each (an icon has no words); the tooltip
+    // with its key is read as the description. Play/Pause, Mute and
+    // Fullscreen say what a press does now (setPaused(), ...).
+    m_previous->setAccessibleName(tr("Previous"));
+    m_next->setAccessibleName(tr("Next"));
+    m_playlist->setAccessibleName(tr("Playlist"));
+    m_undo->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_undo->hide();
 
     m_previous->setIcon(vpIcon(QStringLiteral("previous"), QStyle::SP_MediaSkipBackward));
     m_next->setIcon(vpIcon(QStringLiteral("next"), QStyle::SP_MediaSkipForward));
     m_fit->setIcon(vpIcon(QStringLiteral("fit"), QStyle::SP_TitleBarNormalButton));
+    // A word beside the icon: Fit is one of the player's two main features,
+    // and an icon alone did not say what it does.
+    m_fit->setText(tr("Fit"));
+    m_fit->setAccessibleName(tr("Fit window to video"));
+    m_fit->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_playlist->setIcon(vpIcon(QStringLiteral("playlist"), QStyle::SP_FileDialogListView));
     m_playlist->setCheckable(true);
 
@@ -60,32 +100,92 @@ ControlBar::ControlBar(QWidget *parent)
         emit playlistClicked();
     });
     connect(m_fullscreen, &QToolButton::clicked, this, &ControlBar::fullscreenClicked);
+    connect(m_undo, &QToolButton::clicked, this, [this] {
+        hideUndo();
+        emit undoClicked();
+    });
 
     // Seek bar: drag scrubs with fast seeks, letting go lands exactly.
     m_seek->setObjectName(QStringLiteral("SeekSlider"));
+    m_seek->setAccessibleName(tr("Position"));
+    access::makeKeyboardSlider(m_seek, false);   // Left and Right seek anyway
+    // A click beside the handle seeks once, on the press; letting go seeks
+    // again only if the handle was dragged (a second exact seek to the same
+    // place would decode it all over again).
+    connect(m_seek, &QSlider::sliderPressed, this, [this] { m_seekDragged = false; });
     connect(m_seek, &QSlider::sliderMoved, this, [this](int ms) {
+        m_seekDragged = true;
         m_position = ms / 1000.0;
         updateTime();
         emit seekRequested(ms / 1000.0, false);
     });
     connect(m_seek, &QSlider::sliderReleased, this, [this] {
-        emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
+        if (m_seekDragged)
+            emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
+        m_seekDragged = false;
     });
     connect(m_seek, &QSlider::actionTriggered, this, [this](int action) {
-        // A click beside the handle (SeekSlider moves it there first).
-        if (action == QAbstractSlider::SliderMove && !m_seek->isSliderDown())
+        // A click beside the handle (SeekSlider moves it there first), a key
+        // on the focused bar (Home, End, Page Up, Page Down), or a screen
+        // reader setting its value: the handle is where it is to go.
+        if (action != QAbstractSlider::SliderNoAction && !m_seek->isSliderDown())
             emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
     });
 
     m_volume->setObjectName(QStringLiteral("VolumeSlider"));
-    m_volume->setFocusPolicy(Qt::NoFocus);
+    m_volume->setAccessibleName(tr("Volume"));
+    access::makeKeyboardSlider(m_volume, true);
     m_volume->setRange(0, 100);
     m_volume->setSingleStep(5);
     m_volume->setPageStep(10);
     m_volume->setFixedWidth(84);
+    // A click jumps to the clicked level, like the seek bar (JumpSlider).
     connect(m_volume, &QSlider::valueChanged, this, [this](int value) {
         emit volumeRequested(value);
     });
+
+    // The volume pop-up, for a window too narrow for the slider: the same
+    // slider, upright, above the volume button. A sibling of the bar, so it
+    // can rise above it over the video (a child would be cut off at the
+    // bar's top edge).
+    auto *popup = new QFrame(parentWidget() ? parentWidget() : this);
+    m_volumePopup = popup;
+    popup->setObjectName(QStringLiteral("VolumePopup"));
+    popup->setAttribute(Qt::WA_StyledBackground);
+    popup->hide();
+    m_popupVolume = new JumpSlider(Qt::Vertical, popup);
+    m_popupVolume->setObjectName(QStringLiteral("VolumePopupSlider"));
+    m_popupVolume->setAccessibleName(tr("Volume"));
+    // Shown only while pointed at: the Up and Down keys do its job.
+    m_popupVolume->setFocusPolicy(Qt::NoFocus);
+    m_popupVolume->setRange(0, 100);
+    m_popupVolume->setSingleStep(5);
+    m_popupVolume->setPageStep(10);
+    m_popupVolume->setMinimumHeight(kPopupMinHeight - 20);
+    auto *popupLayout = new QVBoxLayout(popup);
+    popupLayout->setContentsMargins(4, 10, 4, 10);
+    popupLayout->addWidget(m_popupVolume, 1, Qt::AlignHCenter);
+    connect(m_popupVolume, &QSlider::valueChanged, this, [this](int value) {
+        emit volumeRequested(value);
+    });
+    m_popupCloseTimer = new QTimer(this);
+    m_popupCloseTimer->setSingleShot(true);
+    m_popupCloseTimer->setInterval(kPopupCloseMs);
+    // Checked again and again while it is open, not only on a Leave event:
+    // one may never come (on macOS while another app is in front).
+    connect(m_popupCloseTimer, &QTimer::timeout, this, [this] {
+        if (m_popupVolume->isSliderDown())
+            m_popupCloseTimer->start();   // being dragged: never closed under the pointer
+        else if (!m_volume->isVisibleTo(this) && pointerOnVolume())
+            m_popupCloseTimer->start();   // still in use
+        else
+            hideVolumePopup();
+    });
+    popup->installEventFilter(this);
+    m_mute->installEventFilter(this);   // opens the pop-up when pointed at
+    // Let go of the handle outside the pop-up: it closes once the pointer
+    // is away.
+    connect(m_popupVolume, &QSlider::sliderReleased, m_popupCloseTimer, qOverload<>(&QTimer::start));
 
     m_time->setObjectName(QStringLiteral("TimeLabel"));
     m_time->setTextFormat(Qt::PlainText);
@@ -97,23 +197,41 @@ ControlBar::ControlBar(QWidget *parent)
     // Long messages must never widen the window: let the label be clipped.
     m_message->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_message->setTextFormat(Qt::PlainText);
+    m_message->hide();
     m_messageTimer->setSingleShot(true);
-    m_messageTimer->setInterval(6000);
-    connect(m_messageTimer, &QTimer::timeout, m_message, &QLabel::clear);
+    connect(m_messageTimer, &QTimer::timeout, this, &ControlBar::clearMessage);
+    m_message->installEventFilter(this);   // fits the message on resize
+    m_undoTimer->setSingleShot(true);
+    connect(m_undoTimer, &QTimer::timeout, this, [this] {
+        hideUndo();
+        emit undoExpired();
+    });
 
-    auto *buttons = new QHBoxLayout;
+    m_nowPlaying->setObjectName(QStringLiteral("NowPlayingLabel"));
+    m_nowPlaying->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_nowPlaying->setTextFormat(Qt::PlainText);
+    m_nowPlaying->installEventFilter(this);   // elides the name on resize
+
+    auto *buttons = m_buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 0, 0, 0);
     buttons->setSpacing(2);
     buttons->addWidget(m_previous);
     buttons->addWidget(m_playPause);
     buttons->addWidget(m_next);
-    buttons->addSpacing(10);
+    // Gaps between the groups; they close up when a narrow window hides the
+    // group beside them (fitControlsToWidth).
+    m_gapAfterNext = new QSpacerItem(kGapAfterNext, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_gapAfterVolume = new QSpacerItem(kGapAfterVolume, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_gapAfterTime = new QSpacerItem(kGapAfterTime, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    buttons->addItem(m_gapAfterNext);
     buttons->addWidget(m_mute);
     buttons->addWidget(m_volume);
-    buttons->addSpacing(10);
+    buttons->addItem(m_gapAfterVolume);
     buttons->addWidget(m_time);
-    buttons->addSpacing(8);
+    buttons->addItem(m_gapAfterTime);
+    buttons->addWidget(m_nowPlaying, 1);
     buttons->addWidget(m_message, 1);
+    buttons->addWidget(m_undo);
     buttons->addWidget(m_fit);
     buttons->addWidget(m_playlist);
     buttons->addWidget(m_fullscreen);
@@ -141,7 +259,7 @@ QToolButton *ControlBar::addButton(const QString &objectName, const QString &too
     auto *button = new QToolButton(this);
     button->setObjectName(objectName);
     button->setToolTip(toolTip);
-    button->setFocusPolicy(Qt::NoFocus);
+    access::makeKeyboardButton(button);
     button->setAutoRaise(true);
     button->setIconSize(QSize(24, 24));
     return button;
@@ -152,6 +270,7 @@ void ControlBar::setPaused(bool paused)
     m_playPause->setIcon(paused ? vpIcon(QStringLiteral("play"), QStyle::SP_MediaPlay)
                                 : vpIcon(QStringLiteral("pause"), QStyle::SP_MediaPause));
     m_playPause->setProperty("paused", paused);
+    m_playPause->setAccessibleName(paused ? tr("Play") : tr("Pause"));
 }
 
 void ControlBar::setDuration(double seconds)
@@ -174,14 +293,24 @@ void ControlBar::setPosition(double seconds)
     updateTime();
 }
 
+void ControlBar::setSeekable(bool seekable, bool clockRuns)
+{
+    m_seekable = seekable;
+    m_clockRuns = clockRuns;
+    m_seek->setSeekable(seekable);
+    updateTime();
+}
+
 void ControlBar::setVolume(double volume)
 {
     m_volumeLevel = volume;
-    if (!m_volume->isSliderDown()) {
-        const QSignalBlocker block(m_volume);
-        m_volume->setValue(int(std::lround(volume)));
+    for (JumpSlider *slider : {m_volume, m_popupVolume}) {
+        if (!slider->isSliderDown()) {
+            const QSignalBlocker block(slider);
+            slider->setValue(int(std::lround(volume)));
+        }
+        slider->setToolTip(tr("Volume: %1 %").arg(std::lround(volume)));
     }
-    m_volume->setToolTip(tr("Volume: %1 %").arg(std::lround(volume)));
     updateVolumeIcon();
 }
 
@@ -201,6 +330,7 @@ void ControlBar::updateVolumeIcon()
         m_mute->setIcon(vpIcon(QStringLiteral("volume-high"), QStyle::SP_MediaVolume));
     m_mute->setToolTip(m_muted ? tr("Unmute (%1)").arg(shortcutText("M"))
                                : tr("Mute (%1)").arg(shortcutText("M")));
+    m_mute->setAccessibleName(m_muted ? tr("Unmute") : tr("Mute"));
 }
 
 void ControlBar::setHasNext(bool hasNext)
@@ -228,25 +358,274 @@ void ControlBar::setFullscreen(bool fullscreen)
     m_fullscreen->setIcon(fullscreen ? vpIcon(QStringLiteral("fullscreen-exit"), QStyle::SP_TitleBarNormalButton)
                                      : vpIcon(QStringLiteral("fullscreen"), QStyle::SP_TitleBarMaxButton));
     m_fullscreen->setToolTip(fullscreen ? tr("Leave fullscreen (%1)").arg(shortcutText("Esc"))
-                                        : tr("Fullscreen (%1)").arg(shortcutText("Return")));
+                                        : tr("Fullscreen (%1)").arg(shortcutText("F")));
+    m_fullscreen->setAccessibleName(fullscreen ? tr("Leave fullscreen") : tr("Fullscreen"));
 }
 
-void ControlBar::showMessage(const QString &text)
+void ControlBar::showMessage(const QString &text, int ms, const QString &name)
 {
-    m_message->setText(text);
-    m_message->setToolTip(text);
-    m_messageTimer->start();
+    // A short message shows over an Undo offer without taking it away: the
+    // Undo button stays, and its message comes back when this one ends.
+    // A brief message (the volume) over a longer one (a file that can't be
+    // played) doesn't cut it short: the longer one comes back for the rest
+    // of its time.
+    ms = uitiming::ms(ms);
+    const int left = m_messageTimer->isActive() ? m_messageTimer->remainingTime() : 0;
+    if (!m_messageText.isEmpty() && m_messageText != text && left > ms) {
+        m_heldText = m_messageText;
+        m_heldName = m_messageName;
+        m_heldUntil.setRemainingTime(left);
+    } else if (m_heldText == text || m_heldUntil.remainingTime() <= ms) {
+        m_heldText.clear();   // it would end before this one anyway
+        m_heldName.clear();
+    }
+    m_messageText = text;
+    m_messageName = name;
+    m_messageTimer->start(ms);
+    updateInfo();
     emit attentionNeeded();
+}
+
+void ControlBar::showUndo(const QString &text, int ms)
+{
+    // The newest message: anything shown before makes way for it.
+    m_messageTimer->stop();
+    m_messageText.clear();
+    m_messageName.clear();
+    m_heldText.clear();
+    m_heldName.clear();
+    m_undoText = text;
+    m_undoTimer->start(uitiming::ms(ms));
+    updateInfo();
+    emit attentionNeeded();
+}
+
+void ControlBar::hideUndo()
+{
+    if (m_undoText.isEmpty())
+        return;
+    m_undoTimer->stop();
+    m_undoText.clear();
+    updateInfo();
+}
+
+bool ControlBar::isUndoShown() const
+{
+    return m_undo->isVisibleTo(this);
+}
+
+void ControlBar::clearMessage()
+{
+    m_messageTimer->stop();
+    m_messageText = std::exchange(m_heldText, QString());
+    m_messageName = std::exchange(m_heldName, QString());
+    const qint64 left = m_heldUntil.remainingTime();
+    if (!m_messageText.isEmpty() && left > 0) {
+        m_messageTimer->start(int(left));
+    } else {
+        m_messageText.clear();
+        m_messageName.clear();
+    }
+    updateInfo();
+}
+
+void ControlBar::setNowPlaying(const QString &text, const QString &name)
+{
+    m_nowPlayingText = text;
+    m_nowPlayingName = name;
+    m_nowPlaying->setToolTip(text);
+    // The room the label needs may have changed ("9 of 12" to "10 of 12",
+    // or a list loaded into an empty window): weigh the volume slider
+    // again now, not at the next resize.
+    fitControlsToWidth();
+    m_buttons->activate();
+    updateInfo();
+}
+
+void ControlBar::updateInfo()
+{
+    // A message takes the spot of what plays while it shows; a short one
+    // shows over the Undo offer's, which comes back after it.
+    const bool shortMessage = !m_messageText.isEmpty();
+    const QString text = shortMessage ? m_messageText : m_undoText;
+    const QString name = shortMessage ? m_messageName : QString();
+    const bool message = !text.isEmpty();
+    m_undo->setVisible(!m_undoText.isEmpty());
+    m_message->setVisible(message);
+    m_nowPlaying->setVisible(!message);
+    m_message->setToolTip(text);
+    // Room for the message: what it needs, up to kMessageRoom.
+    const int room = message ? std::min(kMessageRoom, m_message->fontMetrics().horizontalAdvance(text) + 4) : 0;
+    if (room != m_messageRoom) {
+        m_messageRoom = room;
+        fitControlsToWidth();
+        m_buttons->activate();   // the label gets its new width now
+    }
+    m_message->setText(fitText(m_message->fontMetrics(), text, name,
+                               std::max(0, m_message->contentsRect().width())));
+    // "5 of 6 · name": the place in the list stays whole, the name shortens.
+    // A label the row squeezed to nothing shows nothing (fitText() keeps
+    // the whole text for a label not laid out yet).
+    const int labelRoom = m_nowPlaying->contentsRect().width();
+    m_nowPlaying->setText(labelRoom > 0 ? fitText(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName, labelRoom)
+                                        : QString());
+}
+
+namespace {
+
+// Letters shown, not counting the ellipsis.
+qsizetype lettersIn(const QString &s)
+{
+    return s.size() - s.count(QChar(0x2026));
+}
+
+} // namespace
+
+QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room)
+{
+    // Before the first layout the label has no width yet: the resize that
+    // follows fits the text.
+    if (room <= 0 || fm.horizontalAdvance(text) <= room)
+        return text;
+    // Too little room for even a few letters ("…", "3 o…") says nothing,
+    // and "3 o…" can mislead: show nothing then; the tooltip has it all
+    // (the review of the third first-use walk).
+    const qsizetype fewest = std::min<qsizetype>(kNameLetters, lettersIn(text));
+    const auto readable = [fewest](const QString &shown) {
+        return lettersIn(shown) >= fewest ? shown : QString();
+    };
+    // Text about a file ("Added <name> to the playlist", "5 of 6 · <name>")
+    // keeps its words whole and shortens the name in the middle, so it
+    // still reads as a sentence and the extension shows; the tooltip has it
+    // all.
+    // A name at the end is that one ("5 of 6 · 6" has a "6" before it too).
+    const qsizetype at = name.isEmpty()         ? -1
+                         : text.endsWith(name) ? text.size() - name.size()
+                                               : text.indexOf(name);
+    if (at >= 0) {
+        const QString before = text.left(at);
+        const QString after = text.mid(at + name.size());
+        const int rest = fm.horizontalAdvance(before) + fm.horizontalAdvance(after);
+        const QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
+        if (lettersIn(shortName) >= kNameLetters)
+            return before + shortName + after;
+        // "3 of 8 · E…4" says nothing of the file (the first-use walk of
+        // 7 December): the place in the list alone, "3 of 8", reads better.
+        // A place that doesn't fit whole shows not at all: "148 of 12…"
+        // would give a wrong number.
+        const QString dot = QStringLiteral(" · ");
+        if (after.isEmpty() && before.endsWith(dot)) {
+            const QString place = before.chopped(dot.size());
+            return fm.horizontalAdvance(place) <= room ? place : QString();
+        }
+        // Elsewhere at least a letter or two of the name besides the ellipsis.
+        if (shortName.size() >= 3)
+            return readable(before + shortName + after);
+    }
+    return readable(fm.elidedText(text, Qt::ElideRight, room));
+}
+
+int ControlBar::readableRoom(const QFontMetrics &fm, const QString &text, const QString &name)
+{
+    if (text.isEmpty())
+        return 0;
+    // The narrowest room at which fitText() shows something. Its rules
+    // decide, so the two never disagree; a few dozen short measurements.
+    const int whole = fm.horizontalAdvance(text);
+    for (int room = 1; room < whole; ++room) {
+        if (!fitText(fm, text, name, room).isEmpty())
+            return room;
+    }
+    return whole;
+}
+
+bool ControlBar::eventFilter(QObject *watched, QEvent *event)
+{
+    if ((watched == m_nowPlaying || watched == m_message) && event->type() == QEvent::Resize)
+        updateInfo();
+    if (watched == m_mute || watched == m_volumePopup) {
+        switch (event->type()) {
+        case QEvent::Enter:
+            if (watched == m_mute && !m_volume->isVisibleTo(this))
+                showVolumePopup();
+            break;
+        case QEvent::Leave:
+            if (m_volumePopup->isVisible())
+                m_popupCloseTimer->start();
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void ControlBar::showVolumePopup()
+{
+    if (!isVisible() || m_volume->isVisibleTo(this))
+        return;
+    placeVolumePopup();
+    m_volumePopup->show();
+    m_volumePopup->raise();
+    m_popupCloseTimer->start();
+}
+
+void ControlBar::placeVolumePopup()
+{
+    QWidget *area = m_volumePopup->parentWidget();
+    // Centred over the volume button, its bottom on the button's top, inside
+    // the window; lower in a window too low for all of it.
+    const QPoint buttonTop = m_mute->mapTo(area, QPoint(m_mute->width() / 2, 0));
+    const int width = std::max(m_mute->width(), m_volumePopup->minimumSizeHint().width());
+    const int height = std::clamp(buttonTop.y(), std::min(kPopupMinHeight, kPopupHeight), kPopupHeight);
+    const int x = std::clamp(buttonTop.x() - width / 2, 0, std::max(0, area->width() - width));
+    const int y = std::max(0, buttonTop.y() - height);
+    m_volumePopup->setGeometry(x, y, width, height);
+}
+
+void ControlBar::hideVolumePopup()
+{
+    m_popupCloseTimer->stop();
+    m_volumePopup->hide();
+}
+
+bool ControlBar::isVolumePopupShown() const
+{
+    return m_volumePopup->isVisible();
+}
+
+bool ControlBar::pointerOnVolume() const
+{
+    const QPoint global = QCursor::pos();
+    return m_volumePopup->rect().contains(m_volumePopup->mapFromGlobal(global))
+           || m_mute->rect().contains(m_mute->mapFromGlobal(global));
 }
 
 QString ControlBar::message() const
 {
-    return m_message->text();
+    return m_messageText.isEmpty() ? m_undoText : m_messageText;
+}
+
+QString ControlBar::shownMessage() const
+{
+    return m_message->isVisibleTo(this) ? m_message->text() : QString();
 }
 
 bool ControlBar::isInteracting() const
 {
-    return m_seek->isSliderDown() || m_volume->isSliderDown();
+    return m_seek->isSliderDown() || m_volume->isSliderDown() || m_volumePopup->isVisible() || hasKeyboardFocus();
+}
+
+bool ControlBar::hasKeyboardFocus() const
+{
+    // Only Tab focuses the bar's controls (ui/Accessibility.h).
+    return isAncestorOf(QApplication::focusWidget());
+}
+
+QList<QWidget *> ControlBar::tabOrder() const
+{
+    // As they read: the seek bar above, then the row from left to right.
+    return {m_seek, m_previous, m_playPause, m_next, m_mute, m_volume, m_undo, m_fit, m_playlist, m_fullscreen};
 }
 
 void ControlBar::mousePressEvent(QMouseEvent *event)
@@ -265,18 +644,91 @@ void ControlBar::resizeEvent(QResizeEvent *event)
     fitControlsToWidth();
 }
 
+void ControlBar::moveEvent(QMoveEvent *event)
+{
+    QWidget::moveEvent(event);
+    if (m_volumePopup->isVisible())
+        placeVolumePopup();
+}
+
+void ControlBar::hideEvent(QHideEvent *event)
+{
+    hideVolumePopup();   // the controls faded out, or went with fullscreen
+    QWidget::hideEvent(event);
+}
+
+int ControlBar::essentialWidth() const
+{
+    // What the button row needs with every optional control hidden (and so
+    // the gaps beside them closed): the never-hidden buttons and the row's
+    // spacing between them (counted generously, so never too small).
+    const QList<const QWidget *> optional = {m_volume, m_time, m_fit, m_playlist, m_fullscreen};
+    int row = 0;
+    int items = 0;
+    for (int i = 0; i < m_buttons->count(); ++i) {
+        QLayoutItem *item = m_buttons->itemAt(i);
+        if (item->spacerItem() || (item->widget() && optional.contains(item->widget())))
+            continue;
+        row += item->minimumSize().width();
+        ++items;
+    }
+    row += std::max(0, items - 1) * std::max(0, m_buttons->spacing()) + kGapAfterNext;
+    const QMargins m = layout()->contentsMargins();
+    return std::max(row, m_seek->minimumSizeHint().width()) + m.left() + m.right();
+}
+
 void ControlBar::fitControlsToWidth()
 {
-    // Least needed first.
-    const QList<QWidget *> optional = {m_volume, m_time, m_fit, m_previous, m_next};
-    for (QWidget *w : optional)
-        w->setVisible(true);
-    for (QWidget *w : optional) {
+    // Most needed first; the first one that doesn't fit is hidden with all
+    // after it, so the order of what goes is always the same. A message
+    // showing counts as wanting m_messageRoom more.
+    // The volume button is not among them: it always shows, and opens the
+    // volume pop-up when the slider is hidden.
+    const QList<QWidget *> optional = {m_fullscreen, m_playlist, m_fit, m_time, m_volume};
+    const auto updateGaps = [this] {
+        m_gapAfterVolume->changeSize(m_time->isVisibleTo(this) ? kGapAfterVolume : 0, 0,
+                                     QSizePolicy::Fixed, QSizePolicy::Minimum);
+        m_gapAfterTime->changeSize(m_time->isVisibleTo(this) ? kGapAfterTime : 0, 0,
+                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
+        // A spacer's new size counts once the row that holds it is
+        // invalidated (Qt does not do it for changeSize); the bar's own
+        // layout then recomputes from the row on the next minimumSize().
+        m_buttons->invalidate();
         layout()->invalidate();
-        if (layout()->minimumSize().width() <= width())
-            break;
-        w->setVisible(false);
+    };
+    // What plays outranks the volume slider (the Up and Down keys and the
+    // mute button stand in for it): the slider shows only with room left for
+    // the label to read ("2 of 5", or a few letters of a lone file's name).
+    // At 590-620 px the slider used to fit and leave the label nothing.
+    // A message takes the label's place, and its own room counts instead.
+    // Measured once per text and font: resizing calls this often.
+    const QFont font = m_nowPlaying->font();
+    if (m_labelNeedFont != font || m_labelNeedText != m_nowPlayingText || m_labelNeedName != m_nowPlayingName) {
+        m_labelNeedFont = font;
+        m_labelNeedText = m_nowPlayingText;
+        m_labelNeedName = m_nowPlayingName;
+        m_labelNeed = readableRoom(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName);
     }
+    const int labelRoom = m_messageRoom > 0 ? 0 : m_labelNeed;
+    for (QWidget *w : optional)
+        w->setVisible(false);
+    for (QWidget *w : optional) {
+        w->setVisible(true);
+        updateGaps();
+        const int extra = m_messageRoom + (w == m_volume ? labelRoom : 0);
+        if (layout()->minimumSize().width() + extra > width()) {
+            w->setVisible(false);
+            break;
+        }
+    }
+    updateGaps();
+    // The slider is back (a message ended, or the window widened): no
+    // pop-up beside it, unless its slider is being dragged; it closes when
+    // let go. Still hidden: the pop-up follows the button.
+    if (m_volume->isVisibleTo(this) && !m_popupVolume->isSliderDown())
+        hideVolumePopup();
+    else if (m_volumePopup->isVisible())
+        placeVolumePopup();
 }
 
 QString ControlBar::formatTime(double seconds)
@@ -294,5 +746,17 @@ QString ControlBar::formatTime(double seconds)
 
 void ControlBar::updateTime()
 {
-    m_time->setText(formatTime(m_position) + QStringLiteral(" / ") + formatTime(m_duration));
+    // Unknown, in a file that can't be seeked in: a length of 0 (raw video
+    // streams, RealAudio), and the time played where the clock stands still.
+    const QString unknown = QStringLiteral("\u2013:\u2013\u2013");
+    const QString played = m_clockRuns ? formatTime(m_position) : unknown;
+    const QString length = (!m_seekable && m_duration <= 0) ? unknown : formatTime(m_duration);
+    m_time->setText(played + QStringLiteral(" / ") + length);
+    // For a screen reader, words in place of the "–:––" of an unknown time.
+    if (!m_clockRuns)
+        m_seek->setSpokenTime(tr("Time unknown"));
+    else if (!m_seekable && m_duration <= 0)
+        m_seek->setSpokenTime(tr("%1, length unknown").arg(played));
+    else
+        m_seek->setSpokenTime(tr("%1 of %2").arg(played, length));
 }

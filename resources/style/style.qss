@@ -15,7 +15,16 @@ QMainWindow, QMainWindow > QWidget#centralWidget {
     background: #0E0F13;
 }
 
-QWidget {
+/* Only the player's own widgets: the controls, the playlist panel and the
+   empty-screen hint, which float over the video. The sheet is set on the
+   whole application, so a plain "QWidget" rule would also turn the text of
+   Qt's own dialogs light (the About box, message boxes, the file dialog
+   where it is not the system's) and make it unreadable in light mode. Those
+   keep the system's colours. Class selectors, not #ids, so that the named
+   rules below still win. */
+ControlBar, ControlBar QWidget,
+PlaylistPanel, PlaylistPanel QWidget,
+EmptyState, EmptyState QWidget {
     color: #ECECEC;
     font-size: 13px;
     selection-background-color: rgba(255, 138, 61, 0.35);
@@ -80,6 +89,51 @@ QToolTip {
     font-size: 12px;
 }
 
+#ControlBar QLabel#NowPlayingLabel {      /* "2 of 8 · name" */
+    color: #C9CDD4;
+    font-size: 12px;
+}
+
+#ControlBar QToolButton#FitButton {       /* icon and the word "Fit" */
+    color: #ECECEC;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 9px 6px 6px;
+}
+
+#ControlBar QToolButton#FitButton:disabled {
+    color: rgba(236, 236, 236, 0.32);
+}
+
+#ControlBar QToolButton#UndoButton {
+    color: #FF8A3D;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border: 1px solid rgba(255, 138, 61, 0.55);
+}
+
+/* Keyboard focus. Only Tab focuses a control (ui/Accessibility.h), so the
+   ring never shows after a click. The padding gives the ring's width back,
+   so nothing moves. */
+#ControlBar QToolButton:focus {
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 4px;
+}
+
+#ControlBar QToolButton#PlayPauseButton:focus {
+    padding: 5px;
+}
+
+#ControlBar QToolButton#FitButton:focus {
+    padding: 4px 7px 4px 4px;
+}
+
+#ControlBar QToolButton#UndoButton:focus {
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 3px 9px;
+}
+
 /* ---- Seek bar --------------------------------------------------------- */
 
 QSlider#SeekSlider {
@@ -114,11 +168,30 @@ QSlider#SeekSlider::handle:horizontal:pressed {
     border-radius: 7px;
 }
 
+/* Keyboard focus (Tab alone gives it): an orange ring on the handle, the
+   same size. (The state after the part: ":focus::handle" before it would
+   frame the whole slider, focused or not.) */
+QSlider#SeekSlider::handle:horizontal:focus {
+    width: 8px;
+    height: 8px;
+    border: 2px solid #FF8A3D;
+}
+
 QSlider#SeekSlider:disabled::sub-page:horizontal {
     background: rgba(255, 255, 255, 0.22);
 }
 
 QSlider#SeekSlider:disabled::handle:horizontal {
+    background: transparent;
+}
+
+/* A file that can't be seeked in: how far it has played, in grey, and no
+   handle to take hold of (SeekSlider::setSeekable). */
+QSlider#SeekSlider[seekable="false"]::sub-page:horizontal {
+    background: rgba(255, 255, 255, 0.55);
+}
+
+QSlider#SeekSlider[seekable="false"]::handle:horizontal {
     background: transparent;
 }
 
@@ -145,6 +218,45 @@ QSlider#VolumeSlider::handle:horizontal {
     width: 10px;
     height: 10px;
     margin: -4px 0;
+    border-radius: 5px;
+    background: #FFFFFF;
+}
+
+QSlider#VolumeSlider::handle:horizontal:focus {
+    width: 6px;
+    height: 6px;
+    border: 2px solid #FF8A3D;
+}
+
+/* The volume pop-up of a narrow window: the slider upright above the volume
+   button, where the window has no room for it beside the button. */
+
+#VolumePopup {
+    background: rgba(22, 24, 30, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+}
+
+QSlider#VolumePopupSlider {
+    min-width: 18px;
+}
+
+QSlider#VolumePopupSlider::groove:vertical {
+    width: 3px;
+    border-radius: 1px;
+    background: rgba(255, 255, 255, 0.22);
+}
+
+QSlider#VolumePopupSlider::add-page:vertical {  /* below the handle: the level */
+    width: 3px;
+    border-radius: 1px;
+    background: #ECECEC;
+}
+
+QSlider#VolumePopupSlider::handle:vertical {
+    width: 10px;
+    height: 10px;
+    margin: 0 -4px;
     border-radius: 5px;
     background: #FFFFFF;
 }
@@ -179,6 +291,11 @@ QSlider#VolumeSlider::handle:horizontal {
 
 #PlaylistPanel QToolButton:hover {
     background: rgba(255, 255, 255, 0.10);
+}
+
+#PlaylistPanel QToolButton:focus {         /* Tab alone focuses them */
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 2px;
 }
 
 QListView#PlaylistView {
@@ -242,9 +359,16 @@ QPushButton#EmptyOpenButton:hover {
     border-color: rgba(255, 138, 61, 0.60);
 }
 
+QPushButton#EmptyOpenButton:focus {       /* Tab alone focuses them */
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 6px 15px;
+}
+
 /* ---- Menus (right-click menu; the macOS menu bar is native) ------------ */
 
 QMenu {
+    color: #ECECEC;                 /* dark everywhere, also in dialogs */
+    font-size: 13px;
     background: #1F222A;
     border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 8px;
@@ -271,6 +395,7 @@ QMenu::separator {
 }
 
 QMenuBar {
+    color: #ECECEC;
     background: #16181E;
 }
 
@@ -278,26 +403,28 @@ QMenuBar::item:selected {
     background: rgba(255, 255, 255, 0.10);
 }
 
-/* ---- Slim scroll bars ------------------------------------------------- */
+/* ---- Slim scroll bars (the playlist's, not those of dialogs) ---------- */
+/* By class: an #id ancestor would miss, since the view's scroll bar is
+   styled before the central widget gets its name. */
 
-QScrollBar:vertical {
+PlaylistPanel QScrollBar:vertical {
     background: transparent;
     width: 8px;
     margin: 2px;
 }
 
-QScrollBar::handle:vertical {
+PlaylistPanel QScrollBar::handle:vertical {
     background: rgba(255, 255, 255, 0.18);
     border-radius: 2px;
     min-height: 24px;
 }
 
-QScrollBar::handle:vertical:hover {
+PlaylistPanel QScrollBar::handle:vertical:hover {
     background: rgba(255, 255, 255, 0.30);
 }
 
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+PlaylistPanel QScrollBar::add-line:vertical, PlaylistPanel QScrollBar::sub-line:vertical,
+PlaylistPanel QScrollBar::add-page:vertical, PlaylistPanel QScrollBar::sub-page:vertical {
     height: 0;
     background: none;
 }

@@ -20,3 +20,7 @@ package-lock.json
 /stage/
 /dist/
 /work/
+
+# Python
+__pycache__/
+*.pyc

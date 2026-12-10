@@ -1,21 +1,43 @@
+#include "BigFolder.h"
+#include "Skip.h"
+
+#include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
+#include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 
 #include <QDir>
+#include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
+#include <QPersistentModelIndex>
 #include <QLocale>
 #include <QMimeData>
+#include <QPixmap>
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QScopeGuard>
 #include <QUrl>
 
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <random>
+
+#ifdef Q_OS_LINUX
+#include <ctime>
+#endif
 
 namespace {
+
+/// The reading thread's own time to hand over the first file of a folder of
+/// 25,000, past what a bare listing of the folder costs it, as a share of
+/// the time the same thread takes, right after, to sort the same names with
+/// naturalLess() alone (firstFileOfAHugeFolderCostsLittleWork()).
+constexpr double kHugeFolderFirstFileCpuShare = 1.0;
 
 /// Creates an empty file (and its folders) under `root`.
 void touch(const QString &root, const QString &relative)
@@ -34,6 +56,24 @@ QStringList relative(const QString &root, const QStringList &paths)
     for (const QString &p : paths)
         out.append(dir.relativeFilePath(p));
     return out;
+}
+
+/// A playlist of 3,000 songs that are there ("00 big.m3u", read first)
+/// and a song it doesn't name, picked together, in the order they play.
+QStringList bigListAndASong(const QString &root)
+{
+    touch(root, "Album/01 One.flac");
+    QByteArray text;
+    for (int i = 0; i < 3000; ++i) {
+        touch(root, QStringLiteral("Many/song %1.mp3").arg(i));
+        text += "Many/song " + QByteArray::number(i) + ".mp3\n";
+    }
+    QFile list(root + "/00 big.m3u");
+    if (!list.open(QIODevice::WriteOnly))
+        return {};
+    list.write(text);
+    list.close();
+    return media::orderDroppedItems({root + "/Album/01 One.flac", root + "/00 big.m3u"});
 }
 
 } // namespace
@@ -265,12 +305,168 @@ private slots:
         QVERIFY(p.data(p.index(2), Playlist::IsCurrentRole).toBool());
     }
 
+    void unplayableFileIsMarkedUntilItPlays()
+    {
+        Playlist p;
+        p.setFiles({"/m/a.mp4", "/m/broken.mp4", "/m/c.mp4", "/m/broken.mp4"});
+        const QIcon mark(QPixmap(16, 16));
+        p.setFailedStyle(mark, QColor(0x7A, 0x80, 0x8A));
+        QSignalSpy changed(&p, &Playlist::dataChanged);
+        p.setFailed("/m/broken.mp4", "it is not a video or audio file");
+        QCOMPARE(changed.count(), 2);   // both of its rows repaint
+        for (int row : {1, 3}) {
+            QCOMPARE(p.data(p.index(row), Qt::ForegroundRole).value<QColor>(), QColor(0x7A, 0x80, 0x8A));
+            QCOMPARE(p.data(p.index(row), Qt::DecorationRole).value<QIcon>().cacheKey(), mark.cacheKey());
+            const QString tip = p.data(p.index(row), Qt::ToolTipRole).toString();
+            QVERIFY2(tip.endsWith("\nCan't play: it is not a video or audio file"), qPrintable(tip));
+            QVERIFY2(tip.startsWith(QDir::toNativeSeparators("/m/broken.mp4")), qPrintable(tip));
+        }
+        QVERIFY(!p.data(p.index(2), Qt::ForegroundRole).isValid());
+        QCOMPARE(p.data(p.index(2), Qt::ToolTipRole).toString(), QDir::toNativeSeparators("/m/c.mp4"));
+        // The mark follows the file when it moves...
+        p.move({1}, 0);
+        QCOMPARE(p.fileAt(0), QStringLiteral("/m/broken.mp4"));
+        QVERIFY(p.data(p.index(0), Qt::ToolTipRole).toString().contains("Can't play"));
+        QVERIFY(!p.data(p.index(1), Qt::ToolTipRole).toString().contains("Can't play"));
+        // ...and goes once it plays.
+        p.clearFailed("/m/broken.mp4");
+        QVERIFY(p.failureOf("/m/broken.mp4").isEmpty());
+        QVERIFY(!p.data(p.index(0), Qt::ToolTipRole).toString().contains("Can't play"));
+        QVERIFY(!p.data(p.index(0), Qt::ForegroundRole).isValid());
+    }
+
+    // Many files marked at once (a run of files that are gone): each is
+    // marked, with one change report for the rows they span.
+    void manyFilesAreMarkedInOneStep()
+    {
+        Playlist p;
+        QStringList files;
+        for (int i = 0; i < 2000; ++i)
+            files.append(QStringLiteral("/stick/%1.mp4").arg(i));
+        p.setFiles(QStringList{"/disk/first.mp4"} + files + QStringList{"/disk/last.mp4"});
+        QSignalSpy changed(&p, &Playlist::dataChanged);
+        p.setFailed(files, "the file is no longer there");
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed.first().at(0).value<QModelIndex>().row(), 1);
+        QCOMPARE(changed.first().at(1).value<QModelIndex>().row(), 2000);
+        for (const QString &file : files)
+            QCOMPARE(p.failureOf(file), QStringLiteral("the file is no longer there"));
+        QVERIFY(p.failureOf("/disk/first.mp4").isEmpty());
+        QVERIFY(p.failureOf("/disk/last.mp4").isEmpty());
+        // Marked again for the same reason: nothing changes, nothing repaints.
+        p.setFailed(files, "the file is no longer there");
+        QCOMPARE(changed.count(), 1);
+        // Each still plays when it can: its mark goes alone.
+        p.clearFailed(files.at(5));
+        QVERIFY(p.failureOf(files.at(5)).isEmpty());
+        QVERIFY(!p.failureOf(files.at(6)).isEmpty());
+    }
+
+    // The highest folder that is gone above a file that is gone: every file
+    // below it can be passed over without asking the disk again.
+    void goneFolderIsTheHighestOneGone()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = QDir::cleanPath(dir.path());
+        QVERIFY(QDir().mkpath(root + "/Stays"));
+        // The file alone is gone: its folder is there, so nothing is.
+        QVERIFY(missing::goneFolder(root + "/Stays/gone.mp4").isEmpty());
+        // Its folder is gone: that folder.
+        QCOMPARE(missing::goneFolder(root + "/Moved/gone.mp4"), root + "/Moved");
+        // A drive with folders in folders, gone: the highest gone one.
+        QCOMPARE(missing::goneFolder(root + "/Stick/Shows/Season 2/e01.mp4"), root + "/Stick");
+        // Either kind of slash, and ".." spelled out.
+        QCOMPARE(missing::goneFolder(QDir::toNativeSeparators(root + "/Stays/../Stick/a/b.mp4")), root + "/Stick");
+        // A link is not a file on a disk.
+        QVERIFY(missing::goneFolder("https://example.com/gone/video.mp4").isEmpty());
+        QVERIFY(missing::goneFolder(QString()).isEmpty());
+    }
+
+    // How far a run of gone files reaches, as the window asks it.
+    void findRunStopsAtTheFirstFileThatIsThere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = QDir::cleanPath(dir.path());
+        QVERIFY(QDir().mkpath(root + "/Stays"));
+        QFile there(root + "/Stays/04.mp4");
+        QVERIFY(there.open(QIODevice::WriteOnly));
+        there.close();
+        // Only files deleted: the next ones of its folder are asked about,
+        // up to the first that is there.
+        missing::Run run = missing::findRun(root + "/Stays/01.mp4", true,
+                                            {root + "/Stays/02.mp4", root + "/Stays/03.mp4", root + "/Stays/04.mp4",
+                                             root + "/Stays/05.mp4"},
+                                            1000);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 2);
+        // Another folder is left to mpv, even if its files are gone.
+        run = missing::findRun(root + "/Stays/01.mp4", true, {root + "/Elsewhere/02.mp4"}, 1000);
+        QCOMPARE(run.following, 0);
+        // A folder gone: all below it, subfolders too, by name alone, up to
+        // a file elsewhere.
+        run = missing::findRun(root + "/Stick/S1/01.mp4", false,
+                               {root + "/Stick/S1/02.mp4", root + "/Stick/S2/01.mp4", root + "/Stays/04.mp4",
+                                root + "/Stick/S2/02.mp4"},
+                               1000);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 2);
+        // The file is there after all (a file cut short, not a drive gone).
+        run = missing::findRun(root + "/Stays/04.mp4", true, {root + "/Stays/05.mp4"}, 1000);
+        QVERIFY(!run.gone);
+        QCOMPARE(run.following, 0);
+        // No time to ask: nothing more is passed over.
+        run = missing::findRun(root + "/Stays/01.mp4", true, {root + "/Stays/02.mp4"}, 0);
+        QVERIFY(run.gone);
+        QCOMPARE(run.following, 0);
+    }
+
+    void isInsideGoesByNameAlone()
+    {
+        QVERIFY(missing::isInside("/media/stick/a.mp4", "/media/stick"));
+        QVERIFY(missing::isInside("/media/stick/Shows/S1/a.mp4", "/media/stick"));
+        QVERIFY(missing::isInside("/media/stick/a.mp4", "/media/stick/"));
+        // A folder whose name starts the same is another folder.
+        QVERIFY(!missing::isInside("/media/stick2/a.mp4", "/media/stick"));
+        QVERIFY(!missing::isInside("/media/stick", "/media/stick"));
+        QVERIFY(!missing::isInside("/media/other/a.mp4", "/media/stick"));
+        QVERIFY(!missing::isInside("/media/stick/a.mp4", QString()));
+        QVERIFY(!missing::isInside("https://host/media/stick/a.mp4", "/media/stick"));
+        // The top of a drive or of the disk.
+        QVERIFY(missing::isInside("/a.mp4", "/"));
+        // A folder given relative to the current folder is made absolute like
+        // the path. Guards the Windows drive fix (#140) on Linux too: with the
+        // folder left as "sub", this row fails on every system.
+        QVERIFY(missing::isInside("sub/a.mp4", "sub"));
+#ifdef Q_OS_WIN
+        QVERIFY(missing::isInside("E:\\Films\\a.mp4", "E:/"));
+        QVERIFY(missing::isInside("e:/films/a.mp4", "E:/Films"));   // any case
+        QVERIFY(missing::isInside("//server/share/Films/a.mp4", "//server/share"));
+        QVERIFY(!missing::isInside("F:/Films/a.mp4", "E:/"));
+#else
+        QVERIFY(!missing::isInside("/Media/Stick/a.mp4", "/media/stick"));   // case counts here
+#endif
+    }
+
     void dragDataNamesRows()
     {
         Playlist p;
         p.setFiles({"a", "b", "c"});
         std::unique_ptr<QMimeData> mime(p.mimeData({p.index(2), p.index(0)}));
         QCOMPARE(mime->data(Playlist::rowsMimeType()), QByteArray("0,2"));
+        QCOMPARE(p.draggedRows(mime.get()), QList<int>({0, 2}));
+        // Rows added above them while the drag is under way (a folder still
+        // being read), and one of them removed: the drop moves the same
+        // entries, where they are now.
+        p.insert(1, {"x", "y"});
+        p.remove({0});
+        QCOMPARE(p.files(), QStringList({"x", "y", "b", "c"}));
+        QCOMPARE(p.draggedRows(mime.get()), QList<int>({3}));
+        // A drag from elsewhere: its row numbers.
+        QMimeData plain;
+        plain.setData(Playlist::rowsMimeType(), "1,2");
+        QCOMPARE(p.draggedRows(&plain), QList<int>({1, 2}));
         QVERIFY(p.flags(p.index(0)) & Qt::ItemIsDragEnabled);
         QVERIFY(!(p.flags(p.index(0)) & Qt::ItemIsDropEnabled));   // drops land between rows
         QVERIFY(p.flags(QModelIndex()) & Qt::ItemIsDropEnabled);
@@ -306,6 +502,27 @@ private slots:
         QVERIFY(media::naturalLess("99999999999999999998", "99999999999999999999"));   // no overflow
     }
 
+    // Accented letters sort with their plain letter, as Explorer and Finder
+    // sort them, not after "z"; the accent only breaks a tie. The same
+    // whether "é" is one character or "e" and a mark (as macOS may store
+    // it). Scripts without such letters keep their own order.
+    void naturalOrderWithAccents()
+    {
+        const QStringList expected = {
+            "Apple.mp4",       "Cafe\u0301 2.mp4", "Cafe 3.mp4",  "Cafe.mp4",    "Café.mp4",
+            "écho.mp3",        "Élan.flac",         "émission 9.mp3", "Émission 10.mp3",
+            "Über.mp4",        "Zoë.mp4",           "Zoo.mp4",     "Привет.opus", "가다.m4a",   "각나.m4a",
+        };
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+        QVERIFY(media::naturalCompare("Café", "Cafe") != 0);   // still told apart
+        QVERIFY(media::naturalCompare("Cafe\u0301", "Café") != 0);
+    }
+
     // --- what counts as media -----------------------------------------------
 
     void mediaExtensions()
@@ -317,12 +534,705 @@ private slots:
             QVERIFY2(!media::hasMediaExtension(name), name);
     }
 
+    void dialogPatternsAreTheFolderReadersList()
+    {
+        const QStringList patterns = media::mediaNamePatterns();
+        QVERIFY(patterns.size() > 50);
+        for (const char *p : {"*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm", "*.mp3", "*.flac", "*.m4a"})
+            QVERIFY2(patterns.contains(QLatin1String(p)), p);
+        const QStringList lists = {"*.m3u", "*.m3u8", "*.pls", "*.cue"};   // opened, not read from folders
+        for (const QString &p : patterns) {
+            QVERIFY2(p.startsWith("*.") && p == p.toLower(), qPrintable(p));
+            QVERIFY2(media::hasMediaExtension("x" + p.mid(1)) != lists.contains(p), qPrintable(p));
+        }
+    }
+
     void knownNonMedia()
     {
         for (const char *name : {"a.txt", "b.JPG", "c.srt", "d.nfo", "e.zip", "f.exe", "._clip.mp4", ".DS_Store"})
             QVERIFY2(media::isKnownNonMedia(name), name);
         for (const char *name : {"a.mp4", "b.xyz", "noext"})
             QVERIFY2(!media::isKnownNonMedia(name), name);
+    }
+
+    void rarerFilesPeopleKeep()
+    {
+        // Camcorder and recorder files under names of their own, voice
+        // recorders' files, Musepack's older names: each played in the real
+        // app on Linux (format check of rarer files), so a folder of them
+        // must not leave them out.
+        for (const char *name : {"MOV001.TOD", "VR_MOVIE.VRO", "rec.m2p", "rec.trp", "Voice 001.3ga",
+                                 "memo.gsm", "song.mpp", "song.mp+"})
+            QVERIFY2(media::hasMediaExtension(name), name);
+        // A WavPack correction file goes with the .wv beside it, never alone.
+        QVERIFY(media::isKnownNonMedia("song.wvc"));
+        QVERIFY(!media::hasMediaExtension("song.wvc"));
+    }
+
+    // --- playlists (M3U, M3U8, PLS) and CUE sheets --------------------------
+
+    void playlistBecomesTheFilesItNames()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"Album/music/01 One.flac", "Album/music/02 Two.mp3",
+                              "Album/music/03 Für Elise.ogg", "Album/Live/a.mkv", "Album/Live/b.mkv",
+                              "Album/notes.txt"})
+            touch(root, QString::fromUtf8(f));
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(root + "/Album/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        // UTF-8 with a byte-order mark and Windows line ends; comments and
+        // #EXTINF lines; a relative path, one with "./", a folder, a file
+        // that is not media, a stream, a file that has gone, and a list
+        // that names itself (read once).
+        write("album.m3u8", "\xEF\xBB\xBF#EXTM3U\r\n#EXTINF:2,One\r\nmusic/01 One.flac\r\n\r\n"
+                            "./music/03 F\xC3\xBCr Elise.ogg\r\nLive\r\nnotes.txt\r\n"
+                            "http://radio.example/stream\r\nmusic/gone.mp3\r\nalbum.m3u8\r\n");
+        // A Windows app's list: backslashes, Latin-1 text ("F\xFCr").
+        write("windows.m3u", "music\\02 Two.mp3\r\nmusic\\03 F\xFCr Elise.ogg\r\n");
+        // PLS: the FileN= lines, by N, whatever their order in the file.
+        write("album.pls", "[playlist]\nFile2=music/02 Two.mp3\nTitle2=Two\nFile1=music/01 One.flac\n"
+                           "NumberOfEntries=2\nVersion=2\n");
+        // A list of lists.
+        write("all.m3u", "windows.m3u\nalbum.pls\n");
+
+        const QString album = root + "/Album";
+        QCOMPARE(media::expandPaths({album + "/album.m3u8"}),
+                 QStringList({album + "/music/01 One.flac", album + QString::fromUtf8("/music/03 Für Elise.ogg"),
+                              album + "/Live/a.mkv", album + "/Live/b.mkv", "http://radio.example/stream",
+                              album + "/music/gone.mp3"}));
+        QCOMPARE(relative(album, media::expandPaths({album + "/windows.m3u"})),
+                 QStringList({"music/02 Two.mp3", QString::fromUtf8("music/03 Für Elise.ogg")}));
+        QCOMPARE(relative(album, media::expandPaths({QUrl::fromLocalFile(album + "/album.pls").toString()})),
+                 QStringList({"music/01 One.flac", "music/02 Two.mp3"}));
+        QCOMPARE(relative(album, media::expandPaths({album + "/all.m3u"})),
+                 QStringList({"music/02 Two.mp3", QString::fromUtf8("music/03 Für Elise.ogg"),
+                              "music/01 One.flac", "music/02 Two.mp3"}));
+        // A saved HLS stream is one video in pieces: mpv plays the manifest.
+        QDir().mkpath(album + "/stream");
+        write("stream/video.m3u8", "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+                                   "#EXTINF:4.0,\nseg0.m4s\n#EXTINF:4.0,\nseg1.m4s\n#EXT-X-ENDLIST\n");
+        QCOMPARE(media::expandPaths({album + "/stream/video.m3u8"}), QStringList({album + "/stream/video.m3u8"}));
+        // Which opened paths may join the list as a few files, told by the
+        // name alone, never the disk (on a network drive a look is a round
+        // trip to the server, seconds while a NAS wakes up): videos, songs,
+        // a CUE sheet, streams, and a film's subtitles, poster or notes
+        // picked with it (adding passes over those). Playlists, and names
+        // that tell nothing (they may be folders'), are read in the
+        // background, even where the disk would say there is nothing there.
+        const QString nowhere = album + "/not-there";
+        QVERIFY(media::namesOnlyFiles({album + "/music/01 One.flac", album + "/album.cue", "http://radio.example/x.m3u"}));
+        QVERIFY(media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/song.mp3",
+                                       QUrl::fromLocalFile(nowhere + "/Film.mp4").toString()}));
+        QVERIFY(media::namesOnlyFiles({nowhere + "/Film.mkv", nowhere + "/Film.srt", nowhere + "/poster.jpg",
+                                       nowhere + "/Film.nfo", nowhere + "/.DS_Store"}));
+        QVERIFY(!media::namesOnlyFiles({album + "/music/01 One.flac", album + "/album.m3u8"}));
+        QVERIFY(!media::namesOnlyFiles({QUrl::fromLocalFile(album + "/album.pls").toString()}));
+        QVERIFY(!media::namesOnlyFiles({album + "/music"}));
+        QVERIFY(!media::namesOnlyFiles({nowhere + "/Episode 1.mkv", nowhere + "/Season 1"}));
+        QVERIFY(!media::namesOnlyFiles({nowhere + "/Films/Some.Film.2020"}));
+        QVERIFY(!media::namesOnlyFiles({QUrl::fromLocalFile(nowhere + "/Season 1").toString()}));
+        // What only the disk tells, asked on a thread of their own
+        // (FolderScan::look()): a folder named like a video, or like
+        // subtitles, is still a folder, and is read as one.
+        QDir().mkpath(album + "/Trip.mp4");
+        QDir().mkpath(album + "/Subs.srt");
+        QVERIFY(media::namesOnlyFiles({album + "/Trip.mp4"}));
+        QVERIFY(media::anyFolder({album + "/music/01 One.flac", album + "/Trip.mp4"}));
+        QVERIFY(media::anyFolder({QUrl::fromLocalFile(album + "/Trip.mp4").toString()}));
+        QVERIFY(media::anyFolder({album + "/Subs.srt"}));
+        QVERIFY(!media::anyFolder({album + "/music/01 One.flac", album + "/album.cue", nowhere + "/Film.mkv",
+                                   nowhere + "/Film.srt", "http://radio.example/x.m3u"}));
+        // The limit counts what a playlist gives.
+        QCOMPARE(media::expandPaths({album + "/album.m3u8"}, 2).size(), 2);
+        // The Open dialog shows playlists and CUE sheets.
+        const QStringList patterns = media::mediaNamePatterns();
+        for (const char *p : {"*.m3u", "*.m3u8", "*.pls", "*.cue"})
+            QVERIFY2(patterns.contains(QLatin1String(p)), p);
+    }
+
+    void playlistsInAFolderOrBesideTheirFilesAreNotReadTwice()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"01 One.flac", "02 Two.flac", "album.flac", "album.cue"})
+            touch(root, f);
+        QFile list(root + "/album.m3u");
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        list.write("01 One.flac\n02 Two.flac\n");
+        list.close();
+        // The folder: its media files once, no playlist or CUE sheet.
+        QCOMPARE(relative(root, media::expandPaths({root})),
+                 QStringList({"01 One.flac", "02 Two.flac", "album.flac"}));
+        // All its files selected and dropped: the files once.
+        QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(
+                     {root + "/album.m3u", root + "/02 Two.flac", root + "/01 One.flac"}))),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.flac", root + "/album.cue"})),
+                 QStringList({"album.flac"}));
+        // A cover picture or subtitle picked with it plays nothing: the playlist stays.
+        touch(root, "cover.jpg");
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.m3u", root + "/cover.jpg"})),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+        // Alone, each opens: the playlist as its files, the CUE sheet as itself
+        // (mpv plays the file it names, its tracks as chapters).
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.m3u"})), QStringList({"01 One.flac", "02 Two.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/album.cue"})), QStringList({"album.cue"}));
+    }
+
+    void playlistPickedWithOtherFilesStillPlays()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        const QString album = root + "/Album";
+        for (const char *f : {"Album/01 One.flac", "Album/02 Two.flac", "Album/03 Three.flac",
+                              "Album/stray.mkv", "Album/disc.flac", "Album/rip.flac", "Other/x.mkv"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        write("Album/album.m3u", "01 One.flac\n02 Two.flac\n03 Three.flac\n");
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+
+        // A playlist and one unrelated video from its folder: both play.
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/stray.mkv"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "stray.mkv"}));
+        // Picked by URL, as a drop hands them over: the same.
+        QCOMPARE(relative(album, pick({QUrl::fromLocalFile(album + "/album.m3u").toString(),
+                                       QUrl::fromLocalFile(album + "/stray.mkv").toString()})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "stray.mkv"}));
+        // And the whole album picked by URL: each song once.
+        QCOMPARE(relative(album, pick({QUrl::fromLocalFile(album + "/album.m3u").toString(),
+                                       QUrl::fromLocalFile(album + "/01 One.flac").toString(),
+                                       QUrl::fromLocalFile(album + "/02 Two.flac").toString(),
+                                       QUrl::fromLocalFile(album + "/03 Three.flac").toString()})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        // A video from another folder with it: both play.
+        QCOMPARE(relative(root, pick({album + "/album.m3u", root + "/Other/x.mkv"})),
+                 QStringList({"Album/01 One.flac", "Album/02 Two.flac", "Album/03 Three.flac", "Other/x.mkv"}));
+
+        // All of the album selected, playlist too: each song once.
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/01 One.flac", album + "/02 Two.flac",
+                                       album + "/03 Three.flac"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        // Some of its songs and the playlist: the songs picked once, and the
+        // one that wasn't picked still plays, where the playlist stands.
+        QCOMPARE(relative(album, pick({album + "/01 One.flac", album + "/02 Two.flac", album + "/album.m3u"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+
+        // A playlist that names a picked song in any way it may be written
+        // (absolute, "./", backslashes, file: URL, through another folder),
+        // a file in another folder, and a file that has gone (an out of
+        // date list): the song once, the other folder's file, nothing for
+        // the file that has gone.
+        write("Album/mixed.m3u", "./02 Two.flac\n" + album.toUtf8() + "/02 Two.flac\n"
+                                 "..\\Album\\02 Two.flac\n"
+                                 + QUrl::fromLocalFile(album + "/02 Two.flac").toEncoded() + "\n"
+                                 "../Other/x.mkv\ngone.mp3\n");
+        QCOMPARE(relative(root, pick({album + "/02 Two.flac", album + "/mixed.m3u"})),
+                 QStringList({"Album/02 Two.flac", "Other/x.mkv"}));
+        // Picked with nothing it names, the same list plays as written, the
+        // file that has gone too (reported when it comes up).
+        QCOMPARE(relative(root, pick({album + "/mixed.m3u", album + "/stray.mkv"})),
+                 QStringList({"Album/02 Two.flac", "Album/02 Two.flac", "Album/02 Two.flac", "Album/02 Two.flac",
+                              "Other/x.mkv", "Album/gone.mp3", "Album/stray.mkv"}));
+
+        // Two playlists with all the songs: each song once. Two playlists
+        // alone: each as written.
+        write("Album/best.m3u", "03 Three.flac\n01 One.flac\n");
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/best.m3u", album + "/01 One.flac",
+                                       album + "/02 Two.flac", album + "/03 Three.flac"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album + "/best.m3u"})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "03 Three.flac", "01 One.flac"}));
+        // A list of lists picked with a song: that song isn't played again.
+        write("Album/outer.m3u", "best.m3u\n");
+        QCOMPARE(relative(album, pick({album + "/outer.m3u", album + "/01 One.flac"})),
+                 QStringList({"01 One.flac", "03 Three.flac"}));
+        // And when that outer list names a picked song itself, a list it
+        // names stays quiet about its files that have gone too.
+        write("Album/stale.m3u", "gone.mp3\n02 Two.flac\n");
+        write("Album/outer2.m3u", "01 One.flac\nstale.m3u\n");
+        QCOMPARE(relative(album, pick({album + "/outer2.m3u", album + "/01 One.flac"})),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+
+        // The folder with its songs and playlist: each song once, as before.
+        QCOMPARE(relative(album, media::expandPaths({album})),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac", "disc.flac", "rip.flac", "stray.mkv"}));
+        // A playlist that names that folder, picked with a song of it: the
+        // folder's other files, the song once.
+        write("Album/here.m3u", ".\n");
+        QCOMPARE(relative(album, pick({album + "/here.m3u", album + "/02 Two.flac"})),
+                 QStringList({"02 Two.flac", "01 One.flac", "03 Three.flac", "disc.flac", "rip.flac", "stray.mkv"}));
+
+        // CUE sheets: one for a picked file is left out (mpv plays a sheet
+        // whole), by the file it names, by that name with another extension
+        // (written for a .wav, ripped to .flac), or by its own name; one
+        // picked with an unrelated file plays.
+        write("Album/disc.cue", "REM GENRE Rock\nFILE \"disc.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+        write("Album/sheet.cue", "FILE rip.wav WAVE\n  TRACK 01 AUDIO\n");
+        QCOMPARE(relative(album, pick({album + "/disc.cue", album + "/disc.flac"})), QStringList({"disc.flac"}));
+        QCOMPARE(relative(album, pick({album + "/sheet.cue", album + "/rip.flac"})), QStringList({"rip.flac"}));
+        QCOMPARE(relative(album, pick({album + "/disc.cue", album + "/stray.mkv"})),
+                 QStringList({"disc.cue", "stray.mkv"}));
+
+#ifdef Q_OS_UNIX
+        // A song picked through a link to it is the same song.
+        QVERIFY(QFile::link(album + "/01 One.flac", root + "/one-link.flac"));
+        QCOMPARE(relative(album, pick({album + "/album.m3u", root + "/one-link.flac"})),
+                 QStringList({"02 Two.flac", "03 Three.flac", "../one-link.flac"}));
+        // And a list that names the song through the link, picked with the song.
+        write("Album/linked.m3u", "../one-link.flac\n02 Two.flac\n");
+        QCOMPARE(relative(album, pick({album + "/01 One.flac", album + "/linked.m3u"})),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+        // A CUE sheet for a link to the picked file is for that file.
+        QVERIFY(QFile::link(album + "/disc.flac", root + "/disc-link.flac"));
+        write("Album/linked.cue", "FILE \"../disc-link.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        QCOMPARE(relative(album, pick({album + "/linked.cue", album + "/disc.flac"})), QStringList({"disc.flac"}));
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        // Drives that ignore case: a list that writes a name in other case
+        // names the same song.
+        write("Album/upper.m3u", "01 ONE.FLAC\n02 Two.flac\n");
+        QCOMPARE(relative(album, pick({album + "/upper.m3u", album + "/01 One.flac"})).size(), 2);
+#endif
+    }
+
+    void folderPickedWithItsPlaylistPlaysEachFileOnce()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString album = tmp.path() + "/Album";
+        for (const char *f : {"01 One.flac", "02 Two.flac", "03 Three.flac", "stray.mkv"})
+            touch(album, f);
+        QFile list(album + "/album.m3u");
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        list.write("01 One.flac\n02 Two.flac\n03 Three.flac\n");
+        list.close();
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+        const QStringList all = {"01 One.flac", "02 Two.flac", "03 Three.flac", "stray.mkv"};
+
+        // The folder, its playlist and one of its songs: each file once.
+        QCOMPARE(relative(album, pick({album, album + "/album.m3u", album + "/01 One.flac"})), all);
+        // The folder and its playlist.
+        QCOMPARE(relative(album, pick({album + "/album.m3u", album})), all);
+        // The folder and one of its songs: that song first, the rest once.
+        QCOMPARE(relative(album, pick({album, album + "/02 Two.flac"})),
+                 QStringList({"02 Two.flac", "01 One.flac", "03 Three.flac", "stray.mkv"}));
+        // A folder alone, and a playlist alone, as before.
+        QCOMPARE(relative(album, pick({album})), all);
+        QCOMPARE(relative(album, pick({album + "/album.m3u"})), all.mid(0, 3));
+
+        // In the order given (a command line, which may name the folder
+        // first): still each file once.
+        const auto sorted = [&album](const QStringList &files) {
+            QStringList names = relative(album, files);
+            names.sort();
+            return names;
+        };
+        QCOMPARE(sorted(media::expandPaths({album, album + "/album.m3u", album + "/01 One.flac"})), all);
+        QCOMPARE(sorted(media::expandPaths({album, album + "/02 Two.flac"})), all);
+        QCOMPARE(sorted(media::expandPaths({album, album + "/album.m3u"})), all);
+        QCOMPARE(relative(album, media::expandPaths({album + "/album.m3u", album})), all);
+        // A file picked twice plays twice: only a folder or a list doesn't
+        // give again what was picked.
+        QCOMPARE(relative(album, media::expandPaths({album + "/stray.mkv", album + "/01 One.flac", album + "/stray.mkv"})),
+                 QStringList({"stray.mkv", "01 One.flac", "stray.mkv"}));
+    }
+
+    void bigPlaylistCheckKeepsToTheLimit()
+    {
+        // A playlist picked with a file is first checked for whether it
+        // names that file (the "select all" of an album). For a big list,
+        // that check looks only as far as files can still play: on a slow
+        // drive each look is a round trip.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QStringList paths = bigListAndASong(tmp.path());
+        int looks = 0;
+        media::setDiskLookHookForTests([&looks](const QString &) { ++looks; });
+        const auto noHook = qScopeGuard([] { media::setDiskLookHookForTests({}); });
+        // One look for each file that plays (and its folder), not one for
+        // each entry, nor two for one.
+        const QStringList files = media::expandPaths(paths, 50);
+        QCOMPARE(files.size(), 50);
+        QCOMPARE(relative(tmp.path(), files.mid(0, 2)), QStringList({"Many/song 0.mp3", "Many/song 1.mp3"}));
+        QVERIFY2(looks <= 50 + 5, qPrintable(QString::number(looks)));
+    }
+
+    void bigPlaylistCheckStopsWhenStopped()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QStringList paths = bigListAndASong(tmp.path());
+        int looks = 0;
+        media::setDiskLookHookForTests([&looks](const QString &) { ++looks; });
+        const auto noHook = qScopeGuard([] { media::setDiskLookHookForTests({}); });
+        // Stopped while it checks the list: it stops looking.
+        QStringList given;
+        media::scanPaths(
+            paths, [&given](QStringList f) { given += f; }, [&looks] { return looks < 5; });
+        QVERIFY2(looks <= 10, qPrintable(QString::number(looks)));
+        QVERIFY(given.isEmpty());
+    }
+
+    void songPickedThroughALink()
+    {
+#ifdef Q_OS_WIN
+        VP_SKIP("File links need extra rights on Windows");
+#else
+        // The list names the picked song only through a link: it is still
+        // the album's own list, so its out-of-date entry is left out.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        touch(root, "Album/01 One.flac");
+        touch(root, "Album/02 Two.flac");
+        QVERIFY(QFile::link(root + "/Album/01 One.flac", root + "/one-link.flac"));
+        QFile list(root + "/Album/linked.m3u");
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        list.write("gone.mp3\n../one-link.flac\n");
+        list.close();
+        QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(
+                                    {root + "/Album/linked.m3u", root + "/Album/01 One.flac"}))),
+                 QStringList({"Album/01 One.flac"}));
+        // A list that names the song's folder, picked with the song through
+        // the link: the folder gives the song's file only once.
+        QFile here(root + "/Album/here.m3u");
+        QVERIFY(here.open(QIODevice::WriteOnly));
+        here.write(".\n");
+        here.close();
+        QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(
+                                    {root + "/one-link.flac", root + "/Album/here.m3u"}))),
+                 QStringList({"Album/02 Two.flac", "one-link.flac"}));
+        // A CUE sheet with a file for each track, picked with a link to one
+        // of them: each track once, in the sheet's order.
+        touch(root, "Cue/01.flac");
+        touch(root, "Cue/02.flac");
+        QFile sheet(root + "/Cue/disc.cue");
+        QVERIFY(sheet.open(QIODevice::WriteOnly));
+        sheet.write("FILE \"01.flac\" WAVE\n  TRACK 01 AUDIO\nFILE \"02.flac\" WAVE\n  TRACK 02 AUDIO\n");
+        sheet.close();
+        QVERIFY(QFile::link(root + "/Cue/01.flac", root + "/track-link.flac"));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/track-link.flac"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/track-link.flac", root + "/Cue/disc.cue"})),
+                 QStringList({"track-link.flac", "Cue/02.flac"}));
+#endif
+    }
+
+    void pickedSongLateInAStaleListStillPlays()
+    {
+        // Near the limit, a list's gone entries take no place: the check
+        // for whether it names a picked song looks at all of it.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString album = tmp.path() + "/Album";
+        touch(album, "other.flac");
+        touch(album, "picked.flac");
+        QFile list(album + "/list.m3u");
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        list.write("gone.mp3\nother.flac\npicked.flac\n");
+        list.close();
+        QCOMPARE(relative(album, media::expandPaths(media::orderDroppedItems({album + "/list.m3u", album + "/picked.flac"}), 2)),
+                 QStringList({"other.flac", "picked.flac"}));
+    }
+
+    void outOfDateListKeepsEntriesOfAnUnpluggedDrive()
+    {
+        // Picked with its song, a list leaves out files that have gone from
+        // a folder that is there; one on a drive or share that isn't there
+        // is kept, so it is reported, not lost without a word.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString album = tmp.path() + "/Album";
+        touch(album, "01 One.flac");
+        const QString unplugged = tmp.path() + "/Unplugged/Music/x.mp3";
+        QFile list(album + "/album.m3u");
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        list.write("gone.mp3\n" + unplugged.toUtf8() + "\n01 One.flac\n");
+        list.close();
+        QCOMPARE(media::expandPaths(media::orderDroppedItems({album + "/album.m3u", album + "/01 One.flac"})),
+                 QStringList({album + "/01 One.flac", unplugged}));
+    }
+
+    void cueSheetWithAFileForEachTrack()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"01.flac", "02.flac", "03.flac", "rip/01 A.flac", "rip/02 B.flac"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        write("disc.cue", "FILE \"01.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                          "FILE \"02.flac\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n"
+                          "FILE \"03.flac\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\n");
+        // Written for .wav files, ripped to .flac.
+        write("rip/rip.cue", "FILE \"01 A.wav\" WAVE\n  TRACK 01 AUDIO\nFILE \"02 B.wav\" WAVE\n  TRACK 02 AUDIO\n");
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+
+        // The sheet and one track: every track once (the picked one first).
+        QCOMPARE(relative(root, pick({root + "/disc.cue", root + "/01.flac"})),
+                 QStringList({"01.flac", "02.flac", "03.flac"}));
+        QCOMPARE(relative(root, pick({root + "/disc.cue", root + "/02.flac"})),
+                 QStringList({"02.flac", "01.flac", "03.flac"}));
+        // The sheet and all its tracks: each once.
+        QCOMPARE(relative(root, pick({root + "/disc.cue", root + "/01.flac", root + "/02.flac", root + "/03.flac"})),
+                 QStringList({"01.flac", "02.flac", "03.flac"}));
+        QCOMPARE(relative(root, pick({root + "/rip/rip.cue", root + "/rip/02 B.flac"})),
+                 QStringList({"rip/02 B.flac", "rip/01 A.flac"}));
+        // In the order given (a command line naming the sheet first): the
+        // tracks in the sheet's order, each once.
+        QCOMPARE(relative(root, media::expandPaths({root + "/disc.cue", root + "/02.flac"})),
+                 QStringList({"01.flac", "02.flac", "03.flac"}));
+        // The sheet alone plays as itself, as before.
+        QCOMPARE(relative(root, pick({root + "/disc.cue"})), QStringList({"disc.cue"}));
+    }
+
+    void folderPickedWithItsCueSheetPlaysEachTrackOnce()
+    {
+        // An album's folder picked together with its own CUE sheet, and no
+        // track: each track once, in any order of picking (the sheet must
+        // not play the album a second time after the folder's files).
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"Cue/01.flac", "Cue/02.flac", "Cue/03.flac", "Cue/bonus.mkv", "Rip/album.flac",
+                              "Wav/album.flac", "NoFile/live.flac", "Img/disc.bin", "Other/other.mkv"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        // A file for each track.
+        write("Cue/disc.cue", "FILE \"01.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                              "FILE \"02.flac\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n"
+                              "FILE \"03.flac\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\n");
+        // One file for the whole album: as named, written for a .wav that
+        // was ripped to .flac, and with no FILE line (named like the sheet).
+        write("Rip/album.cue", "FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                               "  TRACK 02 AUDIO\n    INDEX 01 03:00:00\n");
+        write("Wav/album.cue", "FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n  TRACK 02 AUDIO\n");
+        write("NoFile/live.cue", "TITLE \"Live\"\n  TRACK 01 AUDIO\n");
+        // A CD image, which no folder plays.
+        write("Img/disc.cue", "FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n");
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+        const auto both = [&root](const QString &folder, const QString &sheet) {
+            // Command line, the folder first and the sheet first; then a drop.
+            const QString f = root + "/" + folder;
+            const QString c = f + "/" + sheet;
+            return QList<QStringList>{relative(root, media::expandPaths({f, c})),
+                                      relative(root, media::expandPaths({c, f})),
+                                      relative(root, media::expandPaths(media::orderDroppedItems({f, c}))),
+                                      relative(root, media::expandPaths(media::orderDroppedItems({c, f})))};
+        };
+
+        const QStringList tracks = {"Cue/01.flac", "Cue/02.flac", "Cue/03.flac", "Cue/bonus.mkv"};
+        for (const QStringList &got : both("Cue", "disc.cue"))
+            QCOMPARE(got, tracks);
+        for (const QStringList &got : both("Rip", "album.cue"))
+            QCOMPARE(got, QStringList({"Rip/album.flac"}));
+        for (const QStringList &got : both("Wav", "album.cue"))
+            QCOMPARE(got, QStringList({"Wav/album.flac"}));
+        for (const QStringList &got : both("NoFile", "live.cue"))
+            QCOMPARE(got, QStringList({"NoFile/live.flac"}));
+
+        // The sheet in a folder below the one picked: still its folder.
+        QStringList all = relative(root, media::expandPaths({root, root + "/Cue/disc.cue"}));
+        QCOMPARE(all.count("Cue/01.flac"), 1);
+        QCOMPARE(all.count("Rip/album.flac"), 1);
+        QVERIFY(!all.contains("Cue/disc.cue"));
+        all = relative(root, pick({root + "/Rip/album.cue", root}));
+        QCOMPARE(all.count("Rip/album.flac"), 1);
+        QVERIFY(!all.contains("Rip/album.cue"));
+
+        // A sheet for a CD image plays: the folder gives nothing of it.
+        for (const QStringList &got : both("Img", "disc.cue"))
+            QCOMPARE(got, QStringList({"Img/disc.cue"}));
+        // A sheet for a file that the folder's scan leaves out (in a hidden
+        // folder, or hidden itself) plays: the folder doesn't give the file.
+        touch(root, "Music/.archive/album.flac");
+        touch(root, "Music/Vault/album.flac");
+        write("Music/album.cue", "FILE \".archive/album.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        write("Music/vault.cue", "FILE \"Vault/album.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        // As on Windows, where a dot folder has no hidden mark: the scan
+        // still leaves it out by its name.
+        media::setHiddenCheckForTests([](const QFileInfo &) { return false; });
+        const QList<QStringList> dotFolder = both("Music", "album.cue");
+        media::setHiddenCheckForTests({});
+        for (QStringList got : dotFolder) {
+            got.sort();   // the sheet where it was picked, before or after the folder's files
+            QCOMPARE(got, QStringList({"Music/Vault/album.flac", "Music/album.cue"}));
+        }
+        media::setHiddenCheckForTests([](const QFileInfo &e) { return e.fileName() == QLatin1String("Vault"); });
+        const QStringList hiddenVault = relative(root, pick({root + "/Music/vault.cue", root + "/Music"}));
+        media::setHiddenCheckForTests({});
+        QCOMPARE(hiddenVault, QStringList({"Music/vault.cue"}));
+        // A file with a hidden mark beside its sheet (as Windows marks one).
+        touch(root, "Music/secret.flac");
+        write("Music/secret.cue", "FILE \"secret.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        media::setHiddenCheckForTests([](const QFileInfo &e) { return e.fileName() == QLatin1String("secret.flac"); });
+        const QStringList hiddenFile = relative(root, pick({root + "/Music/secret.cue", root + "/Music"}));
+        media::setHiddenCheckForTests({});
+        QCOMPARE(hiddenFile, QStringList({"Music/secret.cue", "Music/Vault/album.flac"}));
+        // The sheet's file plays where the sheet was picked (dropped files
+        // before folders), then the folder's other files.
+        QCOMPARE(relative(root, pick({root + "/Music/vault.cue", root + "/Music"})),
+                 QStringList({"Music/Vault/album.flac", "Music/secret.flac"}));
+
+        // A sheet picked with a folder that isn't its own plays, as before.
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/Other"})),
+                 QStringList({"Cue/disc.cue", "Other/other.mkv"}));
+        QCOMPARE(relative(root, pick({root + "/Rip/album.cue", root + "/Other"})),
+                 QStringList({"Rip/album.cue", "Other/other.mkv"}));
+        // A track picked twice on purpose, around its sheet and folder,
+        // still plays twice.
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/01.flac", root + "/Cue/disc.cue", root + "/Cue",
+                                                    root + "/Cue/01.flac"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac", "Cue/03.flac", "Cue/bonus.mkv", "Cue/01.flac"}));
+
+#ifdef Q_OS_UNIX
+        // The folder picked through a link to it.
+        QVERIFY(QFile::link(root + "/Rip", root + "/rip-link"));
+        QCOMPARE(relative(root, media::expandPaths({root + "/rip-link", root + "/Rip/album.cue"})),
+                 QStringList({"rip-link/album.flac"}));
+        // And the sheet picked through it, with the folder by its own path:
+        // the sheet, first, gives the album by its path.
+        QCOMPARE(relative(root, media::expandPaths({root + "/rip-link/album.cue", root + "/Rip"})),
+                 QStringList({"rip-link/album.flac"}));
+#endif
+    }
+
+    void oneFileRipPlaysWhereItsSheetWasPicked()
+    {
+        // A big folder dropped with the CUE sheet of a one-file rip inside
+        // it (album.flac and album.cue): the album plays once, where the
+        // sheet comes, as a sheet with a file for each track does, and
+        // isn't lost when the folder fills the list.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (int i = 0; i < 5; ++i)
+            touch(root, QStringLiteral("A/%1.flac").arg(i));
+        for (const char *f : {"Rip/album.flac", "Cue/01.flac", "Cue/02.flac", "Gone/other.flac"})
+            touch(root, f);
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        write("Rip/album.cue", "FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                               "  TRACK 02 AUDIO\n    INDEX 01 03:00:00\n");
+        write("Cue/disc.cue", "FILE \"01.flac\" WAVE\n  TRACK 01 AUDIO\nFILE \"02.flac\" WAVE\n  TRACK 02 AUDIO\n");
+        write("Gone/gone.cue", "FILE \"gone.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        const QString sheet = root + "/Rip/album.cue";
+        const QStringList folder = {"A/0.flac", "A/1.flac", "A/2.flac", "A/3.flac", "A/4.flac",
+                                    "Cue/01.flac", "Cue/02.flac", "Gone/other.flac"};
+
+        // Dropped, in either order: the sheet (a file) comes first.
+        for (const QStringList &drop : {QStringList{root, sheet}, QStringList{sheet, root}}) {
+            QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(drop))),
+                     QStringList{"Rip/album.flac"} + folder);
+            // The folder alone would fill the list: the album still plays.
+            QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(drop), 3)),
+                     QStringList({"Rip/album.flac", "A/0.flac", "A/1.flac"}));
+            QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems(drop), 1)),
+                     QStringList({"Rip/album.flac"}));
+        }
+        // On the command line, in the order given: once either way.
+        QCOMPARE(relative(root, media::expandPaths({sheet, root})), QStringList{"Rip/album.flac"} + folder);
+        QCOMPARE(relative(root, media::expandPaths({root, sheet})), folder + QStringList{"Rip/album.flac"});
+        QCOMPARE(relative(root, media::expandPaths({root, sheet}, 3)),
+                 QStringList({"A/0.flac", "A/1.flac", "A/2.flac"}));
+        // The same for a sheet with a file for each track, as before.
+        QCOMPARE(relative(root, media::expandPaths(media::orderDroppedItems({root, root + "/Cue/disc.cue"}), 3)),
+                 QStringList({"Cue/01.flac", "Cue/02.flac", "A/0.flac"}));
+
+        // What the sheet did before stays: alone it plays as the sheet; with
+        // its own file picked, that file plays once, where it was picked; a
+        // sheet whose file is gone plays as the sheet, beside its folder.
+        QCOMPARE(relative(root, media::expandPaths({sheet})), QStringList({"Rip/album.cue"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip/album.flac", sheet})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({sheet, root + "/Rip/album.flac"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip/album.flac", sheet, root + "/Rip"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Gone/gone.cue", root + "/Gone"})),
+                 QStringList({"Gone/gone.cue", "Gone/other.flac"}));
+
+#ifdef Q_OS_UNIX
+        // The folder or the sheet picked through a link, the other by its
+        // own path: still once, for both kinds of sheet.
+        QVERIFY(QFile::link(root + "/Rip", root + "/rip-link"));
+        QVERIFY(QFile::link(root + "/Cue", root + "/cue-link"));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip/album.cue", root + "/rip-link"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/rip-link", root + "/Rip/album.cue"})),
+                 QStringList({"rip-link/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Rip", root + "/rip-link/album.cue"})),
+                 QStringList({"Rip/album.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue/disc.cue", root + "/cue-link"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/cue-link/disc.cue", root + "/Cue"})),
+                 QStringList({"cue-link/01.flac", "cue-link/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/cue-link", root + "/Cue/disc.cue"})),
+                 QStringList({"cue-link/01.flac", "cue-link/02.flac"}));
+        QCOMPARE(relative(root, media::expandPaths({root + "/Cue", root + "/cue-link/disc.cue"})),
+                 QStringList({"Cue/01.flac", "Cue/02.flac"}));
+#endif
+    }
+
+    void cueSheetsAndPlaylistsAsAppsWriteThem()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *f : {"t.flac", "my song.flac", "c.flac", "u.flac", "a.flac", "b.flac", "Track #1.flac"})
+            touch(root, QString::fromUtf8(f));
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        // CUE sheets for a picked file, each left out: a tab after FILE, a
+        // name with spaces and no type, old Mac line ends (CR alone), and
+        // UTF-16 text with a byte-order mark.
+        write("tab.cue", "FILE\t\"t.flac\" WAVE\n  TRACK 01 AUDIO\n");
+        write("spaces.cue", "FILE my song.flac\n  TRACK 01 AUDIO\n");
+        write("cr.cue", "REM GENRE Rock\rFILE \"c.flac\" WAVE\r  TRACK 01 AUDIO\r");
+        QString utf16Text = QStringLiteral("FILE \"u.flac\" WAVE\r\n  TRACK 01 AUDIO\r\n");
+        QByteArray utf16("\xFF\xFE");
+        for (const QChar c : utf16Text) {
+            utf16.append(char(c.unicode() & 0xFF));
+            utf16.append(char(c.unicode() >> 8));
+        }
+        write("utf16.cue", utf16);
+        const auto pick = [](const QStringList &paths) { return media::expandPaths(media::orderDroppedItems(paths)); };
+        QCOMPARE(relative(root, pick({root + "/tab.cue", root + "/t.flac"})), QStringList({"t.flac"}));
+        QCOMPARE(relative(root, pick({root + "/spaces.cue", root + "/my song.flac"})), QStringList({"my song.flac"}));
+        QCOMPARE(relative(root, pick({root + "/cr.cue", root + "/c.flac"})), QStringList({"c.flac"}));
+        QCOMPARE(relative(root, pick({root + "/utf16.cue", root + "/u.flac"})), QStringList({"u.flac"}));
+
+        // A playlist with CR alone at line ends, and one whose file: URL
+        // has a "#" written as it is (part of the name).
+        write("cr.m3u", "a.flac\rb.flac\r");
+        QCOMPARE(relative(root, media::expandPaths({root + "/cr.m3u"})), QStringList({"a.flac", "b.flac"}));
+        write("hash.m3u", QUrl::fromLocalFile(root + "/Track ").toEncoded() + "#1.flac\n");
+        QCOMPARE(relative(root, media::expandPaths({root + "/hash.m3u"})), QStringList({"Track #1.flac"}));
     }
 
     // --- opening folders ----------------------------------------------------
@@ -376,30 +1286,41 @@ private slots:
     {
         QTemporaryDir tmp;
         const QDir dir(tmp.path());
-        const auto make = [&](const char *name, qint64 size) {
-            QFile f(dir.filePath(QLatin1String(name)));
+        const auto make = [&](const QString &name, qint64 size) {
+            QFile f(dir.filePath(name));
             return f.open(QIODevice::WriteOnly) && f.resize(size);
         };
         QVERIFY(make("a.mp4", 10) && make("b.mp4", 3 << 20) && make("c.mp4", 10) && make("d.mp4", 2000));
         const QString a = dir.filePath("a.mp4"), b = dir.filePath("b.mp4"), c = dir.filePath("c.mp4"),
                       d = dir.filePath("d.mp4"), url = QStringLiteral("http://example.com/a.mp4");
         const QStringList sorted = {b, d, a, c, url};
+        QCOMPARE(media::knownSize(b), qint64(-1));
         QCOMPARE(media::biggestFirst({url, a, b, c, d}), sorted);
+        QCOMPARE(media::knownSize(b), qint64(3 << 20));
 
         Playlist p;
         p.setFiles({url, a, b, c, d});
         p.setCurrentIndex(3);
+        const QPersistentModelIndex biggest(p.index(2));
         p.sortBySize();
         QCOMPARE(p.files(), sorted);
         QCOMPARE(p.current(), c);
-        QCOMPARE(p.currentIndex(), 3);
-        p.setCurrentIndex(0);
+        QCOMPARE(biggest.row(), 0);   // rows others keep track of follow their entries
         QSignalSpy changed(&p, &Playlist::filesChanged);
         p.sortBySize();   // already sorted
         QVERIFY(changed.isEmpty());
         QCOMPARE(p.index(0).data(Playlist::SizeTextRole).toString(),
                  QLocale().formattedDataSize(3 << 20, 2, QLocale::DataSizeTraditionalFormat));
         QVERIFY(p.index(4).data(Playlist::SizeTextRole).toString().isEmpty());
+
+        // Many files of one folder (their sizes come from its listing).
+        QStringList many;
+        for (int i = 0; i < 40; ++i) {
+            QVERIFY(make(QStringLiteral("m%1.mp4").arg(i), 100 + i));
+            many.prepend(dir.filePath(QStringLiteral("m%1.mp4").arg(i)));
+        }
+        QStringList reversed(many.crbegin(), many.crend());
+        QCOMPARE(media::biggestFirst(reversed), many);
     }
 
     void namedFilesAndFoldersKeepTheirOrder()
@@ -460,7 +1381,7 @@ private slots:
     void folderLinkLoopIsReadOnce()
     {
 #ifdef Q_OS_WIN
-        QSKIP("Folder links need extra rights on Windows");
+        VP_SKIP("Folder links need extra rights on Windows");
 #else
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -480,6 +1401,734 @@ private slots:
         touch(tmp.path(), "a.mp4");
         QCOMPARE(media::expandPaths({tmp.path(), tmp.path()}).size(), 1);
     }
+
+    void looseFilesOfADropPlayInNameOrder()
+    {
+        // Windows Explorer sends the grabbed file first: episodes dragged by
+        // "Ep 5" arrive as 5, 1, 2, ... and must still play from 1.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        QStringList dropped;
+        for (const char *name : {"Ep 5.mkv", "Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 4.mkv", "Ep 10.mkv"}) {
+            touch(root, name);
+            dropped.append(root + "/" + name);
+        }
+        const QStringList sorted = media::orderDroppedItems(dropped);
+        QCOMPARE(relative(root, sorted),
+                 QStringList({"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 4.mkv", "Ep 5.mkv", "Ep 10.mkv"}));
+        // And so the playlist built from them.
+        QCOMPARE(relative(root, media::expandPaths(sorted)), relative(root, sorted));
+    }
+
+    void shuffledDropOfFilesAndFoldersGivesOnePlaylist()
+    {
+        // A season, its "Bonus" folder and a "Behind the scenes" folder,
+        // dragged together. Whichever order the file manager hands them
+        // over in, the playlist is the same: loose files by name, then each
+        // folder's contents, folders by name.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *name : {"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 10.mkv", "Bonus/extra 2.mp4",
+                                 "Bonus/extra 1.mp4", "Behind the scenes/making of.mp4"})
+            touch(root, name);
+        QStringList dropped = {root + "/Ep 3.mkv",  root + "/Bonus",    root + "/Ep 10.mkv",
+                               root + "/Ep 1.mkv",  root + "/Behind the scenes", root + "/Ep 2.mkv"};
+        const QStringList expectedOrder = {"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 10.mkv",
+                                           "Behind the scenes", "Bonus"};
+        const QStringList expectedPlaylist = {"Ep 1.mkv", "Ep 2.mkv", "Ep 3.mkv", "Ep 10.mkv",
+                                              "Behind the scenes/making of.mp4",
+                                              "Bonus/extra 1.mp4", "Bonus/extra 2.mp4"};
+        // Every one of the 720 drag orders.
+        std::sort(dropped.begin(), dropped.end());
+        int orders = 0;
+        do {
+            const QStringList ordered = media::orderDroppedItems(dropped);
+            QCOMPARE(relative(root, ordered), expectedOrder);
+            QCOMPARE(relative(root, media::expandPaths(ordered)), expectedPlaylist);
+            ++orders;
+        } while (std::next_permutation(dropped.begin(), dropped.end()));
+        QCOMPARE(orders, 720);
+    }
+
+    void foldersComeAfterFilesAndUrlsLast()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        touch(root, "b 10.mp3");
+        touch(root, "b 9.mp3");
+        touch(root, "A.mp3");
+        touch(root, "Season/s01e02.mp4");
+        touch(root, "Season/s01e01.mp4");
+        touch(root, "audio/z.mp3");
+        const QString url = QStringLiteral("https://example.com/stream.m3u8");
+        const QString gone = root + "/gone.mp4";   // no longer exists: kept, with the URLs
+        const QStringList dropped = {
+            root + "/b 10.mp3",
+            root + "/Season",
+            QUrl::fromLocalFile(root + "/b 9.mp3").toString(),   // a file URL is a file
+            url,
+            gone,
+            QUrl::fromLocalFile(root + "/audio").toString(),     // a folder URL is a folder
+            root + "/A.mp3",
+        };
+        const QStringList sorted = media::orderDroppedItems(dropped);
+        QCOMPARE(sorted, QStringList({
+            root + "/A.mp3",
+            QUrl::fromLocalFile(root + "/b 9.mp3").toString(),   // kept as given
+            root + "/b 10.mp3",
+            QUrl::fromLocalFile(root + "/audio").toString(),     // folders by name, any case
+            root + "/Season",
+            gone,                                                 // then the rest by text
+            url,
+        }));
+        QCOMPARE(relative(root, media::expandPaths(sorted).mid(0, 6)),
+                 QStringList({"A.mp3", "b 9.mp3", "b 10.mp3", "audio/z.mp3", "Season/s01e01.mp4",
+                              "Season/s01e02.mp4"}));
+    }
+
+    void sameNameFromTwoFoldersSortsByFolder()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        touch(root, "Disc 2/track 1.flac");
+        touch(root, "Disc 10/track 1.flac");
+        touch(root, "Disc 1/track 2.flac");
+        touch(root, "A/Extras/x.mp4");
+        touch(root, "B/Extras/y.mp4");
+        const QStringList sorted = media::orderDroppedItems({
+            root + "/B/Extras", root + "/Disc 2/track 1.flac", root + "/A/Extras",
+            root + "/Disc 1/track 2.flac", root + "/Disc 10/track 1.flac"});
+        QCOMPARE(relative(root, sorted),
+                 QStringList({"Disc 2/track 1.flac", "Disc 10/track 1.flac", "Disc 1/track 2.flac",
+                              "A/Extras", "B/Extras"}));
+    }
+
+    // --- big folders (tests/BigFolder.h) ------------------------------------
+
+    void bigFolderInNaturalOrder()
+    {
+        // 2,000 media files beside 1,800 subtitles, pictures, .nfo files,
+        // hidden files and folders, and links (one loops back to the top):
+        // the list has every media file once, in the order people expect.
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        QElapsedTimer clock;
+        clock.start();
+        const QStringList files = media::expandPaths({tree.root});
+        const qint64 ms = clock.elapsed();
+        QCOMPARE(relative(tree.root, files), relative(tree.root, tree.expected));
+        // About 15 ms on a laptop; a clear slowdown fails, a slow machine
+        // doesn't.
+        QVERIFY2(ms < 3000, qPrintable(QStringLiteral("reading the folder took %1 ms").arg(ms)));
+    }
+
+    void naturalOrderOfRealNames()
+    {
+        // Names as real folders have them, each list in the order it must
+        // play.
+        const QList<QStringList> lists = {
+            {"Ep 1.mkv", "Ep 2.mkv", "Ep 10.mkv", "Ep 100.mkv"},
+            {"001.mp3", "002.mp3", "010.mp3", "099.mp3", "100.mp3"},
+            {"007.mp3", "7.mp3", "08.mp3", "9.mp3"},   // same number: the exact text decides, so the order is fixed
+            {"episode 1.mp4", "Episode 2.mp4", "EPISODE 3.mp4", "episode 10.mp4"},
+            {"Season 1", "Season 2", "Season 10", "Season 10 Extras"},
+            {"Show.S01E09.mkv", "Show.S01E10.mkv", "Show.S02E01.mkv", "Show.S10E01.mkv"},
+            {"Серия 2.mkv", "Серия 10.mkv", "серия 11.mkv"},
+            {"第2話.mp4", "第10話.mp4", "第11話.mp4"},
+            {"Track 18446744073709551615.flac", "Track 18446744073709551616.flac",
+             "Track 100000000000000000000.flac", "Track 99999999999999999999999999999.flac"},
+            {"Ep 1.mkv", "Ep 1a.mkv", "Ep 1b.mkv", "Ep 2.mkv"},
+            {"2 Fast.mp4", "10 Things.mp4", "Alpha.mp4", "beta.mp4", "Zulu.mp4"},
+        };
+        for (const QStringList &ordered : lists) {
+            QStringList shuffled = ordered;
+            std::reverse(shuffled.begin(), shuffled.end());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, ordered);
+        }
+    }
+
+    void aFewFilesAreLookedAtOnAThreadOfTheirOwn()
+    {
+        // The look the window has made before a few files join the list
+        // (FolderScan::look()): what they give, in a drop's order, or that
+        // one is a folder after all. Given in time here (a local disk); a
+        // look that comes late is handed over on this thread.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString a = dir.path() + "/a.mp4";
+        const QString b = dir.path() + "/b.mkv";
+        const QString show = dir.path() + "/Show.mkv";
+        for (const QString &file : {a, b, show + "/Episode 1.mp4"}) {
+            QDir().mkpath(QFileInfo(file).absolutePath());
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        int lateCalls = 0;
+        const auto noLateCall = [&lateCalls](const FolderScan::Look &) { ++lateCalls; };
+        std::optional<FolderScan::Look> answer = FolderScan::look({b, a}, FolderScan::Order::AsDrop, {}, 10000, this, noLateCall);
+        QVERIFY(answer.has_value());
+        QVERIFY(!answer->read);
+        QCOMPARE(answer->files, QStringList({a, b}));
+        answer = FolderScan::look({b, a}, FolderScan::Order::AsGiven, {}, 10000, this, noLateCall);
+        QVERIFY(answer.has_value());
+        QCOMPARE(answer->files, QStringList({b, a}));
+        answer = FolderScan::look({a, show}, FolderScan::Order::AsGiven, {}, 10000, this, noLateCall);
+        QVERIFY(answer.has_value());
+        QVERIFY(answer->read);   // a folder named like a film: read as a folder
+        QVERIFY(answer->files.isEmpty());
+
+        // No time to wait: the answer comes later, on this thread, unless
+        // it was there at once.
+        std::optional<FolderScan::Look> late;
+        answer = FolderScan::look({a}, FolderScan::Order::AsGiven, {}, 0, this,
+                                  [&late](const FolderScan::Look &look) { late = look; });
+        if (!answer) {
+            QTRY_VERIFY(late.has_value());
+            answer = late;
+        }
+        QCOMPARE(answer->files, QStringList({a}));
+        QVERIFY(FolderScan::waitForAllThreads(10000));
+        QCoreApplication::processEvents();
+        QCOMPARE(lateCalls, 0);
+    }
+
+    void naturalSortKeyGivesTheSameOrder()
+    {
+        // A big folder sorts by naturalSortKey() (then the plain text), not
+        // by naturalCompare() itself: the two orders must be one. Random
+        // names from the characters that decide it: digits (also Arabic-
+        // Indic ones, which are digits too, and leading zeros), letters of
+        // both cases, an accented letter as one character and as a letter
+        // and a mark, other scripts, a character outside the BMP (two
+        // UTF-16 units), punctuation, and a control character.
+        const QList<QString> parts = {
+            "0", "1", "2", "9", "00", "a", "A", "b", "Z", "e", "\u00e9", "\u00c9", "\u0301", "\u0660",
+            "\u0663", "\u0416", "\u0436", "\u8a71", "\U0001F600", " ", ".", "-", "_", "\x01", "~",
+        };
+        QRandomGenerator random(20261209);
+        const auto name = [&] {
+            QString n;
+            const int length = random.bounded(1, 9);
+            for (int k = 0; k < length; ++k)
+                n += parts.at(random.bounded(int(parts.size())));
+            return n;
+        };
+        const auto sign = [](int v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
+        const auto byKey = [&](const QString &a, const QString &b) {
+            const int k = media::naturalSortKey(a).compare(media::naturalSortKey(b));
+            return sign(k != 0 ? k : a.compare(b));
+        };
+        for (int round = 0; round < 50000; ++round) {
+            const QString a = name();
+            // Half of the pairs share a start, so the later tokens decide.
+            const QString b = round % 2 ? name() : a.left(random.bounded(int(a.size()) + 1)) + name();
+            if (byKey(a, b) != sign(media::naturalCompare(a, b)))
+                QFAIL(qPrintable(QStringLiteral("\"%1\" and \"%2\": the key says %3, naturalCompare() %4")
+                                     .arg(a, b).arg(byKey(a, b)).arg(sign(media::naturalCompare(a, b)))));
+        }
+    }
+
+    void namesOfTheSameNumberKeepAFixedOrder()
+    {
+        // "Track 1", "Track 01" and "Track 001" are the same number and the
+        // same letters: naturalSortKey() can't tell them apart, and the
+        // plain text decides ("001" before "01" before "1"), as in
+        // naturalCompare(). A folder of them read from the disk, created in
+        // a shuffled order, plays in that one order.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/Same";
+        QVERIFY(QDir().mkpath(root));
+        QStringList names;
+        for (int n = 1; n <= 300; ++n) {
+            for (const char *pad : {"", "0", "00"})
+                names.append(QStringLiteral("Track %1%2.mp3").arg(QLatin1String(pad)).arg(n));
+        }
+        QStringList shuffled = names;
+        std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937(20261209));
+        for (const QString &name : shuffled)
+            touch(root, name);
+        QStringList expected = names;
+        std::sort(expected.begin(), expected.end(), media::naturalLess);
+        QCOMPARE(expected.mid(0, 4), QStringList({"Track 001.mp3", "Track 01.mp3", "Track 1.mp3", "Track 002.mp3"}));
+        QCOMPARE(relative(root, media::expandPaths({root})), expected);
+    }
+
+    void firstFileOfAHugeFolderCostsLittleWork()
+    {
+        // The first file of a folder of 25,000 can play only once all of
+        // its names are read and sorted. That work was 0.3 s of the reading
+        // thread's own time in a Debug build here, most of it sorting, and
+        // on a busy computer it stretched to over 2 s before the first file
+        // played (tst_big_folder's openAFolderOf25000Files). Now about
+        // 0.1 s.
+        //
+        // A bar in milliseconds went over now and then beside heavy load,
+        // even as the best of three scans: the thread's own CPU time leaves
+        // out waits for a CPU, but not the cache misses, page faults and
+        // kernel time a busy machine adds, and a slow spell lasts long
+        // enough to cover all three. So the scan is held to a yardstick
+        // measured on the same thread right after it, which a slow spell
+        // slows alike: sorting the same 25,000 names with naturalLess(), as
+        // the folder's names were sorted before.
+        //
+        // What is held to it is the scan's own work: its time less that of
+        // a bare listing of the folder, the cheaper of one right before it
+        // and one after the yardstick (Qt's directory iterator, and
+        // whether each entry is a visible file).
+        // That listing is the file system's and Qt's work, which every scan
+        // pays and no change of ours makes cheaper: about 40 ms here in a
+        // Debug and in a Release build alike, while the yardstick, our own
+        // code, takes 180 ms in Debug and 32 ms in Release. Held to the
+        // yardstick whole, the scan passed in Debug (0.5) and failed in
+        // every Release build (1.4-2.0), with its own work as cheap in both.
+        //
+        // The scan's own work must cost less than the sort alone did.
+        // Here that share is about 0.7 in a Release build and 0.35 in
+        // Debug (at most 0.75 and 0.45 beside heavy load), and with the old
+        // sort back, more than 1.4 in Release and 1.1 in Debug every time.
+        //
+        // Linux only: the thread's CPU time is measured there.
+#ifndef Q_OS_LINUX
+        QSKIP("The thread's CPU time is measured on Linux only");
+#else
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path() + "/All";
+        QVERIFY(QDir().mkpath(root));
+        QStringList names;
+        for (int i = 25000; i >= 1; --i) {
+            names.append(QStringLiteral("Track %1.mp3").arg(i));
+            QVERIFY(bigfolder::touchFile(root + QLatin1Char('/') + names.last()));
+        }
+        media::expandPaths({root});   // the folder's listing is in memory, as right after it is made
+        const auto cpuUs = [] {
+            timespec ts{};
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+            return qint64(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+        };
+        double best = -1;
+        QStringList rounds;
+        // The bare listing: what the file system and Qt charge for the
+        // folder, which the scan pays as well, before any work of ours.
+        const auto bareListingUs = [&] {
+            const qint64 start = cpuUs();
+            int listed = 0;
+            QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+            while (it.hasNext()) {
+                it.next();
+                const QFileInfo entry = it.fileInfo();
+                if (entry.isFile() && !entry.isHidden() && !entry.absoluteFilePath().isEmpty())
+                    ++listed;
+            }
+            const qint64 us = cpuUs() - start;
+            return listed == names.size() ? us : qint64(-1);
+        };
+        for (int round = 0; round < 3; ++round) {
+            const qint64 listBeforeUs = bareListingUs();
+            QVERIFY(listBeforeUs >= 0);
+            qint64 start = cpuUs();
+            qint64 scanUs = -1;
+            QString first;
+            media::scanPaths({root}, [&](const QStringList &files) {
+                if (scanUs < 0) {
+                    scanUs = cpuUs() - start;
+                    first = files.first();
+                }
+            }, [&] { return scanUs < 0; }, media::scanFileLimit(), media::scanFolderLimit());
+            QCOMPARE(first, root + "/Track 1.mp3");
+
+            QStringList sorted = names;
+            start = cpuUs();
+            std::sort(sorted.begin(), sorted.end(), media::naturalLess);
+            const qint64 yardstickUs = std::max<qint64>(1, cpuUs() - start);
+            QCOMPARE(sorted.first(), QStringLiteral("Track 1.mp3"));
+
+            // The listing is timed on both sides of the scan and the sort,
+            // and the cheaper time kept: a slow spell over one listing
+            // alone would take off more than the scan paid for its own, and
+            // let a costly scan through.
+            const qint64 listAfterUs = bareListingUs();
+            QVERIFY(listAfterUs >= 0);
+            const qint64 listUs = std::min(listBeforeUs, listAfterUs);
+
+            const double share = double(std::max<qint64>(0, scanUs - listUs)) / double(yardstickUs);
+            best = best < 0 ? share : std::min(best, share);
+            rounds.append(QStringLiteral("(%1 ms - %2 ms) / %3 ms = %4")
+                              .arg(scanUs / 1000).arg(listUs / 1000).arg(yardstickUs / 1000).arg(share, 0, 'f', 2));
+        }
+        const QString detail = rounds.join(QStringLiteral("; "));
+        if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))
+            qInfo("first of 25,000 files handed over, less a bare listing, after this share of a naturalLess() "
+                  "sort of the names: %s",
+                  qPrintable(detail));
+        QVERIFY2(best < kHugeFolderFirstFileCpuShare,
+                 qPrintable(QStringLiteral("reading 25,000 files to the first one, less a bare listing of them, "
+                                           "cost %1 of a naturalLess() sort of their names at best (%2)")
+                                .arg(best, 0, 'f', 2).arg(detail)));
+#endif
+    }
+
+    void backgroundScanGivesTheSameListInBatches()
+    {
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        FolderScan scan({tree.root});
+        QStringList got;
+        int batches = 0;
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) {
+            QVERIFY(!files.isEmpty());
+            got += files;
+            ++batches;
+        });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        scan.start();
+        QVERIFY(scan.isRunning());
+        QVERIFY(finished.wait(10000));
+        QVERIFY(!scan.isRunning());
+        QCOMPARE(relative(tree.root, got), relative(tree.root, tree.expected));
+        QVERIFY2(batches >= 2, "the first files come before the rest");
+    }
+
+    void slowDriveGivesTheFirstFilesEarly()
+    {
+        // A network drive: every folder takes 40 ms to list. The first
+        // files come after the first folder, not after all 16.
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        media::setFolderDelayForTests(40);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        FolderScan scan({tree.root});
+        QElapsedTimer clock;
+        qint64 first = -1;
+        QStringList got;
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) {
+            if (first < 0)
+                first = clock.elapsed();
+            got += files;
+        });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        clock.start();
+        scan.start();
+        QVERIFY(finished.wait(20000));
+        const qint64 all = clock.elapsed();
+        QCOMPARE(relative(tree.root, got), relative(tree.root, tree.expected));
+        QVERIFY2(all >= 16 * 40, qPrintable(QStringLiteral("all in %1 ms").arg(all)));
+        QVERIFY2(first >= 0 && first < all / 2,
+                 qPrintable(QStringLiteral("first files after %1 ms, all after %2 ms").arg(first).arg(all)));
+        QCOMPARE(got.first(), tree.expected.first());
+    }
+
+    void stoppedScanSendsNothingMore()
+    {
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        media::setFolderDelayForTests(50);
+        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        auto scan = std::make_unique<FolderScan>(QStringList{tree.root});
+        QSignalSpy found(scan.get(), &FolderScan::filesFound);
+        QSignalSpy finished(scan.get(), &FolderScan::finished);
+        scan->start();
+        QVERIFY(found.wait(5000));
+        scan->stop();
+        const int seen = int(found.size());
+        QTest::qWait(300);
+        QCOMPARE(int(found.size()), seen);
+        QCOMPARE(int(finished.size()), 0);
+        // Deleting it waits only for the folder being read.
+        QElapsedTimer clock;
+        clock.start();
+        scan.reset();
+        QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    void veryDeepTreeIsBounded()
+    {
+        // 200 folders, each inside the last: read down to kMaxFolderDepth
+        // levels, without running out of stack.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QString rel;
+        QStringList expected;
+        for (int depth = 0; depth <= 200; ++depth) {
+            const QString file = rel + QStringLiteral("level %1.mp4").arg(depth);
+            touch(tmp.path(), file);
+            if (depth <= media::kMaxFolderDepth)
+                expected.append(file);
+            rel += QStringLiteral("d/");
+        }
+        media::LeftOut cut;
+        QCOMPARE(relative(tmp.path(), media::expandPaths({tmp.path()}, media::kMaxFiles, media::kMaxFolders, &cut)),
+                 expected);
+        QVERIFY(cut.deep);   // and it says so
+        QVERIFY(!cut.files && !cut.folders);
+    }
+
+    void boundsReachedAreSaid()
+    {
+        // The bounds only stop a runaway walk (a whole drive), and when one
+        // is reached the scan says what it left out; reached exactly, with
+        // nothing more there, it says nothing.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString flat = tmp.path() + QStringLiteral("/Flat");
+        for (int i = 1; i <= 30; ++i)
+            touch(flat, QStringLiteral("song %1.mp3").arg(i));
+        media::LeftOut cut;
+        QCOMPARE(media::expandPaths({flat}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+        QCOMPARE(media::expandPaths({flat}, 30, media::kMaxFolders, &cut).size(), 30);
+        QVERIFY(!cut.any());
+
+        // Ten folders below the top one, a song in each, and a link that
+        // loops back to the top: it is read once, and counts once.
+        const QString tree = tmp.path() + QStringLiteral("/Tree");
+        for (int i = 1; i <= 10; ++i)
+            touch(tree, QStringLiteral("Album %1/song.mp3").arg(i));
+#ifndef Q_OS_WIN
+        QVERIFY(QFile::link(tree, tree + QStringLiteral("/Loop")));
+#endif
+        QCOMPARE(media::expandPaths({tree}, media::kMaxFiles, 5, &cut).size(), 4);   // the top and 4 albums
+        QVERIFY(cut.folders);
+        QVERIFY(!cut.files && !cut.deep);
+        QCOMPARE(media::expandPaths({tree}, media::kMaxFiles, 11, &cut).size(), 10);
+        QVERIFY(!cut.any());
+
+        // The bound on files holds across what was picked, and for a
+        // playlist's entries.
+        QCOMPARE(media::expandPaths({flat + "/song 1.mp3", flat + "/song 2.mp3", flat + "/song 3.mp3"}, 2,
+                                    media::kMaxFolders, &cut)
+                     .size(),
+                 2);
+        QVERIFY(cut.files);
+        QFile list(tmp.path() + QStringLiteral("/list.m3u"));
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 30; ++i)
+            list.write(QStringLiteral("Flat/song %1.mp3\n").arg(i).toUtf8());
+        list.close();
+        QCOMPARE(media::expandPaths({list.fileName()}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(cut.files);
+        QCOMPARE(media::expandPaths({list.fileName()}, 30, media::kMaxFolders, &cut).size(), 30);
+        QVERIFY(!cut.any());
+
+        // The window's reading (FolderScan) says it too.
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const ScanResult got = scanInTheBackground({flat});
+        QCOMPARE(int(got.files.size()), 20);
+        QVERIFY(got.leftOut.files);
+    }
+
+    void limitReachedExactlyLeavesNothingOut()
+    {
+        // The limit reached exactly, with nothing more there to add: the
+        // scan says nothing, though there is more to look at (an empty
+        // folder, one of only pictures, a picked .txt, a playlist's entry
+        // that is no media). It once said files were left out.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        media::LeftOut cut;
+        const QString top = tmp.path() + QStringLiteral("/Top");
+        for (int i = 1; i <= 20; ++i)
+            touch(top, QStringLiteral("song %1.mp3").arg(i));
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/Empty")));
+        touch(top, QStringLiteral("Pictures/cover.jpg"));
+        touch(top, QStringLiteral("Pictures/Deeper/notes.txt"));
+        QVERIFY(QDir().mkpath(top + QStringLiteral("/Pictures/Deeper/Empty too")));
+        QCOMPARE(media::expandPaths({top}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+
+        // Two folders picked, the first fills the list, the second is empty.
+        const QString empty = tmp.path() + QStringLiteral("/Nothing");
+        QVERIFY(QDir().mkpath(empty + QStringLiteral("/Inside")));
+        QCOMPARE(media::expandPaths({top, empty}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+
+        // Picks past the limit that are no media.
+        touch(tmp.path(), QStringLiteral("readme.txt"));
+        QCOMPARE(media::expandPaths({top + "/song 1.mp3", top + "/song 2.mp3", tmp.path() + "/readme.txt"}, 2,
+                                    media::kMaxFolders, &cut)
+                     .size(),
+                 2);
+        QVERIFY(!cut.any());
+
+        // A playlist whose entries past the limit are no media.
+        QFile list(tmp.path() + QStringLiteral("/list.m3u"));
+        QVERIFY(list.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 20; ++i)
+            list.write(QStringLiteral("Top/song %1.mp3\n").arg(i).toUtf8());
+        list.write("readme.txt\nTop/Pictures/cover.jpg\nTop/Empty\n");
+        list.close();
+        QCOMPARE(media::expandPaths({list.fileName()}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+
+        // A playlist that fills the list, picked with the folder of its
+        // songs: the folder adds nothing more (each song plays once).
+        QFile songs(tmp.path() + QStringLiteral("/songs.m3u"));
+        QVERIFY(songs.open(QIODevice::WriteOnly));
+        for (int i = 1; i <= 20; ++i)
+            songs.write(QStringLiteral("Top/song %1.mp3\n").arg(i).toUtf8());
+        songs.close();
+        QCOMPARE(media::expandPaths({songs.fileName(), top}, 20, media::kMaxFolders, &cut).size(), 20);
+        QVERIFY(!cut.any());
+        QCOMPARE(media::expandPaths({songs.fileName(), top}, 19, media::kMaxFolders, &cut).size(), 19);
+        QVERIFY(cut.files);
+
+        // The window's reading (FolderScan) says nothing either.
+        media::setScanLimitsForTests(20, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const ScanResult got = scanInTheBackground({top});
+        QCOMPARE(int(got.files.size()), 20);
+        QVERIFY(!got.leftOut.any());
+    }
+
+    void limitReachedAtAFolderEndIsSaid()
+    {
+        // The limit reached with the last file of a folder, more folders
+        // waiting: what they hold was left out, and the scan says so, also
+        // when the next folders are empty and the files are further on.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        media::LeftOut cut;
+        // Its own files fill the list; a subfolder holds more.
+        const QString top = tmp.path() + QStringLiteral("/Top");
+        for (int i = 1; i <= 10; ++i)
+            touch(top, QStringLiteral("song %1.mp3").arg(i));
+        touch(top, QStringLiteral("Sub/more.mp3"));
+        QCOMPARE(media::expandPaths({top}, 10, media::kMaxFolders, &cut).size(), 10);
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+        QCOMPARE(media::expandPaths({top}, 11, media::kMaxFolders, &cut).size(), 11);
+        QVERIFY(!cut.any());
+
+        // The first album fills it; two empty ones, then songs deeper down.
+        const QString lib = tmp.path() + QStringLiteral("/Lib");
+        for (int i = 1; i <= 10; ++i)
+            touch(lib, QStringLiteral("A/song %1.mp3").arg(i));
+        QVERIFY(QDir().mkpath(lib + QStringLiteral("/B")));
+        touch(lib, QStringLiteral("C/cover.jpg"));
+        touch(lib, QStringLiteral("D/Disc 2/song.mp3"));
+        QCOMPARE(media::expandPaths({lib}, 10, media::kMaxFolders, &cut).size(), 10);
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+
+        // Two folders picked: the first fills it, the second has more.
+        QCOMPARE(media::expandPaths({lib + "/A", lib + "/D"}, 10, media::kMaxFolders, &cut).size(), 10);
+        QVERIFY(cut.files);
+
+        // And in the background, as the window reads.
+        media::setScanLimitsForTests(10, 0);
+        const auto undo = qScopeGuard([] { media::setScanLimitsForTests(0, 0); });
+        const ScanResult got = scanInTheBackground({lib});
+        QCOMPARE(int(got.files.size()), 10);
+        QVERIFY(got.leftOut.files);
+    }
+
+    void cueTracksPastTheLimitAreSaid()
+    {
+        // A CUE sheet with a file for each track, picked with its first
+        // track: the tracks play from the sheet, each once. Past the limit
+        // the rest of its tracks are left out, and the scan says so; the
+        // pick that follows adds nothing, so it can't say it in the
+        // sheet's place.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString album = tmp.path() + QStringLiteral("/Album");
+        for (const char *f : {"01 One.flac", "02 Two.flac", "03 Three.flac"})
+            touch(album, f);
+        QFile sheet(album + QStringLiteral("/album.cue"));
+        QVERIFY(sheet.open(QIODevice::WriteOnly));
+        sheet.write("FILE \"01 One.flac\" WAVE\n  TRACK 01 AUDIO\n"
+                    "FILE \"02 Two.flac\" WAVE\n  TRACK 02 AUDIO\n"
+                    "FILE \"03 Three.flac\" WAVE\n  TRACK 03 AUDIO\n");
+        sheet.close();
+        const QStringList picked = {sheet.fileName(), album + QStringLiteral("/01 One.flac")};
+        media::LeftOut cut;
+        QCOMPARE(relative(album, media::expandPaths(picked, media::kMaxFiles, media::kMaxFolders, &cut)),
+                 QStringList({"01 One.flac", "02 Two.flac", "03 Three.flac"}));
+        QVERIFY(!cut.any());
+        QCOMPARE(relative(album, media::expandPaths(picked, 2, media::kMaxFolders, &cut)),
+                 QStringList({"01 One.flac", "02 Two.flac"}));
+        QVERIFY(cut.files);
+        QVERIFY(!cut.folders && !cut.deep);
+        // Exactly its tracks: nothing left out (the picked track is one).
+        QCOMPARE(media::expandPaths(picked, 3, media::kMaxFolders, &cut).size(), 3);
+        QVERIFY(!cut.any());
+    }
+
+    void manyLooseFilesInTheBackground()
+    {
+        // A whole folder selected and dragged: 2,000 files, any order, read
+        // in the background and sorted like any drop.
+        const bigfolder::Tree &tree = big();
+        QVERIFY(tree.ok);
+        QStringList season;
+        for (const QString &f : tree.expected)
+            if (f.contains(QLatin1String("/Season 1/")))
+                season.append(f);
+        QCOMPARE(int(season.size()), 150);
+        QStringList dropped = season;
+        std::reverse(dropped.begin(), dropped.end());
+        FolderScan scan(dropped, FolderScan::Order::AsDrop);
+        QStringList got;
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) { got += files; });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        scan.start();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(got, season);
+    }
+
+    void orderingADropKeepsEverything()
+    {
+        QCOMPARE(media::orderDroppedItems({}), QStringList());
+        const QStringList missing = {"/no/such/b.mp4", "/no/such/a.mp4"};   // not paths: by text
+        QCOMPARE(media::orderDroppedItems(missing), QStringList({"/no/such/a.mp4", "/no/such/b.mp4"}));
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        touch(tmp.path(), "a.mp4");
+        const QString same = tmp.path() + "/a.mp4";
+        QCOMPARE(media::orderDroppedItems({same, same}), QStringList({same, same}));   // no item lost
+    }
+
+private:
+    struct ScanResult
+    {
+        QStringList files;
+        media::LeftOut leftOut;
+    };
+
+    /// Reads `paths` as the window does: in the background, with the
+    /// bounds the window has.
+    ScanResult scanInTheBackground(const QStringList &paths)
+    {
+        ScanResult result;
+        FolderScan scan(paths);
+        connect(&scan, &FolderScan::filesFound, this, [&](const QStringList &files) { result.files += files; });
+        QSignalSpy finished(&scan, &FolderScan::finished);
+        scan.start();
+        if (!finished.wait(30000))
+            qWarning("the reading did not finish");
+        result.leftOut = scan.leftOut();
+        return result;
+    }
+
+    /// The big folder (tests/BigFolder.h), made once for the tests that
+    /// only read it.
+    const bigfolder::Tree &big()
+    {
+        if (!m_big.ok && m_bigDir.isValid())
+            m_big = bigfolder::make(m_bigDir.path(), QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"));
+        return m_big;
+    }
+
+    QTemporaryDir m_bigDir;
+    bigfolder::Tree m_big;
 };
 
 QTEST_MAIN(TestPlaylist)   // a GUI app: the model returns fonts
