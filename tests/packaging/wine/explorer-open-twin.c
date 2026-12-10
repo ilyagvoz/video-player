@@ -12,6 +12,8 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static void assoc(const wchar_t *ext)
 {
@@ -62,22 +64,53 @@ int wmain(int argc, wchar_t **argv)
         wprintf(L"SHCreateDefaultContextMenu(%d items, %ls) = 0x%08lx\n", n, progId, (unsigned long)hr);
     }
     if (hr != S_OK || !cm) return 1;
+    /* As the step does: the menu for the default item only
+     * (CMF_DEFAULTONLY), then the verb "open". EXPLORER_TWIN_HOW=default-item
+     * (a try for Wine, which gives no item that way): the whole menu, and
+     * its default item by its command id, as Explorer invokes a double-click. */
+    const char *how = getenv("EXPLORER_TWIN_HOW");
+    int byItem = how && !strcmp(how, "default-item");
+    UINT flags = CMF_DEFAULTONLY;
     HMENU menu = CreatePopupMenu();
-    hr = IContextMenu_QueryContextMenu(cm, menu, 0, 1, 0x7FFF, CMF_DEFAULTONLY);
-    wprintf(L"QueryContextMenu = 0x%08lx (%d items)\n", (unsigned long)hr, GetMenuItemCount(menu));
+    hr = IContextMenu_QueryContextMenu(cm, menu, 0, 1, 0x7FFF, flags);
+    UINT def = GetMenuDefaultItem(menu, FALSE, 0);
+    wprintf(L"QueryContextMenu(CMF_DEFAULTONLY) = 0x%08lx (%d items, default id %d)\n",
+            (unsigned long)hr, GetMenuItemCount(menu), (int)def);
+    if (!byItem)
+        def = (UINT)-1;
+    else if (SUCCEEDED(hr) && def == (UINT)-1) {
+        DestroyMenu(menu);
+        menu = CreatePopupMenu();
+        hr = IContextMenu_QueryContextMenu(cm, menu, 0, 1, 0x7FFF, CMF_NORMAL);
+        def = GetMenuDefaultItem(menu, FALSE, 0);
+        wprintf(L"QueryContextMenu(CMF_NORMAL) = 0x%08lx (%d items, default id %d)\n", (unsigned long)hr, GetMenuItemCount(menu), (int)def);
+    }
     if (FAILED(hr)) return 1;
     CMINVOKECOMMANDINFOEX ici = {0};
     ici.cbSize = sizeof ici;
     ici.fMask = CMIC_MASK_UNICODE | CMIC_MASK_NOASYNC | CMIC_MASK_FLAG_NO_UI;
-    ici.lpVerb = "open";
-    ici.lpVerbW = L"open";
+    if (def != (UINT)-1) {
+        ici.lpVerb = MAKEINTRESOURCEA(def - 1);
+        ici.lpVerbW = MAKEINTRESOURCEW(def - 1);
+    } else {
+        ici.lpVerb = "open";
+        ici.lpVerbW = L"open";
+    }
     ici.nShow = SW_SHOWNORMAL;
     LARGE_INTEGER f, t0, t1;
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
     hr = IContextMenu_InvokeCommand(cm, (CMINVOKECOMMANDINFO *)&ici);
     QueryPerformanceCounter(&t1);
-    wprintf(L"InvokeCommand(open) = 0x%08lx in %.0f ms\n", (unsigned long)hr, (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart);
+    wprintf(L"InvokeCommand(%ls) = 0x%08lx in %.0f ms\n", def != (UINT)-1 ? L"default item" : L"open", (unsigned long)hr, (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart);
+    for (int i = 0; i < GetMenuItemCount(menu); i++) {
+        wchar_t text[128] = L"";
+        GetMenuStringW(menu, i, text, 128, MF_BYPOSITION);
+        wprintf(L"  menu item %d: id %d %ls\n", i, (int)GetMenuItemID(menu, i), text);
+    }
     fflush(stdout);
+    /* The shell may hand the files on from a thread of its own: this
+     * process stays a moment, as PowerShell does in the step. */
+    Sleep(5000);
     return hr == S_OK ? 0 : 1;
 }

@@ -391,6 +391,7 @@ public sealed class TraceReading {
         double firstWall = -1;
         bool afterBatch = false;
         bool wantOpen = false;
+        double anyStart = -1;   // earliest copy start any line implies
         int waits = 0;
         foreach (string raw in lines) {
             Match m = Line.Match((raw ?? "").TrimEnd('\r', '\n'));
@@ -398,6 +399,7 @@ public sealed class TraceReading {
             double ms = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
             double wall = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
             string step = m.Groups[3].Value;
+            if (ms >= 0 && (anyStart < 0 || wall - ms < anyStart)) anyStart = wall - ms;
             if (step == "Qt started") {
                 r.Starts++;
                 mains.Add(wall - ms);
@@ -421,27 +423,38 @@ public sealed class TraceReading {
             }
         }
         mains.Sort();
-        if (mains.Count > 0) firstWall = mains[0];
+        // If the "Qt started" lines were lost, any line's own clock still says when its copy began.
+        firstWall = mains.Count > 0 ? Math.Min(mains[0], anyStart) : anyStart;
         r.StartMs = new double[mains.Count];
         for (int i = 0; i < mains.Count; i++) r.StartMs[i] = mains[i] - firstWall;
         for (int i = 0; i < r.BatchAtMs.Count; i++) r.BatchAtMs[i] = r.BatchAtMs[i] - firstWall;
 
-        bool byWindows = created != null && created.Length == r.Starts && r.Starts > 1;
+        // Several copies appending to one log at once can overwrite each
+        // other's lines on Windows (seen under Wine: 5 copies, 1 "Qt started"
+        // left), so the copies Windows itself saw start count first.
+        int copies = Math.Max(r.Starts, created != null ? created.Length : 0);
+        bool byWindows = created != null && created.Length > 1;
         string spread = byWindows
-            ? "Windows started the " + r.Starts + " copies " + Spread(created)
-            : (r.Starts > 1 ? "the " + r.Starts + " copies began " + Spread(r.StartMs) : "");
+            ? "Windows started the " + created.Length + " copies " + Spread(created)
+            : (r.Starts > 1 ? "the " + r.Starts + " copies began " + Spread(r.StartMs)
+                            : (copies == 1 ? "one copy started" : ""));
+        string tail = spread.Length > 0 ? "; " + spread : "";
         int n = expected.Length;
         List<string> firstPlayed = new List<string>();
         foreach (string p in r.Played) { if (firstPlayed.Count < n) firstPlayed.Add(p); }
         string playedText = string.Join(", ", firstPlayed.ToArray());
 
-        if (r.Starts == 0) { r.Detail = "no copy of the player started (nothing in its timing log)"; return r; }
-        if (r.Windows > 1) {
-            r.Verdict = "FAIL";
-            r.Detail = r.Windows + " copies opened a window each, instead of handing their files to one; " + spread;
+        bool traced = r.Starts > 0 || r.Windows > 0 || r.Batches > 0;
+        if (!traced) {
+            r.Detail = copies == 0 ? "no copy of the player started (nothing in its timing log)"
+                                   : "the player wrote nothing to its timing log" + tail;
             return r;
         }
-        if (spread.Length == 0) spread = "one copy started";
+        if (r.Windows > 1) {
+            r.Verdict = "FAIL";
+            r.Detail = r.Windows + " copies opened a window each, instead of handing their files to one" + tail;
+            return r;
+        }
         if (r.Batches > 1) {
             List<string> parts = new List<string>();
             for (int i = 0; i < r.Batches; i++) {
@@ -450,30 +463,30 @@ public sealed class TraceReading {
             }
             r.Verdict = "FAIL";
             r.Detail = "not one list: the player opened the files in " + r.Batches + " parts (" + string.Join(", then ", parts.ToArray()) +
-                       " after the first start), so the first played alone for a moment; " + spread;
+                       " after the first start), so the first played alone for a moment" + tail;
             return r;
         }
         int listed = r.Batches == 1 ? r.BatchSizes[0] : -1;
-        if (listed < 0) { r.Detail = "the player has not opened the files yet; " + spread; return r; }
+        if (listed < 0) { r.Detail = "the player has not opened the files yet" + tail; return r; }
         // Wanted: this many played before the reading is final.
         r.Awaited = Math.Max(1, Math.Min(listed, n));
         if (listed != n) {
             r.Verdict = "FAIL";
-            r.Detail = (r.Starts < n ? "only " + r.Starts + " of " + n + " copies started, and the player listed " : "one list, but of ") +
+            r.Detail = (copies < n ? "only " + copies + " of " + n + " copies started, and the player listed " : "one list, but of ") +
                        listed + " file(s), not " + n + (playedText.Length > 0 ? " (played: " + playedText + ")" : "") +
-                       (spread.Length > 0 ? "; " + spread : "");
+                       tail;
             return r;
         }
         for (int i = 0; i < firstPlayed.Count; i++) {
             if (!string.Equals(firstPlayed[i], expected[i], StringComparison.OrdinalIgnoreCase)) {
                 r.Verdict = "FAIL";
-                r.Detail = "one list, but not in name order: it played " + playedText + "; " + spread;
+                r.Detail = "one list, but not in name order: it played " + playedText + tail;
                 return r;
             }
         }
-        if (firstPlayed.Count < n) { r.Detail = "one list; played so far: " + (playedText.Length > 0 ? playedText : "none") + "; " + spread; return r; }
+        if (firstPlayed.Count < n) { r.Detail = "one list; played so far: " + (playedText.Length > 0 ? playedText : "none") + tail; return r; }
         r.Verdict = "PASS";
-        r.Detail = "one list of " + n + " in name order (" + playedText + "), each played in turn; " + spread;
+        r.Detail = "one list of " + n + " in name order (" + playedText + "), each played in turn" + tail;
         return r;
     }
 }
@@ -609,8 +622,8 @@ try {
     while (((Get-Date) - $tOpen).TotalSeconds -lt $FilesSeconds) {
         $lines = (Read-Shared $trace) -split "`n"
         $reading = [VideoPlayerCheck.TraceReading]::Read([string[]]$lines, [string[]]$NameOrder, $null)
-        $enough = ($reading.Batches -gt 1) -or ($reading.Windows -gt 1) -or
-                  ($reading.Awaited -gt 0 -and $reading.Played.Count -ge $reading.Awaited)
+        $enough = (($reading.Batches -gt 1) -or ($reading.Windows -gt 1) -or
+                   ($reading.Awaited -gt 0 -and $reading.Played.Count -ge $reading.Awaited))
         if ($enough) {
             if (-not $settled) { $settled = Get-Date }
             elseif (((Get-Date) - $settled).TotalSeconds -ge 1.5) { break }
@@ -630,6 +643,14 @@ try {
     $lines | Where-Object { $_ -match 'Qt started|single-instance|batch complete|open: |file asked|wait for the rest' } | ForEach-Object { Write-Host "    $($_.Trim())" }
     Write-Host "  Copies Windows started: $($ids.Count) (ms after the first: $((@($offsets) | ForEach-Object { [int]$_ }) -join ', '))"
     [void]$Notes.Add("note: Explorer open: through $how")
+    # The log can lose a copy's lines (copies writing at once overwrite each
+    # other's on Windows), so the windows on screen are counted too.
+    $windowed = @($ours | Where-Object {
+        try { (Get-Process -Id $_ -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero } catch { $false } })
+    Write-Host "  Copies with a window of their own now: $($windowed.Count)"
+    if ($windowed.Count -gt 1 -and $reading.Verdict -ne 'FAIL') {
+        Done 'FAIL' "$($windowed.Count) copies of the player have a window each, instead of handing their files to one"
+    }
     if ($reading.Verdict -eq 'PASS') { Done 'PASS' $reading.Detail }
     if ($reading.Verdict -eq 'FAIL') { Done 'FAIL' $reading.Detail }
     Done 'FAIL' "within $FilesSeconds s: $($reading.Detail)"

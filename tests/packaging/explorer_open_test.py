@@ -91,7 +91,7 @@ public static class Harness {
 PWSH_RUNNER = r"""
 param([string]$Src, [string]$Harness, [string[]]$Cases)
 $ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition ((Get-Content -Raw -LiteralPath $Src) + "`n" + (Get-Content -Raw -LiteralPath $Harness))
+Add-Type -IgnoreWarnings -TypeDefinition ((Get-Content -Raw -LiteralPath $Src) + "`n" + (Get-Content -Raw -LiteralPath $Harness))
 [void][VideoPlayerCheckTest.Harness]::Main([string[]]$Cases)
 """
 
@@ -259,6 +259,29 @@ def made_up_cases():
     # 13. no log at all
     cases.append((NAMES, None, []))
     want.append(("an empty log: no verdict", "", ["no copy of the player started"]))
+    # 14. Windows: copies appending at once overwrite each other's lines (seen under
+    # Wine: 5 copies, 1 "Qt started" left), so Windows' own start times count the copies
+    e = [copies(15)[3]] + [x for x in one_list() if x[2] != "Qt started"]
+    cases.append((NAMES, [0, 3, 5, 9, 12], log(e)))
+    want.append(("lost start lines: Windows' start times count the copies", "PASS",
+                 ["one list of 5 in name order", "Windows started the 5 copies within 12 ms (3, 2, 4, 3 ms apart)"]))
+    # 15. no start line left at all: the other lines' own clocks still place the batches
+    e = [x for x in log(e) if "Qt started" not in x]
+    cases.append((NAMES, [0, 3, 5, 9, 12], e))
+    want.append(("no start line left: still read", "PASS", ["one list of 5 in name order", "Windows started the 5 copies"]))
+    # 16. a split whose late copies' start lines were lost still fails, by Windows' times
+    e = [(40, 40.0, "Qt started"), (60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"),
+         (301, 301.0, "open: 1 item(s)"), (320, 320.0, "file asked of mpv: {F}Part 20.mp4"),
+         (1900, 1900.0, "files from outside wait for the rest of their batch: 300 ms"),
+         (2160, 2160.0, "batch complete"), (2161, 2161.0, "open: 4 item(s)")]
+    cases.append((NAMES, [0, 450, 900, 1350, 1800], log(e)))
+    want.append(("a split with lost start lines fails, with Windows' spacing", "FAIL",
+                 ["2 parts (1 at 0.30 s, then 4 at 2.16 s", "Windows started the 5 copies within 1800 ms"]))
+    # 17. only one copy, as Windows saw it, and it listed one file
+    e = [(40, 40.0, "Qt started"), (60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"),
+         (301, 301.0, "open: 1 item(s)")]
+    cases.append((NAMES, [0], log(e)))
+    want.append(("one copy by Windows' count fails, saying so", "FAIL", ["only 1 of 5 copies started", "one copy started"]))
     return cases, want
 
 
