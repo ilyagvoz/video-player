@@ -221,8 +221,8 @@ step() {
 # step_cause <output file> <exit code> <result>: the one to three lines of a
 # failed step's output that say why it failed, chosen by the rules in
 # scripts/local/failure-causes.txt (the PC's build script reads the same
-# file), tidied and cut to 200 characters (300 with joined lines, as a
-# failed test's values). The summary prints them as "why:"
+# file), tidied and cut to 200 bytes (300 with joined lines, as a failed
+# test's values), never inside a letter. The summary prints them as "why:"
 # lines under the step's FAIL line, so the summary alone says what went
 # wrong. A line that the result itself already shows (the 4K step's) is left
 # out. Plain POSIX awk: macOS's awk is not GNU awk. In the C locale, as its
@@ -242,7 +242,15 @@ function tidy(s,   i, h) {
     if (h != "" && h != "/") { while ((i = index(s, h "/")) > 0) s = substr(s, 1, i - 1) "~/" substr(s, i + length(h) + 1) }
     return s
 }
-function cut(s, lim) { return length(s) > lim ? substr(s, 1, lim - 3) "..." : s }
+# head(s, n): the first n bytes of s, less a UTF-8 letter that the cut would split.
+function head(s, n,   i, c, need) {
+    s = substr(s, 1, n); i = length(s)
+    while (i > 0 && (c = substr(s, i, 1)) >= "\200" && c < "\300") i--
+    if (i == 0 || (c = substr(s, i, 1)) < "\300") return s
+    need = c >= "\360" ? 4 : c >= "\340" ? 3 : 2
+    return length(s) - i + 1 < need ? substr(s, 1, i - 1) : s
+}
+function cut(s, lim) { return length(s) > lim ? head(s, lim - 3) "..." : s }
 function take(a, c,   j) {
     if (c <= max) { for (j = 1; j <= c; j++) { pick[a[j]] = 1; shown++ } return }
     for (j = 1; j < max; j++) { pick[a[j]] = 1; shown++ }
@@ -345,7 +353,8 @@ set_last() { RESULTS[${#RESULTS[@]} - 1]="$1"; }
 # every test's whole output, a passed one's too; each block names its test
 # ("3/45 Test: tst_seek"). The ctest output is what ctest printed, for its
 # "The following tests did not run:" list. With --name, <output> is one test
-# program's own output. Each line is cut to 300 bytes. Plain POSIX awk:
+# program's own output. Each line is cut to 300 bytes, before a letter that
+# takes more than one (head), never inside it. Plain POSIX awk:
 # macOS's awk is not GNU awk. In the C locale, as its test runs it: in
 # Terminal's UTF-8 one, macOS's awk can stop at a byte that isn't UTF-8 in
 # some test's output, and the lines would be missing without a word.
@@ -356,7 +365,14 @@ test_notes() {
     LC_ALL=C awk -v name="$name" "$NOTES_AWK" "$@" 2>/dev/null
 }
 NOTES_AWK='
-function cut(s) { return length(s) > 300 ? substr(s, 1, 297) "..." : s }
+function head(s, n,   i, c, need) {
+    s = substr(s, 1, n); i = length(s)
+    while (i > 0 && (c = substr(s, i, 1)) >= "\200" && c < "\300") i--
+    if (i == 0 || (c = substr(s, i, 1)) < "\300") return s
+    need = c >= "\360" ? 4 : c >= "\340" ? 3 : 2
+    return length(s) - i + 1 < need ? substr(s, 1, i - 1) : s
+}
+function cut(s) { return length(s) > 300 ? head(s, 297) "..." : s }
 function tidy(s) { gsub(/\r/, "", s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
 function skipped(test, part, why,   k) {
     if (why == "") why = "no reason given"

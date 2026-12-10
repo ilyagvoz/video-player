@@ -215,6 +215,7 @@ silent_fn() { return 3; }
 noise_fn() { echo 'step one'; echo 'step   two done'; echo 'step three'; return 4; }
 colour_fn() { printf '\033[31merror:   colour   %s/private/file\033[0m\n' "$HOME"; return 1; }
 long_fn() { echo "error: $(printf 'x%.0s' $(seq 1 300))"; return 1; }
+letters_fn() { echo "error: $(printf '漢%.0s' $(seq 1 100))"; return 1; }
 fourk_fn() {
     echo '4K HEVC 10-bit, 20 s:'
     echo '  skipped: stand-in ffmpeg: can'"'"'t encode here'
@@ -303,6 +304,7 @@ step "Prints nothing" silent_fn check
 step "Prints no reason" noise_fn check
 step "Colour and home" colour_fn check
 step "Very long line" long_fn check
+step "Line of letters" letters_fn check
 step "4K decoding: decoder and processor use" fourk_fn check
 set_last "${RESULTS[${#RESULTS[@]} - 1]}: NOT MEASURED: no 4K clip could be made, so the app played nothing (stand-in) (details: dist/decoding-4k/decoding.md)"
 if [[ -z ${SKIP_LINGER:-} ]]; then
@@ -358,7 +360,7 @@ def run_mac(tmp, label, parts, summary, env_extra=None, awk=None, no_fifo=False,
         "C_CYAN='' C_GREEN='' C_RED='' C_YELLOW='' C_OFF=''",
     ]) + "\n"
     script = os.path.join(work, "harness.sh")
-    with open(script, "w") as f:
+    with open(script, "w", encoding="utf-8") as f:
         f.write(head + parts + ADDONS + OTHERS + CUTS + RUN + summary)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VP_", "BASH_COMPAT", "SKIP_LINGER"))}
     env.update(PATH=bin_dir + os.pathsep + env.get("PATH", "/usr/bin:/bin"), HOME=home, LC_ALL="C")
@@ -366,7 +368,7 @@ def run_mac(tmp, label, parts, summary, env_extra=None, awk=None, no_fifo=False,
         env["SKIP_LINGER"] = "1"
     env.update(env_extra or {})
     t0 = time.time()
-    r = subprocess.run([BASH, script], cwd=work, env=env, capture_output=True, text=True, timeout=50)
+    r = subprocess.run([BASH, script], cwd=work, env=env, capture_output=True, text=True, errors="replace", timeout=50)
     took = time.time() - t0
     summary_file = os.path.join(work, "dist", "local-build-summary.txt")
     text = read(summary_file) if os.path.exists(summary_file) else ""
@@ -459,6 +461,9 @@ def check_mac(label, r, text, detail, linger_txt=None):
     w = why("Very long line")
     expect("%s: a very long line cut to 200 characters" % label,
            len(w) == 1 and len(w[0]) == 200 and w[0].endswith("..."), "\n".join(w) + "\n" + detail)
+    w = why("Line of letters")
+    expect("%s: a long line of letters (three bytes each) is cut before a letter, not inside one" % label,
+           w == ["error: " + "\u6f22" * 63 + "..."], "\n".join(w) + "\n" + detail)
     w = why("4K decoding: decoder and processor use")
     expect("%s: a line the result already shows is left out; repeated lines once" % label,
            w == ["skipped: stand-in ffmpeg: can't encode here"], "\n".join(w) + "\n" + detail)
