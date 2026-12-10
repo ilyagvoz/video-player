@@ -41,7 +41,9 @@
   line names a file in this run's own Selected files folder (by its
   short or long name). A player you open meanwhile, on any other file, is
   neither counted nor closed, also if Windows gives it the id of a copy
-  that has quit: before closing, a copy's start time must still match.
+  that has quit: before closing, a copy's start time must still match, or,
+  for a later copy of the check's that got such an id, its command line,
+  read again, must name a file in that Selected files folder.
 
   Never hangs: the shell call has 20 s, the files 45 s, the close 10 s.
   Plain ASCII, for Windows PowerShell 5.1 (the C# part is C# 5).
@@ -468,6 +470,54 @@ public sealed class ProcessWatch {
         }
     }
 
+    // Whether the process now running with this id (start: when Windows
+    // created it) is still one of the check's own copies, to count its
+    // window and to close it: the very one the watch saw start, or a later
+    // copy that Windows gave the id of an earlier one of the check's copies
+    // that had quit (one that handed its file over): the watch never saw
+    // that one start, so its command line, read again now from that very
+    // process, must name a file in one of folders (this run's own
+    // "Selected files" folder). Any other process on a reused id, like a
+    // player someone opens meanwhile on another file, is never the check's.
+    public bool StillOwnNow(int id, DateTime start, string[] folders) {
+        if (SameStart(id, start)) return true;
+        lock (seen) {
+            DateTime s;
+            if (!seen.TryGetValue(id, out s) || s == DateTime.MinValue) return false;   // never one that started while it watched
+            if ((start - s).TotalMilliseconds < 1.0) return false;                          // not a later process
+        }
+        string commandLine = null;
+        try { commandLine = CommandLineReader(id, start); } catch { }
+        return NamesFileIn(commandLine, folders);
+    }
+
+    // Reads the command line of the process running with an id, if Windows
+    // created it at that start (else null). The step's tests, which have no
+    // Windows, put a stand-in here.
+    public Func<int, DateTime, string> CommandLineReader = CommandLineIfStartedAt;
+
+    // The command line of the process now running with this id, if it is the
+    // one Windows created at start: both are read through one handle, which
+    // keeps the id from passing on meanwhile, so the line is never another
+    // process's. Else null. (Process.StartTime is this creation time too.)
+    public static string CommandLineIfStartedAt(int pid, DateTime start) {
+        IntPtr h = IntPtr.Zero;
+        try {
+            h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return null;
+            long created, exited, kernel, user;
+            if (!GetProcessTimes(h, out created, out exited, out kernel, out user)) return null;
+            if (Math.Abs((DateTime.FromFileTime(created) - start).TotalMilliseconds) >= 1.0) return null;
+            return CommandLineOfHandle(h);
+        } catch {
+            return null;
+        } finally {
+            if (h != IntPtr.Zero) CloseHandle(h);
+        }
+    }
+    [DllImport("kernel32.dll")]
+    static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+
     // A folder's names to look for in a command line: as given, its short
     // (8.3) and its long name, each once. The temp folder can be given by
     // its short name (C:\Users\FIRSTN~1\...), and the shell hands a file
@@ -513,10 +563,20 @@ public sealed class ProcessWatch {
 
     static string CommandLineNow(int pid) {
         IntPtr h = IntPtr.Zero;
-        IntPtr buf = IntPtr.Zero;
         try {
             h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
             if (h == IntPtr.Zero) return null;
+            return CommandLineOfHandle(h);
+        } catch {
+            return null;
+        } finally {
+            if (h != IntPtr.Zero) CloseHandle(h);
+        }
+    }
+
+    static string CommandLineOfHandle(IntPtr h) {
+        IntPtr buf = IntPtr.Zero;
+        try {
             int size = 0;
             NtQueryInformationProcess(h, 60, IntPtr.Zero, 0, out size);   // ProcessCommandLineInformation
             if (size <= 0 || size > 1 << 20) return null;
@@ -530,7 +590,6 @@ public sealed class ProcessWatch {
             return null;
         } finally {
             if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
-            if (h != IntPtr.Zero) CloseHandle(h);
         }
     }
 }
@@ -713,6 +772,16 @@ function Own-Now($watch) {
     return @(Own-Ids $watch)
 }
 
+# Whether the copy now running with this id, which Windows created at
+# $start, is still one of the check's own: the very process the watch saw
+# start, or a later copy of the check's that Windows gave the id of one that
+# had quit, if its command line, read again from that process, names a file
+# in this run's own Selected files folder. Before its window counts, and
+# before it is closed.
+function Still-Own($watch, $id, $start) {
+    return $watch.StillOwnNow([int]$id, [datetime]$start, [string[]]$script:OwnFolders)
+}
+
 function Read-Shared($path) {
     try {
         $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
@@ -878,7 +947,7 @@ try {
     # other's on Windows), so the windows on screen are counted too.
     $windowed = @($ours | Where-Object {
         try { $wp = Get-Process -Id $_ -ErrorAction Stop
-              ($wp.MainWindowHandle -ne [IntPtr]::Zero) -and $watch.SameStart($_, $wp.StartTime) } catch { $false } })
+              ($wp.MainWindowHandle -ne [IntPtr]::Zero) -and (Still-Own $watch $_ $wp.StartTime) } catch { $false } })
     Write-Host "  Copies with a window of their own now: $($windowed.Count)"
     if ($windowed.Count -gt 1 -and $reading.Verdict -ne 'FAIL') {
         Done 'FAIL' "$($windowed.Count) copies of the player have a window each, instead of handing their files to one"
@@ -899,9 +968,10 @@ try {
         try {
             $p = Get-Process -Id $id -ErrorAction Stop
             if ($p.Path -and -not (Same-Path $p.Path $AppExe)) { continue }
-            # The very process the watch saw start, not a later one that
-            # Windows gave the same id (like a player you opened since).
-            if (-not $watch.SameStart($id, $p.StartTime)) { continue }
+            # The very process the watch saw start, or a later copy on this
+            # run's own files; never another process that Windows gave the
+            # same id (like a player you opened since).
+            if (-not (Still-Own $watch $id $p.StartTime)) { continue }
             $left += $p
         } catch { }
     }

@@ -21,7 +21,11 @@ And it runs the script's own choice of which copies of the player are the
 check's (ProcessWatch.Own: counted, and closed at the end): a player
 someone opens meanwhile on another file is neither, also when the shell
 started the check's copies from another process, and a split selection
-still fails then.
+still fails then. Before a copy's window counts and before it is closed
+(ProcessWatch.StillOwnNow), it must still be the check's: the very process
+the watch saw start, or a later copy of the check's that Windows gave the
+id of one that quit, whose command line, read again, names a file in the
+check's own folder; a player on another file never is, also on a reused id.
 It also checks that the script is plain ASCII and that its C# is C# 5
 (Windows PowerShell 5.1 compiles Add-Type with the .NET Framework's C# 5
 compiler), and, where PowerShell 7 is installed (GitHub's Linux runners
@@ -74,6 +78,7 @@ public static class Harness {
     public static int Main(string[] args) {
         if (args.Length > 0 && args[0] == "--own") return Own(args);
         if (args.Length > 0 && args[0] == "--same") return Same(args);
+        if (args.Length > 0 && args[0] == "--still") return Still(args);
         if (args.Length > 0 && args[0] == "--names") return Names(args);
         foreach (string file in args) {
             string[] all = System.IO.File.ReadAllLines(file);
@@ -151,6 +156,42 @@ public static class Harness {
                 if (f[1] == "before") w.Record(id, System.DateTime.MinValue, 1, null, null);
                 else if (f[1] != "-") w.Record(id, t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture)), 1, null, null);
                 got.Add(w.SameStart(id, t0.AddMilliseconds(double.Parse(f[2], System.Globalization.CultureInfo.InvariantCulture))) ? "yes" : "no");
+            }
+            System.Console.WriteLine(string.Join(",", got.ToArray()));
+        }
+        return 0;
+    }
+
+    // Whether the process running now with an id is still one of the check's
+    // copies (to count its window, and to close it). A case file: line 1 the
+    // check's folders, "|" between; then one line a process, "id<TAB>start ms
+    // as the watch noted it ('-': never seen; 'before': there before the
+    // watch)<TAB>start ms of the one running now<TAB>its command line now
+    // ('-': unreadable)". The command line is only given for that very start,
+    // as Windows reads it through one handle. Out: one line a case, "yes" or "no" each, ",".
+    static int Still(string[] args) {
+        for (int a = 1; a < args.Length; a++) {
+            string[] all = System.IO.File.ReadAllLines(args[a]);
+            string[] folders = all[0].Split('|');
+            VideoPlayerCheck.ProcessWatch w = new VideoPlayerCheck.ProcessWatch("vp-check-test-no-such-process");
+            w.Stop();
+            System.DateTime t0 = new System.DateTime(2026, 12, 10, 12, 0, 0);
+            System.Collections.Generic.Dictionary<int, string> lines = new System.Collections.Generic.Dictionary<int, string>();
+            System.Collections.Generic.Dictionary<int, System.DateTime> starts = new System.Collections.Generic.Dictionary<int, System.DateTime>();
+            w.CommandLineReader = delegate(int pid, System.DateTime start) {
+                string c; System.DateTime s;
+                return lines.TryGetValue(pid, out c) && starts.TryGetValue(pid, out s) && s == start ? c : null;
+            };
+            System.Collections.Generic.List<string> got = new System.Collections.Generic.List<string>();
+            for (int i = 1; i < all.Length; i++) {
+                string[] f = all[i].Split('\t');
+                int id = int.Parse(f[0]);
+                if (f[1] == "before") w.Record(id, System.DateTime.MinValue, 1, null, null);
+                else if (f[1] != "-") w.Record(id, t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture)), 1, null, null);
+                System.DateTime now = t0.AddMilliseconds(double.Parse(f[2], System.Globalization.CultureInfo.InvariantCulture));
+                starts[id] = now;
+                lines[id] = f[3] == "-" ? null : f[3];
+                got.Add(w.StillOwnNow(id, now, folders) ? "yes" : "no");
             }
             System.Console.WriteLine(string.Join(",", got.ToArray()));
         }
@@ -514,6 +555,45 @@ def check_same(reader):
         expect("same process: " + name, g == want, "got %s" % g)
 
 
+def check_still(reader):
+    """Before its window counts and before it is closed, a copy must still be the check's:
+    the very process the watch saw start, or a later copy on the check's own files."""
+    own_file = '"%s" "%s\\Part 1.mp4"' % (EXE, SEL)
+    cases = [
+        ("the copy that still runs counts and is closed", [(100, "15", "15", "-")], "yes"),
+        ("a later copy of the check's that Windows gave the id of one that quit counts and is closed",
+         [(101, "15", "900", own_file)], "yes"),
+        ("so does one on the short name of the check's folder",
+         [(102, "15", "900", '"%s" "%s\\PART20~1.MP4"' % (EXE, SEL_SHORT))], "yes"),
+        ("a player on another file that got the id of a copy that quit is left alone", [(103, "15", "41000", HOLIDAY)], "no"),
+        ("a later process on that id whose command line can't be read is left alone", [(104, "15", "900", "-")], "no"),
+        ("a later process on a folder whose name only starts the same is left alone",
+         [(105, "15", "900", '"%s" "%s 2\\Part 1.mp4"' % (EXE, SEL))], "no"),
+        ("a later process on the check's folder itself, no file in it, is left alone",
+         [(106, "15", "900", '"%s" "%s\\"' % (EXE, SEL))], "no"),
+        ("a later process on the same folder name elsewhere is left alone",
+         [(107, "15", "900", '"%s" "D:\\Copies\\Selected files\\Part 1.mp4"' % EXE)], "no"),
+        ("an id the watch never saw start is left alone, whatever its command line", [(108, "-", "900", own_file)], "no"),
+        ("a process on an id that was there before the check is left alone, whatever its command line",
+         [(109, "before", "900", own_file)], "no"),
+        ("a process that started before the copy the watch saw is no later copy", [(110, "900", "15", own_file)], "no"),
+    ]
+    files = []
+    for i, (_, procs, _) in enumerate(cases):
+        path = os.path.join(reader.work, "still-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("|".join(FOLDERS) + "\n")
+            for p in procs:
+                f.write("\t".join(str(x) for x in p) + "\n")
+        files.append(path)
+    got = reader.run(["--still"] + files).split()
+    if len(got) != len(cases):
+        expect("still the check's: the harness answered every case", False, " ".join(got))
+        return
+    for (name, _, want), g in zip(cases, got):
+        expect("still the check's: " + name, g == want, "got %s" % g)
+
+
 def check_names(reader):
     """The check's folder by every name the shell may hand a file over by."""
     tmp_short = "C:\\Users\\FIRSTN~1\\AppData\\Local\\Temp\\vp-check-1\\explorer\\Selected files"
@@ -674,12 +754,16 @@ def check_script_text(text):
            and text.count(names) == 1 and text.count("$OwnFolders =") == 2
            and text.index("$sel = Join-Path $WorkDir 'Selected files'") < text.index(names)
            < text.index("$watch = New-Object VideoPlayerCheck.ProcessWatch"))
-    # Before it counts a window or closes a copy, the process must be the one
-    # the watch saw start (ProcessWatch.SameStart, run above): Windows reuses ids.
-    expect("the script closes, and counts a window of, a copy only while its start time still matches",
-           text.count("$watch.SameStart(") == 2
-           and "if (-not $watch.SameStart($id, $p.StartTime)) { continue }\n            $left += $p" in text
-           and "($wp.MainWindowHandle -ne [IntPtr]::Zero) -and $watch.SameStart($_, $wp.StartTime)" in text)
+    # Before it counts a window or closes a copy, the process must still be the
+    # check's (ProcessWatch.StillOwnNow, run above): the one the watch saw start,
+    # or a later copy on its own files that got a reused id. Windows reuses ids.
+    still = re.search(r"^function Still-Own\(\$watch, \$id, \$start\) \{\n(.*?)\n\}$", text, re.S | re.M)
+    expect("the script closes, and counts a window of, a copy only while it is still the check's",
+           still is not None
+           and still.group(1).strip() == "return $watch.StillOwnNow([int]$id, [datetime]$start, [string[]]$script:OwnFolders)"
+           and "$watch.SameStart(" not in text and text.count("Still-Own $watch") == 2
+           and "if (-not (Still-Own $watch $id $p.StartTime)) { continue }\n            $left += $p" in text
+           and "($wp.MainWindowHandle -ne [IntPtr]::Zero) -and (Still-Own $watch $_ $wp.StartTime)" in text)
 
 
 PWSH_GLUE = r"""
@@ -696,6 +780,13 @@ $w.Record(101, $t0.AddMilliseconds(10), $PID, $null, $null)
 $OwnFolders = @('C:\T\Selected files')
 'ids=' + ((Own-Ids $w) -join ',')
 'now=' + ((Own-Now $w) -join ',')
+# Windows gave copy 100's id to a later process: the check's own next copy, or a player on another file.
+$later = $t0.AddSeconds(2)
+$w.CommandLineReader = [Func[int, DateTime, string]]{ param($id, $start)
+    if ($id -eq 100 -and $start -eq $later) { return '"C:\VP\VideoPlayer.exe" "C:\T\Selected files\Part 1.mp4"' }
+    if ($id -eq 101 -and $start -eq $later) { return '"C:\VP\VideoPlayer.exe" "C:\Users\a\Videos\Holiday.mp4"' }
+    return $null }
+'still=' + (@((Still-Own $w 100 $t0), (Still-Own $w 100 $later), (Still-Own $w 101 $later), (Still-Own $w 900 $later)) -join ',')
 """
 
 
@@ -703,10 +794,10 @@ def check_pwsh_glue(work, text):
     """The script's own PowerShell functions that pick the copies, run in PowerShell 7."""
     pwsh = shutil.which("pwsh")
     if not pwsh:
-        print("note: no PowerShell 7 here: the script's Own-Ids and Own-Now were not run")
+        print("note: no PowerShell 7 here: the script's Own-Ids, Own-Now and Still-Own were not run")
         return
-    m = re.search(r"^(\$OwnFolders = @\(\)\nfunction Own-Ids.*?^function Own-Now.*?^\}\n)", text, re.S | re.M)
-    expect("the script's Own-Ids and Own-Now are there", m is not None)
+    m = re.search(r"^(\$OwnFolders = @\(\)\nfunction Own-Ids.*?^function Own-Now.*?^function Still-Own.*?^\}\n)", text, re.S | re.M)
+    expect("the script's Own-Ids, Own-Now and Still-Own are there", m is not None)
     if not m:
         return
     funcs = os.path.join(work, "own-funcs.ps1")
@@ -721,8 +812,10 @@ def check_pwsh_glue(work, text):
     r = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", runner, "-Src", src, "-Funcs", funcs],
                        capture_output=True, text=True, timeout=120)
     out = r.stdout.split()
-    expect("PowerShell: Own-Ids and Own-Now keep the check's copies and leave a player on another file",
-           r.returncode == 0 and out == ["ids=100,101", "now=100,101"], (r.stdout + r.stderr).strip()[-600:])
+    expect("PowerShell: Own-Ids and Own-Now keep the check's copies and leave a player on another file; "
+           "Still-Own keeps a later copy of the check's on a reused id, and leaves a player on another file",
+           r.returncode == 0 and out == ["ids=100,101", "now=100,101", "still=True,True,False,False"],
+           (r.stdout + r.stderr).strip()[-600:])
 
 
 def check_pwsh_parse(work):
@@ -762,6 +855,7 @@ def main():
             check_made_up(reader)
             check_own(reader)
             check_same(reader)
+            check_still(reader)
             check_names(reader)
             check_fixtures(reader)
             if args.app:
