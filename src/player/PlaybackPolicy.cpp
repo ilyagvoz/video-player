@@ -52,6 +52,29 @@ QString codecListWithout(const QString &codecs, const QStringList &remove)
     return kept.join(QLatin1Char(','));
 }
 
+QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision)
+{
+    if (dolbyVision)
+        return {};
+    const auto untagged = [&](const char *key) {
+        const QString v = decoderParams.value(QLatin1String(key)).toString();
+        return v.isEmpty() || v == QLatin1String("auto");
+    };
+    if (decoderParams.isEmpty() || !untagged("gamma"))
+        return {};
+    // HDR data: the mastering display's peak, or the brightest pixel's.
+    const bool hdrData = decoderParams.value(QStringLiteral("max-luma")).toDouble() > 0
+                         || decoderParams.value(QStringLiteral("max-cll")).toDouble() > 0;
+    if (!hdrData)
+        return {};
+    QString filter = QStringLiteral("format=gamma=pq");
+    if (untagged("primaries"))
+        filter += QStringLiteral(":primaries=bt.2020");
+    if (untagged("colormatrix"))
+        filter += QStringLiteral(":colormatrix=bt.2020-ncl");
+    return filter;
+}
+
 bool isSoftwareGlRenderer(const QByteArray &glRenderer)
 {
     static const char *const kSoftware[] = {

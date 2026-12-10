@@ -70,9 +70,31 @@ Without frame measuring, BT.2390 puts 1000 cd/m2 at the screen's white and
 there; clipped, it is exactly 0.
 
 Each clip plays as the first file of a new window, and the clips once more
-one after another in one window. libmpv before 0.38 (Linux CI) keeps the
+one after another in one window (with an HDR10 clip that lost its tags
+between SDR ones: the next file gets its own colours back). libmpv before 0.38 (Linux CI) keeps the
 first file's colours when only the colours change from one file to the
 next (mpv fixed that in 0.38), so that part skips there.
+
+## HDR10 that lost its colour tags
+
+Some converters and muxers drop a file's colour tags (transfer, primaries,
+matrix) but keep the HDR10 metadata in the stream (mastering display,
+content light level). mpv then guesses an SDR picture and shows it grey and
+washed out (the "HDR read as SDR" row above). That metadata only goes with
+HDR10, so when the decoder reports it and no transfer tag
+(`video-dec-params`: `gamma` "auto" with `max-luma` or `max-cll`), the app
+shows the file as HDR10: PQ, and BT.2020 for the primaries and matrix that
+are untagged too (`playback::untaggedHdr10Filter()`, applied by
+`MpvPlayer::checkUntaggedHdr()` as a `format` video filter for that file
+alone). Tags the file has are kept; a file with no HDR metadata, such as a
+10-bit SDR encode without tags, is left alone; so is Dolby Vision.
+
+The filter is set when the decoder's first report arrives, so the first
+picture or two may show the guessed colours. With libmpv before 0.38 the
+change never reaches the screen (the same "colours only" limit as above),
+so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have
+newer libmpv. A file with no tags and no HDR metadata can't be told from
+SDR, and stays as mpv guesses.
 
 Not covered here: hardware decoders (CI machines have none) and Dolby
 Vision metadata in the stream (the clip carries only its configuration

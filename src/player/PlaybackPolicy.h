@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 
 #include "WindowsPaths.h"
 
@@ -47,6 +48,22 @@ QString codecListWithout(const QString &codecs, const QStringList &remove);
 /// full renderer showed some formats black or misshapen on them; its simple
 /// mode (gpu-dumb-mode) drew them all correctly.
 bool isSoftwareGlRenderer(const QByteArray &glRenderer);
+
+/// The `vf` value that shows an HDR10 video whose file lost its colour tags
+/// as HDR10, or empty to leave the video as mpv shows it.
+///
+/// `decoderParams` is mpv's `video-dec-params` (what the decoder says, before
+/// mpv guesses anything). HDR10 is PQ brightness with BT.2020 colours, and its
+/// files carry mastering-display or content-light data (max-luma, max-cll).
+/// When a file has that data but no transfer tag (gamma "auto"), it was
+/// HDR10 whose tags a converter or muxer dropped: mpv would guess an SDR
+/// picture (BT.1886) and show it grey and washed out. The returned mpv
+/// `format` filter puts PQ back, and BT.2020 for the primaries and matrix
+/// that are untagged too; tags the file has are kept. A file with any
+/// transfer tag, or with no HDR data, is left alone, so a 10-bit SDR file
+/// without tags (common) is never darkened. `dolbyVision`: a Dolby Vision
+/// stream, whose own metadata decides its colours; left alone.
+QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision);
 
 /// Watches one file's start: did the hardware decoder fail before showing a
 /// single frame, so mpv switched to software? Feed it mpv's events in order.

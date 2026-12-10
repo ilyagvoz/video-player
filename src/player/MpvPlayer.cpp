@@ -59,6 +59,7 @@ enum PropertyId : quint64 {
     PropVideoParams,
     PropHwdecCurrent,
     PropEofReached,
+    PropVideoDecParams,
 };
 static_assert(PropDuration == MpvPlayer::kLengthReportId);
 static_assert(PropVideoParams == MpvPlayer::kVideoSizeReportId);
@@ -440,6 +441,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
     mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoDecParams, "video-dec-params", MPV_FORMAT_NODE);
     if (mode == Mode::Render)
         mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
 
@@ -1910,6 +1912,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             emit videoSizeSettled();
         }
         break;
+    case PropVideoDecParams:
+        if (has && m_colourCheckedGeneration != m_fileGeneration)
+            checkUntaggedHdr(nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap());
+        break;
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_atEnd) {
@@ -1926,6 +1932,40 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     default:
         break;
     }
+}
+
+void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
+{
+    // HDR10 that lost its colour tags (playback::untaggedHdr10Filter()):
+    // once per file, as soon as the decoder says what the file declares.
+    if (decoderParams.isEmpty())
+        return;
+    const quint64 generation = m_fileGeneration;
+    m_colourCheckedGeneration = generation;
+    if (playback::untaggedHdr10Filter(decoderParams, false).isEmpty())
+        return;
+    // Dolby Vision decides its own colours: ask without waiting (mpv 0.38
+    // and newer name its profile; older ones have no such property).
+    readMpvProperty(QStringLiteral("current-tracks/video/dolby-vision-profile"), this,
+                    [this, generation, decoderParams](const QVariant &dolbyVision) {
+        if (generation != m_fileGeneration)
+            return;
+        const QString filter = playback::untaggedHdr10Filter(decoderParams, dolbyVision.isValid());
+        if (filter.isEmpty())
+            return;
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] colours: HDR10 data but no colour tags; shown as HDR10 (%1)")
+                            .arg(filter));
+        // For this file only. Writing the file-local option first makes mpv
+        // keep the filter list as it is now (none) and put it back when the
+        // file ends; that write alone changes nothing on screen (the same
+        // value), and the "vf set" command then applies the filter at once.
+        const char *none = "";
+        mpv_set_property_async(m_mpv, kOtherReply, "file-local-options/vf", MPV_FORMAT_STRING, &none);
+        const QByteArray value = filter.toUtf8();
+        const char *cmd[] = {"vf", "set", value.constData(), nullptr};
+        mpv_command_async(m_mpv, kOtherReply, cmd);
+    });
 }
 
 void MpvPlayer::readVideoParams()

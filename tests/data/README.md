@@ -211,4 +211,6 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | hdr_sdr_control.mp4 | H.264 320x180, 1 s: a 5x3 grid of flat patches (black, greys, white, colours, skin) with known colours (tst_hdr_colour). Written by `python3 -I make_hdr_clips.py .` |
 | hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
 | hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
+| hdr_pq_untagged.mkv | hdr_pq's picture and HDR10 metadata with every colour tag lost, in the stream and the MKV |
+| hdr_sdr10_untagged.mkv | the SDR picture as 10-bit HEVC with no colour tags and no HDR metadata (BT.601 matrix, as mpv assumes for its size) |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |

@@ -197,6 +197,56 @@ private slots:
         QCOMPARE(isSoftwareGlRenderer(renderer), software);
     }
 
+    // HDR10 that lost its colour tags is shown as HDR10; everything else as
+    // mpv shows it. The maps are mpv's video-dec-params as libmpv 0.37 and
+    // 0.42 report them (gamma etc. "auto" when the file says nothing).
+    void untaggedHdr10_data()
+    {
+        QTest::addColumn<QVariantMap>("params");
+        QTest::addColumn<bool>("dolbyVision");
+        QTest::addColumn<QString>("filter");
+        const auto params = [](const char *gamma, const char *primaries, const char *matrix, double maxLuma,
+                               double maxCll) {
+            QVariantMap m{{QStringLiteral("pixelformat"), QStringLiteral("yuv420p10")},
+                          {QStringLiteral("gamma"), QLatin1String(gamma)},
+                          {QStringLiteral("primaries"), QLatin1String(primaries)},
+                          {QStringLiteral("colormatrix"), QLatin1String(matrix)},
+                          {QStringLiteral("colorlevels"), QStringLiteral("limited")}};
+            if (maxLuma > 0)
+                m.insert(QStringLiteral("max-luma"), maxLuma);
+            if (maxCll > 0)
+                m.insert(QStringLiteral("max-cll"), maxCll);
+            return m;
+        };
+        const QString all = QStringLiteral("format=gamma=pq:primaries=bt.2020:colormatrix=bt.2020-ncl");
+        QTest::newRow("HDR10, tags lost, mastering data kept")
+            << params("auto", "auto", "auto", 1000, 1000) << false << all;
+        QTest::newRow("HDR10, tags lost, only content light level")
+            << params("auto", "auto", "auto", 0, 400) << false << all;
+        QTest::newRow("HDR10, tags lost, only the mastering display")
+            << params("auto", "auto", "auto", 4000, 0) << false << all;
+        QTest::newRow("transfer lost, primaries and matrix kept")
+            << params("auto", "bt.2020", "bt.2020-ncl", 1000, 0) << false << QStringLiteral("format=gamma=pq");
+        QTest::newRow("tagged HDR10") << params("pq", "bt.2020", "bt.2020-ncl", 1000, 1000) << false << QString();
+        QTest::newRow("tagged HLG with metadata") << params("hlg", "bt.2020", "bt.2020-ncl", 1000, 0) << false
+                                                  << QString();
+        QTest::newRow("tagged SDR with metadata") << params("bt.1886", "bt.709", "bt.709", 100, 0) << false
+                                                  << QString();
+        QTest::newRow("10-bit SDR, no tags, no HDR data") << params("auto", "auto", "auto", 0, 0) << false
+                                                          << QString();
+        QTest::newRow("Dolby Vision, tags lost") << params("auto", "auto", "auto", 1000, 1000) << true << QString();
+        QTest::newRow("nothing reported") << QVariantMap() << false << QString();
+        QVariantMap noKeys{{QStringLiteral("max-luma"), 1000.0}};
+        QTest::newRow("older mpv without colour keys") << noKeys << false << all;
+    }
+    void untaggedHdr10()
+    {
+        QFETCH(QVariantMap, params);
+        QFETCH(bool, dolbyVision);
+        QFETCH(QString, filter);
+        QCOMPARE(untaggedHdr10Filter(params, dolbyVision), filter);
+    }
+
     // The ProRes log from GitHub's macOS machine, shortened.
     void detectorCountsFailureBeforeFirstFrame()
     {
