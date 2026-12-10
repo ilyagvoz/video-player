@@ -2291,6 +2291,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
         QCOMPARE(names(m_window->playlist()), sorted);
 
+        // From another folder, also one inside this one: a new list.
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("sub")));
+        QVERIFY(make("sub/x.mp4", 0) && make("sub/y.mp4", 1 << 20));
+        m_window->openFromOutside({dir.filePath("sub/x.mp4")}, FolderScan::Order::AsGiven);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("x.mp4"), 10000);
+        QCOMPARE(names(m_window->playlist()), QStringList({"y.mp4", "x.mp4"}));
+        m_window->openFromOutside({dir.filePath("b big.mp4")}, FolderScan::Order::AsGiven);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
+        QCOMPARE(names(m_window->playlist()), sorted);
+        m_window->openFromOutside({dir.filePath("sub")}, FolderScan::Order::AsGiven);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("y.mp4"), 10000);
+        QCOMPARE(names(m_window->playlist()), QStringList({"y.mp4", "x.mp4"}));
+        m_window->openFromOutside({dir.filePath("b big.mp4")}, FolderScan::Order::AsGiven);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
+
         // Added while one plays: sorted in, and the same one plays on.
         QVERIFY(make("d huge.mp4", 5 << 20));
         m_window->addFiles({dir.filePath("d huge.mp4")});
