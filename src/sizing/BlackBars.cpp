@@ -409,4 +409,18 @@ Decision atMost(const Decision &later, const Decision &earlier)
     return d;
 }
 
+bool withinEdgeMargin(const QMargins &later, const Decision &inForce)
+{
+    if (later.isNull())
+        return false;
+    for (int side = 0; side < 4; ++side) {
+        const int cut = sideOf(later, side);
+        const int bar = sideOf(inForce.bars, side);
+        const int trim = sideOf(inForce.trim, side);
+        if (cut > trim || (cut < trim && (cut < bar || trim - cut > kEdgeMargin)))
+            return false;
+    }
+    return true;
+}
+
 } // namespace blackbars
