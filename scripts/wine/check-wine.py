@@ -72,6 +72,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -120,8 +121,71 @@ def run(args, timeout=120, env=None, log_to=None):
     return rc, out, time.monotonic() - t0
 
 
+# Every X tool these checks start gets a time limit: one that never returns
+# (ImageMagick's import once sat still for 75 minutes on a black clip, until
+# it was ended by hand) must cost one check, not the run.
+SH_TIMEOUT = 30.0
+
+
+def bounded(args, timeout):
+    """Runs `args`; returns (exit code, stdout, stderr), or raises
+    subprocess.TimeoutExpired once `timeout` s have passed and the tool, with
+    anything it started (its own process group), has been ended."""
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        raise
+    return p.returncode, out, err
+
+
 def sh(*a):
-    return subprocess.run(a, capture_output=True, text=True, errors="replace").stdout.strip()
+    """A short X or font tool's output; "" if it didn't return in SH_TIMEOUT s
+    (ended, and said in the log)."""
+    try:
+        return bounded(a, SH_TIMEOUT)[1].strip()
+    except subprocess.TimeoutExpired:
+        note(f"{' '.join(a)}: did not return within {SH_TIMEOUT:.0f} s; ended it")
+        return ""
+
+
+# A screenshot that doesn't return in this many seconds is ended and taken
+# once more; if that one hangs too, the check it was for fails with the reason.
+# (import -window <id> of a window that has just closed prints "no window
+# with specified ID exists" and then never returns: a short clip's app can
+# quit between the check that it runs and the screenshot.)
+GRAB_TIMEOUT = 20.0
+
+
+def grab(window, path, what, alive=None):
+    """Photographs an X window ("root": the whole screen) into `path` with
+    ImageMagick's import. `alive`, if given, says whether the window can
+    still be there: no try is made once it says no. Returns None, or why no
+    picture was taken."""
+    for attempt in (1, 2):
+        if alive is not None and not alive():
+            return ("the window closed before the screenshot" if attempt == 1 else
+                    f"the window closed while the screenshot was taken (import didn't return "
+                    f"within {GRAB_TIMEOUT:.0f} s)")
+        if os.path.exists(path):
+            os.remove(path)   # never read what a try that was ended left behind
+        try:
+            rc, _, err = bounded(["import", "-window", window, path], GRAB_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            note(f"{what}: screenshot try {attempt} did not return within {GRAB_TIMEOUT:.0f} s; ended it")
+            continue
+        if rc != 0 or not os.path.exists(path):
+            return f"import failed (exit {rc}): {err.strip()[:200]}"
+        return None
+    if os.path.exists(path):
+        os.remove(path)
+    return f"the screenshot (import) did not return within {GRAB_TIMEOUT:.0f} s, twice"
 
 
 def reg_query(key, value=None):
@@ -319,6 +383,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
         p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
     picture = None
     tries = []
+    no_grab = None
     if is_video and clip.get("control") != "unplayable" and not refused:
         # wait for the first frame to reach the renderer, then photograph the
         # window; try again a few times while it plays (a 4K frame can take a
@@ -334,7 +399,10 @@ def play_one(a, exe, clip, clips_dir, outdir):
         for _ in range(8):
             if not w or p.poll() is not None:
                 break
-            subprocess.run(["import", "-window", w, shot + ".try.png"], capture_output=True)
+            why = grab(w, shot + ".try.png", f"play {name}", alive=lambda: p.poll() is None)
+            if why and "import failed" not in why:
+                no_grab = why
+                break   # it hung twice, or the app has quit: no third wait
             try:
                 st = picture_stats(shot + ".try.png")
             except Exception as e:  # noqa: BLE001 - reported, not fatal
@@ -381,7 +449,9 @@ def play_one(a, exe, clip, clips_dir, outdir):
     if has_audio and not r["ao"]:
         r["problems"].append("no sound decoded")
     if is_video:
-        if not picture or "error" in picture:
+        if no_grab and (not picture or "error" in picture):
+            r["problems"].append(f"no picture of the window taken while it played: {no_grab}")
+        elif not picture or "error" in picture:
             r["problems"].append("no picture of the window taken while it played")
         elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
             r["problems"].append(f"window shows a black or flat picture ({picture})")
@@ -511,8 +581,14 @@ def black(c):
     return c[0] < 40 and c[1] < 40 and c[2] < 40
 
 
-def shot(w, path):
-    subprocess.run(["import", "-window", "root", path], capture_output=True)
+def shot(w, path, what):
+    """The window `w`, cut from a screenshot of the screen. None if no
+    screenshot could be taken: then the check `what` is logged as failed,
+    with the reason, and the caller skips it."""
+    why = grab("root", path, what)
+    if why:
+        log(False, what, "no screenshot: " + why)
+        return None
     x, y, ww, hh = geom(w)
     img = Image.open(path).convert("RGB").crop((x, y, x + ww, y + hh))
     img.save(path)
@@ -591,7 +667,9 @@ def onscreen(w):
 
 def check_fill(w, name, video, shots):
     quiet(2.8)
-    img = shot(w, os.path.join(shots, name + ".png"))
+    img = shot(w, os.path.join(shots, name + ".png"), f"{name}: picture fills the window keeping its shape")
+    if img is None:
+        return
     box = picture_box(img)
     W, H = img.size
     if not box:
@@ -681,14 +759,18 @@ def check_fitted(w, c, v, shots, what):
     ok, d = onscreen(w)
     log(ok, f"{what} {c}: window and title bar inside the free screen area", d)
     quiet(2.8)
-    img = shot(w, os.path.join(shots, what.replace(" ", "_").lower() + "_" + c + ".png"))
-    e = edge_black(img)
-    if c == "color_40x3200.mp4":
-        note(f"{what} {c}: very thin picture, side bars expected (edges black t{e[0]} b{e[1]} l{e[2]} r{e[3]}, "
-             f"window {g[2]}x{g[3]})")
+    thin = c == "color_40x3200.mp4"
+    img = shot(w, os.path.join(shots, what.replace(" ", "_").lower() + "_" + c + ".png"),
+               f"{what} {c}: " + ("side bars only" if thin else "no black bars"))
+    e = edge_black(img) if img is not None else None
+    if thin:
+        if e is not None:
+            note(f"{what} {c}: very thin picture, side bars expected (edges black t{e[0]} b{e[1]} l{e[2]} "
+                 f"r{e[3]}, window {g[2]}x{g[3]})")
     else:
-        log(sum(e) == 0, f"{what} {c}: no black bars",
-            f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]}")
+        if e is not None:
+            log(sum(e) == 0, f"{what} {c}: no black bars",
+                f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]}")
         l, r, t, b = frame_extents(w)
         wx2, wy2, waw2, wah2 = workarea()
         slack_w = waw2 - (g[2] + l + r)
@@ -874,12 +956,14 @@ def phase_bars(a):
             g2 = geom(w)
             log(g2 == g, f"Fit {c}: the window keeps its size while the look goes on", f"{g2} vs {g}")
             g = g2
-        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
-        e = edge_black(img)
-        got = g[2] / g[3]
-        log(sum(e) == 0 and abs(got - shape) / shape < 0.02, f"Fit {c}: bars in the picture trimmed, no black edge",
-            f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
-            f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
+        trimmed = f"Fit {c}: bars in the picture trimmed, no black edge"
+        img = shot(w, os.path.join(shots, "fit_" + c + ".png"), trimmed)
+        if img is not None:
+            e = edge_black(img)
+            got = g[2] / g[3]
+            log(sum(e) == 0 and abs(got - shape) / shape < 0.02, trimmed,
+                f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
+                f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
         rc = quit_app(w, p)
         log(rc == 0, f"Fit {c}: closing the window quits the app cleanly", f"exit {rc}")
 
@@ -1111,7 +1195,12 @@ def main():
     for ph in a.phases.split(","):
         print(f"== {ph}", flush=True)
         t0 = time.monotonic()
-        if PHASES[ph](a) is False:
+        try:
+            ok = PHASES[ph](a) is not False
+        except Exception as e:  # noqa: BLE001 - e.g. an X query that timed out and returned ""
+            log(False, f"{ph} phase ran to its end", f"stopped by {type(e).__name__}: {e}")
+            ok = False
+        if not ok:
             print(f"== {ph} failed; the phases after it need it", flush=True)
             timings[ph] = round(time.monotonic() - t0, 1)
             break

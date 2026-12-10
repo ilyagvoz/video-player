@@ -58,6 +58,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -104,8 +105,26 @@ def run(args, timeout=120, env=None, log_to=None):
     return rc, out, time.monotonic() - t0
 
 
+# As in check-wine.py: an X tool that never returns (xdotool's --sync waits
+# for the window manager) must cost one check, not the run.
+SH_TIMEOUT = 30.0
+
+
 def sh(*a):
-    return subprocess.run(a, capture_output=True, text=True, errors="replace").stdout.strip()
+    """A short X tool's output; "" if it didn't return in SH_TIMEOUT s (ended,
+    and said in the log)."""
+    p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                         start_new_session=True)
+    try:
+        return p.communicate(timeout=SH_TIMEOUT)[0].strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)   # with anything it started
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        note(f"{' '.join(a)}: did not return within {SH_TIMEOUT:.0f} s; ended it")
+        return ""
 
 
 def reg_query(key, value=None, recurse=False):
