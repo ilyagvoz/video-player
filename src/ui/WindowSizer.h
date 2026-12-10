@@ -9,6 +9,7 @@
 #include <QTimer>
 
 class MpvPlayer;
+class PictureTrim;
 class QScreen;
 class QWidget;
 
@@ -19,7 +20,9 @@ class QWidget;
 ///     file changes nothing; mpv scales the picture to the video widget.
 ///  2. fit() (the Fit button) makes the window the largest one whose video
 ///     area has the video's exact shape on its screen, so there is no bar,
-///     with the whole window, frame included, on the screen.
+///     with the whole window, frame included, on the screen. Black bars
+///     burnt into the picture itself are trimmed first (PictureTrim), so
+///     the window fits the picture, not the frame around it.
 ///  3. Every size and position the user gives the window is remembered, and
 ///     restore() puts it back at the next start (clamped onto the screens).
 ///  4. After fit() the fitted size is the remembered one.
@@ -93,8 +96,15 @@ public:
     /// the window). Pressed while the next file is starting, before mpv has
     /// said how large its picture is, it waits for that and fits the new
     /// file's picture, not the last one's (MpvPlayer::isVideoSizeSettled()),
-    /// unless yet another file is opened first.
+    /// unless yet another file is opened first. The first press for a file
+    /// looks for black bars burnt into its picture (PictureTrim::prepare()),
+    /// while the window leaves full screen or maximised, and the window is
+    /// fitted once that is done, to the picture less its bars.
     void fit();
+    /// True while a Fit waits for the look for bars in the picture.
+    bool fitWaitsForTrim() const { return m_fitAfterTrim; }
+    /// The Fit button's trim of black bars in the picture.
+    PictureTrim *trim() const { return m_trim; }
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
     bool fitPending() const { return m_fitPending; }
@@ -140,6 +150,7 @@ protected:
 
 private:
     void applyFit(bool afterStateChange);
+    void onTrimReady();
     void cancelFit(const char *why);
     void onWindowStateChanged(const QEvent *event);
     void onSystemStateReported();
@@ -159,6 +170,7 @@ private:
     QWidget *m_window;
     QWidget *m_videoArea;
     MpvPlayer *m_player;
+    PictureTrim *m_trim;
 
     QTimer m_saveTimer;
     QTimer m_stateTimeout;      // ends an unconfirmed state change
@@ -196,5 +208,9 @@ private:
     QSize m_sizeBeforeFit;
     QSize m_normalSizeBeforeFit;
     int m_fitSourceHeight = 0;
+    // A Fit that reached applyFit() while the look for bars still ran: it
+    // goes on once the picture is ready (onTrimReady()).
+    bool m_fitAfterTrim = false;
+    bool m_fitAfterTrimState = false;   // ... and was after a state change
     sizing::FitResult m_lastFit;
 };

@@ -1,6 +1,7 @@
 #include "WindowSizer.h"
 
 #include "player/MpvPlayer.h"
+#include "player/PictureTrim.h"
 
 #include <QEvent>
 #include <QGuiApplication>
@@ -30,7 +31,16 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     , m_window(window)
     , m_videoArea(videoArea)
     , m_player(player)
+    , m_trim(new PictureTrim(player, this))
 {
+    // Fit's look for black bars in the picture is done: fit, if a Fit waits
+    // for it; else one still waiting for the window state fits what shows now.
+    connect(m_trim, &PictureTrim::ready, this, &WindowSizer::onTrimReady);
+    connect(m_trim, &PictureTrim::dropped, this, [this] {
+        m_fitAfterTrim = false;
+        cancelFit("another file was opened while looking for bars in the picture");
+    });
+
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(kSaveDelayMs);
     connect(&m_saveTimer, &QTimer::timeout, this, &WindowSizer::save);
@@ -68,6 +78,10 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     // A new file never resizes the window: a Fit still waiting for the
     // window system, or its check, is dropped when the video changes.
     connect(m_player, &MpvPlayer::videoSizeChanged, this, [this](const QSize &size) {
+        // (The trim of the picture's bars changes its size on its own way
+        // to the Fit: onTrimReady().)
+        if (m_trim->isPreparing())
+            return;
         if (size != m_fitVideo && (m_fitPending || m_verifyTimer.isActive()))
             cancelFit("the video changed");
     });
@@ -376,7 +390,10 @@ void WindowSizer::fit()
         return;
     }
     m_fitWhenSettled = false;
-    m_fitVideo = video;
+    // Black bars in the picture: looked for once per file, while the window
+    // leaves full screen or maximised; applyFit() waits for that.
+    m_trim->prepare();
+    m_fitVideo = m_player->videoSize();
     m_fitSourceHeight = m_player->videoSourceHeight();
     m_fitRetried = false;
     m_verifyTimer.stop();
@@ -416,9 +433,10 @@ void WindowSizer::fit()
 
 void WindowSizer::cancelFit(const char *why)
 {
-    if (m_fitPending || m_verifyTimer.isActive())
+    if (m_fitPending || m_verifyTimer.isActive() || m_fitAfterTrim)
         qInfo("Fit: dropped, %s", why);
     m_fitPending = false;
+    m_fitAfterTrim = false;
     m_verifyTimer.stop();
 }
 
@@ -540,9 +558,27 @@ QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
     return min;
 }
 
+void WindowSizer::onTrimReady()
+{
+    // The picture shows as it will be fitted: trimmed of its bars, or as
+    // stored. Its size may have changed with the trim.
+    m_fitVideo = m_player->videoSize();
+    m_fitSourceHeight = m_player->videoSourceHeight();
+    if (!m_fitAfterTrim)
+        return;   // a Fit still waiting for the window state fits this
+    m_fitAfterTrim = false;
+    applyFit(m_fitAfterTrimState);
+}
+
 void WindowSizer::applyFit(bool afterStateChange)
 {
     m_fitPending = false;
+    if (m_trim->isPreparing()) {
+        // Still looking for bars in the picture: fit once that is done.
+        m_fitAfterTrim = true;
+        m_fitAfterTrimState = afterStateChange;
+        return;
+    }
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
         return;
 

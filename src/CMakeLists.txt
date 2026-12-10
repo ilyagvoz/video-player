@@ -20,6 +20,8 @@
 # twice. MpvPlayer.h is the same in both: no #ifdef in it.
 # ---------------------------------------------------------------------------
 add_library(vp_core_parts OBJECT
+    player/BarProbe.cpp
+    player/BarProbe.h
     player/DiskLooks.cpp
     player/DiskLooks.h
     player/EngineClose.cpp
@@ -42,6 +44,8 @@ add_library(vp_core_parts OBJECT
     player/WavHeaderFix.h
     player/WindowsPaths.cpp
     player/WindowsPaths.h
+    sizing/BlackBars.cpp
+    sizing/BlackBars.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp
@@ -87,6 +91,8 @@ function(vp_add_core name)
     add_library(${name} STATIC
         player/MpvPlayer.cpp
         player/MpvPlayer.h
+        player/PictureTrim.cpp
+        player/PictureTrim.h
     )
     target_link_libraries(${name} PUBLIC vp_core_parts)
 endfunction()

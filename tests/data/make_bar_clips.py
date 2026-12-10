@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Makes the clips with black bars burnt into the picture, for Fit's trim
+of them (src/sizing/BlackBars.h, tests/tst_black_bars.cpp,
+tests/tst_window_size.cpp). Each is 640x360 (16:9), 6 s at 5 frames a
+second, a keyframe every 3 frames (10 different keyframes to look at),
+but bars_change.mp4:
+
+  bars_letterbox.mp4   a 2.39:1 picture (640x268) with 46 black rows above
+                       and below it
+  bars_pillarbox.mp4   a 4:3 picture (480x360) with 80 black columns at
+                       each side
+  bars_fade_in.mp4     the letterboxed film, starting with 2 s of fade
+                       from black
+  bars_none_fade_in.mp4  a picture filling the frame (no bars), starting
+                       with the same fade from black
+  bars_change.mp4      the letterboxed film, but from 2.9 s to 3.2 s its
+                       picture fills the frame, as the IMAX scenes of some
+                       films do. 10 frames a second, each a keyframe, so
+                       the fit's first look (at 10.6 %, 19.6 %, ... 91.6 %
+                       of the file, src/player/BarProbe.cpp) passes those
+                       frames by and only its second round, between those
+                       places, finds them
+  bars_dark_scene.mp4  a night scene filling the frame (no bars): a sky
+                       black at the top, getting lighter towards the
+                       horizon, with stars and a moon rising, lit windows,
+                       dark ground
+  bars_letterbox_pixelcrop.mkv  bars_letterbox.mp4 in Matroska with a crop
+                       of its own (PixelCrop, 10 rows off the top and the
+                       bottom), which mpv applies: Fit leaves such a file as
+                       its crop shows it. Needs mkvmerge (MKVToolNix)
+
+The pictures are the window test's solid blue (0x2f8fd8), a little
+lighter or darker from frame to frame, with a light square moving across
+it, so each frame differs from the others.
+
+  python3 make_bar_clips.py     (in tests/data; needs numpy, ffmpeg and mkvmerge)
+"""
+import subprocess
+
+import numpy as np
+
+W, H, FPS, SECONDS = 640, 360, 5, 6
+N = FPS * SECONDS
+BLUE = np.array([0x2f, 0x8f, 0xd8], float)
+
+
+def picture(w, h, i):
+    """The picture of frame i: the blue, brighter or darker by up to 12 %,
+    and a 60x60 light square moving left to right."""
+    img = np.empty((h, w, 3), float)
+    img[:] = BLUE * (1.0 + 0.12 * np.sin(i * 0.9))
+    x = int((w - 60) * i / (N - 1))
+    y = (h - 60) // 2
+    img[y:y + 60, x:x + 60] = (225, 225, 210)
+    return img
+
+
+def boxed(pic, top, left):
+    img = np.zeros((H, W, 3), float)
+    h, w = pic.shape[:2]
+    img[top:top + h, left:left + w] = pic
+    return img
+
+
+def fade(img, i):
+    """Black at first, full at 2 s."""
+    return img * min(1.0, i / (2.0 * FPS))
+
+
+def night(i):
+    """A night scene: sky luma about 3 at the top rising to 30 at the
+    horizon (row 144), twinkling stars, a moon rising from the left; a band
+    of grey buildings with lit windows; dark ground with some noise."""
+    rng = np.random.default_rng(1000 + i)
+    img = np.zeros((H, W, 3), float)
+    horizon = 144
+    ramp = np.linspace(3, 30, horizon)[:, None]
+    img[:horizon] = np.stack([ramp * 0.5, ramp * 0.7, ramp * 1.6], axis=-1)
+    for _ in range(25):   # stars, a few pixels each
+        sx, sy = rng.integers(0, W - 2), rng.integers(0, horizon - 20)
+        img[sy:sy + 2, sx:sx + 2] = 200
+    mx = int(60 + 500 * i / (N - 1))   # the moon, rising as it goes right
+    my = int(120 - 100 * i / (N - 1))
+    yy, xx = np.mgrid[0:H, 0:W]
+    img[(xx - mx) ** 2 + (yy - my) ** 2 <= 15 ** 2] = (235, 230, 200)
+    img[horizon:250] = (30, 32, 38)   # buildings
+    for _ in range(60):   # lit windows
+        wx, wy = rng.integers(0, W - 6), rng.integers(horizon + 4, 244)
+        img[wy:wy + 5, wx:wx + 4] = (250, 210, 120)
+    img[250:] = (14, 13, 12)   # the ground
+    img[250:] += rng.normal(0, 2.0, (H - 250, W, 1))
+    return img
+
+
+def write(name, frames, fps=FPS, gop=3):
+    raw = np.clip(np.stack(frames), 0, 255).astype(np.uint8)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+                    "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "veryslow", "-crf", "30",
+                    "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                    "-an", "-movflags", "+faststart", name],
+                   input=raw.tobytes(), check=True)
+
+
+write("bars_letterbox.mp4", [boxed(picture(640, 268, i), 46, 0) for i in range(N)])
+write("bars_pillarbox.mp4", [boxed(picture(480, 360, i), 0, 80) for i in range(N)])
+write("bars_fade_in.mp4", [fade(boxed(picture(640, 268, i), 46, 0), i) for i in range(N)])
+write("bars_none_fade_in.mp4", [fade(picture(W, H, i), i) for i in range(N)])
+# 60 frames of 0.1 s; picture(..., i // 2) keeps the 30-frame motion.
+write("bars_change.mp4", [picture(W, H, i // 2) if 29 <= i < 32 else boxed(picture(640, 268, i // 2), 46, 0)
+                          for i in range(2 * N)], fps=2 * FPS, gop=1)
+write("bars_dark_scene.mp4", [night(i) for i in range(N)])
+subprocess.run(["mkvmerge", "-q", "-o", "bars_letterbox_pixelcrop.mkv", "--cropping", "0:0,10,0,10",
+                "bars_letterbox.mp4"], check=True)

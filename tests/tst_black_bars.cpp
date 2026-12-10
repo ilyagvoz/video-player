@@ -1,0 +1,624 @@
+// Fit's trim of black bars burnt into the picture (docs/sizing.md, "Bars
+// inside the picture"; src/sizing/BlackBars.h):
+//
+//  1. The rules, on made-up frames: letterbox and pillarbox bars are found
+//     to the row; dark scenes, night shots, fades from black, black frames,
+//     bars that change part-way (IMAX scenes), subtitles in a bar, greyish
+//     or noisy bars, a still picture and too few frames never trim picture.
+//  2. BarProbe on real clips (tests/data/make_bar_clips.py), headless: the
+//     frames it takes from across a file give the same answers, in a
+//     moment, and a later round takes off a trim that a scene with no bars
+//     contradicts.
+//  3. PictureTrim with the player: the picture is shown cropped, mpv
+//     reports its new size, and the next file starts as stored; a file
+//     with a crop of its own is left as that crop shows it.
+//
+// No display needed.
+
+#include "Skip.h"
+#include "player/BarProbe.h"
+#include "player/MpvPlayer.h"
+#include "player/PictureTrim.h"
+#include "sizing/BlackBars.h"
+
+#include <QElapsedTimer>
+#include <QImage>
+#include <QPainter>
+#include <QRandomGenerator>
+#include <QSignalSpy>
+#include <QTest>
+
+#include <functional>
+
+using namespace blackbars;
+
+namespace {
+
+QString media(const char *name)
+{
+    return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
+}
+
+constexpr QSize k169(640, 360);
+
+/// A frame of `size`: black, with `picture` painted by `paint` (given the
+/// image and the picture's rectangle).
+QImage frame(QSize size, const QRect &picture, const std::function<void(QImage &, const QRect &)> &paint)
+{
+    QImage img(size, QImage::Format_RGB32);
+    img.fill(Qt::black);
+    paint(img, picture);
+    return img;
+}
+
+/// A bright scene: a colour that differs with `seed`, filling `picture`,
+/// and a light square somewhere in it.
+std::function<void(QImage &, const QRect &)> bright(int seed)
+{
+    return [seed](QImage &img, const QRect &r) {
+        QPainter p(&img);
+        p.fillRect(r, QColor::fromHsv((seed * 47) % 360, 160, 150 + (seed * 13) % 90));
+        p.fillRect(QRect(r.left() + (seed * 37) % qMax(1, r.width() - 40), r.center().y() - 20, 40, 40),
+                   QColor(230, 230, 220));
+    };
+}
+
+/// A dark scene in `picture`: black-ish at its top (luma about 3), a sky
+/// getting lighter, and bright things only from `brightFrom` rows down.
+std::function<void(QImage &, const QRect &)> darkTop(int brightFrom, int seed)
+{
+    return [brightFrom, seed](QImage &img, const QRect &r) {
+        for (int y = r.top(); y <= r.bottom(); ++y) {
+            const int row = y - r.top();
+            const int v = row < brightFrom ? 3 + 25 * row / qMax(1, brightFrom) : 0;
+            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = r.left(); x <= r.right(); ++x)
+                line[x] = qRgb(v / 2, v, v * 2 > 255 ? 255 : v * 2);
+        }
+        QPainter p(&img);
+        p.fillRect(QRect(r.left(), r.top() + brightFrom, r.width(), r.height() - brightFrom),
+                   QColor::fromHsv((seed * 53) % 360, 120, 170));
+    };
+}
+
+FrameScan scan(const QImage &img)
+{
+    return scanBgr0(img.constBits(), img.width(), img.height(), int(img.bytesPerLine()));
+}
+
+QString describe(const QMargins &m)
+{
+    return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
+}
+
+/// A 2.39:1 film in a 16:9 frame: 268 rows of picture, 46 black rows above
+/// and below.
+const QRect kLetterbox(0, 46, 640, 268);
+/// A 4:3 show in a 16:9 frame: 480 columns, 80 black at each side.
+const QRect kPillarbox(80, 0, 480, 360);
+
+QVector<FrameScan> brightFrames(const QRect &picture, int count, int firstSeed = 1)
+{
+    QVector<FrameScan> frames;
+    for (int i = 0; i < count; ++i)
+        frames << scan(frame(k169, picture, bright(firstSeed + i)));
+    return frames;
+}
+
+} // namespace
+
+#define COMPARE_MARGINS(actual, expected)                                                               \
+    QVERIFY2((actual) == (expected), qPrintable(QStringLiteral("%1, expected %2").arg(describe(actual), \
+                                                                                      describe(expected))))
+
+class TestBlackBars : public QObject
+{
+    Q_OBJECT
+private slots:
+    // --- 1. The rules ------------------------------------------------------
+
+    void scanFindsTheEdges()
+    {
+        const FrameScan s = scan(frame(k169, kLetterbox, bright(3)));
+        QCOMPARE(s.size, k169);
+        QVERIFY(s.informative);
+        COMPARE_MARGINS(s.black, QMargins(0, 46, 0, 46));
+        COMPARE_MARGINS(s.content, QMargins(0, 46, 0, 46));
+
+        // A black frame shows nothing; its every row is black.
+        const FrameScan black = scan(frame(k169, QRect(), [](QImage &, const QRect &) {}));
+        QVERIFY(!black.informative);
+        COMPARE_MARGINS(black.black, QMargins(640, 360, 640, 360));
+        COMPARE_MARGINS(black.content, QMargins(640, 360, 640, 360));
+
+        // Different frames differ; the same one is the same.
+        QVERIFY(scan(frame(k169, kLetterbox, bright(4))).signature != s.signature);
+        QCOMPARE(scan(frame(k169, kLetterbox, bright(3))).signature, s.signature);
+    }
+
+    void letterboxIsFound()
+    {
+        const Decision d = decide(brightFrames(kLetterbox, 10));
+        qInfo("%s", qPrintable(d.why));
+        QCOMPARE(d.frameSize, k169);
+        COMPARE_MARGINS(d.bars, QMargins(0, 46, 0, 46));
+        COMPARE_MARGINS(d.trim, QMargins(0, 46 + kEdgeMargin, 0, 46 + kEdgeMargin));
+        QCOMPARE(d.picture(), QRect(0, 48, 640, 264));
+        QVERIFY(d.trims());
+    }
+
+    void pillarboxIsFound()
+    {
+        const Decision d = decide(brightFrames(kPillarbox, 10));
+        COMPARE_MARGINS(d.bars, QMargins(80, 0, 80, 0));
+        COMPARE_MARGINS(d.trim, QMargins(82, 0, 82, 0));
+    }
+
+    void barsOnAllSidesAreFound()
+    {
+        // A 4:3 show letterboxed into 16:9 for TV, then pillarboxed again.
+        const Decision d = decide(brightFrames(QRect(100, 30, 440, 300), 8));
+        COMPARE_MARGINS(d.bars, QMargins(100, 30, 100, 30));
+    }
+
+    void barsOfUnequalSizesAreFound()
+    {
+        // An encode that put the picture one row off the middle.
+        const Decision d = decide(brightFrames(QRect(0, 45, 640, 268), 8));
+        COMPARE_MARGINS(d.bars, QMargins(0, 45, 0, 47));
+    }
+
+    void aPictureFillingTheFrameIsKept()
+    {
+        const Decision d = decide(brightFrames(QRect(QPoint(0, 0), k169), 10));
+        QVERIFY(!d.trims());
+        COMPARE_MARGINS(d.bars, QMargins());
+    }
+
+    // A film whose top is dark in every frame: a night sky, black at the very
+    // top. It isn't a bar: nothing bright begins where the black ends; the
+    // sky gets lighter slowly, scene by scene at another height.
+    void darkScenesAreKept()
+    {
+        QVector<FrameScan> frames;
+        for (int i = 0; i < 10; ++i)
+            frames << scan(frame(k169, QRect(QPoint(0, 0), k169), darkTop(60 + 17 * i, i)));
+        const Decision d = decide(frames);
+        qInfo("%s", qPrintable(d.why));
+        QVERIFY(d.informative >= kMinInformative);
+        COMPARE_MARGINS(d.trim, QMargins());
+    }
+
+    // Night shots whose top rows are not quite black: a sky with noise and
+    // grain above kBlackMax, or as a whole above kBlackMean. Kept, even
+    // where the bright part begins at the same row in every frame.
+    void nearlyBlackSkiesAreKept()
+    {
+        QVector<FrameScan> grainy, dim;
+        QRandomGenerator rng(7);
+        for (int i = 0; i < 10; ++i) {
+            QImage g = frame(k169, QRect(0, 50, 640, 310), bright(i));
+            for (int y = 0; y < 50; ++y) {
+                QRgb *line = reinterpret_cast<QRgb *>(g.scanLine(y));
+                for (int x = 0; x < 640; ++x) {
+                    const int v = int(rng.bounded(26));   // 0-25: grain up to above kBlackMax
+                    line[x] = qRgb(v, v, v);
+                }
+            }
+            grainy << scan(g);
+            QImage d = frame(k169, QRect(0, 50, 640, 310), bright(i));
+            QPainter(&d).fillRect(QRect(0, 0, 640, 50), QColor(9, 9, 9));   // flat, but above kBlackMean
+            dim << scan(d);
+        }
+        const Decision g = decide(grainy);
+        COMPARE_MARGINS(g.trim, QMargins());
+        const Decision d = decide(dim);
+        COMPARE_MARGINS(d.trim, QMargins());
+    }
+
+    // A letterboxed film with dark scenes among the bright ones: the dark
+    // ones' picture begins lower, but the bars are what is black in all, and
+    // the bright ones reach them.
+    void darkScenesInALetterboxedFilmDontMoveTheBars()
+    {
+        QVector<FrameScan> frames = brightFrames(kLetterbox, 5);
+        for (int i = 0; i < 5; ++i)
+            frames << scan(frame(k169, kLetterbox, darkTop(40 + 20 * i, 10 + i)));
+        const Decision d = decide(frames);
+        COMPARE_MARGINS(d.bars, QMargins(0, 46, 0, 46));
+    }
+
+    // A dark letterboxed film where the picture reaches the top bar in fewer
+    // than kMinTouching frames: not sure, so the top is kept. (Its bottom is
+    // bright in every frame, right down to the bar: that bar goes.)
+    void barsTheFilmRarelyReachesAreKept()
+    {
+        QVector<FrameScan> frames = brightFrames(kLetterbox, kMinTouching - 1);
+        for (int i = 0; i < 8; ++i)
+            frames << scan(frame(k169, kLetterbox, darkTop(40 + 10 * i, 20 + i)));
+        const Decision d = decide(frames);
+        qInfo("%s", qPrintable(d.why));
+        COMPARE_MARGINS(d.trim, QMargins(0, 0, 0, 46 + kEdgeMargin));
+    }
+
+    // Fades from black: frames that are black, or so dark they are black
+    // for certain, show nothing; those half-faded show their picture. Neither
+    // makes the bars larger.
+    void fadesFromBlackDontMoveTheBars()
+    {
+        QVector<FrameScan> frames;
+        for (int i = 0; i < 3; ++i)
+            frames << scan(frame(k169, QRect(), [](QImage &, const QRect &) {}));
+        for (int level : {4, 12, 30, 60}) {
+            frames << scan(frame(k169, kLetterbox, [level](QImage &img, const QRect &r) {
+                QPainter(&img).fillRect(r, QColor(level / 2, level, level));
+            }));
+        }
+        frames << brightFrames(kLetterbox, 5);
+        const Decision d = decide(frames);
+        COMPARE_MARGINS(d.bars, QMargins(0, 46, 0, 46));
+
+        // A film with no bars that fades in: nothing to trim.
+        QVector<FrameScan> noBars;
+        for (int level : {0, 4, 12, 30, 60, 90})
+            noBars << scan(frame(k169, QRect(QPoint(0, 0), k169), [level](QImage &img, const QRect &r) {
+                QPainter(&img).fillRect(r, QColor(level / 2, level, level));
+            }));
+        noBars << brightFrames(QRect(QPoint(0, 0), k169), 4);
+        COMPARE_MARGINS(decide(noBars).trim, QMargins());
+    }
+
+    // A film whose bars change: mostly 2.39:1, with scenes that fill the
+    // 16:9 frame (IMAX). One such frame is enough to keep the picture whole.
+    void barsThatChangeAreKept()
+    {
+        QVector<FrameScan> frames = brightFrames(kLetterbox, 9);
+        frames << scan(frame(k169, QRect(QPoint(0, 0), k169), bright(50)));
+        const Decision d = decide(frames);
+        COMPARE_MARGINS(d.trim, QMargins());
+    }
+
+    // ... and scenes at 1.90:1 (thin bars of 18 rows) among the 2.39:1 ones:
+    // only the thin bars are bars, and only if the picture reaches them often
+    // enough.
+    void barsThatChangeKeepTheirSmallestSize()
+    {
+        const QRect imax(0, 18, 640, 324);
+        QVector<FrameScan> frames = brightFrames(kLetterbox, 6);
+        frames << brightFrames(imax, kMinTouching, 30);
+        Decision d = decide(frames);
+        COMPARE_MARGINS(d.bars, QMargins(0, 18, 0, 18));
+
+        frames = brightFrames(kLetterbox, 8);
+        frames << brightFrames(imax, kMinTouching - 1, 30);
+        d = decide(frames);
+        COMPARE_MARGINS(d.trim, QMargins());
+    }
+
+    // Subtitles burnt into the bottom bar: never cut off. The bar below the
+    // lowest line of text is all that may go, with no margin: the text is
+    // not an edge straight across the frame.
+    void subtitlesInABarStay()
+    {
+        QVector<FrameScan> frames;
+        for (int i = 0; i < 10; ++i) {
+            QImage img = frame(k169, kLetterbox, bright(i));
+            if (i % 2 == 0)
+                QPainter(&img).fillRect(QRect(200, 320 + i % 4, 240, 20), Qt::white);
+            frames << scan(img);
+        }
+        const Decision d = decide(frames);
+        qInfo("%s", qPrintable(d.why));
+        // The lowest text ends at row 341: at most the 18 rows below it.
+        QVERIFY2(d.trim.bottom() <= 360 - 342, qPrintable(describe(d.trim)));
+        // The film's own edge, at the top, has its margin.
+        QCOMPARE(d.bars.top(), 46);
+        QCOMPARE(d.trim.top(), 46 + kEdgeMargin);
+
+        // A line of text across most of the frame is still not straight
+        // across: letters have gaps (here 35 of 8 pixels, 280 of 640).
+        frames.clear();
+        for (int i = 0; i < 10; ++i) {
+            QImage img = frame(k169, kLetterbox, bright(i));
+            QPainter p(&img);
+            for (int x = 40; x < 600; x += 16)
+                p.fillRect(QRect(x, 322, 8, 20), Qt::white);
+            frames << scan(img);
+        }
+        QCOMPARE(decide(frames).trim.bottom(), 18);
+    }
+
+    void barsNotAtBlackLevelAreKept()
+    {
+        // Grey bars (luma 30): a frame painted that way, or a picture.
+        QVector<FrameScan> grey;
+        for (int i = 0; i < 10; ++i) {
+            QImage img = frame(k169, kLetterbox, bright(i));
+            QPainter p(&img);
+            p.fillRect(QRect(0, 0, 640, 46), QColor(30, 30, 30));
+            p.fillRect(QRect(0, 314, 640, 46), QColor(30, 30, 30));
+            grey << scan(img);
+        }
+        COMPARE_MARGINS(decide(grey).trim, QMargins());
+
+        // Black, but a speck of picture in every bar row of one frame.
+        QVector<FrameScan> specks = brightFrames(kLetterbox, 9);
+        QImage img = frame(k169, kLetterbox, bright(40));
+        for (int y = 0; y < 360; ++y)
+            img.setPixel(320, y, qRgb(90, 90, 90));
+        specks << scan(img);
+        COMPARE_MARGINS(decide(specks).trim, QMargins());
+    }
+
+    void tooFewFramesTrimNothing()
+    {
+        Decision d = decide(brightFrames(kLetterbox, kMinInformative - 1));
+        COMPARE_MARGINS(d.trim, QMargins());
+        // Black frames don't count.
+        QVector<FrameScan> frames = brightFrames(kLetterbox, kMinInformative - 1);
+        for (int i = 0; i < 5; ++i)
+            frames << scan(frame(k169, QRect(), [](QImage &, const QRect &) {}));
+        d = decide(frames);
+        COMPARE_MARGINS(d.trim, QMargins());
+        // Nor does the same frame again (a still picture, a keyframe seek
+        // landing on a frame already looked at).
+        frames.clear();
+        for (int i = 0; i < 10; ++i)
+            frames << scan(frame(k169, kLetterbox, bright(1)));
+        d = decide(frames);
+        QCOMPARE(d.frames, 1);
+        COMPARE_MARGINS(d.trim, QMargins());
+        QVERIFY(!decide({}).trims());
+    }
+
+    void framesOfDifferentSizesTrimNothing()
+    {
+        QVector<FrameScan> frames = brightFrames(kLetterbox, 8);
+        frames << scan(frame(QSize(480, 360), QRect(0, 20, 480, 320), bright(99)));
+        COMPARE_MARGINS(decide(frames).trim, QMargins());
+    }
+
+    void thinBarsAndHugeBarsAreKept()
+    {
+        // One black row: an encoder's edge, not a bar.
+        COMPARE_MARGINS(decide(brightFrames(QRect(0, 1, 640, 358), 8)).trim, QMargins());
+        // Bars that leave a fifth of the frame: more likely a dark film.
+        COMPARE_MARGINS(decide(brightFrames(QRect(0, 144, 640, 72), 8)).trim, QMargins());
+    }
+
+    void laterFramesOnlyMakeTheTrimSmaller()
+    {
+        const Decision first = decide(brightFrames(kLetterbox, 8));
+        QVector<FrameScan> more = brightFrames(kLetterbox, 8);
+        more << brightFrames(QRect(0, 18, 640, 324), 4, 30);
+        const Decision later = atMost(decide(more), first);
+        COMPARE_MARGINS(later.trim, QMargins(0, 20, 0, 20));
+        // Never larger, even where later frames would find more.
+        const Decision none = decide(brightFrames(QRect(QPoint(0, 0), k169), 8));
+        COMPARE_MARGINS(atMost(first, none).trim, QMargins());
+    }
+
+    // --- 2. Real clips, through BarProbe --------------------------------------
+
+    void probeFindsTheBarsInRealFiles_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QMargins>("bars");
+        QTest::newRow("letterbox") << "bars_letterbox.mp4" << QMargins(0, 46, 0, 46);
+        QTest::newRow("pillarbox") << "bars_pillarbox.mp4" << QMargins(80, 0, 80, 0);
+        QTest::newRow("letterbox, fading in from black") << "bars_fade_in.mp4" << QMargins(0, 46, 0, 46);
+        QTest::newRow("no bars, fading in from black") << "bars_none_fade_in.mp4" << QMargins();
+        QTest::newRow("dark scene, no bars") << "bars_dark_scene.mp4" << QMargins();
+        QTest::newRow("solid colour, one keyframe") << "color_160x90.mp4" << QMargins();
+    }
+
+    void probeFindsTheBarsInRealFiles()
+    {
+        QFETCH(QString, file);
+        QFETCH(QMargins, bars);
+        const QSize size = file.startsWith(QLatin1String("color_")) ? QSize(160, 90) : k169;
+        BarProbe probe;
+        probe.setSecondRoundPause(10);
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        QElapsedTimer clock;
+        clock.start();
+        probe.start(media(file.toUtf8().constData()), size);
+        QTRY_COMPARE_WITH_TIMEOUT(decided.count(), 1, 10000);
+        const qint64 ms = clock.elapsed();
+        const Decision d = probe.decision();
+        qInfo("%s: %lld ms, %d frames: trim %s (%s)", qPrintable(file), static_cast<long long>(ms),
+              probe.framesScanned(), qPrintable(describe(d.trim)), qPrintable(d.why));
+        QVERIFY2(ms < BarProbe::kFirstRoundMs + 1000, "the first round in good time");
+        // A bar is found to the row; an encoder's darker edge row may make it
+        // one row smaller, but never larger (never into the picture).
+        for (int side = 0; side < 4; ++side) {
+            const int want = side == 0 ? bars.left() : side == 1 ? bars.top() : side == 2 ? bars.right() : bars.bottom();
+            const int got = side == 0 ? d.bars.left() : side == 1 ? d.bars.top() : side == 2 ? d.bars.right() : d.bars.bottom();
+            QVERIFY2(got <= want && got >= want - 1,
+                     qPrintable(QStringLiteral("bars %1, expected %2").arg(describe(d.bars), describe(bars))));
+        }
+        QCOMPARE(d.trims(), !bars.isNull());
+        if (d.trims()) {
+            // Not a row of black left inside the trim's edges, and at most
+            // kEdgeMargin + 1 rows of picture cut.
+            QVERIFY(d.trim.top() >= bars.top() && d.trim.top() <= bars.top() + kEdgeMargin);
+            QVERIFY(d.trim.left() >= bars.left() && d.trim.left() <= bars.left() + kEdgeMargin);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 20000);
+        QVERIFY(!probe.isRunning());
+        // Later frames agree.
+        QCOMPARE(probe.decision().trim, d.trim);
+    }
+
+    // The bars of bars_change.mp4 go for 0.3 s, between two places of the
+    // first round: it trims; the second round finds the frames that fill
+    // the frame, and takes the trim off.
+    void probeTakesTheTrimOffWhenTheBarsGo()
+    {
+        BarProbe probe;
+        probe.setSecondRoundPause(10);
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        QSignalSpy revised(&probe, &BarProbe::revised);
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(media("bars_change.mp4"), k169);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 20000);
+        QCOMPARE(decided.count(), 1);
+        qInfo("first round: trim %s; %d revision(s); in the end %s",
+              qPrintable(describe(decided.first().first().value<Decision>().trim)), int(revised.count()),
+              qPrintable(describe(probe.decision().trim)));
+        QVERIFY(decided.first().first().value<Decision>().trims());
+        QCOMPARE(revised.count(), 1);
+        QCOMPARE(probe.decision().trim, QMargins());
+    }
+
+    void probeOfAFileThatIsNotThere()
+    {
+        BarProbe probe;
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        probe.start(media("no_such_file.mp4"), k169);
+        QTRY_COMPARE_WITH_TIMEOUT(decided.count(), 1, 10000);
+        QVERIFY(!probe.decision().trims());
+        QTRY_VERIFY(!probe.isRunning());
+    }
+
+    void probeFramesOfAnotherSizeTrimNothing()
+    {
+        BarProbe probe;
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        probe.start(media("bars_letterbox.mp4"), QSize(320, 180));
+        QTRY_COMPARE_WITH_TIMEOUT(decided.count(), 1, 10000);
+        QVERIFY(!probe.decision().trims());
+    }
+
+    // --- 3. With the player ---------------------------------------------------
+
+    void trimShowsThePictureAndEndsWithTheFile()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        PictureTrim trim(&player);
+        player.load(media("bars_letterbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QCOMPARE(player.videoSize(), k169);   // as stored: opening trims nothing
+        QCOMPARE(player.videoFrameSize(), k169);
+        QCOMPARE(player.videoCrop(), QRect(QPoint(0, 0), k169));
+
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QVERIFY(!trim.prepare());   // looks first
+        QVERIFY(trim.isPreparing());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QVERIFY(!trim.isPreparing());
+        // mpv shows the picture less its bars and kEdgeMargin rows each side
+        // (the clip's encoder leaves a dim row at each edge of the bars, so
+        // they may be found one row smaller).
+        const QMargins t = trim.trim();
+        qInfo("letterbox trim %s", qPrintable(describe(t)));
+        QVERIFY2(t.left() == 0 && t.right() == 0, qPrintable(describe(t)));
+        QVERIFY2(t.top() >= 45 + kEdgeMargin && t.top() <= 46 + kEdgeMargin, qPrintable(describe(t)));
+        QVERIFY2(t.bottom() >= 45 + kEdgeMargin && t.bottom() <= 46 + kEdgeMargin, qPrintable(describe(t)));
+        QCOMPARE(player.videoSize(), QSize(640, 360 - t.top() - t.bottom()));
+        QCOMPARE(player.videoCrop(), QRect(0, t.top(), 640, 360 - t.top() - t.bottom()));
+        QCOMPARE(player.videoSourceHeight(), 360);
+        QVERIFY(player.isPictureTrimmed());
+        // A second press: known, ready at once.
+        QVERIFY(trim.prepare());
+
+        // The next file starts as stored.
+        player.load(media("bars_pillarbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QCOMPARE(player.videoSize(), k169);
+        QVERIFY(!player.isPictureTrimmed());
+        COMPARE_MARGINS(trim.trim(), QMargins());
+        QVERIFY(!trim.prepare());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 10000);
+        const QMargins p = trim.trim();
+        qInfo("pillarbox trim %s", qPrintable(describe(p)));
+        QVERIFY2(p.top() == 0 && p.bottom() == 0, qPrintable(describe(p)));
+        QVERIFY2(p.left() >= 79 + kEdgeMargin && p.left() <= 80 + kEdgeMargin, qPrintable(describe(p)));
+        QVERIFY2(p.right() >= 79 + kEdgeMargin && p.right() <= 80 + kEdgeMargin, qPrintable(describe(p)));
+        QCOMPARE(player.videoSize(), QSize(640 - p.left() - p.right(), 360));
+
+        // The same file again starts as stored too.
+        player.load(media("bars_pillarbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize() == k169, 10000);
+        QVERIFY(!player.isPictureTrimmed());
+    }
+
+    void trimIsDroppedWhenAnotherFileStarts()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        PictureTrim trim(&player);
+        player.load(media("bars_letterbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QSignalSpy dropped(&trim, &PictureTrim::dropped);
+        QVERIFY(!trim.prepare());
+        player.load(media("bars_pillarbox.mp4"));   // before the look has answered
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(ready.count(), 0);
+        QCOMPARE(player.videoSize(), k169);   // nothing trimmed
+        QVERIFY(!player.isPictureTrimmed());
+    }
+
+    void trimOfADarkSceneIsNone()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        PictureTrim trim(&player);
+        player.load(media("bars_dark_scene.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QVERIFY(!trim.prepare());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QCOMPARE(player.videoSize(), k169);
+        QVERIFY(!player.isPictureTrimmed());
+        QVERIFY(trim.prepare());   // known: no look again
+    }
+
+    // A file with a crop of its own (Matroska's PixelCrop) shows as that
+    // crop has it: no look, no trim, though its picture has bars.
+    void trimOfAFileThatCropsItselfIsNone()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        PictureTrim trim(&player);
+        player.load(media("bars_letterbox_pixelcrop.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QCOMPARE(player.videoSize(), QSize(640, 340));
+        QCOMPARE(player.videoCrop(), QRect(0, 10, 640, 340));
+        QVERIFY(trim.prepare());   // ready at once
+        QVERIFY(!trim.isPreparing());
+        QVERIFY(!trim.isStillLooking());
+        QTest::qWait(200);
+        QCOMPARE(player.videoSize(), QSize(640, 340));
+        QCOMPARE(player.videoCrop(), QRect(0, 10, 640, 340));
+        QVERIFY(!player.isPictureTrimmed());
+    }
+
+    // The trim of bars_change.mp4 that the first round makes is taken off
+    // when a later frame shows picture where the bars were.
+    void trimComesOffWhenTheBarsGo()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        PictureTrim trim(&player);
+        player.load(media("bars_change.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QVERIFY(!trim.prepare());
+        QSignalSpy changed(&trim, &PictureTrim::trimChanged);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QVERIFY(player.isPictureTrimmed());
+        QVERIFY(player.videoSize().height() < 360);
+        QTRY_VERIFY_WITH_TIMEOUT(!trim.isStillLooking(), 20000);
+        QCOMPARE(changed.count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), k169, 5000);
+        COMPARE_MARGINS(trim.trim(), QMargins());
+        QVERIFY(!player.isPictureTrimmed());
+    }
+};
+
+
+QTEST_MAIN(TestBlackBars)
+#include "tst_black_bars.moc"

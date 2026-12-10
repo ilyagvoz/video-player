@@ -192,6 +192,81 @@ docked control bar, minimum sizes, tall-pixel DVD video, thousands of random
 screens and videos, and a brute-force search proving no larger bar-free size
 exists.
 
+### Bars inside the picture
+
+Some films carry black bars in the picture itself: a 2.39:1 film stored in a
+16:9 frame, with black rows above and below it (letterbox), or a 4:3 show
+stored in 16:9, with black columns at its sides (pillarbox). mpv reports the
+frame's size, so a window fitted to it would keep the bars. Fit trims them
+first, then fits the window to the picture that is left.
+
+- **Only Fit trims.** A file opens as stored, and plays so until Fit is
+  pressed. The first press for a file looks for bars, crops them off with
+  mpv's `video-crop`, and fits the window once mpv shows the cropped picture
+  (`PictureTrim`, `BarProbe`). Later presses for that file use what was
+  found and fit at once. The trim stays while the file plays (the window
+  resized by hand, full screen and back) and ends when another file starts,
+  the same file is opened again, or playback stops. No setting, no menu.
+- **How it looks:** a second mpv core of its own, decoding only (no picture
+  shown, no sound, software decoding, no cache), takes the keyframe nearest
+  each of 10 places spread from 5 % to 95 % of the file, as stored: not
+  turned, not stretched to its pixel shape, not cropped. The film playing is
+  not disturbed. Measured: about 0.25 s for the test clips and a 1080p H.264
+  film, 2.1-2.7 s for 4K 10-bit HEVC (nearly all of it decoding); after 2 s
+  it answers from the frames it has. So the first press of Fit for a 4K
+  film takes up to about 2 s; after 5 s without an answer (a drive that
+  stopped answering) Fit goes on without a trim.
+- **When it trims** (`src/sizing/BlackBars.h`, pure functions, unit-tested
+  on made-up frames in `tst_black_bars`): only what is black in *every*
+  frame looked at is a bar (no pixel above luma 20, on average at most 6),
+  so a dark scene, a fade or a black frame never makes a bar larger; the
+  picture must reach right up to the bar, clearly bright (luma above 48 in
+  at least 1/64 of the row), within 3 rows, in at least 3 different frames,
+  so the dark top of a night sky, which ends at a different row in every
+  scene, is no bar; at least 4 different frames must show clear picture; all
+  frames must have the size the player shows; the picture left must be at
+  least a quarter of the frame each way; bars under 2 rows are left alone.
+  Anything else, and nothing is trimmed: the picture as stored is the safe
+  answer.
+- **Bars that change:** while the film plays, a second round looks at 30
+  more places, one at a time with a 150 ms pause between them. If one shows
+  picture inside a trimmed bar (a film whose IMAX scenes fill the 16:9
+  frame), the trim is made smaller, or taken off, at once. The window keeps
+  its size then (rule 1): the picture gets bars back rather than losing any
+  of itself. The trim never grows after the first answer.
+- **Two rows more:** mpv's renderer, scaling a cropped picture, still mixes
+  in the pixels just outside the crop, so a crop right at a bar's edge
+  leaves a dark line (measured: the edge row 30 % darker with bilinear
+  scaling, and an encoder often leaves a dim row at the bar's edge too). So
+  Fit cuts 2 rows or columns more beyond each bar (`kEdgeMargin`), but only
+  where the picture meets the bar in a straight edge across the frame (half
+  of a row next to the bar clear picture, in some frame that reaches it).
+  Subtitles burnt into a bar are not such an edge: nothing of them is cut.
+  (A crop filter would avoid the dark line on software-decoded frames, but
+  on hardware-decoded ones FFmpeg's crop only marks the frame, and the
+  renderer crops anyway: the margin works for both.)
+- **A file that crops its own picture** (Matroska's `PixelCrop`, which
+  mpv applies): not trimmed, and fitted as its crop shows it. The trim and
+  that crop would both be mpv's `video-crop`. Files whose frames reach mpv
+  in another size than the look finds them (a crop filter in the player)
+  are not trimmed either.
+
+Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
+
+| Clip | Bars found | Picture shown | Fit's window (1600 x 1000 screen) |
+|---|---|---|---|
+| 2.39:1 film letterboxed (46 black rows above and below) | 45 rows each (the 46th is the encoder's dim edge row) | 640 x 266 | 1600 x 665 |
+| 4:3 show pillarboxed (80 black columns each side) | 79 and 80 columns | 477 x 360 | 1326 x 1000 |
+| the letterboxed film fading in from black | 45 rows each | 640 x 266 | |
+| no bars, fading in from black | none | 640 x 360 | |
+| a night scene, black at its top, dark ground | none | 640 x 360 | 1600 x 900 |
+| the letterboxed film with 0.3 s that fill the frame | 45 rows at first, none once the second round reaches those frames | 640 x 266, then 640 x 360 | |
+
+`tst_window_size` checks, in the pixels mpv drew, that the fitted window
+shows no black edge and no edge row or column darker than the picture
+inside it; without the two rows more, the letterboxed clip shows black rows
+at the top and bottom.
+
 ## Rule 3: remembered size and position
 
 Saved: the window's client geometry (its normal geometry while maximised or
@@ -322,6 +397,11 @@ only creates it and calls it. It never resizes the window when a file loads
     160 x 90 video area (`WindowSizer::kMinimumVideoArea`), and on Windows
     the smallest window the system allows. So a very thin strip of video
     gets a usable window that Windows accepts, with bars at its sides.
+  - The first press for a file looks for black bars in its picture
+    ("Bars inside the picture", above) while the window goes back to
+    normal, and fits once both are done; the window state changes at once,
+    as before. If another file starts before the look has answered, the
+    Fit is dropped.
   - From maximised or full screen the window goes back to normal first, and
     Fit runs once that change is confirmed (above). If another file starts
     meanwhile, with a video of another size, the Fit is dropped: a new file

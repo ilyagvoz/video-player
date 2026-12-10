@@ -72,7 +72,9 @@ in the dialog's file-type list.
 - **One Fit button** (or **W**) resizes the window so the video fills as much
   of the screen as possible with no black bar on any side: the window takes
   the video's exact shape, as large as the screen allows above the taskbar or
-  Dock. The fitted size is then the one kept. See
+  Dock. Black bars stored inside the picture itself (a wide film in a 16:9
+  frame, an old 4:3 show with black sides) are trimmed first, so the window
+  fits the film, not its bars. The fitted size is then the one kept. See
   [docs/sizing.md](docs/sizing.md).
 - **The sound follows your headphones.** Plug them in while a film plays and
   the sound moves to them; unplug them and it comes back to the speakers.

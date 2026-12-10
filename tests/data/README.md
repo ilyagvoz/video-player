@@ -212,3 +212,10 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
 | hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |
+| bars_letterbox.mp4 | H.264 640x360, 6 s at 5 frames a second: a 2.39:1 picture (640x268) with 46 black rows above and below it, burnt in, as many films are stored (Fit trims them: tst_black_bars, tst_window_size). About 7 KB. This and the six below are written by `python3 make_bar_clips.py` (needs numpy, ffmpeg and mkvmerge) |
+| bars_pillarbox.mp4 | the same with a 4:3 picture (480x360) and 80 black columns at each side. About 8 KB |
+| bars_fade_in.mp4 | the letterboxed film starting with 2 s of fade from black. About 8 KB |
+| bars_none_fade_in.mp4 | a picture filling the frame, no bars, starting with the same fade: nothing to trim. About 6 KB |
+| bars_change.mp4 | the letterboxed film, 10 frames a second, each a keyframe, whose picture fills the frame from 2.9 s to 3.2 s (the IMAX scenes of some films): the first look at the file trims, its second round takes the trim off. About 19 KB |
+| bars_dark_scene.mp4 | a night scene filling the frame: a sky black at the top, getting lighter towards the horizon, stars, a rising moon, lit windows, dark ground. No bars: nothing is trimmed. About 56 KB |
+| bars_letterbox_pixelcrop.mkv | bars_letterbox.mp4 in Matroska with a crop of its own (PixelCrop, 10 rows off the top and the bottom), which mpv applies (shown 640x340): Fit leaves it as its crop shows it. About 13 KB |

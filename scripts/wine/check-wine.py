@@ -23,8 +23,10 @@ Phases (in this order; --phases picks some):
              second start) and the HDR colour test (phone HDR clips, HLG,
              HDR10 and Dolby Vision 8.4, show natural colour: measured from
              the window's pixels, as Windows' libmpv draws them with its
-             gpu-next renderer, which Linux's checks can't see) as Windows
-             programs, from the build folder
+             gpu-next renderer, which Linux's checks can't see) and the
+             black-bars test (Fit's look for bars stored in the picture, and
+             its trim, with this libmpv) as Windows programs, from the build
+             folder
   open       one window for all opens: with the installed app open, a second
              start with more files hands them over and ends at once, and the
              open window plays them; the registry's open command, run as
@@ -42,7 +44,8 @@ Phases (in this order; --phases picks some):
   window     the window-size rules: the user's window size stays when the
              file changes and the picture fills it keeping its shape; Fit
              makes the window as large as the free screen area allows with
-             no black bars; a resize after Fit is kept; quitting (Ctrl+Q,
+             no black bars, also on films with bars stored in the picture,
+             which it trims; a resize after Fit is kept; quitting (Ctrl+Q,
              else closing the window) ends the app with exit code 0
   restart    the size from before quitting comes back on the next start;
              the app kept it in its own settings folder (VP_SETTINGS_DIR),
@@ -219,10 +222,14 @@ def phase_install(a):
 # all its rows run with this libmpv, and one that skips proves nothing.
 # tst_keep_awake checks Windows' own record of the request to keep the
 # screen on (SetThreadExecutionState), so none of it may skip either.
+# tst_black_bars looks for bars in real clips with a second mpv core and
+# trims them with video-crop: with the pinned Windows libmpv here, a newer
+# mpv than Linux's.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
+              ("tst_black_bars", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
-NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake"}
+NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars"}
 
 
 def phase_tests(a):
@@ -601,10 +608,19 @@ def quit_app(w, p):
         return "hung"
 
 
+# Films with black bars stored in the picture (docs/sizing.md, "Bars inside
+# the picture"), from tests/data: Fit trims them, and the window takes the
+# shape of the picture without them (shapes as found on Linux: the bars and
+# 2 rows or columns more, give or take the encoder's dim edge row).
+BAR_CLIPS = [("bars_letterbox.mp4", 640 / 266), ("bars_pillarbox.mp4", 477 / 360)]
+TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "data")
+
+
 def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
-    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
+    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS]
+                  + [os.path.join(TEST_DATA, c) for c, _ in BAR_CLIPS], "window-app.log")
     w = find_window(30)
     if not w:
         log(False, "window: the app opened a window")
@@ -655,6 +671,25 @@ def phase_window(a):
             log(min(slack_w, slack_h) <= 8, f"Fit {c}: as large as the free screen area allows",
                 f"spare {slack_w} px across, {slack_h} px down")
         fits[c] = g
+    for c, shape in BAR_CLIPS:
+        sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+        sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
+        time.sleep(1.0)
+        if not goto(w, c.split(".")[0]):
+            log(False, f"Fit {c}: the clip plays", title(w))
+            continue
+        key(w, "w")   # the first press looks for the bars first: a moment
+        time.sleep(3.0)
+        g = geom(w)
+        ok, d = onscreen(w)
+        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
+        quiet(2.8)
+        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
+        e = edge_black(img)
+        got = g[2] / g[3]
+        log(sum(e) == 0 and abs(got - shape) / shape < 0.02, f"Fit {c}: bars in the picture trimmed, no black edge",
+            f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
+            f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
     sh("xdotool", "windowsize", "--sync", w, "700", "450")
     sh("xdotool", "windowmove", "--sync", w, str(wx + 100), str(wy + 120))
     time.sleep(2.0)
