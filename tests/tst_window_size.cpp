@@ -118,22 +118,32 @@ bool isBlack(QRgb c)
     return qRed(c) < 40 && qGreen(c) < 40 && qBlue(c) < 40;
 }
 
-/// Black pixels on the outermost rows and columns of `img`.
+/// Black pixels on the outermost rows and columns of `img`. With `seam`, so
+/// many pixels either side of each edge's middle are passed over: where a
+/// picture made of quarters has its own colour seam, which the drawing can
+/// darken there (fitAndCheckNoBars()). A bar, a whole row or column, still
+/// counts.
 struct EdgeBars
 {
     int top = 0, bottom = 0, left = 0, right = 0;
     int total() const { return top + bottom + left + right; }
 };
 
-EdgeBars blackEdges(const QImage &img)
+EdgeBars blackEdges(const QImage &img, int seam = 0)
 {
     EdgeBars e;
     const int w = img.width(), h = img.height();
+    // Pixel i of n has its centre at i + 0.5: within `seam` of n / 2.
+    const auto nearMiddle = [seam](int i, int n) { return seam > 0 && std::abs(2 * i + 1 - n) <= 2 * seam; };
     for (int x = 0; x < w; ++x) {
+        if (nearMiddle(x, w))
+            continue;
         e.top += isBlack(img.pixel(x, 0));
         e.bottom += isBlack(img.pixel(x, h - 1));
     }
     for (int y = 0; y < h; ++y) {
+        if (nearMiddle(y, h))
+            continue;
         e.left += isBlack(img.pixel(0, y));
         e.right += isBlack(img.pixel(w - 1, y));
     }
@@ -621,7 +631,15 @@ private slots:
             QVERIFY2(clean, qPrintable(QStringLiteral("at the user's size: ") + why));
         }
 
-        STEP(fitAndCheckNoBars(video));
+        // The four colours meet in the middle of each edge. Where blue meets
+        // yellow, or red blue, the colour, stored at half the picture's
+        // resolution (4:2:0), and the scaling draw a seam a pixel or two
+        // wide that at some sizes is darker than the black check's limit:
+        // (20,22,26) after Fit on 1920x1080 and 1728x1117 screens, and at 2x
+        // on Retina-sized ones (Xvfb), but not on CI's 1600x1000. That is
+        // the picture's own, not a bar, so the bar check passes over 4 of
+        // the clip's pixels either side of the middle.
+        STEP(fitAndCheckNoBars(video, solid ? 0 : 4));
         if (!m_rendering)
             VP_SKIP("No OpenGL picture on this machine: the size checks passed, the pixel checks can't run");
         QImage img = grabPicture();
@@ -1854,7 +1872,10 @@ private:
     /// Presses Fit for the picture showing now, of display size `video`, and
     /// checks the result: the window made, and no bar in mpv's arithmetic or
     /// in the pixels it drew (and on the screen itself in the scaled runs).
-    void fitAndCheckNoBars(const QSize &video)
+    /// `seam`: the picture is made of quarters, whose colour seams meet each
+    /// edge in its middle; so many of the video's pixels either side of it
+    /// are left out of the pixel check (blackEdges()).
+    void fitAndCheckNoBars(const QSize &video, int seam = 0)
     {
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
@@ -1869,9 +1890,10 @@ private:
             return;
         QImage img;
         EdgeBars bars;
+        const int seamPixels = seam > 0 ? int(std::ceil(seam * double(fb.width()) / video.width())) : 0;
         const bool clean = QTest::qWaitFor([&] {
             img = grabPicture();
-            bars = blackEdges(img);
+            bars = blackEdges(img, seamPixels);
             return img.size() == fb && bars.total() == 0;
         }, 3000);
         QVERIFY2(clean, qPrintable(QStringLiteral("after Fit for %1x%2: ").arg(video.width()).arg(video.height())
