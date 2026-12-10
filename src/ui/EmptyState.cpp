@@ -1,5 +1,7 @@
 #include "EmptyState.h"
 
+#include "ui/Accessibility.h"
+
 #include <QApplication>
 #include <QFile>
 #include <QHBoxLayout>
@@ -47,7 +49,7 @@ EmptyState::EmptyState(QWidget *parent)
 
     for (QPushButton *button : {m_openFiles, m_openFolder}) {
         button->setObjectName(QStringLiteral("EmptyOpenButton"));
-        button->setFocusPolicy(Qt::NoFocus);
+        access::makeKeyboardButton(button);
         button->setCursor(Qt::PointingHandCursor);
     }
     connect(m_openFiles, &QPushButton::clicked, this, &EmptyState::openFilesClicked);
@@ -73,6 +75,11 @@ EmptyState::EmptyState(QWidget *parent)
     layout->addStretch(1);
 
     showWelcome();
+}
+
+QList<QWidget *> EmptyState::tabOrder() const
+{
+    return {m_openFiles, m_openFolder};
 }
 
 void EmptyState::showWelcome()

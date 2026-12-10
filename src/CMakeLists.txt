@@ -146,6 +146,8 @@ add_library(vp_ui STATIC
     ui/ExternalOpen.h
     ui/Icons.cpp
     ui/Icons.h
+    ui/Accessibility.cpp
+    ui/Accessibility.h
     ui/JumpSlider.cpp
     ui/JumpSlider.h
     ui/Notices.cpp

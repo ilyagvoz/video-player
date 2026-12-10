@@ -5,6 +5,7 @@
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
+#include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
@@ -26,6 +27,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QIcon>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
@@ -146,6 +148,11 @@ MainWindow::MainWindow(QWidget *parent)
     // --- layers: video at the bottom, then the hint, controls, playlist ----
     m_area->setObjectName(QStringLiteral("centralWidget"));
     setCentralWidget(m_area);
+    // The keyboard's resting place: the window's keys all work from here,
+    // and a screen reader names it. Tab goes on to the controls, and round
+    // to here again (no ring: the whole picture is it).
+    m_area->setAccessibleName(tr("Video"));
+    m_area->setFocusPolicy(Qt::TabFocus);
     m_empty->raise();
     m_controls->raise();
     m_dropZone->raise();
@@ -224,6 +231,19 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_controls, &ControlBar::playlistClicked, this, &MainWindow::togglePlaylist);
     connect(m_controls, &ControlBar::fullscreenClicked, this, &MainWindow::toggleFullscreen);
     connect(m_controls, &ControlBar::attentionNeeded, this, &MainWindow::showControls);
+
+    // Tab: the video first (where the window starts), then the Open buttons
+    // of an empty window, the bar, and the playlist while it is open.
+    // Hidden or disabled ones are passed over.
+    access::setTabChain(QList<QWidget *>{m_area} + m_empty->tabOrder() + m_controls->tabOrder()
+                        + m_panel->tabOrder());
+    // The keyboard rests on the video from the start, and comes back here
+    // whenever the window does. Without a resting place Qt gives a window
+    // that becomes active the first control Tab could reach, and on a Mac
+    // with its default keyboard setting that is the open playlist alone:
+    // after an app switch or a closed dialog, Up, Down and Return would
+    // move in the list instead of setting the volume and going fullscreen.
+    m_area->setFocus(Qt::OtherFocusReason);
 
     // --- playlist panel ---------------------------------------------------
     connect(m_panel, &PlaylistPanel::playRequested, this, &MainWindow::playRow);
@@ -1818,6 +1838,10 @@ bool MainWindow::hasPicture() const
 
 void MainWindow::updatePictureState()
 {
+    // An Open button the keyboard is on may hide below (a file starts): the
+    // keyboard then goes back to the video, not on to the seek bar, which
+    // would hold the bar up for the whole film.
+    const bool emptyHadFocus = m_empty->isAncestorOf(focusWidget());
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
@@ -1852,6 +1876,11 @@ void MainWindow::updatePictureState()
         showControls();   // with no picture the controls stay up
     }
     layoutOverlays();
+    if (emptyHadFocus) {
+        QWidget *f = focusWidget();
+        if (!f || !f->isVisible() || !m_empty->isAncestorOf(f))
+            m_area->setFocus(Qt::OtherFocusReason);
+    }
 }
 
 void MainWindow::showStoppedList()
@@ -1977,7 +2006,18 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         if (watched == m_area)
             layoutOverlays();
         break;
+    case QEvent::KeyPress:
+        // Tab with the controls faded out: back first, so Tab reaches them.
+        if (auto *key = static_cast<QKeyEvent *>(event);
+            (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab)
+            && qobject_cast<QWidget *>(watched) && static_cast<QWidget *>(watched)->window() == this)
+            showControls();
+        break;
     case QEvent::MouseButtonPress:
+        // A click on the picture ends the keyboard's stay on the bar (which
+        // keeps the bar from fading).
+        if ((watched == m_video || watched == m_empty) && m_controls->hasKeyboardFocus())
+            m_area->setFocus(Qt::MouseFocusReason);
         if ((watched == m_video || watched == m_empty)
             && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !m_player->isIdle()) {
             // Wait to see whether it becomes a double click (fullscreen).

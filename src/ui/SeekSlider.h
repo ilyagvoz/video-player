@@ -19,6 +19,12 @@ public:
     void setSeekable(bool seekable);
     bool isSeekable() const { return m_seekable; }
 
+    /// Where playback is, as a screen reader says it ("1:05 of 4:30"); the
+    /// bar's own value is in milliseconds. Set by the control bar with its
+    /// time.
+    void setSpokenTime(const QString &text) { m_spokenTime = text; }
+    QString spokenTime() const { return m_spokenTime; }
+
 protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -26,4 +32,5 @@ protected:
 
 private:
     bool m_seekable = true;
+    QString m_spokenTime;
 };

@@ -1,10 +1,12 @@
 #include "ControlBar.h"
 
+#include "ui/Accessibility.h"
 #include "ui/Icons.h"
 #include "ui/JumpSlider.h"
 #include "ui/SeekSlider.h"
 #include "ui/UiTiming.h"
 
+#include <QApplication>
 #include <QCursor>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -66,6 +68,12 @@ ControlBar::ControlBar(QWidget *parent)
     m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("F")));
     m_undo = addButton(QStringLiteral("UndoButton"), tr("Undo (%1)").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
     m_undo->setText(tr("Undo"));
+    // What a screen reader says for each (an icon has no words); the tooltip
+    // with its key is read as the description. Play/Pause, Mute and
+    // Fullscreen say what a press does now (setPaused(), ...).
+    m_previous->setAccessibleName(tr("Previous"));
+    m_next->setAccessibleName(tr("Next"));
+    m_playlist->setAccessibleName(tr("Playlist"));
     m_undo->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_undo->hide();
 
@@ -75,6 +83,7 @@ ControlBar::ControlBar(QWidget *parent)
     // A word beside the icon: Fit is one of the player's two main features,
     // and an icon alone did not say what it does.
     m_fit->setText(tr("Fit"));
+    m_fit->setAccessibleName(tr("Fit window to video"));
     m_fit->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_playlist->setIcon(vpIcon(QStringLiteral("playlist"), QStyle::SP_FileDialogListView));
     m_playlist->setCheckable(true);
@@ -98,6 +107,8 @@ ControlBar::ControlBar(QWidget *parent)
 
     // Seek bar: drag scrubs with fast seeks, letting go lands exactly.
     m_seek->setObjectName(QStringLiteral("SeekSlider"));
+    m_seek->setAccessibleName(tr("Position"));
+    access::makeKeyboardSlider(m_seek, false);   // Left and Right seek anyway
     // A click beside the handle seeks once, on the press; letting go seeks
     // again only if the handle was dragged (a second exact seek to the same
     // place would decode it all over again).
@@ -114,13 +125,16 @@ ControlBar::ControlBar(QWidget *parent)
         m_seekDragged = false;
     });
     connect(m_seek, &QSlider::actionTriggered, this, [this](int action) {
-        // A click beside the handle (SeekSlider moves it there first).
-        if (action == QAbstractSlider::SliderMove && !m_seek->isSliderDown())
+        // A click beside the handle (SeekSlider moves it there first), a key
+        // on the focused bar (Home, End, Page Up, Page Down), or a screen
+        // reader setting its value: the handle is where it is to go.
+        if (action != QAbstractSlider::SliderNoAction && !m_seek->isSliderDown())
             emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
     });
 
     m_volume->setObjectName(QStringLiteral("VolumeSlider"));
-    m_volume->setFocusPolicy(Qt::NoFocus);
+    m_volume->setAccessibleName(tr("Volume"));
+    access::makeKeyboardSlider(m_volume, true);
     m_volume->setRange(0, 100);
     m_volume->setSingleStep(5);
     m_volume->setPageStep(10);
@@ -141,6 +155,8 @@ ControlBar::ControlBar(QWidget *parent)
     popup->hide();
     m_popupVolume = new JumpSlider(Qt::Vertical, popup);
     m_popupVolume->setObjectName(QStringLiteral("VolumePopupSlider"));
+    m_popupVolume->setAccessibleName(tr("Volume"));
+    // Shown only while pointed at: the Up and Down keys do its job.
     m_popupVolume->setFocusPolicy(Qt::NoFocus);
     m_popupVolume->setRange(0, 100);
     m_popupVolume->setSingleStep(5);
@@ -243,7 +259,7 @@ QToolButton *ControlBar::addButton(const QString &objectName, const QString &too
     auto *button = new QToolButton(this);
     button->setObjectName(objectName);
     button->setToolTip(toolTip);
-    button->setFocusPolicy(Qt::NoFocus);
+    access::makeKeyboardButton(button);
     button->setAutoRaise(true);
     button->setIconSize(QSize(24, 24));
     return button;
@@ -254,6 +270,7 @@ void ControlBar::setPaused(bool paused)
     m_playPause->setIcon(paused ? vpIcon(QStringLiteral("play"), QStyle::SP_MediaPlay)
                                 : vpIcon(QStringLiteral("pause"), QStyle::SP_MediaPause));
     m_playPause->setProperty("paused", paused);
+    m_playPause->setAccessibleName(paused ? tr("Play") : tr("Pause"));
 }
 
 void ControlBar::setDuration(double seconds)
@@ -313,6 +330,7 @@ void ControlBar::updateVolumeIcon()
         m_mute->setIcon(vpIcon(QStringLiteral("volume-high"), QStyle::SP_MediaVolume));
     m_mute->setToolTip(m_muted ? tr("Unmute (%1)").arg(shortcutText("M"))
                                : tr("Mute (%1)").arg(shortcutText("M")));
+    m_mute->setAccessibleName(m_muted ? tr("Unmute") : tr("Mute"));
 }
 
 void ControlBar::setHasNext(bool hasNext)
@@ -341,6 +359,7 @@ void ControlBar::setFullscreen(bool fullscreen)
                                      : vpIcon(QStringLiteral("fullscreen"), QStyle::SP_TitleBarMaxButton));
     m_fullscreen->setToolTip(fullscreen ? tr("Leave fullscreen (%1)").arg(shortcutText("Esc"))
                                         : tr("Fullscreen (%1)").arg(shortcutText("F")));
+    m_fullscreen->setAccessibleName(fullscreen ? tr("Leave fullscreen") : tr("Fullscreen"));
 }
 
 void ControlBar::showMessage(const QString &text, int ms, const QString &name)
@@ -594,7 +613,19 @@ QString ControlBar::shownMessage() const
 
 bool ControlBar::isInteracting() const
 {
-    return m_seek->isSliderDown() || m_volume->isSliderDown() || m_volumePopup->isVisible();
+    return m_seek->isSliderDown() || m_volume->isSliderDown() || m_volumePopup->isVisible() || hasKeyboardFocus();
+}
+
+bool ControlBar::hasKeyboardFocus() const
+{
+    // Only Tab focuses the bar's controls (ui/Accessibility.h).
+    return isAncestorOf(QApplication::focusWidget());
+}
+
+QList<QWidget *> ControlBar::tabOrder() const
+{
+    // As they read: the seek bar above, then the row from left to right.
+    return {m_seek, m_previous, m_playPause, m_next, m_mute, m_volume, m_undo, m_fit, m_playlist, m_fullscreen};
 }
 
 void ControlBar::mousePressEvent(QMouseEvent *event)
@@ -721,4 +752,11 @@ void ControlBar::updateTime()
     const QString played = m_clockRuns ? formatTime(m_position) : unknown;
     const QString length = (!m_seekable && m_duration <= 0) ? unknown : formatTime(m_duration);
     m_time->setText(played + QStringLiteral(" / ") + length);
+    // For a screen reader, words in place of the "–:––" of an unknown time.
+    if (!m_clockRuns)
+        m_seek->setSpokenTime(tr("Time unknown"));
+    else if (!m_seekable && m_duration <= 0)
+        m_seek->setSpokenTime(tr("%1, length unknown").arg(played));
+    else
+        m_seek->setSpokenTime(tr("%1 of %2").arg(played, length));
 }

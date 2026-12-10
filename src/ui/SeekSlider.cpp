@@ -1,5 +1,6 @@
 #include "SeekSlider.h"
 
+#include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 
 #include <QMouseEvent>
@@ -9,7 +10,9 @@
 SeekSlider::SeekSlider(QWidget *parent)
     : JumpSlider(parent)
 {
-    setFocusPolicy(Qt::NoFocus);
+    // Screen readers get its value as a time (ui/Accessibility.h); Tab
+    // reaches it (ControlBar).
+    access::installFactory();
     setMouseTracking(true);   // for the hover time
     setRange(0, 0);
     setSingleStep(5000);

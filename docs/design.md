@@ -82,8 +82,9 @@ system title bar, which keeps the Fit rule simple.
 | Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel |
 | Undo | `UndoButton` | | Undo (Ctrl+Z) | Beside "Playlist cleared" for 8 s after the playlist's Clear; brings the list back at the same file and time |
 
-All buttons are `QToolButton`s with `Qt::NoFocus`, so Space and the arrow keys
-always reach the window's shortcuts.
+A click never focuses a button or slider, so for a mouse user Space and the
+arrow keys always reach the window's shortcuts. Tab alone does (section 7,
+"Keyboard alone and screen readers").
 
 In a narrow window the least needed controls go first: the volume slider,
 then the time, Fit, the playlist button and fullscreen (each has a key, and
@@ -305,6 +306,9 @@ disabled. The window size does not change.
 | N / P | Next / previous item |
 | L | Show / hide playlist |
 | Delete, Backspace | Remove selected playlist items (when the list has focus) |
+| Alt+Up / Alt+Down (Option on a Mac) | Move the selected playlist items up / down (when the list has focus) |
+| Tab / Shift+Tab | Walk the controls (below) |
+| Menu key, Shift+F10 (Windows) | The right-click menu |
 | Ctrl+O (Cmd+O) | Open files |
 | Ctrl+Shift+O (Cmd+Shift+O) | Open folder |
 | Ctrl+Z (Cmd+Z) | Undo clearing the playlist (for 8 s) |
@@ -312,6 +316,40 @@ disabled. The window size does not change.
 
 Left/Right seeks are exact (mpv's `exact` seek), so 5 s is 5 s even on files
 with keyframes far apart.
+
+### Keyboard alone and screen readers
+
+Every key above works wherever the keyboard is. Tab also walks the controls
+one by one, in reading order: the video (where the window starts), the two
+Open buttons of an empty window, the seek bar, Previous, Play/Pause, Next,
+the volume button and slider, Undo (while offered), Fit, the playlist button,
+fullscreen, then the open playlist: its list, Add, Clear and Hide. Hidden and
+disabled controls are passed over, and Tab brings faded controls back first.
+On the control Tab reached, Space or Return presses it, the volume slider
+takes Left and Right, and Home, End, Page Up and Page Down move the seek bar.
+Only Tab gives a control the focus, never a click, so the ring (white round a
+button, orange round a slider's handle) shows only then, and takes no room.
+The controls stay while the keyboard is on them; a click on the picture ends
+that. Tab into the list chooses the playing row; Up and Down choose another,
+Return plays it. On a Mac, Tab reaches buttons and sliders only with
+"Keyboard navigation" on in its settings (the list always).
+
+The keyboard rests on the video: the window starts there and comes back to
+it after an app switch or a dialog. Without that resting place Qt would give
+a window that becomes active the first control Tab could reach, which on a
+Mac with its default setting is the open playlist, and Up, Down and Return
+would then move in the list. When an Open button the keyboard is on goes (a
+file starts), the keyboard goes back to the video too, not on to the seek bar.
+
+Screen readers (Narrator, VoiceOver, Orca) read Qt's accessible names, so
+each control has one (`src/ui/Accessibility.h`, `setAccessibleName`): the
+icon buttons say what a press does now ("Play" or "Pause", "Mute" or
+"Unmute", "Fullscreen" or "Leave fullscreen"), with the tooltip and its key as
+the description; the seek bar is "Position", its value a time ("1:05 of
+4:30") over seconds, and a value the screen reader sets seeks there; the
+playlist's rows add ", playing" or ", can't be played" (with why) to the
+name. `tests/tst_access.cpp` reads all this the way a screen reader does,
+and walks the keys.
 
 ## 7a. End of the list
 
