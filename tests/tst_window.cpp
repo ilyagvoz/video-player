@@ -1038,6 +1038,12 @@ private slots:
         box->windowHandle()->requestActivate();
         QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(box));
 
+        // Minimize is grey here (macWindowItemsGreyWithNoWindowInFront), and
+        // a grey item's trigger() does nothing, so this would pass with or
+        // without the guard. Turn it on to prove the guard itself: even if
+        // the item failed to grey out, Cmd+M must minimize neither window.
+        QTRY_VERIFY(!minimize->isEnabled());
+        minimize->setEnabled(true);
         minimize->trigger();
         QTest::qWait(300);
         QVERIFY2(!m_window->isMinimized(), "Cmd+M in the About box minimized the player");
@@ -1047,6 +1053,81 @@ private slots:
         QTRY_VERIFY(!guard);
         QTest::qWait(300);
         QVERIFY2(m_window->isVisible(), "Cmd+W in the About box closed the player");
+    }
+
+    // A Mac greys out Close Window and Minimize when there is no window in
+    // front to act on. With the player minimized (in the Dock) nothing is in
+    // front, so File > Close Window must not quit the player mid-film, and
+    // Window > Minimize has nothing to minimize; both come back once the
+    // player is in front again. Minimize is grey, too, where it can't act:
+    // the player in full screen, or the About box (no minimize button) in
+    // front. The items are the same QActions on every system, so a bar of
+    // the test's own shows their state.
+    void macWindowItemsGreyWithNoWindowInFront()
+    {
+        QMenuBar bar;
+        m_window->fillMenuBar(&bar);
+        QAction *closeWindow = nullptr;
+        QAction *minimize = nullptr;
+        for (QAction *m : bar.actions()) {
+            for (QAction *a : m->menu()->actions()) {
+                if (a->text() == QLatin1String("Close Window"))
+                    closeWindow = a;
+                else if (a->text() == QLatin1String("Minimize"))
+                    minimize = a;
+            }
+        }
+        QVERIFY(closeWindow && minimize);
+        QTRY_VERIFY(closeWindow->isEnabled());
+        QTRY_VERIFY(minimize->isEnabled());
+
+        m_window->showMinimized();
+        QTRY_VERIFY(m_window->isMinimized());
+        QTRY_VERIFY2(!closeWindow->isEnabled(), "Close Window is not grey with the player minimized");
+        QTRY_VERIFY2(!minimize->isEnabled(), "Minimize is not grey with the player minimized");
+        // Even were an item stale and chosen (a key a moment before the
+        // menu caught up), nothing is in front, so nothing closes.
+        closeWindow->setEnabled(true);
+        closeWindow->trigger();
+        QTest::qWait(300);
+        QVERIFY2(m_window->isVisible(), "Close Window with the player minimized closed the player");
+
+        m_window->showNormal();
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTRY_VERIFY2(closeWindow->isEnabled(), "Close Window stays grey with the player back in front");
+        QTRY_VERIFY2(minimize->isEnabled(), "Minimize stays grey with the player back in front");
+
+        // Full screen: macOS offers no minimising there.
+        m_window->showFullScreen();
+        QTRY_VERIFY(m_window->isFullScreen());
+        QTRY_VERIFY2(!minimize->isEnabled(), "Minimize is not grey in full screen");
+        QVERIFY(closeWindow->isEnabled());
+        m_window->showNormal();
+        QTRY_VERIFY(!m_window->isFullScreen());
+        QTRY_VERIFY(minimize->isEnabled());
+
+        // The About box in front: it can be closed, not minimized.
+        auto *box = new QMessageBox(QMessageBox::Information, QStringLiteral("About Video Player"), QStringLiteral("x"),
+                                    QMessageBox::NoButton, m_window.get(),
+                                    Qt::WindowTitleHint | Qt::WindowSystemMenuHint);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        const QPointer<QMessageBox> guard(box);
+        box->show();
+        QVERIFY(QTest::qWaitForWindowExposed(box));
+        box->activateWindow();
+        box->windowHandle()->requestActivate();
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(box));
+        QTRY_VERIFY2(!minimize->isEnabled(), "Minimize is not grey with the About box in front");
+        QVERIFY(closeWindow->isEnabled());
+        closeWindow->trigger();
+        QTRY_VERIFY(!guard);
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTRY_VERIFY(closeWindow->isEnabled());
+        QTRY_VERIFY(minimize->isEnabled());
+        QVERIFY(m_window->isVisible());
     }
 
     void nowPlayingShowsPlaceInList()

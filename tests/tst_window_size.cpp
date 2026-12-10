@@ -47,6 +47,8 @@
 #include <QWindowStateChangeEvent>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <memory>
 
@@ -184,6 +186,65 @@ QString darkerEdges(const QImage &img)
             dark << QStringLiteral("%1 edge luma %2, %3 inside").arg(QLatin1String(r.side)).arg(r.edge).arg(r.inside);
     }
     return dark.join(QStringLiteral("; "));
+}
+
+/// The mean colour of `rect` in `img`.
+std::array<double, 3> meanColour(const QImage &img, const QRect &rect)
+{
+    std::array<double, 3> sum{};
+    int n = 0;
+    const QRect r = rect & img.rect();
+    for (int y = r.top(); y <= r.bottom(); ++y) {
+        for (int x = r.left(); x <= r.right(); ++x) {
+            const QRgb c = img.pixel(x, y);
+            sum[0] += qRed(c);
+            sum[1] += qGreen(c);
+            sum[2] += qBlue(c);
+            ++n;
+        }
+    }
+    for (double &v : sum)
+        v /= std::max(n, 1);
+    return sum;
+}
+
+/// How far a solid-colour picture's edge row or column may be from its
+/// middle, in 0-255 levels of any one colour: mpv's renderer crop drew the
+/// cut edge rows darker by more than this, a cut frame draws them within it.
+constexpr double kEdgeColourSlack = 6;
+
+/// Which of the `sides` ("top", "bottom", "left", "right") of `img`, a
+/// solid-colour picture whose picture reaches those sides, has its
+/// outermost row or column darker or lighter than the picture's middle,
+/// along the middle half of that side; empty if none.
+QString uncleanEdges(const QImage &img, const QStringList &sides)
+{
+    const int w = img.width(), h = img.height();
+    if (w < 8 || h < 8)
+        return QStringLiteral("no picture");
+    const auto middle = meanColour(img, QRect(w * 3 / 8, h * 3 / 8, w / 4, h / 4));
+    QStringList bad;
+    for (const QString &side : sides) {
+        QRect edge;
+        if (side == QLatin1String("top"))
+            edge = QRect(w / 4, 0, w / 2, 1);
+        else if (side == QLatin1String("bottom"))
+            edge = QRect(w / 4, h - 1, w / 2, 1);
+        else if (side == QLatin1String("left"))
+            edge = QRect(0, h / 4, 1, h / 2);
+        else
+            edge = QRect(w - 1, h / 4, 1, h / 2);
+        const auto c = meanColour(img, edge);
+        double off = 0;
+        for (int i = 0; i < 3; ++i)
+            off = std::max(off, std::abs(c[i] - middle[i]));
+        if (off > kEdgeColourSlack)
+            bad << QStringLiteral("%1 edge %2,%3,%4 against the middle's %5,%6,%7")
+                       .arg(side)
+                       .arg(c[0], 0, 'f', 0).arg(c[1], 0, 'f', 0).arg(c[2], 0, 'f', 0)
+                       .arg(middle[0], 0, 'f', 0).arg(middle[1], 0, 'f', 0).arg(middle[2], 0, 'f', 0);
+    }
+    return bad.join(QStringLiteral("; "));
 }
 
 QString describe(const QRect &r)
@@ -460,6 +521,92 @@ private slots:
         // what mpv drew.
         if (qEnvironmentVariableIntValue("VP_SCREEN_PIXELS"))
             STEP(checkScreenHasNoBars(fb));
+    }
+
+    // Files whose container says to show only a part of the picture
+    // (src/player/ContainerCrop.h): that part alone shows, with no bar of
+    // the stored frame around it, Fit sizes the window to it, and its edges
+    // are as clean as its middle. Each clip stores 640x480: a picture with
+    // a black bar above and below, which the container cuts off.
+    // Solid-colour clips (64-line bars, on the codec's 16-line blocks, so
+    // the codec keeps the edge sharp): each edge row and column of the
+    // picture is its colour, not darker. mpv's own crop (MKV, in its
+    // renderer) read the bar's rows next to the edge as it drew, and the top
+    // and bottom rows came out darker. Four-colour clips (60-line bars): the
+    // right part, the right way round.
+    void containerCropShowsOnlyItsPart_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("video");
+        QTest::addColumn<bool>("solid");
+        QTest::newRow("MP4 clean aperture, solid colour") << "color_640x480_clap352.mp4" << QSize(640, 352) << true;
+        QTest::newRow("MKV PixelCrop, solid colour") << "color_640x480_pixelcrop352.mkv" << QSize(640, 352) << true;
+        QTest::newRow("MP4 clean aperture, four colours") << "crop_mp4_clap.mp4" << QSize(640, 360) << false;
+        QTest::newRow("MKV PixelCrop, four colours") << "crop_mkv_pixelcrop.mkv" << QSize(640, 360) << false;
+    }
+
+    void containerCropShowsOnlyItsPart()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, video);
+        QFETCH(bool, solid);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(file, video));
+        // The frames are cut to the part shown (not marked for the
+        // renderer to cut): as high as it.
+        QCOMPARE(m_window->player()->videoSourceHeight(), video.height());
+
+        // At the user's size (wider than the picture): the picture's top and
+        // bottom rows are the window's, and as clean as its middle.
+        if (m_rendering && solid) {
+            QImage img;
+            QString why;
+            const bool clean = QTest::qWaitFor([&] {
+                img = grabPicture();
+                why = uncleanEdges(img, {QStringLiteral("top"), QStringLiteral("bottom")});
+                return why.isEmpty();
+            }, 3000);
+            QVERIFY2(clean, qPrintable(QStringLiteral("at the user's size: ") + why));
+        }
+
+        STEP(fitAndCheckNoBars(video));
+        if (!m_rendering)
+            VP_SKIP("No OpenGL picture on this machine: the size checks passed, the pixel checks can't run");
+        QImage img = grabPicture();
+        if (solid) {
+            QString why;
+            const bool clean = QTest::qWaitFor([&] {
+                img = grabPicture();
+                why = uncleanEdges(img, {QStringLiteral("top"), QStringLiteral("bottom"), QStringLiteral("left"),
+                                         QStringLiteral("right")});
+                return why.isEmpty();
+            }, 3000);
+            QVERIFY2(clean, qPrintable(QStringLiteral("after Fit: ") + why));
+        } else {
+            // Red, green / blue, yellow, by quarters (the clips' maker,
+            // tests/data/README.md).
+            const struct { double x, y; QRgb colour; const char *name; } quarters[] = {
+                {0.25, 0.25, qRgb(191, 0, 0), "top left, red"},
+                {0.75, 0.25, qRgb(0, 191, 0), "top right, green"},
+                {0.25, 0.75, qRgb(0, 0, 191), "bottom left, blue"},
+                {0.75, 0.75, qRgb(191, 191, 0), "bottom right, yellow"},
+            };
+            // Each quarter's colour is nearest to its own of the four (and
+            // to none of the others, nor black): renderers and colour
+            // settings shift the exact values a little.
+            const auto distance = [](QRgb a, QRgb b) {
+                return std::abs(qRed(a) - qRed(b)) + std::abs(qGreen(a) - qGreen(b)) + std::abs(qBlue(a) - qBlue(b));
+            };
+            for (const auto &q : quarters) {
+                const QRgb c = img.pixel(int(q.x * img.width()), int(q.y * img.height()));
+                bool nearest = distance(c, q.colour) < distance(c, qRgb(0, 0, 0));
+                for (const auto &other : quarters)
+                    nearest = nearest && (&other == &q || distance(c, q.colour) < distance(c, other.colour));
+                QVERIFY2(nearest, qPrintable(QStringLiteral("%1 is %2,%3,%4").arg(QLatin1String(q.name))
+                                                 .arg(qRed(c)).arg(qGreen(c)).arg(qBlue(c))));
+            }
+        }
     }
 
     // The scaling changed since the window was last closed (Windows' display

@@ -192,8 +192,12 @@ private:
     void createActions();
     QMenu *buildContextMenu();
     /// The window that has the keyboard (the player, or a box of its own
-    /// such as About); the player when none has.
-    QWidget *windowInFront();
+    /// such as About); none when no window has, or that one is minimized.
+    QWidget *windowInFront() const;
+    /// Whether the Mac's Minimize can act on `front`.
+    bool canMinimize(const QWidget *front) const;
+    /// Greys out the Mac's Close Window and Minimize when they can't act.
+    void updateWindowItems();
     void layoutOverlays();
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if

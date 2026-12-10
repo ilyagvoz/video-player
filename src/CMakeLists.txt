@@ -22,6 +22,8 @@
 add_library(vp_core_parts OBJECT
     player/BarProbe.cpp
     player/BarProbe.h
+    player/ContainerCrop.cpp
+    player/ContainerCrop.h
     player/DiskLooks.cpp
     player/DiskLooks.h
     player/EngineClose.cpp

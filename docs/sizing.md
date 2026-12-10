@@ -95,7 +95,10 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   stored at, so pass it as `sourceHeight`: mpv's `video-out-params/h` (its `w`
   when the video is turned 90 or 270 degrees), the height before any crop.
   It differs from the shown height for DVD video with tall pixels (480 lines
-  shown as 540) and for cropped video (a crop in the file, or `--video-crop`).
+  shown as 540) and for cropped video (`--video-crop`). A crop in the file's
+  container (an MP4 clean aperture, Matroska's PixelCrop) is cut out of each
+  frame before mpv draws it (docs/crop.md): there the frames are as high as
+  the part shown.
 - **Turned and non-square-pixel video:** Fit goes by the picture as shown,
   as rule 1 does: a phone video stored 1280 x 720 and turned upright gets a
   portrait window, an HDV video stored 1440 x 1080 a 16:9 one.

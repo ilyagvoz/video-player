@@ -23,6 +23,11 @@ A clip that this FFmpeg can't encode (no such encoder) is listed under
 named in --allow-skip. It also fails if fewer than --min-clips (default 20)
 clips were made.
 
+An FFmpeg call still running after --call-limit seconds (default 30) is
+stuck: it is killed, named on stderr, and tried once more. A clip still not
+made is skipped as above, with that reason. After --max-stuck (default 3)
+stuck calls the script makes no more clips and fails.
+
     python3 tests/formats/generate_clips.py --check-encoders [--ffmpeg PATH]
 
 makes no clips: it checks that this FFmpeg has every encoder the clips ask
@@ -37,8 +42,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 # Moving, colourful pattern: never black, so a black frame means a fault.
 # (testsrc2 rounds odd sizes down; scale afterwards for an odd-sized clip.)
@@ -349,10 +356,101 @@ def damage(path, how):
         raise ValueError(how)
 
 
-def run(cmd, log):
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    log.write("$ " + " ".join(cmd) + "\n" + proc.stdout + "\n")
-    return proc
+# Each FFmpeg call gets a time limit. The slowest clip (4K HEVC 10-bit) takes
+# 2.2 s on CI while the app builds beside it, and took at most 8.4 s in 5,900
+# local calls on loaded machines (three generators at once on 4 cores; two on
+# 2 cores beside two busy loops), so a call still running at 30 s is stuck,
+# not slow. Once, on a CI machine, one call hung and kept the check
+# busy until its 5-minute cap cut it off, before any clip played and with no
+# word of which clip it was. Now a stuck call is killed with any process it started,
+# named, and tried once more; a clip that is still not made is listed under
+# "skipped" with the reason, and the run fails (unless --allow-skip names it),
+# so a missing clip can never pass. After --max-stuck stuck calls the run
+# stops trying: the clips not yet made are skipped, and it fails at once.
+CALL_LIMIT = 30.0
+MAX_STUCK = 3
+
+
+def run_once(cmd, limit):
+    """Run one command, its output (stdout and stderr together) captured, its
+    stdin empty. Returns (CompletedProcess, stuck): stuck is True when it was
+    still running after `limit` seconds and was killed (None: no limit)."""
+    kw = {}
+    if os.name == "posix":
+        # A process group of its own, to kill it with anything it started:
+        # a child that outlived it would keep the output pipe open.
+        kw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
+    try:
+        out, _ = proc.communicate(timeout=limit)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out), False
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+    try:
+        out, _ = proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        # Something that left the process group still holds the pipe open:
+        # give up on the output (FFmpeg itself is dead, or dies now).
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        proc.stdout.close()
+        out = "(no output: the pipe stayed open after the kill)"
+    # Never a success: FFmpeg may have exited 0 while something it started
+    # still wrote to the pipe, so its output file can be incomplete.
+    return subprocess.CompletedProcess(cmd, -9, out or ""), True
+
+
+class Runner:
+    """Runs the FFmpeg calls, each under the time limit, and writes each
+    command and its output to the log. A call that is stuck (or killed by a
+    signal) is tried once more; if that fails too, the result carries a
+    `failure` line naming the clip and what happened."""
+
+    def __init__(self, log, limit, max_stuck):
+        self.log = log
+        self.limit = limit if limit and limit > 0 else None
+        self.max_stuck = max_stuck
+        self.stuck = []          # the clip of each call killed at the limit
+        self.slowest = (0.0, "")
+
+    def gave_up(self):
+        return self.max_stuck > 0 and len(self.stuck) >= self.max_stuck
+
+    def __call__(self, cmd, what):
+        for attempt in (1, 2):
+            start = time.monotonic()
+            p, stuck = run_once(cmd, self.limit)
+            took = time.monotonic() - start
+            self.log.write("$ " + " ".join(cmd) + "\n" + p.stdout + "\n")
+            if not stuck and p.returncode >= 0:
+                if took > self.slowest[0]:
+                    self.slowest = (took, what)
+                if attempt == 2:
+                    print(f"{what}: made on the second try ({took:.1f} s)", flush=True)
+                return p
+            if stuck:
+                self.stuck.append(what)
+                msg = (f"FFmpeg call for {what} still running after {self.limit:g} s "
+                       f"(try {attempt} of 2), killed")
+            else:
+                msg = f"FFmpeg call for {what} was killed by signal {-p.returncode} (try {attempt} of 2)"
+            self.log.write(msg + "\n$ " + " ".join(cmd) + "\n")
+            print(msg + ": " + " ".join(cmd), file=sys.stderr, flush=True)
+            if attempt == 1 and not self.gave_up():
+                continue
+            p.failure = msg
+            return p
 
 
 def last_error(text):
@@ -420,10 +518,17 @@ def main():
     ap.add_argument("--min-clips", type=int, default=20)
     ap.add_argument("--allow-skip", default="",
                     help="comma-separated clip names that may be skipped; any other skip fails")
+    ap.add_argument("--call-limit", type=float, default=CALL_LIMIT,
+                    help=f"seconds one FFmpeg call may take before it counts as stuck, is killed "
+                         f"and tried once more (default {CALL_LIMIT:g}; 0: no limit)")
+    ap.add_argument("--max-stuck", type=int, default=MAX_STUCK,
+                    help=f"after this many stuck calls, make no more clips and fail (default {MAX_STUCK}; 0: never)")
     args = ap.parse_args()
     # On Windows, output to a pipe is in the ANSI code page, and one letter
     # outside it (say, of a user name in a path) would stop this script.
-    sys.stdout.reconfigure(errors="replace")
+    # Line by line: CI writes this to a file, which shows how far it got even
+    # if the run is cut off.
+    sys.stdout.reconfigure(errors="replace", line_buffering=True)
     if args.check_encoders:
         return check_encoders(args.ffmpeg)
     if not args.out_dir:
@@ -434,14 +539,21 @@ def main():
     clips, controls, skipped = [], [], []
     log_path = os.path.join(args.out_dir, "generate.log")
     with open(log_path, "w", encoding="utf-8") as log:
-        ver = run([args.ffmpeg, "-hide_banner", "-version"], log).stdout.splitlines()
+        run = Runner(log, args.call_limit, args.max_stuck)
+        ver = run([args.ffmpeg, "-hide_banner", "-version"], "ffmpeg -version").stdout.splitlines()
         print(ver[0] if ver else "ffmpeg: version unknown")
         for c in CLIPS + CONTROLS:
             if only and c["name"] not in only:
                 continue
+            if run.gave_up():
+                reason = f"not tried: stopped after {len(run.stuck)} stuck FFmpeg calls"
+                skipped.append({"name": c["name"], "reason": reason})
+                print(f"SKIP {c['name']}: {reason}")
+                continue
             kind = c.get("kind", "video")
             out = os.path.join(args.out_dir, c["file"])
-            base = [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+            # -nostdin: FFmpeg reads no keys (its stdin is empty anyway).
+            base = [args.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
             helpers = []
             for fname, text in c.get("files", {}).items():   # e.g. a subtitle file
                 fpath = os.path.join(args.out_dir, fname)
@@ -457,20 +569,20 @@ def main():
                 # Encode upright, then copy into a new file whose display
                 # matrix says "rotate 90°" (what phones write).
                 plain = out + ".plain.mp4"
-                p = run(base + c["args"] + ["-shortest", plain], log)
+                p = run(base + c["args"] + ["-shortest", plain], c["name"])
                 if p.returncode == 0:
-                    p = run(base + ["-display_rotation", "90", "-i", plain, "-c", "copy", out], log)
+                    p = run(base + ["-display_rotation", "90", "-i", plain, "-c", "copy", out], c["name"] + " (rotation)")
                 if os.path.exists(plain):
                     os.remove(plain)
             else:
-                p = run(base + c["args"] + (["-shortest"] if kind == "video" and "-an" not in c["args"] else []) + [out], log)
+                p = run(base + c["args"] + (["-shortest"] if kind == "video" and "-an" not in c["args"] else []) + [out], c["name"])
             for fpath in helpers:
                 os.remove(fpath)
             if p.returncode == 0 and os.path.exists(out) and c.get("post"):
                 damage(out, c["post"])
             made = os.path.exists(out) and (os.path.getsize(out) > 0 or c.get("data") == b"")
-            if p.returncode != 0 or not made:
-                reason = last_error(p.stdout)
+            if p.returncode != 0 or not made or getattr(p, "failure", None):
+                reason = getattr(p, "failure", None) or last_error(p.stdout)
                 skipped.append({"name": c["name"], "reason": reason})
                 print(f"SKIP {c['name']}: {reason}")
                 if os.path.exists(out):
@@ -504,6 +616,14 @@ def main():
     nv = sum(1 for c in clips if c["kind"] == "video")
     print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), "
           f"{len(controls)} controls, {len(skipped)} skipped")
+    if run.slowest[1]:
+        print(f"slowest FFmpeg call: {run.slowest[1]}, {run.slowest[0]:.1f} s (limit {args.call_limit:g} s)")
+    if run.stuck:
+        print(f"stuck FFmpeg calls, killed at the limit: {', '.join(run.stuck)}")
+    if run.gave_up():
+        print(f"error: stopped after {len(run.stuck)} stuck FFmpeg calls ({', '.join(run.stuck)})",
+              file=sys.stderr)
+        return 1
     allowed = {n for n in args.allow_skip.split(",") if n}
     not_allowed = [sk["name"] for sk in skipped if sk["name"] not in allowed]
     if not_allowed:
