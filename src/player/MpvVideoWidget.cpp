@@ -2,6 +2,7 @@
 
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
+#include "player/StartupTrace.h"
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -60,6 +61,7 @@ void MpvVideoWidget::initializeGL()
     // initializeGL runs again if Qt recreates the GL context (e.g. after the
     // widget moves to another top-level window); free the old one first.
     destroyRenderContext();
+    startuptrace::mark("OpenGL ready");
 
     // On an OpenGL that draws on the CPU (no GPU driver, a virtual machine,
     // Xvfb), mpv's full renderer showed some formats black or misshapen;
@@ -102,6 +104,7 @@ void MpvVideoWidget::initializeGL()
     connect(context(), &QOpenGLContext::aboutToBeDestroyed,
             this, &MpvVideoWidget::onContextAboutToBeDestroyed, Qt::UniqueConnection);
 
+    startuptrace::mark("video surface ready");
     emit ready();
 }
 
@@ -130,6 +133,8 @@ void MpvVideoWidget::paintGL()
         };
         mpv_render_context_render(m_ctx, params);
         m_framesAnswered = asked;
+        if (!m_player->isIdle() && m_player->videoSize().isValid())
+            startuptrace::pictureDrawn();
     }
     if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
         // Nothing loaded, or no video (an audio file): black, so the last

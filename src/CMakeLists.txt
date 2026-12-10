@@ -42,6 +42,8 @@ add_library(vp_core_parts OBJECT
     player/RealAudio1.h
     player/RealMediaIndex.cpp
     player/RealMediaIndex.h
+    player/StartupTrace.cpp
+    player/StartupTrace.h
     player/WavHeaderFix.cpp
     player/WavHeaderFix.h
     player/WindowsPaths.cpp

@@ -1,5 +1,6 @@
 #include "ExternalOpen.h"
 
+#include "player/StartupTrace.h"
 #include "ui/MainWindow.h"
 
 #include <QFileOpenEvent>
@@ -20,6 +21,7 @@ void ExternalOpen::add(const QStringList &files)
     if (files.isEmpty())
         return;
     m_messages.append(files);
+    startuptrace::mark("files from outside wait for the rest of their batch");
     m_timer.start();   // restarts: the batch ends a moment after its last file
     m_window->setFilesOnTheWay(true);
 }
@@ -48,6 +50,7 @@ void ExternalOpen::flush()
     const QList<QStringList> messages = std::exchange(m_messages, {});
     if (messages.isEmpty())
         return;
+    startuptrace::mark("batch complete");
     if (messages.size() == 1) {
         m_window->openFromOutside(messages.first(), FolderScan::Order::AsGiven);
     } else {

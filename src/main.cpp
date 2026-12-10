@@ -3,6 +3,7 @@
 #include "player/EngineClose.h"
 #include "playlist/FolderScan.h"
 #include "player/MediaLength.h"
+#include "player/StartupTrace.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 #include "ui/Notices.h"
@@ -122,6 +123,7 @@ int finish(int code)
 
 int main(int argc, char *argv[])
 {
+    startuptrace::begin();
 #ifdef Q_OS_MACOS
     // macOS only offers modern OpenGL as a 3.2+ core profile; mpv's renderer
     // needs it (the default legacy context is GL 2.1).
@@ -137,6 +139,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
     useSettingsDirFromEnvironment();   // before anything reads a setting
     useCountPauseFromEnvironment();
+    startuptrace::mark("Qt started");
 
     // The look (docs/design.md): stylesheet and window icon, compiled in.
     QFile qss(QStringLiteral(":/style/style.qss"));
@@ -216,7 +219,9 @@ int main(int argc, char *argv[])
             }
         }
 
+        startuptrace::mark("single-instance check done");
         MainWindow window;
+        startuptrace::mark("window made (mpv started)");
         window.setExitOnEnd(parser.isSet(exitOnEnd));
         // VP_PLAIN_OPEN: what is opened plays as given (tests of the hand-off
         // from one start to another, whose files must keep their order).
@@ -236,6 +241,7 @@ int main(int argc, char *argv[])
         auto *external = new ExternalOpen(&window);
         app.installEventFilter(external);
         window.showRestored();   // the size and place it had last time
+        startuptrace::mark("window shown");
 
         if (instance) {
             QObject::connect(instance.get(), &SingleInstance::filesReceived,
