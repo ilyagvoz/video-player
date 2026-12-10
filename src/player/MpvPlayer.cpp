@@ -59,6 +59,7 @@ enum PropertyId : quint64 {
     PropVideoParams,
     PropHwdecCurrent,
     PropEofReached,
+    PropVideoCrop,
     PropVideoDecParams,
 };
 static_assert(PropDuration == MpvPlayer::kLengthReportId);
@@ -406,6 +407,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
 
+    m_pictureTrimCheck = new QTimer(this);
+    m_pictureTrimCheck->setSingleShot(true);
+    m_pictureTrimCheck->setInterval(kPictureTrimCheckMs);
+    connect(m_pictureTrimCheck, &QTimer::timeout, this, &MpvPlayer::checkPictureTrim);
+
     m_seekWatchdog = new QTimer(this);
     m_seekWatchdog->setSingleShot(true);
     m_seekWatchdog->setInterval(int(kSeekWaitMaxMs));
@@ -441,6 +447,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
     mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoCrop, "video-crop", MPV_FORMAT_STRING);
     mpv_observe_property(m_mpv, PropVideoDecParams, "video-dec-params", MPV_FORMAT_NODE);
     if (mode == Mode::Render)
         mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
@@ -708,6 +715,10 @@ void MpvPlayer::load(const QString &path)
 {
     if (m_hwdecCodecsChanged)
         applyHwdecCodecs();
+    // The Fit button's trim was the last file's: the next one starts as
+    // stored. (Asked before the load, so mpv applies it first.)
+    setPictureTrim(QRect());
+    m_pictureTrimCheck->stop();
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
@@ -889,6 +900,8 @@ void MpvPlayer::forgetEarlierFailures()
 
 void MpvPlayer::stop()
 {
+    setPictureTrim(QRect());
+    m_pictureTrimCheck->stop();
     m_starting = false;   // nothing asked for starts now
     ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
     mpvCommand({QStringLiteral("stop")});
@@ -1929,6 +1942,11 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         if (prop->format == MPV_FORMAT_STRING && prop->data)
             onHwdecCurrent(QString::fromUtf8(*static_cast<char **>(prop->data)));
         break;
+    case PropVideoCrop:
+        m_videoCropOption = prop->format == MPV_FORMAT_STRING && prop->data
+                                ? QString::fromUtf8(*static_cast<char **>(prop->data))
+                                : QString();
+        break;
     default:
         break;
     }
@@ -2015,12 +2033,25 @@ void MpvPlayer::applyVideoParams(const mpv_node *params)
     // mpv's video-out-params: the picture as the video output shows it.
     QSize size;
     int sourceHeight = 0;
+    QSize frame;
+    QRect crop;
     if (params) {
         const QVariantMap p = nodeToVariant(params).toMap();
         int w = p.value(QStringLiteral("dw")).toInt();
         int h = p.value(QStringLiteral("dh")).toInt();
         int storedW = p.value(QStringLiteral("w")).toInt();
         int storedH = p.value(QStringLiteral("h")).toInt();
+        if (storedW > 0 && storedH > 0) {
+            frame = QSize(storedW, storedH);
+            // mpv says crop-x... only when it crops (a crop in the file,
+            // or video-crop): else all of the frame shows.
+            crop = QRect(QPoint(0, 0), frame);
+            const QVariant cw = p.value(QStringLiteral("crop-w"));
+            const QVariant ch = p.value(QStringLiteral("crop-h"));
+            if (cw.isValid() && ch.isValid() && cw.toInt() > 0 && ch.toInt() > 0)
+                crop = QRect(p.value(QStringLiteral("crop-x")).toInt(), p.value(QStringLiteral("crop-y")).toInt(),
+                             cw.toInt(), ch.toInt());
+        }
         const int rotate = p.value(QStringLiteral("rotate")).toInt();
         if (((rotate % 180) + 180) % 180 == 90) {
             std::swap(w, h);
@@ -2032,7 +2063,64 @@ void MpvPlayer::applyVideoParams(const mpv_node *params)
         }
     }
     m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
+    m_videoFrameSize = size.isValid() ? frame : QSize();
+    m_videoCrop = size.isValid() ? crop : QRect();
     updateVideoSize(size);
+}
+
+bool MpvPlayer::setPictureTrim(const QRect &crop)
+{
+    // mpv's video-crop: "WxH+X+Y" in the frame's pixels; empty is none, so
+    // a crop of the file's own applies again.
+    const QString value = crop.isValid()
+                              ? QStringLiteral("%1x%2+%3+%4").arg(crop.width()).arg(crop.height()).arg(crop.x()).arg(crop.y())
+                              : QString();
+    if (value.isEmpty() && !m_pictureTrimmed)
+        return true;
+    // A crop set for the file as it opened (its container's) stays: the
+    // trim would take its place, and taken off, leave the file uncropped.
+    if (!value.isEmpty() && !m_pictureTrimmed && isVideoCropSetForFile())
+        return false;
+    m_pictureTrimmed = !value.isEmpty();
+    if (m_pictureTrimmed)
+        m_pictureTrimValue = value;
+    setMpvProperty(QStringLiteral("video-crop"), value);
+    m_pictureTrimAsked = crop.isValid() ? crop : QRect();
+    m_pictureTrimFile = m_fileGeneration;
+    m_pictureTrimChecked = 0;
+    m_pictureTrimCheck->start();
+    return true;
+}
+
+void MpvPlayer::checkPictureTrim()
+{
+    // mpv applies a new video-crop to the picture showing, paused too, by
+    // showing that frame again; but it takes the crop from its video
+    // output's copy of its settings, which that output's thread updates by
+    // itself. When that thread is late (a busy computer), the frame is shown
+    // again with the crop before, and stays so while paused: no other
+    // showing comes (mpv 0.37; seen about once in 40 changes on two busy
+    // cores). So see what mpv shows, and while paused show the frame again,
+    // as mpv itself does: an exact seek to where it is.
+    if (m_fileGeneration != m_pictureTrimFile || !m_videoFrameSize.isValid() || m_starting)
+        return;   // another file, or no picture
+    const QRect wanted = m_pictureTrimAsked.isValid() ? m_pictureTrimAsked : QRect(QPoint(0, 0), m_videoFrameSize);
+    if (m_videoCrop == wanted)
+        return;
+    if (++m_pictureTrimChecked > kPictureTrimChecks) {
+        qWarning("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for", m_videoCrop.width(),
+                 m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(), wanted.height(), wanted.x(),
+                 wanted.y());
+        return;
+    }
+    // Playing, the next frames take the new crop; a seek shows a new frame.
+    if (m_paused && !m_seeking) {
+        qInfo("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for: showing the frame again",
+              m_videoCrop.width(), m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(),
+              wanted.height(), wanted.x(), wanted.y());
+        mpvCommand({QStringLiteral("seek"), QStringLiteral("0"), QStringLiteral("relative+exact")});
+    }
+    m_pictureTrimCheck->start();
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)

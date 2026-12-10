@@ -23,8 +23,10 @@ Phases (in this order; --phases picks some):
              second start) and the HDR colour test (phone HDR clips, HLG,
              HDR10 and Dolby Vision 8.4, show natural colour: measured from
              the window's pixels, as Windows' libmpv draws them with its
-             gpu-next renderer, which Linux's checks can't see) as Windows
-             programs, from the build folder
+             gpu-next renderer, which Linux's checks can't see) and the
+             black-bars test (Fit's look for bars stored in the picture, and
+             its trim, with this libmpv) as Windows programs, from the build
+             folder
   open       one window for all opens: one video opened brings its folder's
              other videos along (Next plays one); with the installed app
              open, a second start with more files hands them over and ends
@@ -229,11 +231,15 @@ def phase_install(a):
 # all its rows run with this libmpv, and one that skips proves nothing.
 # tst_keep_awake checks Windows' own record of the request to keep the
 # screen on (SetThreadExecutionState), so none of it may skip either.
+# tst_black_bars looks for bars in real clips with a second mpv core and
+# trims them with video-crop: with the pinned Windows libmpv here, a newer
+# mpv than Linux's.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
+              ("tst_black_bars", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
-NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake"}
+NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars"}
 
 
 def phase_tests(a):
@@ -734,6 +740,14 @@ def window_auto_fit(a, shots):
     log(rc == 0, "auto-fit: closing the window quits the app cleanly", f"exit {rc}")
 
 
+# Films with black bars stored in the picture (docs/sizing.md, "Bars inside
+# the picture"), from tests/data: Fit trims them, and the window takes the
+# shape of the picture without them (shapes as found on Linux: the bars and
+# 2 rows or columns more, give or take the encoder's dim edge row).
+BAR_CLIPS = [("bars_letterbox.mp4", 640 / 266), ("bars_pillarbox.mp4", 477 / 360)]
+TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "data")
+
+
 def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
@@ -807,6 +821,57 @@ def phase_restart(a):
     check_fill(w, "restart portrait", (720, 1280), shots)
     quit_app(w, p)
     check_settings_kept_apart(a)
+
+
+def phase_bars(a):
+    """Fit on films with bars stored in the picture: a start of the app for
+    each clip, so it plays at once (no stepping through a playlist whose
+    order and Previous key are the app's own), after the restart phase, so
+    the size that the window phase saved stays its own."""
+    shots = os.path.join(a.out, "window")
+    os.makedirs(shots, exist_ok=True)
+    set_auto_fit(a, None)   # as the app starts by default (the window phase left it off)
+    for c, shape in BAR_CLIPS:
+        p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
+        w = find_window(30)
+        if not w:
+            log(False, f"Fit {c}: the app opened a window")
+            p.kill()
+            continue
+        name = c.split(".")[0]
+        for _ in range(20):
+            if name in title(w):
+                break
+            time.sleep(0.5)
+        if name not in title(w):
+            log(False, f"Fit {c}: the clip plays", title(w))
+            quit_app(w, p)
+            continue
+        time.sleep(2.0)   # the automatic Fit as it starts (on by default) is done
+        wx, wy, waw, wah = workarea()
+        sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+        sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+        time.sleep(1.0)
+        key(w, "w")   # the first press looks for the bars first: a moment
+        g = geom(w)
+        for _ in range(16):   # 8 s: a look takes up to 4 s on a busy computer
+            time.sleep(0.5)
+            g = geom(w)
+            if abs(g[2] / g[3] - shape) / shape < 0.02:
+                break
+        time.sleep(0.5)
+        g = geom(w)
+        ok, d = onscreen(w)
+        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
+        quiet(2.8)
+        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
+        e = edge_black(img)
+        got = g[2] / g[3]
+        log(sum(e) == 0 and abs(got - shape) / shape < 0.02, f"Fit {c}: bars in the picture trimmed, no black edge",
+            f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
+            f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
+        rc = quit_app(w, p)
+        log(rc == 0, f"Fit {c}: closing the window quits the app cleanly", f"exit {rc}")
 
 
 # The app under test keeps its settings in VP_SETTINGS_DIR (set in main), so
@@ -1004,7 +1069,7 @@ def phase_uninstall(a):
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
-          "window": phase_window, "restart": phase_restart, "open": phase_open,
+          "window": phase_window, "restart": phase_restart, "bars": phase_bars, "open": phase_open,
           "uninstall": phase_uninstall}
 
 

@@ -252,3 +252,11 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | hdr_pq_untagged_pasp_clap.mp4 | hdr_pq_untagged.mkv's stream in MP4 with 3:2 pixels and a 280x140 clean aperture from the container (`ffmpeg -i hdr_pq_untagged.mkv -c copy -bsf:v hevc_mp4toannexb u.hevc`, then `MP4Box -add u.hevc:fps=25:par=3:2:clap=280,1,140,1,0,1,0,1 -new hdr_pq_untagged_pasp_clap.mp4`): shows 420x140 (tst_player) |
 | hdr_sdr10_untagged.mkv | the SDR picture as 10-bit HEVC with no colour tags and no HDR metadata (BT.601 matrix, as mpv assumes for its size) |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |
+| bars_letterbox.mp4 | H.264 640x360, 6 s at 5 frames a second: a 2.39:1 picture (640x268) with 46 black rows above and below it, burnt in, as many films are stored (Fit trims them: tst_black_bars, tst_window_size). About 7 KB. This and the seven below are written by `python3 make_bar_clips.py` (needs numpy, ffmpeg and mkvmerge) |
+| bars_pillarbox.mp4 | the same with a 4:3 picture (480x360) and 80 black columns at each side. About 8 KB |
+| bars_fade_in.mp4 | the letterboxed film starting with 2 s of fade from black. About 8 KB |
+| bars_none_fade_in.mp4 | a picture filling the frame, no bars, starting with the same fade: nothing to trim. About 6 KB |
+| bars_change.mp4 | the letterboxed film, 10 frames a second, each a keyframe, whose picture fills the frame from 2.9 s to 3.2 s (the IMAX scenes of some films): the first look at the file trims, its second round takes the trim off. About 19 KB |
+| bars_dark_scene.mp4 | a night scene filling the frame: a sky black at the top, getting lighter towards the horizon, stars, a rising moon, lit windows, dark ground. No bars: nothing is trimmed. About 56 KB |
+| bars_size_change.mkv | the letterboxed film, 10 frames a second, each a keyframe, whose frames are 480x360 from 2.9 s to 3.2 s (a joined file): the first look trims, then the trim comes off. About 26 KB |
+| bars_letterbox_pixelcrop.mkv | bars_letterbox.mp4 in Matroska with a crop of its own (PixelCrop, 10 rows off the top and the bottom), which mpv applies (shown 640x340): Fit leaves it as its crop shows it. About 13 KB |

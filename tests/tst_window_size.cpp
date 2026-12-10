@@ -17,8 +17,11 @@
 #include "KeysActive.h"
 #include "OwnSettings.h"
 #include "Skip.h"
+#include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "player/PictureTrim.h"
+#include "sizing/BlackBars.h"
 #include "sizing/WindowMemory.h"
 #include "ui/ControlBar.h"
 #include "ui/EmptyState.h"
@@ -29,6 +32,7 @@
 #include <QApplication>
 #include <QCursor>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QLabel>
@@ -36,8 +40,10 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSlider>
+#include <QStringList>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QWindow>
@@ -138,6 +144,51 @@ QString describe(const EdgeBars &e)
 {
     return QStringLiteral("black edge pixels: top %1, bottom %2, left %3, right %4")
         .arg(e.top).arg(e.bottom).arg(e.left).arg(e.right);
+}
+
+/// Luma of a pixel (Rec. 709, 0-255).
+int lumaOf(QRgb c)
+{
+    return (54 * qRed(c) + 183 * qGreen(c) + 19 * qBlue(c) + 128) >> 8;
+}
+
+/// The median luma of row `y` (or column `x` if `y` < 0) of `img`.
+int medianLuma(const QImage &img, int x, int y)
+{
+    QVector<int> v;
+    if (y >= 0) {
+        for (int i = 0; i < img.width(); ++i)
+            v << lumaOf(img.pixel(i, y));
+    } else {
+        for (int i = 0; i < img.height(); ++i)
+            v << lumaOf(img.pixel(x, i));
+    }
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
+
+/// Edge rows and columns of `img` darker than the picture 6 pixels inside
+/// them (by their median, so a light thing near one edge doesn't count):
+/// what a crop right at a black bar's edge leaves. Empty if none.
+QString darkerEdges(const QImage &img)
+{
+    constexpr int kIn = 6;
+    constexpr double kAtLeast = 0.9;
+    const int w = img.width(), h = img.height();
+    if (w <= 2 * kIn || h <= 2 * kIn)
+        return QString();
+    const struct { const char *side; int edge, inside; } rows[] = {
+        {"top", medianLuma(img, 0, 0), medianLuma(img, 0, kIn)},
+        {"bottom", medianLuma(img, 0, h - 1), medianLuma(img, 0, h - 1 - kIn)},
+        {"left", medianLuma(img, 0, -1), medianLuma(img, kIn, -1)},
+        {"right", medianLuma(img, w - 1, -1), medianLuma(img, w - 1 - kIn, -1)},
+    };
+    QStringList dark;
+    for (const auto &r : rows) {
+        if (r.edge < kAtLeast * r.inside)
+            dark << QStringLiteral("%1 edge luma %2, %3 inside").arg(QLatin1String(r.side)).arg(r.edge).arg(r.inside);
+    }
+    return dark.join(QStringLiteral("; "));
 }
 
 /// The mean colour of `rect` in `img`.
@@ -290,6 +341,7 @@ private slots:
         m_video = nullptr;
         m_window.reset();
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
+        QSettings().remove(QStringLiteral("view/autoFit"));   // a test that turned it on and failed
     }
 
     void firstStartGetsTheDefaultSize()
@@ -1294,6 +1346,246 @@ private slots:
         QCOMPARE(m_window->geometry(), before);
     }
 
+    // Black bars burnt into the picture (docs/sizing.md, "Bars inside the
+    // picture"; tests/data/make_bar_clips.py): Fit trims them and fits the
+    // window to the picture itself, with no black edge and no darker line
+    // where the bars were. A night scene, black at its top, is no bar: it
+    // is fitted whole, as stored.
+    void fitTrimsBarsInThePicture_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QMargins>("bars");   // in the clip's 640x360 frames
+        QTest::newRow("2.39:1 film letterboxed in 16:9") << "bars_letterbox.mp4" << QMargins(0, 46, 0, 46);
+        QTest::newRow("4:3 show pillarboxed in 16:9") << "bars_pillarbox.mp4" << QMargins(80, 0, 80, 0);
+        QTest::newRow("night scene, black at its top") << "bars_dark_scene.mp4" << QMargins();
+    }
+
+    void fitTrimsBarsInThePicture()
+    {
+        QFETCH(QString, file);
+        QFETCH(QMargins, bars);
+        const QSize frame(640, 360);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(file, frame));   // opening trims nothing
+        MpvPlayer *player = m_window->player();
+        QVERIFY(!player->isPictureTrimmed());
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        STEP(pressFit(fitted, file, !bars.isNull()));
+        const QMargins trim = m_window->sizer()->trim()->trim();
+        const QSize picture = player->videoSize();
+        qInfo("%s: trim %d,%d,%d,%d, picture %dx%d", qPrintable(file), trim.left(), trim.top(), trim.right(),
+              trim.bottom(), picture.width(), picture.height());
+        if (bars.isNull()) {
+            QCOMPARE(trim, QMargins());
+            QCOMPARE(picture, frame);
+            QVERIFY(!player->isPictureTrimmed());
+        } else {
+            // Each bar found, to the row (an encoder's dimmer edge row may
+            // make it one smaller), and blackbars::kEdgeMargin more.
+            const auto barAndMargin = [](int got, int bar) {
+                constexpr int m = blackbars::kEdgeMargin;
+                return bar == 0 ? got == 0 : got >= bar - 1 + m && got <= bar + m;
+            };
+            QVERIFY2(barAndMargin(trim.left(), bars.left()) && barAndMargin(trim.top(), bars.top())
+                         && barAndMargin(trim.right(), bars.right()) && barAndMargin(trim.bottom(), bars.bottom()),
+                     "the trim is the bars and kEdgeMargin rows or columns");
+            QCOMPARE(picture, QSize(640 - trim.left() - trim.right(), 360 - trim.top() - trim.bottom()));
+            QVERIFY(player->isPictureTrimmed());
+        }
+
+        // The window fits the picture shown: no bar, by mpv's arithmetic...
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        QCOMPARE(fb, fit.framebuffer);
+        QVERIFY(sizing::mpvFillsFramebuffer(picture, fb, player->videoSourceHeight()));
+        QVERIFY2(qAbs(double(fb.width()) / fb.height() - double(picture.width()) / picture.height()) < 0.01,
+                 "the window has the picture's shape");
+        // A second press uses what was found: fitted at once, the same.
+        const int fits = fitted.count();
+        m_window->fitWindowToVideo();
+        QCOMPARE(fitted.count(), fits + 1);
+        QCOMPARE(m_window->sizer()->lastFit().geometry, fit.geometry);
+
+        if (bars.isNull())
+            return;   // the night scene is dark at its edges itself
+        if (!m_rendering)
+            VP_SKIP("No OpenGL picture on this machine: the window checks passed, the pixel check can't run");
+
+        // ... and in the pixels mpv drew: no black edge, and each edge row
+        // or column as bright as the picture just inside it (a crop at the
+        // bar's very edge leaves a darker line there).
+        QImage img;
+        EdgeBars edges;
+        QString dark;
+        (void)QTest::qWaitFor([&] {   // the checks below say what failed
+            img = grabPicture();
+            edges = blackEdges(img);
+            dark = darkerEdges(img);
+            return img.size() == fb && edges.total() == 0 && dark.isEmpty();
+        }, 3000);
+        QVERIFY2(img.size() == fb, "the drawn picture has the fitted size");
+        QVERIFY2(edges.total() == 0, qPrintable(describe(edges)));
+        QVERIFY2(dark.isEmpty(), qPrintable(dark));
+        if (qEnvironmentVariableIntValue("VP_SCREEN_PIXELS"))
+            STEP(checkScreenHasNoBars(fb));
+
+    }
+
+    // The trim is the file's: the next file, and the same one opened again,
+    // show as stored, and the window keeps its size (rule 1).
+    void trimEndsWithTheFile()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("bars_letterbox.mp4", {640, 360}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        const int fits = fitted.count();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), m_window->sizer()->lastFit().geometry, 5000);
+        const QRect fitted1 = m_window->geometry();
+        QTest::qWait(100);
+
+        STEP(play("bars_pillarbox.mp4", {640, 360}));
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+        QCOMPARE(m_window->sizer()->trim()->trim(), QMargins());
+        QTest::qWait(150);
+        QCOMPARE(m_window->geometry(), fitted1);
+
+        STEP(play("bars_letterbox.mp4", {640, 360}));
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+        QTest::qWait(150);
+        QCOMPARE(m_window->geometry(), fitted1);
+        QCOMPARE(fitted.count(), fits);
+    }
+
+    // The automatic Fit, as a video opens, fits the picture as stored: it
+    // never looks for bars in it, nor trims them; only the Fit button does.
+    // (A night view from a still camera, black above, was once cut.)
+    void automaticFitNeverTrims()
+    {
+        STEP(openWindow());
+        m_window->setAutoFit(true);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        int fits = 0;
+        for (const char *file : {"bars_letterbox.mp4", "bars_none_night_still.mp4"}) {
+            STEP(setUserGeometry());   // not the fitted size: each is fitted
+            STEP(play(QLatin1String(file), {640, 360}));
+            ++fits;
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+            QTest::qWait(1500);   // a look and a trim take well under this
+            MpvPlayer *player = m_window->player();
+            QVERIFY2(!player->isPictureTrimmed(), file);
+            QCOMPARE(m_window->sizer()->trim()->trim(), QMargins());
+            QCOMPARE(m_window->sizer()->trim()->decision().frames, 0);   // not looked at
+            QCOMPARE(player->videoSize(), QSize(640, 360));
+            QCOMPARE(fitted.count(), fits);
+            const sizing::FitResult fit = m_window->sizer()->lastFit();
+            QVERIFY(fit.valid && fit.exact);
+            QVERIFY2(qAbs(double(fit.videoArea.width()) / fit.videoArea.height() - 640.0 / 360.0) < 0.01,
+                     "the window has the stored frame's shape");
+            QTRY_COMPARE(m_window->geometry(), fit.geometry);
+        }
+        QSettings().remove(QStringLiteral("view/autoFit"));
+    }
+
+    // With the automatic Fit, the next episode of the same shape leaves a
+    // window the person moved where they put it: after a Fit by itself,
+    // and after the Fit button trimmed the bars of the last one (the next
+    // shows untrimmed). A window they didn't move is fitted as usual.
+    void nextEpisodeKeepsAWindowThePersonMoved()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->setAutoFit(true);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        STEP(play("bars_fade_in.mp4", {640, 360}));
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 5000);
+        QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
+        STEP(moveByThePerson(QPoint(0, 60)));
+        QRect placed = m_window->geometry();
+        STEP(play("bars_letterbox.mp4", {640, 360}));   // the next episode: the same frames
+        QTest::qWait(1500);
+        QCOMPARE(fitted.count(), 1);
+        QCOMPARE(m_window->geometry(), placed);
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+
+        // The Fit button trims this one's bars; the person moves the window.
+        STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        int fits = fitted.count();
+        QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
+        STEP(moveByThePerson(QPoint(0, 60)));
+        placed = m_window->geometry();
+        STEP(play("bars_fade_in.mp4", {640, 360}));
+        QTest::qWait(1500);
+        QCOMPARE(fitted.count(), fits);
+        QCOMPARE(m_window->geometry(), placed);
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+        STEP(play("bars_letterbox.mp4", {640, 360}));   // and the one after
+        QTest::qWait(1500);
+        QCOMPARE(fitted.count(), fits);
+        QCOMPARE(m_window->geometry(), placed);
+
+        // Trimmed again, not moved: the next episode is fitted, as stored.
+        STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        fits = fitted.count();
+        QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
+        STEP(play("bars_fade_in.mp4", {640, 360}));
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits + 1, 5000);
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY2(qAbs(double(fit.videoArea.width()) / fit.videoArea.height() - 640.0 / 360.0) < 0.01,
+                 "fitted to the stored frame");
+        QSettings().remove(QStringLiteral("view/autoFit"));
+    }
+
+    // The person resizes the window while Fit still looks for bars (a film
+    // on a drive slow to answer): their size wins, and is the one
+    // remembered; the picture is trimmed all the same.
+    void resizeWhileFitLooksForBarsWins()
+    {
+#ifdef Q_OS_LINUX
+        QVERIFY2(slowdrive::available(), "the stand-in for a slow network drive doesn't work in this build");
+#else
+        if (!slowdrive::available())
+            VP_SKIP("the stand-in for a slow network drive is for Linux");
+#endif
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(QFile::copy(data("bars_letterbox.mp4"), film));
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->openFiles({film});
+        STEP(waitForPicture(QStringLiteral("Film.mp4"), {640, 360}));
+        QTest::qWait(200);
+
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), 8000);   // the look's own opening of the file waits
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QVERIFY(m_window->sizer()->fitWaitsForTrim());
+        QVERIFY(slowdrive::waitUntilHeld());
+        const QSize mine = sizing::steppedMinimum(QSize(700, 450), m_window->devicePixelRatioF(), sizeStep());
+        m_window->resize(mine);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->fitWaitsForTrim(), PictureTrim::kLookWaitMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->trim()->isPreparing(), PictureTrim::kCropWaitMs + 1000);
+        QTest::qWait(500);
+        QCOMPARE(fitted.count(), 0);
+        QCOMPARE(m_window->size(), mine);
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        m_window->sizer()->flush();
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
@@ -1337,7 +1629,10 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("color_720x1280.mp4", {720, 1280}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
+        // (A first press looks for bars in the picture first: a moment.)
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
@@ -1513,6 +1808,46 @@ private:
         const QRect wanted(available.topLeft() + offset, size);
         m_window->setGeometry(wanted);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
+        QTest::qWait(100);   // a window manager may still move it a little
+    }
+
+    /// Presses Fit for `file`, playing now, and waits for the fit. If the
+    /// file has bars (`hasBars`) and they weren't trimmed after a look that
+    /// ran out of time with too few frames to be sure (on a machine this
+    /// busy, BarProbe::kFirstRoundLongestMs; nothing is trimmed then, as
+    /// meant, also on later presses for that file), the file is opened
+    /// again and Fit pressed again. A file without bars needs no retry: a
+    /// look cut short trims nothing either.
+    void pressFit(QSignalSpy &fitted, const QString &file, bool hasBars)
+    {
+        for (int attempt = 1;; ++attempt) {
+            const int before = fitted.count();
+            m_window->fitWindowToVideo();
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), before + 1,
+                                      PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+            const blackbars::Decision &d = m_window->sizer()->trim()->decision();
+            if (!hasBars || m_window->player()->isPictureTrimmed()
+                || d.informative >= qMax(blackbars::kMinInformative, blackbars::kMinPictures))
+                return;
+            QVERIFY2(attempt < 3, "the look ran out of time three times");
+            qInfo("Fit: the look ran out of time on this busy machine (%d frames, %d different with picture); "
+                  "opening %s again", d.frames, d.informative, qPrintable(file));
+            const quint64 generation = m_window->player()->fileGeneration();
+            m_window->openFiles({data(file)});
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->fileGeneration() != generation, 10000);
+            waitForPicture(file, {640, 360});
+            if (QTest::currentTestFailed())
+                return;
+        }
+    }
+
+    /// Moves the window by `by`, as the person would by its title bar, and
+    /// waits until it is there.
+    void moveByThePerson(QPoint by)
+    {
+        const QPoint to = m_window->pos() + by;
+        m_window->move(to);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->pos(), to, 5000);
         QTest::qWait(100);   // a window manager may still move it a little
     }
 
