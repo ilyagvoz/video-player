@@ -964,8 +964,12 @@ def restart_auto_fit(a, shots, kept):
     rc = quit_app(w, p)
     log(rc == 0, "restart, auto-fit on, no file: closing the window quits the app cleanly", f"exit {rc}")
 
-    # A video of another shape: fitted as it starts.
-    c, v = "color_1920x804.mp4", (1920, 804)
+    # A video of another shape: fitted as it starts. A tall one: a window
+    # as wide as the screen can't come back exactly under Wine, whose
+    # frame the app reads as 0 px at the sides, so the window manager
+    # makes the new window 2 px narrower to fit its own 1 px borders, and
+    # the automatic Fit fits it again, in the middle.
+    c, v = "color_720x1280.mp4", (720, 1280)
     p = start_app(a, [os.path.join(a.color_clips, c)], "restart-autofit-app.log")
     w = find_window(30)
     if not w:
@@ -981,7 +985,7 @@ def restart_auto_fit(a, shots, kept):
         quit_app(w, p)
         return
     time.sleep(1.0)
-    g = check_fitted(w, c, v, shots, "Restart auto-fit")
+    g = fitted = check_fitted(w, c, v, shots, "Restart auto-fit")
     log((g[2], g[3]) != (kept[2], kept[3]),
         f"restart, auto-fit on {c}: the window left the size it came back at, to fit the video",
         f"{g[2]}x{g[3]}, came back at {kept[2]}x{kept[3]}")
@@ -992,10 +996,11 @@ def restart_auto_fit(a, shots, kept):
     # next start puts back in the middle): same size, own place.
     wx, wy, waw, wah = workarea()
     l, r, t, b = frame_extents(w)
-    if wah - (g[3] + t + b) >= waw - (g[2] + l + r):
-        to = (g[0], wy + t)   # xdotool places the client area, inside the frame
+    across = wah - (g[3] + t + b) < waw - (g[2] + l + r)   # Fit filled the height: moved across
+    if across:
+        to = (wx + l, g[1])   # xdotool places the client area, inside the frame
     else:
-        to = (wx + l, g[1])
+        to = (g[0], wy + t)
     sh("xdotool", "windowmove", "--sync", w, str(to[0]), str(to[1]))
     time.sleep(1.5)
     moved = settled(w)
@@ -1021,8 +1026,19 @@ def restart_auto_fit(a, shots, kept):
     log(played, f"restart again, auto-fit on: the app plays {c}", f"title {title(w)!r}")
     time.sleep(1.0)
     g = settled(w)
-    same_place(g, moved, f"restart again, auto-fit on {c}: the fitted window comes back at its size and place, "
-                         "and stays there")
+    # Exactly along the side the person moved it; along the side Fit
+    # filled, within the window manager's nudge: the app reads Wine's frame
+    # as a 30 px title bar and no border, the real one has 20 and 5, so
+    # openbox moves a new window that fills the height up by its 5 px
+    # bottom border (a frame's width at most).
+    lr, rr, tr, br = frame_extents(w)
+    nudge = max(lr, rr, tr, br)
+    i, j = (0, 1) if across else (1, 0)
+    log((g[2], g[3]) == (moved[2], moved[3]) and g[i] == moved[i] and abs(g[j] - moved[j]) <= nudge,
+        f"restart again, auto-fit on {c}: the fitted window comes back at its size and where the person put it, "
+        "and stays there",
+        f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; when it quit {moved[2]}x{moved[3]} at {moved[0]},{moved[1]} "
+        f"(Fit's place {fitted[0]},{fitted[1]}; {'x' if across else 'y'} exact, the other within {nudge} px)")
     ok, d = onscreen(w)
     log(ok, "restart again, auto-fit on: window on screen", d)
     if played:
