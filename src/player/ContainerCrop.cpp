@@ -27,17 +27,21 @@ constexpr qint64 kMaxHeld = 4 << 20;        // kept in memory at most
 // The file's bytes for the readers below, read ahead and kept in memory.
 // The first read takes the file's first 8 KiB: the whole header region of
 // most files (FFmpeg's, and mkvmerge's after its 4 KB of reserved space).
-// A read for bytes not held takes 64 KiB from there, never past the
-// region's end: once in an MP4's movie box ("moov"), its end. So an MP4 or
-// Matroska file's headers take one or two reads, and the readers ask the
-// drive only for bytes that mpv reads too as it opens the file and starts
-// to play (the movie box whole, the first of the file's media), never
-// beyond: on a share that goes silent part-way, they wait no sooner than
-// mpv would.
+// Past it, a read for bytes not held takes 64 KiB from there, but never
+// past the region's end: an MP4's movie box ("moov") once it is found, a
+// Matroska file's segment. Until a region is set, a read past the first
+// 8 KiB takes only what is asked for (a box's header), or, within the
+// file's last 64 KiB, the rest of the file: where a movie box comes last,
+// that is the movie box. So an MP4 or Matroska file's headers take one or
+// two reads (three for an MP4 whose movie box lies past the first 8 KiB
+// and is not the file's end), and an MP4's reader asks the drive for
+// nothing of the media past the first 8 KiB: on a share that goes silent
+// part-way, it waits no sooner than mpv, which reads the movie box whole
+// as it opens the file.
 class Reader
 {
 public:
-    explicit Reader(QIODevice &file) : m_file(file), m_size(qMax<qint64>(file.size(), 0)), m_region(m_size) {}
+    explicit Reader(QIODevice &file) : m_file(file), m_size(qMax<qint64>(file.size(), 0)) {}
 
     qint64 size() const { return m_size; }
 
@@ -67,8 +71,14 @@ private:
         // Go on from what is held, if this follows on from it.
         const bool append = !m_held.isEmpty() && at >= m_heldAt && at <= heldEnd;
         const qint64 from = append ? heldEnd : at;
-        const qint64 ahead = (from == 0 && m_held.isEmpty()) ? kFirstRead : kReadAhead;
-        const qint64 to = qMin(m_size, qMax(needEnd, qMin(from + ahead, m_region)));
+        qint64 ahead = 0;
+        if (from == 0 && m_held.isEmpty())
+            ahead = kFirstRead;
+        else if (m_region >= 0)
+            ahead = qMin(kReadAhead, m_region - from);
+        else if (m_size - from <= kReadAhead)
+            ahead = m_size - from;   // the file's tail
+        const qint64 to = qMin(m_size, qMax(needEnd, from + ahead));
         if (to <= from || !m_file.seek(from)) {
             m_held.clear();
             m_heldAt = at;
@@ -89,7 +99,7 @@ private:
 
     QIODevice &m_file;
     const qint64 m_size;
-    qint64 m_region;
+    qint64 m_region = -1;  // where read-ahead ends; -1: not known yet
     QByteArray m_held;     // the file's bytes from m_heldAt on
     qint64 m_heldAt = 0;
 };

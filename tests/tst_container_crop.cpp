@@ -261,6 +261,18 @@ private slots:
             QVERIFY2(file.furthest <= qMax<qint64>(8192, moovEnd),
                      qPrintable(QStringLiteral("read to %1, the movie box ends at %2").arg(file.furthest).arg(moovEnd)));
         }
+        // Movie box past the first read, behind a large free box, media
+        // after it: the movie box is read, nothing of the media.
+        {
+            QByteArray bytes = mp4MoovFirst(aperture, 100, 2000000);
+            bytes.insert(20, box("free", QByteArray(16000, '\0')));
+            const qint64 moovEnd = 20 + 16008 + 8 + 108 + (mp4(640, 480, aperture).size() - 136);
+            CountingFile file(bytes);
+            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 3, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
+            QVERIFY2(file.furthest <= moovEnd,
+                     qPrintable(QStringLiteral("read to %1, the movie box ends at %2").arg(file.furthest).arg(moovEnd)));
+        }
         // Movie box last, after 3 MB of media: the file's start, then the
         // movie box.
         {

@@ -49,8 +49,12 @@ On a network share each read the drive is asked for can wait for the
 server, so the headers are read in a few large reads and walked in memory:
 the file's first 8 KiB (most files' whole header region, mkvmerge's 4 KB of
 reserved space included), then, for what lies past it, 64 KiB at a time,
-never past the end of an MP4's movie box (`moov`). An MP4 or Matroska file
-takes one or two reads, where walking the headers one by one took 20 to 50,
+never past the end of an MP4's movie box (`moov`). Until an MP4's movie box
+is found, a read past the first 8 KiB takes only a box's header, or, in the
+file's last 64 KiB, the rest of the file (a movie box at the end). An MP4 or
+Matroska file takes one or two reads (three for an MP4 whose movie box lies
+past the first 8 KiB and isn't at the end), where walking the headers one by
+one took 20 to 50,
 each a round trip (up to a second per file on a share that answers each
 read in 20 ms). The file is opened unbuffered, so the drive is asked for
 those reads alone: every byte they take is one that mpv reads too as it
@@ -111,7 +115,8 @@ Matroska now.
   four uneven sides), on files with no crop, on made-up clean aperture boxes
   (fractions, offsets, the whole frame, broken values, a sound track) and on
   files cut short at every few bytes; and that the headers take one or two
-  reads, none past an MP4's movie box but the file's first 8 KiB.
+  reads (three where the movie box lies past the first 8 KiB, media after
+  it), none past an MP4's movie box but the file's first 8 KiB.
 - `tst_player` (`displaySizeOfTurnedAndNonSquareVideo`): headless libmpv
   reports each clip at the size of its part, with frames as high as it; a
   clean aperture turned 90 degrees is cut, then turned (352x640).
