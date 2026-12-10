@@ -171,6 +171,7 @@ private slots:
     {
         qApp->removeEventFilter(m_external);
         m_window.reset();
+        m_external = nullptr;   // was the window's child
     }
 
     // Files given at launch become the playlist in the order given, and the
@@ -522,6 +523,61 @@ private slots:
                      (QStringList{show + QStringLiteral("/Ep 1.mp4"), show + QStringLiteral("/Ep 2.mp4"),
                                   show + QStringLiteral("/Ep 10.mp4"), show + QStringLiteral("/Extras/Bonus.mp4")}));
         QTRY_COMPARE(m_window->playlist()->currentIndex(), 0);
+    }
+
+    // macOS, a start from Finder (a double-click, "Open With" on several
+    // files, a drop on the Dock icon while the app isn't running): the open
+    // events may come before the window shows. Qt hands them over once
+    // NSApplication has finished launching, at app.exec() or at the first
+    // events processed before it, and at once, to whatever filter is
+    // installed then: main.cpp installs ExternalOpen before the window is
+    // shown. Several files from one start all land in the playlist, in the
+    // fixed order of a drop (by name), and the first plays.
+    void finderOpensBeforeTheWindowShows()
+    {
+        cleanup();   // a window of this test's own, made as main.cpp makes it
+        m_window = std::make_unique<MainWindow>();
+        m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        m_external = new ExternalOpen(m_window.get());
+        qApp->installEventFilter(m_external);
+        QVERIFY(!m_window->isVisible());
+        for (const char *name : {"c-third.mp4", "a-first.mp4", "b-second.mp4"})
+            finderOpens(file(name));
+        m_window->showRestored();
+        QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
+        waitPlaying(file("a-first.mp4"));
+        QCOMPARE(m_window->playlist()->files(),
+                 (QStringList{file("a-first.mp4"), file("b-second.mp4"), file("c-third.mp4")}));
+    }
+
+    // A file opened in Finder while the player runs keeps the window at the
+    // size the person gave it, whatever the new video's shape (the player's
+    // first rule): here a tall portrait video after a wide one. Also when
+    // the window comes back out of the Dock for it.
+    void finderOpenKeepsTheWindowSize()
+    {
+        const QString tall = m_dir.filePath(QStringLiteral("tall.mp4"));
+        if (!QFile::exists(tall))
+            QVERIFY(QFile::copy(kData + QStringLiteral("/color_720x1280.mp4"), tall));
+        m_external->add({file("a-first.mp4"), file("b-second.mp4")});
+        waitPlaying(file("a-first.mp4"));
+        m_window->resize(700, 420);
+        QTRY_COMPARE(m_window->size(), QSize(700, 420));
+        QTest::qWait(300);   // anything the resize sets off has settled
+        const QSize given = m_window->size();
+
+        finderOpens(tall);
+        waitPlaying(tall);
+        QTest::qWait(500);
+        QCOMPARE(m_window->size(), given);
+
+        m_window->showMinimized();
+        QTRY_VERIFY(m_window->isMinimized());
+        finderOpens(file("c-third.mp4"));
+        QTRY_VERIFY(!m_window->isMinimized());
+        waitPlaying(file("c-third.mp4"));
+        QTest::qWait(500);
+        QCOMPARE(m_window->size(), given);
     }
 
     // A file opened while something plays plays at once, as "Play now" does:

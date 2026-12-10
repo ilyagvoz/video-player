@@ -36,6 +36,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QMenu>
+#include <QMenuBar>
+#include <QPointer>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
@@ -908,6 +911,142 @@ private slots:
             }
         }
         QVERIFY(quitSeen);
+    }
+
+    // The Mac's menu bar, built here into a bar of the test's own (on a Mac
+    // it is the window's, at the top of the screen): the commands and keys
+    // a Mac user expects there. Qt::CTRL is the Command key on a Mac, so
+    // Ctrl+O here is Cmd+O there. Quit and About carry the roles that make
+    // Qt move them into the application menu ("Video Player"), where macOS
+    // puts them; nothing else may move there.
+    void macMenuBarFollowsAppleConventions()
+    {
+        QMenuBar bar;
+        m_window->fillMenuBar(&bar);
+        QMap<QString, QMenu *> menus;
+        QStringList titles;
+        for (QAction *a : bar.actions()) {
+            QVERIFY(a->menu());
+            titles << a->text();
+            menus.insert(a->text(), a->menu());
+        }
+        QCOMPARE(titles, (QStringList{"&File", "&Playback", "&View", "&Window", "&Help"}));
+        const auto item = [&menus](const char *menu, const char *text) -> QAction * {
+            for (QAction *a : menus.value(QLatin1String(menu))->actions()) {
+                if (a->text() == QString::fromUtf8(text))
+                    return a;
+            }
+            return nullptr;
+        };
+        for (const auto &[menu, text] : {std::pair{"&File", "&Open Files…"}, {"&File", "Close Window"},
+                                         {"&File", "&Quit"}, {"&View", "Fullscreen"},
+                                         {"&Window", "Minimize"}, {"&Help", "&About Video Player"}})
+            QVERIFY2(item(menu, text), qPrintable(QStringLiteral("no %1 in %2").arg(QString::fromUtf8(text), QLatin1String(menu))));
+        QCOMPARE(item("&File", "&Open Files…")->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_O));
+        QCOMPARE(item("&File", "Close Window")->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_W));
+        QCOMPARE(item("&File", "&Quit")->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_Q));
+        QCOMPARE(item("&Window", "Minimize")->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_M));
+        QCOMPARE(item("&File", "&Quit")->menuRole(), QAction::QuitRole);
+        QCOMPARE(item("&Help", "&About Video Player")->menuRole(), QAction::AboutRole);
+        // Every other item stays where it is: NoRole, or a text that Qt's
+        // guess (TextHeuristicRole, the default) leaves alone. Qt 6.10's
+        // guess (qcocoamenuitem.mm, detectMenuRole): starts with About,
+        // Config, Preference, Options, Setting, Setup, Quit or Exit, ends
+        // with About, or is Cut, Copy, Paste or Select All.
+        const auto qtWouldMove = [](QString text) {
+            text.remove(QLatin1Char('&'));
+            for (const char *start : {"About", "Config", "Preference", "Options", "Setting", "Setup", "Quit", "Exit"}) {
+                if (text.startsWith(QLatin1String(start), Qt::CaseInsensitive))
+                    return true;
+            }
+            if (text.endsWith(QLatin1String("About"), Qt::CaseInsensitive))
+                return true;
+            for (const char *whole : {"Cut", "Copy", "Paste", "Select All"}) {
+                if (text.compare(QLatin1String(whole), Qt::CaseInsensitive) == 0)
+                    return true;
+            }
+            return false;
+        };
+        for (QMenu *menu : std::as_const(menus)) {
+            for (QAction *a : menu->actions()) {
+                if (a->isSeparator() || a->menuRole() == QAction::QuitRole || a->menuRole() == QAction::AboutRole
+                    || a->menuRole() == QAction::NoRole)
+                    continue;
+                QCOMPARE(a->menuRole(), QAction::TextHeuristicRole);
+                QVERIFY2(!qtWouldMove(a->text()), qPrintable(a->text()));
+            }
+        }
+        // Close Window and Minimize are the Mac's alone: elsewhere Ctrl+W
+        // and Ctrl+M stay free (no menu bar, so not the window's keys).
+#ifndef Q_OS_MACOS
+        QVERIFY(!m_window->actions().contains(item("&File", "Close Window")));
+        QVERIFY(!m_window->actions().contains(item("&Window", "Minimize")));
+#endif
+
+        // Minimize sends the window to the Dock, as the yellow button does.
+        item("&Window", "Minimize")->trigger();
+        QTRY_VERIFY(m_window->isMinimized());
+        m_window->showNormal();
+        QTRY_VERIFY(!m_window->isMinimized());
+        // But not out of full screen, where macOS offers no minimising.
+        m_window->showFullScreen();
+        QTRY_VERIFY(m_window->isFullScreen());
+        item("&Window", "Minimize")->trigger();
+        QTest::qWait(200);
+        QVERIFY(!m_window->isMinimized());
+        QVERIFY(m_window->isFullScreen());
+        m_window->showNormal();
+        QTRY_VERIFY(!m_window->isFullScreen());
+
+        // Close Window closes the window, as its close button does.
+        QVERIFY(m_window->isVisible());
+        item("&File", "Close Window")->trigger();
+        QTRY_VERIFY(!m_window->isVisible());
+    }
+
+    // Close Window and Minimize act on the window in front, as on any Mac.
+    // On a Mac the About box doesn't block the player (Qt shows it
+    // modeless there): with it in front, Cmd+W closes the box and leaves
+    // the player playing, and Cmd+M minimizes neither (the box has no
+    // minimize button, and the player isn't the window in front).
+    void macWindowKeysActOnTheWindowInFront()
+    {
+        QMenuBar bar;
+        m_window->fillMenuBar(&bar);
+        QAction *closeWindow = nullptr;
+        QAction *minimize = nullptr;
+        for (QAction *m : bar.actions()) {
+            for (QAction *a : m->menu()->actions()) {
+                if (a->text() == QLatin1String("Close Window"))
+                    closeWindow = a;
+                else if (a->text() == QLatin1String("Minimize"))
+                    minimize = a;
+            }
+        }
+        QVERIFY(closeWindow && minimize);
+        // As qmessagebox.cpp builds the About box on a Mac: modeless, with
+        // a title and a close button only.
+        auto *box = new QMessageBox(QMessageBox::Information, QStringLiteral("About Video Player"), QStringLiteral("x"),
+                                    QMessageBox::NoButton, m_window.get(),
+                                    Qt::WindowTitleHint | Qt::WindowSystemMenuHint);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        const QPointer<QMessageBox> guard(box);
+        box->show();
+        QVERIFY(QTest::qWaitForWindowExposed(box));
+        box->activateWindow();
+        box->windowHandle()->requestActivate();
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(box));
+
+        minimize->trigger();
+        QTest::qWait(300);
+        QVERIFY2(!m_window->isMinimized(), "Cmd+M in the About box minimized the player");
+        QVERIFY(guard && !guard->isMinimized());
+
+        closeWindow->trigger();
+        QTRY_VERIFY(!guard);
+        QTest::qWait(300);
+        QVERIFY2(m_window->isVisible(), "Cmd+W in the About box closed the player");
     }
 
     void nowPlayingShowsPlaceInList()

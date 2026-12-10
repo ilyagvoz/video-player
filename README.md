@@ -50,7 +50,7 @@ in the dialog's file-type list.
   its first 3 seconds: the previous file) · L playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
-  Mac) quits. Tab walks every control (Space or Return presses it), and
+  Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it. Tab walks every control (Space or Return presses it), and
   screen readers name each one. The volume is remembered. On Windows the keyboard's own
   play/pause, next and previous keys work too, while the player's window
   is in front (a Mac keeps those keys for its own media controls).
