@@ -374,8 +374,10 @@ void PlaylistPanel::updateCount()
 {
     const int n = m_playlist->count();
     m_count->setText(n == 0 ? QString() : n == 1 ? tr("1 item") : tr("%1 items").arg(n));
+    // Two lines, and a "·" never starts one: it is glued to the word before
+    // it (a no-break space), wherever the panel's width wraps the text.
     m_hint->setText(n == 0 ? tr("Drop files or folders here")
-                           : tr("Drop files or folders here to add · Drag to reorder · Delete removes"));
+                           : tr("Drop files or folders here to add\nDrag to reorder\u00A0· Delete removes"));
 }
 
 void PlaylistPanel::dragEnterEvent(QDragEnterEvent *event)

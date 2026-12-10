@@ -406,9 +406,26 @@ void MainWindow::createActions()
     quit->setMenuRole(QAction::QuitRole);
     m_fileActions = {open, openFolder, add, nullptr, quit};
 
-    QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause, {Qt::Key_Space});
-    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P});
-    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N});
+    // The keyboard's own media keys (a laptop's Fn row, a media keyboard,
+    // a headset's button) do the same as Space, N and P while the window
+    // has the keys. Windows hands them to the window in front; a Mac keeps
+    // them for its own Now Playing, so there they never arrive.
+    QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause,
+                              {Qt::Key_Space, Qt::Key_MediaTogglePlayPause});
+    // Some keyboards and headsets send Play and Pause apart: each does only
+    // what it says. They set the state rather than switch it: the paused
+    // flag comes back from mpv a moment later, so a second press before
+    // then (a double tap, a busy PC) would switch it back.
+    make(tr("Play"), [this] {
+        if (nothingLoaded() || heldAtEnd())
+            togglePlayPause();   // start the list, or the last file again
+        else
+            m_player->play();
+    }, {Qt::Key_MediaPlay});
+    make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
+         {Qt::Key_MediaPause});
+    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P, Qt::Key_MediaPrevious});
+    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_MediaNext});
     QAction *back = make(tr("Back 5 Seconds"), [this] { seekBy(-kShortSeek); }, {Qt::Key_Left});
     QAction *forward = make(tr("Forward 5 Seconds"), [this] { seekBy(kShortSeek); }, {Qt::Key_Right});
     QAction *backLong = make(tr("Back 30 Seconds"), [this] { seekBy(-kLongSeek); },
@@ -1144,7 +1161,7 @@ void MainWindow::showAddDialog()
     addDropped(files);
 }
 
-void MainWindow::togglePlayPause()
+bool MainWindow::heldAtEnd() const
 {
     // Within this of the end, paused, Play starts the file again: a seek
     // past the end while paused stops on the last frame without mpv calling
@@ -1155,7 +1172,12 @@ void MainWindow::togglePlayPause()
     const bool atEnd = m_player->isAtEnd()
         || (!m_playlist->hasNext() && m_player->isPaused() && m_player->duration() > 0
             && m_player->duration() - m_player->position() < kEndSlack);
-    if (!m_player->isIdle() && atEnd) {
+    return !m_player->isIdle() && atEnd;
+}
+
+void MainWindow::togglePlayPause()
+{
+    if (heldAtEnd()) {
         // The last file ended and waits on its last frame: play it again.
         playFromStart();
         return;

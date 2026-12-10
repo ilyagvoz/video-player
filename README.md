@@ -50,7 +50,9 @@ in the dialog's file-type list.
   its first 3 seconds: the previous file) · L playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
-  Mac) quits. The volume is remembered.
+  Mac) quits. The volume is remembered. On Windows the keyboard's own
+  play/pause, next and previous keys work too, while the player's window
+  is in front (a Mac keeps those keys for its own media controls).
 - **At the end of the list** the player pauses on the last frame; Play
   starts that file again, Previous plays the one before it.
 - **Dropping files on a playing video** shows two halves: "Play now" and
