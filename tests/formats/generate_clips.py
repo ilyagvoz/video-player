@@ -406,8 +406,9 @@ def run_once(cmd, limit):
             pass
         proc.stdout.close()
         out = "(no output: the pipe stayed open after the kill)"
-    rc = proc.returncode if proc.returncode is not None else -9
-    return subprocess.CompletedProcess(cmd, rc, out or ""), True
+    # Never a success: FFmpeg may have exited 0 while something it started
+    # still wrote to the pipe, so its output file can be incomplete.
+    return subprocess.CompletedProcess(cmd, -9, out or ""), True
 
 
 class Runner:
@@ -580,7 +581,7 @@ def main():
             if p.returncode == 0 and os.path.exists(out) and c.get("post"):
                 damage(out, c["post"])
             made = os.path.exists(out) and (os.path.getsize(out) > 0 or c.get("data") == b"")
-            if p.returncode != 0 or not made:
+            if p.returncode != 0 or not made or getattr(p, "failure", None):
                 reason = getattr(p, "failure", None) or last_error(p.stdout)
                 skipped.append({"name": c["name"], "reason": reason})
                 print(f"SKIP {c['name']}: {reason}")

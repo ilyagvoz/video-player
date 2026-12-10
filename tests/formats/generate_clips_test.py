@@ -18,6 +18,8 @@ scripts, so this runs without FFmpeg:
   and fails, the clips not tried listed as skipped.
 - one whose child leaves its process group and holds the output pipe open:
   the run still ends within seconds, naming the clip, without a traceback.
+- one that exits 0 with part of the file written while its child still
+  holds the pipe: both tries count as stuck, and the clip is not made.
 
 The stand-ins are POSIX shell scripts, so on Windows this checks nothing and
 says so.
@@ -47,6 +49,15 @@ FAILURES = []
 STAND_IN = r"""#!/bin/sh
 case "$*" in *-version*) echo "ffmpeg version stand-in"; exit 0;; esac
 for last; do :; done
+if [ "$MODE" = exits0 ]; then
+    # Writes part of the file and exits 0, while a child it started still
+    # holds the output pipe open (and is still "writing").
+    printf 'part' > "$last"
+    echo "$$" >> "$PIDS"
+    sleep 600 &
+    echo "$!" >> "$PIDS"
+    exit 0
+fi
 if [ "$MODE" = escape ]; then
     # A child that leaves the process group, so the kill misses it, and
     # holds the output pipe open; the stand-in itself hangs too.
@@ -172,6 +183,17 @@ def main():
                and all(skipped[n].startswith("not tried") for n in ("flv_h264_aac", "ts_h264_aac")),
                json.dumps(skipped, indent=1))
         expect("stuck on every clip: nothing left running", not left, "still running %s" % left)
+
+        # Exits 0 with part of the file while its child holds the pipe.
+        rc, log, took, man, started, left = run_tool(work, "exits0", "--only", "mp4_h264_aac", "--call-limit", "1")
+        skipped = {s["name"]: s["reason"] for s in man.get("skipped", [])}
+        expect("exits 0 but its child holds the pipe: the clip is not made and the run fails",
+               rc == 1 and "still running after 1 s (try 2 of 2)" in skipped.get("mp4_h264_aac", "")
+               and not any(c["name"] == "mp4_h264_aac" for c in man.get("clips", []))
+               and not os.path.exists(os.path.join(work, "clips-exits0", "mp4_h264_aac.mp4")),
+               "exit %s\n%s\n%s" % (rc, log, json.dumps(man, indent=1)))
+        expect("exits 0 but its child holds the pipe: nothing left running", not left,
+               "still running %s" % left)
 
         # A child that escapes the kill and keeps the pipe open: one try.
         rc, log, took, man, started, left = run_tool(work, "escape", "--only", "mp4_h264_aac",
