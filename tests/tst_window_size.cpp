@@ -125,18 +125,42 @@ struct EdgeBars
     int total() const { return top + bottom + left + right; }
 };
 
+/// A bar is a run of black pixels along an edge, never one pixel alone:
+/// where two colours that are each other's opposite meet (the blue and
+/// yellow quarters of the four-colour crop clips), scaling the picture up
+/// blends them through a near-black pixel at the seam, on every row (seen
+/// under Wine with Windows' libmpv: one such pixel on the bottom row, at
+/// x = 905 of 1814; on Linux the same pixel stays above the black line).
+/// The shortest bar a picture can have spans its whole edge.
+constexpr int kMinBarRun = 4;
+
+/// Black pixels along one edge, counting only runs of kMinBarRun or more.
+template<typename Pixel>
+int blackRuns(int n, Pixel pixel)
+{
+    int count = 0, run = 0;
+    for (int i = 0; i <= n; ++i) {
+        if (i < n && isBlack(pixel(i))) {
+            ++run;
+            continue;
+        }
+        if (run >= kMinBarRun)
+            count += run;
+        run = 0;
+    }
+    return count;
+}
+
 EdgeBars blackEdges(const QImage &img)
 {
     EdgeBars e;
     const int w = img.width(), h = img.height();
-    for (int x = 0; x < w; ++x) {
-        e.top += isBlack(img.pixel(x, 0));
-        e.bottom += isBlack(img.pixel(x, h - 1));
-    }
-    for (int y = 0; y < h; ++y) {
-        e.left += isBlack(img.pixel(0, y));
-        e.right += isBlack(img.pixel(w - 1, y));
-    }
+    if (w <= 0 || h <= 0)
+        return e;
+    e.top = blackRuns(w, [&](int x) { return img.pixel(x, 0); });
+    e.bottom = blackRuns(w, [&](int x) { return img.pixel(x, h - 1); });
+    e.left = blackRuns(h, [&](int y) { return img.pixel(0, y); });
+    e.right = blackRuns(h, [&](int y) { return img.pixel(w - 1, y); });
     return e;
 }
 
