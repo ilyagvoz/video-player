@@ -1187,12 +1187,12 @@ private slots:
         } else {
             // Each bar found, to the row (an encoder's dimmer edge row may
             // make it one smaller), and blackbars::kEdgeMargin more.
-            const auto near = [](int got, int bar) {
+            const auto barAndMargin = [](int got, int bar) {
                 constexpr int m = blackbars::kEdgeMargin;
                 return bar == 0 ? got == 0 : got >= bar - 1 + m && got <= bar + m;
             };
-            QVERIFY2(near(trim.left(), bars.left()) && near(trim.top(), bars.top()) && near(trim.right(), bars.right())
-                         && near(trim.bottom(), bars.bottom()),
+            QVERIFY2(barAndMargin(trim.left(), bars.left()) && barAndMargin(trim.top(), bars.top())
+                         && barAndMargin(trim.right(), bars.right()) && barAndMargin(trim.bottom(), bars.bottom()),
                      "the trim is the bars and kEdgeMargin rows or columns");
             QCOMPARE(picture, QSize(640 - trim.left() - trim.right(), 360 - trim.top() - trim.bottom()));
             QVERIFY(player->isPictureTrimmed());
