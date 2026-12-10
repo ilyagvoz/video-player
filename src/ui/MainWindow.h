@@ -23,6 +23,7 @@ class PlaylistPanel;
 class QAction;
 class QGraphicsOpacityEffect;
 class QMenu;
+class QMenuBar;
 class QPropertyAnimation;
 class QTimer;
 class WindowSizer;
@@ -63,6 +64,15 @@ public:
     /// Shows the window at its remembered size and place, maximised if it
     /// was (use in place of show()).
     void showRestored();
+
+    /// The menus of the Mac's menu bar, put into `bar` (on a Mac, the
+    /// window's own menuBar(); tests pass one of their own on any system):
+    /// File (Open Files, Open Folder, Add to Playlist, Close Window Cmd+W,
+    /// Quit Cmd+Q, which Qt moves to the application menu), Playback, View,
+    /// Window (Minimize Cmd+M) and Help (About, also moved to the
+    /// application menu, and the third-party notices). Other systems show no
+    /// menu bar: the same commands are in the right-click menu.
+    void fillMenuBar(QMenuBar *bar);
 
     /// Quit when the playlist finishes; exit code 1 if any file failed.
     /// For scripted runs (--exit-on-end).
@@ -391,6 +401,8 @@ private:
     QList<QAction *> m_viewActions;
     QAction *m_actAbout = nullptr;
     QAction *m_actNotices = nullptr;   // third-party licences (Notices)
+    QAction *m_actCloseWindow = nullptr;   // the Mac's File > Close Window
+    QAction *m_actMinimize = nullptr;      // the Mac's Window > Minimize
 
     // The folder being read, and where its files go.
     struct ScanJob {
