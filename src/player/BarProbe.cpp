@@ -133,6 +133,7 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     m_decision = blackbars::Decision();
     m_decided = false;
     m_waitingOn = false;
+    m_noBarCanBe = false;
     m_wrongSize = false;
     m_step = Step::Opening;
     m_clock.start();
@@ -355,8 +356,14 @@ void BarProbe::scanReply(const mpv_event &event)
     }
     m_scans.append(blackbars::scanBgr0(static_cast<const uchar *>(data->u.ba->data), int(w), int(h), int(stride)));
     if (!m_decided) {
-        if (m_waitingOn && enoughToBeSure())
+        // A frame with picture at all its edges (most films): no bar can
+        // be, so the answer is no trim now; more frames can't change it.
+        if (!blackbars::barsStillPossible(m_scans)) {
+            m_noBarCanBe = true;
             decideFirst();
+        } else if (m_waitingOn && enoughToBeSure()) {
+            decideFirst();
+        }
         return;
     }
     // Second round: a smaller trim as soon as a frame shows picture inside one.
@@ -382,6 +389,8 @@ void BarProbe::decideFirst()
     m_decision = blackbars::decide(m_wrongSize ? QVector<blackbars::FrameScan>() : m_scans);
     if (m_wrongSize)
         m_decision.why = QStringLiteral("frames of another size than the player's");
+    else if (m_noBarCanBe && !m_decision.trims())
+        m_decision.why = QStringLiteral("no bar can be: each edge shows picture in a frame");
     qInfo("Fit: bars: %d frames in %lld ms: trim %d,%d,%d,%d (%s)", int(m_scans.size()),
           static_cast<long long>(m_clock.elapsed()), m_decision.trim.left(), m_decision.trim.top(),
           m_decision.trim.right(), m_decision.trim.bottom(), qPrintable(m_decision.why));

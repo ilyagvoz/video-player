@@ -20,7 +20,9 @@ struct mpv_event;
 /// First round: kFirstRound places spread evenly over the file (between 5 %
 /// and 95 %), each the keyframe nearest to it: one picture decoded per
 /// place, which is fast (about 20 ms a 1080p H.264 frame, 200 ms a 4K HEVC
-/// one, measured). decided() comes when they are scanned, or after
+/// one, measured). decided() comes when they are scanned (or at once when
+/// a frame shows picture at every edge of it: no bar can be,
+/// blackbars::barsStillPossible()), or after
 /// kFirstRoundMs with the frames scanned by then (or, if those are too few
 /// to be sure of any bar, as soon as there are enough, by
 /// kFirstRoundLongestMs at the latest). If that trims, a second
@@ -106,6 +108,7 @@ private:
     blackbars::Decision m_decision;
     bool m_decided = false;
     bool m_waitingOn = false;      // past kFirstRoundMs, for enough frames
+    bool m_noBarCanBe = false;     // blackbars::barsStillPossible() said no
     bool m_wrongSize = false;
     quint64 m_serial = 0;          // tells this look's mpv replies from an earlier one's
     QElapsedTimer m_clock;

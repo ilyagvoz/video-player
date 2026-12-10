@@ -722,14 +722,19 @@ def phase_bars(a):
         return
     time.sleep(1.5)
     wx, wy, waw, wah = workarea()
-    for i, (c, shape) in enumerate(BAR_CLIPS):
-        if i:
-            key(w, "n")
+    for c, shape in BAR_CLIPS:
+        # The playlist's order is the app's own (the larger file first, ...):
+        # step to the clip, giving each file a few seconds to start.
         name = c.split(".")[0]
-        for _ in range(30):
+        for k in ["", "n", "p", "p", "n"]:
+            if k:
+                key(w, k)
+            for _ in range(10):
+                if name in title(w):
+                    break
+                time.sleep(0.5)
             if name in title(w):
                 break
-            time.sleep(0.5)
         if name not in title(w):
             log(False, f"Fit {c}: the clip plays", title(w))
             continue

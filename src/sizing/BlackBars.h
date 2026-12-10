@@ -174,6 +174,11 @@ struct Decision
 /// Applies the rules to `frames` (in any order; repeated frames count once).
 Decision decide(const QVector<FrameScan> &frames);
 
+/// False once each side has a frame among `frames` with less than kMinBar
+/// black rows or columns at it: a bar is black in every frame, so no frame
+/// more can make one, and decide() trims nothing however many come.
+bool barsStillPossible(const QVector<FrameScan> &frames);
+
 /// `later` (more frames) never trims more than `earlier` did on any side:
 /// once the picture is shown with a trim, more frames may only find that
 /// the picture reaches further. The smaller trim of the two on each side.

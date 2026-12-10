@@ -383,6 +383,18 @@ Decision decide(const QVector<FrameScan> &all)
     return d;
 }
 
+bool barsStillPossible(const QVector<FrameScan> &frames)
+{
+    for (int side = 0; side < 4; ++side) {
+        const bool none = std::any_of(frames.cbegin(), frames.cend(), [side](const FrameScan &f) {
+            return f.size.isValid() && sideOf(f.black, side) < kMinBar;
+        });
+        if (!none)
+            return true;
+    }
+    return false;
+}
+
 Decision atMost(const Decision &later, const Decision &earlier)
 {
     Decision d = later;

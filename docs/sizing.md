@@ -238,7 +238,9 @@ first, then fits the window to the picture that is left.
   each of 10 places spread from 5 % to 95 % of the file (in an order that
   puts even the first few across all of it: the middle, the two ends, ...),
   as stored: not turned, not stretched to its pixel shape, not cropped. The
-  film playing is not disturbed. Measured: about 0.25 s for the test clips and a 1080p H.264
+  film playing is not disturbed. Once each edge has shown picture right up
+  to it in some frame, no bar can be (a bar is black in every frame), so it
+  answers there: at the first frame for most films, which have no bars. Measured: about 0.25 s for the test clips and a 1080p H.264
   film, 2.1-2.7 s for 4K 10-bit HEVC (nearly all of it decoding); after 2 s
   it answers from the frames it has. So the first press of Fit for a 4K
   film takes up to about 2 s; after 5 s without an answer (a drive that

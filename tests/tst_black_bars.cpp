@@ -259,6 +259,28 @@ private slots:
         }
     }
 
+    // A frame with picture at every edge settles it: no bar (black in every
+    // frame) can be, whatever frames come later, so the look answers there.
+    void aFrameWithPictureAtEveryEdgeEndsTheLook()
+    {
+        QVector<FrameScan> frames = brightFrames(QRect(0, 45, 640, 270), 5);   // a letterbox
+        QVERIFY(barsStillPossible(frames));
+        QVERIFY(decide(frames).trims());
+        frames += brightFrames(QRect(0, 0, 640, 315), 1);   // reaches the top: no top bar
+        QVERIFY(barsStillPossible(frames));                // the bottom may still be one
+        frames += brightFrames(QRect(0, 45, 640, 315), 1);   // and the bottom
+        QVERIFY(!barsStillPossible(frames));
+        COMPARE_MARGINS(decide(frames).trim, QMargins());
+        // So adding more letterboxed frames trims nothing either.
+        frames += brightFrames(QRect(0, 45, 640, 270), 10);
+        QVERIFY(!barsStillPossible(frames));
+        COMPARE_MARGINS(decide(frames).trim, QMargins());
+        // One frame filling all of it settles it alone.
+        QVERIFY(!barsStillPossible(brightFrames(QRect(0, 0, 640, 360), 1)));
+        // A black frame (a fade) settles nothing.
+        QVERIFY(barsStillPossible(brightFrames(QRect(), 1)));
+    }
+
     // Black above and below, but much more on one side: more likely a dark
     // sky and a dark ground than bars. Kept. (Nearly equal is trimmed:
     // barsOfUnequalSizesAreFound.)
