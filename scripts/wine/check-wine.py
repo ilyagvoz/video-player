@@ -1195,7 +1195,12 @@ def main():
     for ph in a.phases.split(","):
         print(f"== {ph}", flush=True)
         t0 = time.monotonic()
-        if PHASES[ph](a) is False:
+        try:
+            ok = PHASES[ph](a) is not False
+        except Exception as e:  # noqa: BLE001 - e.g. an X query that timed out and returned ""
+            log(False, f"{ph} phase ran to its end", f"stopped by {type(e).__name__}: {e}")
+            ok = False
+        if not ok:
             print(f"== {ph} failed; the phases after it need it", flush=True)
             timings[ph] = round(time.monotonic() - t0, 1)
             break
