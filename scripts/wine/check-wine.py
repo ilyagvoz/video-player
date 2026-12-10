@@ -219,7 +219,8 @@ def phase_install(a):
 # all its rows run with this libmpv, and one that skips proves nothing.
 # tst_keep_awake checks Windows' own record of the request to keep the
 # screen on (SetThreadExecutionState), so none of it may skip either.
-UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_playlist", "offscreen"), ("tst_player", "offscreen"),
+UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_playlist", "offscreen"),
+              ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
 NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake"}

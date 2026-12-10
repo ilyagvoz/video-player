@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/DiskLooks.h"
+#include "player/PlaybackPolicy.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
@@ -45,7 +46,28 @@ constexpr char kWholeFileReadahead[] = "86400";
 bool mayGoThroughAStream(const QString &path)
 {
     return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
-           || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0;
+           || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
+           || containercrop::mayHaveCrop(path);
+}
+
+// Shows only `crop` of the file about to open, with these settings for it
+// alone (ContainerCrop.h): its frames are cut in a video filter, and mpv
+// shows the whole of each cut frame. The filter cuts frames in memory:
+// where the graphics chip decodes the video, its frames are copied back to
+// memory for it (playback::copyBackHwdec()); else the filter would only
+// mark the part on each frame for the renderer, as mpv's own crop does.
+void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
+{
+    if (char *hwdec = mpv_get_property_string(client, "hwdec")) {
+        const QString now = QString::fromUtf8(hwdec);
+        mpv_free(hwdec);
+        const QString copyBack = playback::copyBackHwdec(now);
+        if (copyBack != now)
+            mpv_set_property_string(client, "file-local-options/hwdec", copyBack.toUtf8().constData());
+    }
+    mpv_set_property_string(client, "file-local-options/vf", containercrop::filterFor(crop).toUtf8().constData());
+    mpv_set_property_string(client, "file-local-options/video-crop",
+                            containercrop::videoCropFor(crop).toUtf8().constData());
 }
 
 } // namespace
@@ -76,6 +98,8 @@ Route routeFor(const QString &path)
         route.lavfFormat = QStringLiteral("mjpeg");
     if (QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0 && isSoundOnlyRoq(path))
         route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
+    if (containercrop::mayHaveCrop(path))
+        route.crop = containercrop::cropOf(path);
     return route;
 }
 
@@ -135,8 +159,9 @@ bool isRawMotionJpeg(const QString &path)
 // that plays can be deleted or renamed in File Explorer, and so can these.
 // The path comes as the player handed it to mpv, with the \\?\ prefix if
 // it is long (MpvPlayer::pathForMpv()).
-bool openToRead(QFile &file, const QString &path)
+bool openToRead(QFile &file, const QString &path, bool unbuffered)
 {
+    const QIODevice::OpenMode mode = unbuffered ? QIODevice::ReadOnly | QIODevice::Unbuffered : QIODevice::ReadOnly;
 #ifdef Q_OS_WIN
     const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
     const HANDLE handle = CreateFileW(native.c_str(), GENERIC_READ,
@@ -149,14 +174,14 @@ bool openToRead(QFile &file, const QString &path)
         CloseHandle(handle);
         return false;
     }
-    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+    if (!file.open(fd, mode, QFileDevice::AutoCloseHandle)) {
         _close(fd);   // closes the handle too
         return false;
     }
     return true;
 #else
     file.setFileName(path);
-    return file.open(QIODevice::ReadOnly);
+    return file.open(mode);
 #endif
 }
 
@@ -265,6 +290,8 @@ void OnLoad::run()
                                                 kWholeFileReadahead);
                         mpv_set_property_string(m_client, "file-local-options/demuxer-seekable-cache", "yes");
                     }
+                    if (route.crop.isValid())
+                        applyCrop(m_client, route.crop);
                 }
             }
             mpv_hook_continue(m_client, id);

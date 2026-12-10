@@ -27,6 +27,14 @@ namespace playback {
 /// Elsewhere: "auto-safe" (mpv's list of decoders known to work).
 QString hwdecOption();
 
+/// The `hwdec` value that decodes as `hwdec` does but hands the frames over
+/// in memory (mpv's "-copy" modes), for a file whose frames a video filter
+/// cuts (ContainerCrop.h): "auto-safe" -> "auto-copy-safe", "auto" ->
+/// "auto-copy", "videotoolbox" -> "videotoolbox-copy", "d3d11va" ->
+/// "d3d11va-copy"; each entry of a list ("vaapi,vdpau") so. Software
+/// ("no", empty) and a copy mode already are returned as they are.
+QString copyBackHwdec(const QString &hwdec);
+
 /// How the app's log names mpv's `hwdec-current`: "software" for "no" or
 /// nothing, else "hardware (<mpv's name>)", e.g. "hardware (d3d11va-copy)".
 /// The app logs "[player] video decoder: <this>" once per file and decoder,
