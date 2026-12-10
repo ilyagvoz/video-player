@@ -1355,15 +1355,24 @@ private slots:
     {
         QTest::addColumn<QString>("file");
         QTest::addColumn<QMargins>("bars");   // in the clip's 640x360 frames
-        QTest::newRow("2.39:1 film letterboxed in 16:9") << "bars_letterbox.mp4" << QMargins(0, 46, 0, 46);
-        QTest::newRow("4:3 show pillarboxed in 16:9") << "bars_pillarbox.mp4" << QMargins(80, 0, 80, 0);
-        QTest::newRow("night scene, black at its top") << "bars_dark_scene.mp4" << QMargins();
+        // The look's second round runs to its end before the checks: what
+        // it finds later must leave the window clean too.
+        QTest::addColumn<bool>("lookToTheEnd");
+        QTest::newRow("2.39:1 film letterboxed in 16:9") << "bars_letterbox.mp4" << QMargins(0, 46, 0, 46) << false;
+        QTest::newRow("4:3 show pillarboxed in 16:9") << "bars_pillarbox.mp4" << QMargins(80, 0, 80, 0) << false;
+        QTest::newRow("night scene, black at its top") << "bars_dark_scene.mp4" << QMargins() << false;
+        // 10-bit HEVC whose picture later reaches 1-2 rows into the bars:
+        // within the margin cut beyond them, so the trim stays, and no thin
+        // black line comes back at the top and bottom.
+        QTest::newRow("10-bit HEVC letterboxed, an uneven edge later")
+            << "bars_edge_hevc10.mkv" << QMargins(0, 46, 0, 46) << true;
     }
 
     void fitTrimsBarsInThePicture()
     {
         QFETCH(QString, file);
         QFETCH(QMargins, bars);
+        QFETCH(bool, lookToTheEnd);
         const QSize frame(640, 360);
         STEP(openWindow());
         STEP(setUserGeometry());
@@ -1373,6 +1382,17 @@ private slots:
 
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         STEP(pressFit(fitted, file, !bars.isNull()));
+        if (lookToTheEnd) {
+            const PictureTrim *picTrim = m_window->sizer()->trim();
+            const QMargins first = picTrim->trim();
+            QTRY_VERIFY_WITH_TIMEOUT(!picTrim->isStillLooking(), 30000);
+            const QMargins later = picTrim->decision().trim;
+            qInfo("%s: trim %d,%d,%d,%d at first, the look found %d,%d,%d,%d later", qPrintable(file), first.left(),
+                  first.top(), first.right(), first.bottom(), later.left(), later.top(), later.right(),
+                  later.bottom());
+            QVERIFY2(later != first, "the look's second round found the picture's uneven edge");
+            QCOMPARE(picTrim->trim(), first);   // ... and the trim stays
+        }
         const QMargins trim = m_window->sizer()->trim()->trim();
         const QSize picture = player->videoSize();
         qInfo("%s: trim %d,%d,%d,%d, picture %dx%d", qPrintable(file), trim.left(), trim.top(), trim.right(),

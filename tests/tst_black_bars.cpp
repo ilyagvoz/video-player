@@ -523,6 +523,70 @@ private slots:
 
     // --- 2. Real clips, through BarProbe --------------------------------------
 
+    // A later trim that gives back no more than the margin cut beyond the
+    // bars (an encoder's uneven edge row) is left unshown; one that cuts
+    // less than a bar found at first, or that gives back rows where no margin
+    // was cut (subtitles burnt into a bar), or none, is shown. The numbers
+    // are those seen: under Wine with 10-bit HEVC (bars 44/45, trim
+    // 0,46,0,47, then 0,46,0,46), and on Linux in a clip whose top bar later
+    // lost 2 rows (0,8,0,8 then 0,6,0,8).
+    void laterTrimsWithinTheMarginAreLeftUnshown()
+    {
+        QCOMPARE(kEdgeMargin, 2);
+        const auto shown = [](QMargins bars, QMargins trim) {
+            Decision d;
+            d.frameSize = k169;
+            d.bars = bars;
+            d.trim = trim;
+            return d;
+        };
+        const Decision wine = shown(QMargins(0, 44, 0, 45), QMargins(0, 46, 0, 47));
+        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 46), wine));
+        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 45), wine));   // all of the bottom's margin
+        QVERIFY(!withinEdgeMargin(QMargins(0, 46, 0, 44), wine));  // a row of the bar: picture
+        const Decision letterbox = shown(QMargins(0, 46, 0, 46), QMargins(0, 48, 0, 48));
+        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 46), letterbox));   // the margin on both
+        QVERIFY(withinEdgeMargin(QMargins(0, 47, 0, 48), letterbox));
+        QVERIFY(withinEdgeMargin(QMargins(0, 48, 0, 48), letterbox));   // no change
+        QVERIFY(withinEdgeMargin(QMargins(0, 6, 0, 8), shown(QMargins(0, 6, 0, 6), QMargins(0, 8, 0, 8))));
+        QVERIFY(withinEdgeMargin(QMargins(80, 0, 81, 0), shown(QMargins(80, 0, 80, 0), QMargins(82, 0, 82, 0))));
+        // More than the margin on any one side: shown.
+        QVERIFY(!withinEdgeMargin(QMargins(0, 45, 0, 48), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(0, 48, 0, 45), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(79, 0, 82, 0), shown(QMargins(80, 0, 80, 0), QMargins(82, 0, 82, 0))));
+        // A film whose bars change (bars_change.mp4, bars_size_change.mkv:
+        // 47 rows): shown, as a smaller trim or none.
+        QVERIFY(!withinEdgeMargin(QMargins(0, 1, 0, 1), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(), shown(QMargins(0, 2, 0, 2), QMargins(0, 2, 0, 2))));
+        // A larger trim never comes, but would not be within it.
+        QVERIFY(!withinEdgeMargin(QMargins(0, 49, 0, 48), letterbox));
+
+        // Subtitles burnt into the bottom bar: no margin is cut there, so
+        // text that later reaches 2 rows lower is shown; the top's film
+        // edge keeps its margin.
+        QVector<FrameScan> frames;
+        for (int i = 0; i < 10; ++i) {
+            QImage img = frame(k169, kLetterbox, bright(i));
+            if (i % 2 == 0)
+                QPainter(&img).fillRect(QRect(200, 320 + i % 4, 240, 20), Qt::white);
+            frames << scan(img);
+        }
+        const Decision first = decide(frames);
+        QCOMPARE(first.trim.top(), 46 + kEdgeMargin);
+        QCOMPARE(first.trim.bottom(), first.bars.bottom());   // no margin under the text
+        QVERIFY2(first.trim.bottom() > 2, qPrintable(describe(first.trim)));
+        QImage lower = frame(k169, kLetterbox, bright(11));
+        QPainter(&lower).fillRect(QRect(200, 322, 240, 22), Qt::white);   // ends 2 rows lower
+        frames << scan(lower);
+        const Decision later = atMost(decide(frames), first);
+        qInfo("subtitles: trim %s at first, %s later", qPrintable(describe(first.trim)),
+              qPrintable(describe(later.trim)));
+        QCOMPARE(later.trim.bottom(), first.trim.bottom() - 2);
+        QCOMPARE(later.trim.top(), first.trim.top());
+        QVERIFY(!withinEdgeMargin(later.trim, first));
+    }
+
     void probeFindsTheBarsInRealFiles_data()
     {
         QTest::addColumn<QString>("file");
@@ -873,6 +937,66 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), k169, 5000);
         COMPARE_MARGINS(trim.trim(), QMargins());
         QVERIFY(!player.isPictureTrimmed());
+    }
+
+    // 10-bit HEVC whose picture reaches 2 rows further into the top bar and
+    // 1 into the bottom one for 0.3 s that only the second round sees (an
+    // edge the encoder leaves uneven): the trim the first round made stays,
+    // and the picture keeps its size. With 3 rows more at the top
+    // (bars_edge_far_hevc10.mkv), more than the margin, the change is shown
+    // as usual: here the trim comes off, since the top's black then ends 4
+    // rows above where the picture begins in most frames, too far for an
+    // edge the picture reaches (kEdgeTolerance), and a bar at the bottom
+    // alone is no pair.
+    void trimStaysWhenALaterFrameReachesOnlyTheMargin_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("shown");
+        QTest::newRow("2 and 1 rows more: unshown") << "bars_edge_hevc10.mkv" << false;
+        QTest::newRow("3 rows more at the top: shown") << "bars_edge_far_hevc10.mkv" << true;
+    }
+
+    void trimStaysWhenALaterFrameReachesOnlyTheMargin()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, shown);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        PictureTrim trim(&player);
+        player.load(media(qPrintable(file)));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        player.pause();
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QVERIFY(!trim.prepare());
+        QSignalSpy changed(&trim, &PictureTrim::trimChanged);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QVERIFY(player.isPictureTrimmed());
+        const QMargins first = trim.trim();
+        const QSize picture = player.videoSize();
+        QVERIFY2(first.top() >= 45 + kEdgeMargin && first.bottom() >= 45 + kEdgeMargin, qPrintable(describe(first)));
+        QCOMPARE(picture, QSize(640, 360 - first.top() - first.bottom()));
+        QTRY_VERIFY_WITH_TIMEOUT(!trim.isStillLooking(), 20000);
+        const QMargins later = trim.decision().trim;
+        qInfo("%s: trim %s at first, the look found %s later, %s in force", qPrintable(file),
+              qPrintable(describe(first)), qPrintable(describe(later)), qPrintable(describe(trim.trim())));
+        if (!shown) {
+            // The second round did find the uneven edge, within the margin.
+            QVERIFY2(later != first, qPrintable(describe(later)));
+            QVERIFY2(later.top() >= first.top() - kEdgeMargin && later.bottom() >= first.bottom() - kEdgeMargin,
+                     qPrintable(describe(later)));
+            QTest::qWait(300);
+            QCOMPARE(changed.count(), 0);
+            COMPARE_MARGINS(trim.trim(), first);
+            QCOMPARE(player.videoSize(), picture);
+        } else {
+            QVERIFY2(later.top() < first.top() - kEdgeMargin, qPrintable(describe(later)));
+            QCOMPARE(changed.count(), 1);
+            COMPARE_MARGINS(trim.trim(), later);
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(640, 360 - later.top() - later.bottom()), 5000);
+            QCOMPARE(player.isPictureTrimmed(), !later.isNull());
+            return;
+        }
+        QVERIFY(player.isPictureTrimmed());
     }
 };
 

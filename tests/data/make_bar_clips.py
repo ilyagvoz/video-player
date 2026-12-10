@@ -33,6 +33,19 @@ but bars_change.mp4:
                        of its own (PixelCrop, 10 rows off the top and the
                        bottom), which mpv applies: Fit leaves such a file as
                        its crop shows it. Needs mkvmerge (MKVToolNix)
+  bars_edge_hevc10.mkv the letterboxed film as 10-bit HEVC (x265, as many
+                       films are), 10 frames a second, each a keyframe,
+                       whose picture reaches 2 rows further into the top bar
+                       and 1 row further into the bottom one from 2.9 s to
+                       3.2 s: an edge the encoder leaves a little uneven.
+                       The second round finds a trim smaller by no more
+                       than the rows Fit cuts beyond each bar anyway
+                       (kEdgeMargin), so the trim stays as it is
+  bars_edge_far_hevc10.mkv the same, but the picture reaches 3 rows further
+                       into the top bar only: more than that margin, so the
+                       trim is made smaller (here it comes off: the top's
+                       black ends too far from where the picture usually
+                       begins to be a bar, and the bottom's has no pair)
 
 and three shots with no bars from a camera that stands still, with black
 in the scene where a bar could be, which Fit must leave whole (after
@@ -54,7 +67,7 @@ The pictures are the window test's solid blue (0x2f8fd8), a little
 lighter or darker from frame to frame, with a light square moving across
 it, so each frame differs from the others.
 
-  python3 make_bar_clips.py     (in tests/data; needs numpy, ffmpeg and mkvmerge)
+  python3 make_bar_clips.py     (in tests/data; needs numpy, ffmpeg with libx265, and mkvmerge)
 """
 import os
 import subprocess
@@ -131,6 +144,31 @@ def h264_part(name, width, frames):
                     "-r", "10", "-i", "-", "-c:v", "libx264", "-preset", "veryslow", "-crf", "30", "-g", "1",
                     "-pix_fmt", "yuv420p", "-bsf:v", "h264_mp4toannexb", "-f", "h264", name],
                    input=raw.tobytes(), check=True)
+
+
+def hevc10(name, frames, fps=2 * FPS):
+    """10-bit HEVC (Main 10) in Matroska, every frame a keyframe."""
+    raw = np.clip(np.stack(frames), 0, 255).astype(np.uint8)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+                    "-r", str(fps), "-i", "-", "-c:v", "libx265", "-preset", "medium", "-crf", "30",
+                    "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error", "-force_key_frames", "expr:1",
+                    "-forced-idr", "1",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                    "-an", name],
+                   input=raw.tobytes(), check=True)
+
+
+def reaching(i, top, bottom):
+    """Frame i of 60 (10 a second) of the letterboxed film, its picture
+    reaching `top` rows further into the top bar and `bottom` rows further
+    into the bottom one from 2.9 s to 3.2 s."""
+    if 29 <= i < 32:
+        return boxed(picture(640, 268 + top + bottom, i // 2), 46 - top, 0)
+    return boxed(picture(640, 268, i // 2), 46, 0)
+
+
+hevc10("bars_edge_hevc10.mkv", [reaching(i, 2, 1) for i in range(2 * N)])
+hevc10("bars_edge_far_hevc10.mkv", [reaching(i, 3, 0) for i in range(2 * N)])
 
 
 def letterboxed(width, i):
