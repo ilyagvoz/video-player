@@ -27,6 +27,30 @@ QString hwdecOption()
 #endif
 }
 
+QString copyBackHwdec(const QString &hwdec)
+{
+    // mpv's hwdec is a list, tried in order: each entry in its copy mode.
+    QStringList out;
+    bool changed = false;
+    for (const QString &entry : hwdec.split(QLatin1Char(','))) {
+        const QString h = entry.trimmed();
+        QString copy = h;
+        if (h.isEmpty() || h == QLatin1String("no") || h.contains(QLatin1String("copy")))
+            copy = h;
+        else if (h == QLatin1String("auto-safe"))
+            copy = QStringLiteral("auto-copy-safe");
+        else if (h == QLatin1String("auto-unsafe"))
+            copy = QStringLiteral("auto-copy-unsafe");
+        else if (h == QLatin1String("yes") || h == QLatin1String("auto"))
+            copy = QStringLiteral("auto-copy");
+        else
+            copy = h + QLatin1String("-copy");
+        changed = changed || copy != h;
+        out << copy;
+    }
+    return changed ? out.join(QLatin1Char(',')) : hwdec;
+}
+
 QString decoderDescription(const QString &hwdecCurrent)
 {
     const QString hw = hwdecCurrent.trimmed();

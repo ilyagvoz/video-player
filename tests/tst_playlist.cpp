@@ -11,6 +11,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
+#include <QPersistentModelIndex>
+#include <QLocale>
 #include <QMimeData>
 #include <QPixmap>
 #include <QRandomGenerator>
@@ -1263,6 +1265,64 @@ private slots:
             QVERIFY2(QFileInfo(f).isAbsolute(), qPrintable(f));
     }
 
+    void videosBesideOne()
+    {
+        QTemporaryDir tmp;
+        const QString root = tmp.path();
+        for (const char *name : {"ep10.mkv", "Ep2.MP4", "ep1.avi", "song.mp3", "ep1.srt", ".hidden.mp4", "sub/ep3.mp4"})
+            touch(root, QLatin1String(name));
+        const QDir dir(root);
+        const QStringList videos = {dir.absoluteFilePath("ep1.avi"), dir.absoluteFilePath("Ep2.MP4"),
+                                    dir.absoluteFilePath("ep10.mkv")};
+        for (const QString &one : videos)
+            QCOMPARE(media::videosBeside(one), videos);
+        // Not a video, or not there: only itself.
+        for (const QString &one : {dir.absoluteFilePath("song.mp3"), dir.absoluteFilePath("gone.mp4"),
+                                   QStringLiteral("http://example.com/a.mp4")})
+            QCOMPARE(media::videosBeside(one), QStringList{one});
+    }
+
+    void biggestFirst()
+    {
+        QTemporaryDir tmp;
+        const QDir dir(tmp.path());
+        const auto make = [&](const QString &name, qint64 size) {
+            QFile f(dir.filePath(name));
+            return f.open(QIODevice::WriteOnly) && f.resize(size);
+        };
+        QVERIFY(make("a.mp4", 10) && make("b.mp4", 3 << 20) && make("c.mp4", 10) && make("d.mp4", 2000));
+        const QString a = dir.filePath("a.mp4"), b = dir.filePath("b.mp4"), c = dir.filePath("c.mp4"),
+                      d = dir.filePath("d.mp4"), url = QStringLiteral("http://example.com/a.mp4");
+        const QStringList sorted = {b, d, a, c, url};
+        QCOMPARE(media::knownSize(b), qint64(-1));
+        QCOMPARE(media::biggestFirst({url, a, b, c, d}), sorted);
+        QCOMPARE(media::knownSize(b), qint64(3 << 20));
+
+        Playlist p;
+        p.setFiles({url, a, b, c, d});
+        p.setCurrentIndex(3);
+        const QPersistentModelIndex biggest(p.index(2));
+        p.sortBySize();
+        QCOMPARE(p.files(), sorted);
+        QCOMPARE(p.current(), c);
+        QCOMPARE(biggest.row(), 0);   // rows others keep track of follow their entries
+        QSignalSpy changed(&p, &Playlist::filesChanged);
+        p.sortBySize();   // already sorted
+        QVERIFY(changed.isEmpty());
+        QCOMPARE(p.index(0).data(Playlist::SizeTextRole).toString(),
+                 QLocale().formattedDataSize(3 << 20, 2, QLocale::DataSizeTraditionalFormat));
+        QVERIFY(p.index(4).data(Playlist::SizeTextRole).toString().isEmpty());
+
+        // Many files of one folder (their sizes come from its listing).
+        QStringList many;
+        for (int i = 0; i < 40; ++i) {
+            QVERIFY(make(QStringLiteral("m%1.mp4").arg(i), 100 + i));
+            many.prepend(dir.filePath(QStringLiteral("m%1.mp4").arg(i)));
+        }
+        QStringList reversed(many.crbegin(), many.crend());
+        QCOMPARE(media::biggestFirst(reversed), many);
+    }
+
     void namedFilesAndFoldersKeepTheirOrder()
     {
         QTemporaryDir tmp;
@@ -1510,14 +1570,14 @@ private slots:
         }
         int lateCalls = 0;
         const auto noLateCall = [&lateCalls](const FolderScan::Look &) { ++lateCalls; };
-        std::optional<FolderScan::Look> answer = FolderScan::look({b, a}, FolderScan::Order::AsDrop, 10000, this, noLateCall);
+        std::optional<FolderScan::Look> answer = FolderScan::look({b, a}, FolderScan::Order::AsDrop, {}, 10000, this, noLateCall);
         QVERIFY(answer.has_value());
         QVERIFY(!answer->read);
         QCOMPARE(answer->files, QStringList({a, b}));
-        answer = FolderScan::look({b, a}, FolderScan::Order::AsGiven, 10000, this, noLateCall);
+        answer = FolderScan::look({b, a}, FolderScan::Order::AsGiven, {}, 10000, this, noLateCall);
         QVERIFY(answer.has_value());
         QCOMPARE(answer->files, QStringList({b, a}));
-        answer = FolderScan::look({a, show}, FolderScan::Order::AsGiven, 10000, this, noLateCall);
+        answer = FolderScan::look({a, show}, FolderScan::Order::AsGiven, {}, 10000, this, noLateCall);
         QVERIFY(answer.has_value());
         QVERIFY(answer->read);   // a folder named like a film: read as a folder
         QVERIFY(answer->files.isEmpty());
@@ -1525,7 +1585,7 @@ private slots:
         // No time to wait: the answer comes later, on this thread, unless
         // it was there at once.
         std::optional<FolderScan::Look> late;
-        answer = FolderScan::look({a}, FolderScan::Order::AsGiven, 0, this,
+        answer = FolderScan::look({a}, FolderScan::Order::AsGiven, {}, 0, this,
                                   [&late](const FolderScan::Look &look) { late = look; });
         if (!answer) {
             QTRY_VERIFY(late.has_value());

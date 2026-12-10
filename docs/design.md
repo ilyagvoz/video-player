@@ -16,8 +16,9 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 
 1. **Nothing between the user and the picture.** No permanent toolbars, no
    status bar. The controls float over the bottom of the video and fade away.
-2. **The window keeps the size the user gave it.** Loading a file never
-   resizes it; only the Fit button (or fullscreen) does. Because the controls
+2. **The window fits the video.** Each video that starts gets the largest
+   window with no black bars, unless the user turned that off; then only the
+   Fit button (or fullscreen) resizes it. Because the controls
    and the playlist float *over* the video, opening or hiding them never
    changes the window or the video size either.
 3. **One obvious way to do each thing**, with a tooltip that names the
@@ -68,7 +69,7 @@ system title bar, which keeps the Fit rule simple.
 
 | Control | Object name | Icon | Tooltip | Behaviour |
 |---|---|---|---|---|
-| Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
+| Previous | `PreviousButton` | `previous` | Previous (B) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
 | Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute. Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
@@ -76,7 +77,7 @@ system title bar, which keeps the Fit rule simple.
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
 | Fit | `FitButton` | `fit` (a window with a diagonal arrow) and the word **Fit** | **Fit window to video (W)** | Resizes the window to the largest size with no black bars (the sizing rules in `src/sizing/`); disabled when no video is showing (idle or audio only) |
-| Playlist | `PlaylistButton` | `playlist` | Playlist (L) | Checkable; shows/hides the panel |
+| Playlist | `PlaylistButton` | `playlist` | Playlist (P) | Checkable; shows/hides the panel |
 | Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (F) | Esc also leaves fullscreen |
 | Now playing | `NowPlayingLabel` | | | "2 of 8 · name" when the list has more than one file, else the name; elided in the middle. It shows with the controls, which come up for 2 s whenever a new file starts, so the name is seen in fullscreen too |
 | Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel |
@@ -90,7 +91,7 @@ In a narrow window the least needed controls go first: the volume slider,
 then the time, Fit, the playlist button and fullscreen (each has a key, and
 the right-click menu has them). The volume slider also goes as soon as it would leave the label by the
 clock too little room to read ("2 of 8", or six letters of a single file's
-name): what plays matters more, and the Up and Down keys and the mute button
+name): what plays matters more, and Ctrl+Up, Ctrl+Down and the mute button
 stand in for it. The volume button itself always stays: without the slider
 beside it, pointing at it opens the **volume pop-up** (`VolumePopup`), the
 same slider upright above the button, inside the window (shorter in a window
@@ -298,13 +299,14 @@ disabled. The window size does not change.
 | Space | Play / pause |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
-| Up / Down | Volume up / down 5 % |
+| Up / Down | Previous / next item |
+| Ctrl+Up / Ctrl+Down, mouse wheel | Volume up / down 5 % |
 | M | Mute on/off |
 | F, F11, Enter (Return) | Fullscreen on/off; also Alt+Enter on Windows and Linux, Ctrl+Cmd+F on macOS |
 | W | Fit window to video ("window"; F is fullscreen, as in most players) |
 | Esc | Leave fullscreen |
-| N / P | Next / previous item |
-| L | Show / hide playlist |
+| N / B | Next / previous item (B: restart it if more than 3 s in) |
+| P | Show / hide playlist |
 | Delete, Backspace | Remove selected playlist items (when the list has focus) |
 | Alt+Up / Alt+Down (Option on a Mac) | Move the selected playlist items up / down (when the list has focus) |
 | Tab / Shift+Tab | Walk the controls (below) |
@@ -332,7 +334,8 @@ takes Left and Right, and Home, End, Page Up and Page Down move the seek bar.
 Only Tab gives a control the focus, never a click, so the ring (white round a
 button, orange round a slider's handle) shows only then, and takes no room.
 The controls stay while the keyboard is on them; a click on the picture ends
-that. Tab into the list chooses the playing row; Up and Down choose another,
+that. Tab into the list chooses the playing row; Up and Down then choose another (after a click in
+the list they play the previous and next item, as everywhere else),
 Return plays it. On a Mac, Tab reaches buttons and sliders only with
 "Keyboard navigation" on in its settings (the list always).
 

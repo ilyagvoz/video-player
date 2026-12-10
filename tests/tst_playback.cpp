@@ -142,6 +142,28 @@ private slots:
         QCOMPARE(decoderDescription(QStringLiteral("videotoolbox")), QStringLiteral("hardware (videotoolbox)"));
     }
 
+    // A file whose frames a filter cuts (ContainerCrop.h) is decoded the
+    // same way, its frames copied back to memory for the filter.
+    void copyBackHwdecHandsFramesOverInMemory()
+    {
+        QCOMPARE(copyBackHwdec(hwdecOption()),
+                 hwdecOption() == QLatin1String("auto-safe") ? QStringLiteral("auto-copy-safe")
+                                                             : QStringLiteral("videotoolbox-copy"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("auto-safe")), QStringLiteral("auto-copy-safe"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("auto")), QStringLiteral("auto-copy"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("yes")), QStringLiteral("auto-copy"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("d3d11va")), QStringLiteral("d3d11va-copy"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("videotoolbox")), QStringLiteral("videotoolbox-copy"));
+        // As they are: software, a copy mode already.
+        QCOMPARE(copyBackHwdec(QStringLiteral("no")), QStringLiteral("no"));
+        QCOMPARE(copyBackHwdec(QString()), QString());
+        QCOMPARE(copyBackHwdec(QStringLiteral("auto-copy-safe")), QStringLiteral("auto-copy-safe"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("vaapi-copy")), QStringLiteral("vaapi-copy"));
+        QCOMPARE(copyBackHwdec(QStringLiteral("auto-unsafe")), QStringLiteral("auto-copy-unsafe"));
+        // A list: each entry.
+        QCOMPARE(copyBackHwdec(QStringLiteral("vaapi,vdpau-copy,no")), QStringLiteral("vaapi-copy,vdpau-copy,no"));
+    }
+
     void codecListWithout_data()
     {
         QTest::addColumn<QString>("codecs");

@@ -2,8 +2,9 @@
 
 The player has two unusual sizing features, asked for by its owner:
 
-1. **The window keeps the size you give it.** Opening another file never
-   resizes the window; the picture is scaled up or down to fill it.
+1. **Every video is fitted as it starts**, as if Fit were pressed. With that
+   turned off (right-click menu), **the window keeps the size you give it**:
+   opening another file never resizes it; the picture is scaled to fill it.
 2. **One Fit button** resizes the window so the video fills as much of the
    screen as possible with no black bars at all.
 
@@ -32,7 +33,15 @@ Linux window manager draws, so Fit can't keep that frame on screen there. `visib
 rectangle. (Remembered placements, rule 3, still need only the client area and
 title bar on screen: a window the user snapped half off the edge stays there.)
 
-## Rule 1: keep-size (the default)
+## Rule 1: the automatic Fit, and keep-size
+
+The app starts with the automatic Fit on (`WindowSizer::setAutoFit()`, kept in
+the setting `view/autoFit`): each video is fitted (rule 2) once its size is
+known. Not an audio file's cover art; a window that already has the fitted
+size stays where it is; full screen and minimised stay, and the video is
+fitted when the window leaves them.
+
+With it off, and for everything it doesn't fit, keep-size applies:
 
 - Loading a file, or moving to the next one, never changes the window.
 - The picture is the largest rectangle with the video's shape that fits in the
@@ -95,7 +104,10 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   stored at, so pass it as `sourceHeight`: mpv's `video-out-params/h` (its `w`
   when the video is turned 90 or 270 degrees), the height before any crop.
   It differs from the shown height for DVD video with tall pixels (480 lines
-  shown as 540) and for cropped video (a crop in the file, or `--video-crop`).
+  shown as 540) and for cropped video (`--video-crop`). A crop in the file's
+  container (an MP4 clean aperture, Matroska's PixelCrop) is cut out of each
+  frame before mpv draws it (docs/crop.md): there the frames are as high as
+  the part shown.
 - **Turned and non-square-pixel video:** Fit goes by the picture as shown,
   as rule 1 does: a phone video stored 1280 x 720 and turned upright gets a
   portrait window, an HDV video stored 1440 x 1080 a 16:9 one.
@@ -104,7 +116,8 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   for large files), and until then the size known is the last file's. A Fit
   pressed then waits for the new size and fits the new picture
   (`MpvPlayer::isVideoSizeSettled()`). If yet another file is opened before
-  that (Next again), the Fit is dropped: a new file never resizes the window.
+  that (Next again), the Fit is dropped: it was for the
+  other file.
   The guards behind that wait are each checked by `tst_player`, made to
   happen rather than left to timing: a read that finds no size where the
   last file had one is read again (the test turns the new file's picture
@@ -288,8 +301,8 @@ opened afterwards. Fit that did nothing (audio) changes nothing.
 ## In the app
 
 `src/ui/WindowSizer` applies these rules to the player window; `MainWindow`
-only creates it and calls it. It never resizes the window when a file loads
-(rule 1): only at start-up and when the user presses Fit.
+only creates it and calls it. It resizes the window
+only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
 
 - **Start-up:** `restore()` sets the remembered geometry before the window is
   shown; `showRestored()` then shows it, maximised if it was.
@@ -324,8 +337,8 @@ only creates it and calls it. It never resizes the window when a file loads
     gets a usable window that Windows accepts, with bars at its sides.
   - From maximised or full screen the window goes back to normal first, and
     Fit runs once that change is confirmed (above). If another file starts
-    meanwhile, with a video of another size, the Fit is dropped: a new file
-    never resizes the window.
+    meanwhile, with a video of another size, the Fit is dropped: it was
+    for the other file.
   - The fitted placement is saved at once (rule 4). After a Fit that
     followed leaving full screen or maximised, if 0.4 s later the window
     has a size the system put back (an animation finishing, a window

@@ -218,6 +218,10 @@ int main(int argc, char *argv[])
 
         MainWindow window;
         window.setExitOnEnd(parser.isSet(exitOnEnd));
+        // VP_PLAIN_OPEN: what is opened plays as given (tests of the hand-off
+        // from one start to another, whose files must keep their order).
+        if (qEnvironmentVariableIsEmpty("VP_PLAIN_OPEN"))
+            window.useAppDefaults();
         if (parser.isSet(testHooks))
             window.enableTestHooks();
         for (const QString &opt : parser.values(mpvOption)) {

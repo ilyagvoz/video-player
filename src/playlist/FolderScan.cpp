@@ -60,8 +60,8 @@ bool FolderScan::waitForAllThreads(int ms)
     return liveChanged().wait_for(lock, std::chrono::milliseconds(ms), [] { return g_live == 0; });
 }
 
-std::optional<FolderScan::Look> FolderScan::look(const QStringList &paths, Order order, int waitMs,
-                                                 QObject *context, std::function<void(const Look &)> late)
+std::optional<FolderScan::Look> FolderScan::look(const QStringList &paths, Order order, LookOptions options,
+                                                 int waitMs, QObject *context, std::function<void(const Look &)> late)
 {
     struct Answer
     {
@@ -77,14 +77,22 @@ std::optional<FolderScan::Look> FolderScan::look(const QStringList &paths, Order
         const std::lock_guard<std::mutex> lock(liveLock());
         ++g_live;
     }
-    std::thread([answer, box, paths, order, context = QPointer<QObject>(context), late = std::move(late)] {
+    std::thread([answer, box, paths, order, options, context = QPointer<QObject>(context), late = std::move(late)] {
         Look look;
         // The names were told on the window's thread (namesOnlyFiles());
         // what only the disk can tell is whether one is a folder after
         // all ("Show.mkv"): that one is read like any folder.
         look.read = !media::namesOnlyFiles(paths) || media::anyFolder(paths);
-        if (!look.read)
+        if (!look.read) {
             look.files = media::expandPaths(order == Order::AsDrop ? media::orderDroppedItems(paths) : paths);
+            const QString one = look.files.size() == 1 ? look.files.first() : QString();
+            if (options.folder && !one.isEmpty())
+                look.files = media::videosBeside(one);
+            if (options.biggestFirst)
+                look.files = media::biggestFirst(look.files);
+            if (!one.isEmpty())
+                look.start = int(look.files.indexOf(one));
+        }
         bool post = false;
         {
             const std::lock_guard<std::mutex> lock(answer->lock);
@@ -134,7 +142,8 @@ void FolderScan::start()
         const std::lock_guard<std::mutex> lock(liveLock());
         ++g_live;
     }
-    m_thread = QThread::create([this, shared, paths = m_paths, order = m_order, skip = m_skip] {
+    m_thread = QThread::create([this, shared, paths = m_paths, order = m_order, skip = m_skip,
+                                biggestFirst = m_biggestFirst] {
         // Runs on the scan's own thread, and may outlive this object: it
         // touches `this` only to post to it, under the lock, and only until
         // stop() (which the destructor calls) has set `stop`. Anything
@@ -153,7 +162,7 @@ void FolderScan::start()
         const QStringList ordered = order == Order::AsDrop ? media::orderDroppedItems(paths) : paths;
         int toSkip = skip;
         bool foundAny = false;
-        const media::LeftOut leftOut = media::scanPaths(ordered, [&](QStringList files) {
+        const auto found = [&](QStringList files) {
             foundAny = true;
             if (toSkip > 0) {
                 const qsizetype n = std::min<qsizetype>(toSkip, files.size());
@@ -171,7 +180,16 @@ void FolderScan::start()
             // batch does; else its timer sends them.
             if (before == 0 || (before < kBatchFiles && shared->found.size() >= kBatchFiles))
                 QMetaObject::invokeMethod(this, [this] { onFound(); }, Qt::QueuedConnection);
+        };
+        QStringList all;   // to be sorted once all is read
+        const media::LeftOut leftOut = media::scanPaths(ordered, [&](QStringList files) {
+            if (biggestFirst)
+                all += files;
+            else
+                found(std::move(files));
         }, keepGoing, media::scanFileLimit(), media::scanFolderLimit());
+        if (!all.isEmpty() && keepGoing())
+            found(media::biggestFirst(all));
 
         // What the window says if nothing was found, or something left out,
         // names the folder if one was asked for: told here, as the look can

@@ -230,7 +230,7 @@ private slots:
         QTRY_VERIFY(w->player()->isPaused());
         w->player()->seek(5);
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(w->player()->position() - 5) < 0.2, 5000);
-        QTest::keyClick(w, Qt::Key_L);   // the playlist open
+        QTest::keyClick(w, Qt::Key_P);   // the playlist open
         QTRY_VERIFY(w->playlistPanel()->isVisible());
         const QSet<QWidget *> playingStops = tabStops();
 
@@ -262,21 +262,21 @@ private slots:
             {QStringLiteral("Open files (no file)"), openFiles, {QKeySequence::Open}},
             {QStringLiteral("Open folder (no file)"), openFolder, {QKeySequence(QStringLiteral("Ctrl+Shift+O"))}},
             {QStringLiteral("Seek bar"), byName("SeekSlider"), {Qt::Key_Left, Qt::Key_Right}},
-            {QStringLiteral("Previous"), byName("PreviousButton"), {Qt::Key_P}},
+            {QStringLiteral("Previous"), byName("PreviousButton"), {Qt::Key_B}},
             {QStringLiteral("Play/Pause"), byName("PlayPauseButton"), {Qt::Key_Space}},
             {QStringLiteral("Next"), byName("NextButton"), {Qt::Key_N}},
             {QStringLiteral("Volume button (mute)"), byName("MuteButton"), {Qt::Key_M}},
-            {QStringLiteral("Volume slider"), byName("VolumeSlider"), {Qt::Key_Up, Qt::Key_Down}},
-            {QStringLiteral("Volume pop-up slider"), byName("VolumePopupSlider"), {Qt::Key_Up, Qt::Key_Down}},
+            {QStringLiteral("Volume slider"), byName("VolumeSlider"), {QKeySequence(Qt::CTRL | Qt::Key_Up), QKeySequence(Qt::CTRL | Qt::Key_Down)}},
+            {QStringLiteral("Volume pop-up slider"), byName("VolumePopupSlider"), {QKeySequence(Qt::CTRL | Qt::Key_Up), QKeySequence(Qt::CTRL | Qt::Key_Down)}},
             {QStringLiteral("Time"), byName("TimeLabel"), {}},
             {QStringLiteral("Undo"), byName("UndoButton"), {QKeySequence::Undo}},
             {QStringLiteral("Fit"), byName("FitButton"), {Qt::Key_W}},
-            {QStringLiteral("Playlist button"), byName("PlaylistButton"), {Qt::Key_L}},
+            {QStringLiteral("Playlist button"), byName("PlaylistButton"), {Qt::Key_P}},
             {QStringLiteral("Fullscreen"), byName("FullscreenButton"), {Qt::Key_F}},
             {QStringLiteral("Playlist (list)"), byName("PlaylistView"), {}},
             {QStringLiteral("Playlist: Add"), byName("PlaylistAddButton"), {}},
             {QStringLiteral("Playlist: Clear"), byName("PlaylistClearButton"), {}},
-            {QStringLiteral("Playlist: Hide"), byName("PlaylistCloseButton"), {Qt::Key_L}},
+            {QStringLiteral("Playlist: Hide"), byName("PlaylistCloseButton"), {Qt::Key_P}},
         };
 
         int gaps = 0;
@@ -385,7 +385,7 @@ private slots:
             return;
         QCOMPARE(describe(focused()), describe(area()));
         open2();
-        key(m_window.get(), Qt::Key_L);
+        key(m_window.get(), Qt::Key_P);
         QTRY_VERIFY(m_window->playlistPanel()->isVisible());
         QCOMPARE(describe(focused()), describe(area()));
 
@@ -402,13 +402,13 @@ private slots:
         QTRY_COMPARE(QApplication::activeWindow(), m_window.get());
         QCOMPARE(describe(focused()), describe(area()));
 
-        // Down still sets the volume, and leaves the list's row alone.
+        // Ctrl+Down still sets the volume, and leaves the list's row alone.
         auto *list = qobject_cast<QListView *>(byName("PlaylistView"));
         QVERIFY(list);
         const QModelIndex row = list->currentIndex();
         MpvPlayer *player = m_window->player();
         const double volume = player->volume();
-        key(m_window.get(), Qt::Key_Down);
+        key(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
         QTRY_VERIFY(player->volume() < volume);
         QCOMPARE(list->currentIndex(), row);
     }
@@ -419,7 +419,7 @@ private slots:
     {
         m_window->resize(1200, 600);   // room for every control beside the open playlist
         open2();
-        key(m_window.get(), Qt::Key_L);
+        key(m_window.get(), Qt::Key_P);
         QTRY_VERIFY(m_window->playlistPanel()->isVisible());
         area()->setFocus(Qt::OtherFocusReason);
         QList<QWidget *> expected;
@@ -517,7 +517,7 @@ private slots:
     {
         m_window->resize(1200, 600);
         open2();
-        key(m_window.get(), Qt::Key_L);
+        key(m_window.get(), Qt::Key_P);
         QTRY_VERIFY(m_window->playlistPanel()->isVisible());
         if (QGuiApplication::platformName() == QLatin1String("xcb"))
             QCursor::setPos(m_window->mapToGlobal(QPoint(m_window->width() / 3, 30)));   // off every control
@@ -626,7 +626,7 @@ private slots:
         QVERIFY(list);
         QVERIFY(list->state().checkable);
         QVERIFY(!list->state().checked);
-        key(m_window.get(), Qt::Key_L);
+        key(m_window.get(), Qt::Key_P);
         QTRY_VERIFY(list->state().checked);
     }
 
@@ -732,7 +732,7 @@ private slots:
         QTRY_COMPARE(m_window->playlist()->count(), 3);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         m_window->player()->pause();
-        key(m_window.get(), Qt::Key_L);
+        key(m_window.get(), Qt::Key_P);
         QTRY_VERIFY(m_window->playlistPanel()->isVisible());
         PlaylistView *view = m_window->playlistPanel()->view();
         tabTo(view);

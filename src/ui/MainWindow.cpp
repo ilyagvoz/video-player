@@ -65,6 +65,7 @@ constexpr int kCantSeekMessageMs = 2500;
 // the rest is left to mpv (missing::findRun(), off the window's thread).
 constexpr int kGoneLookAheadMs = 250;
 const char kVolumeKey[] = "playback/volume";
+const char kAutoFitKey[] = "view/autoFit";
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
 
@@ -444,7 +445,7 @@ void MainWindow::createActions()
     m_fileActions = {open, openFolder, add, nullptr, quit};
 
     // The keyboard's own media keys (a laptop's Fn row, a media keyboard,
-    // a headset's button) do the same as Space, N and P while the window
+    // a headset's button) do the same as Space, N and B while the window
     // has the keys. Windows hands them to the window in front; a Mac keeps
     // them for its own Now Playing, so there they never arrive.
     QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause,
@@ -461,16 +462,22 @@ void MainWindow::createActions()
     }, {Qt::Key_MediaPlay});
     make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
          {Qt::Key_MediaPause});
-    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_P, Qt::Key_MediaPrevious});
-    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_MediaNext});
+    m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
+    m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
+    QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
+    // Holding the key down must not race through the list.
+    m_actNext->setAutoRepeat(false);
+    previousItem->setAutoRepeat(false);
     QAction *back = make(tr("Back 5 Seconds"), [this] { seekBy(-kShortSeek); }, {Qt::Key_Left});
     QAction *forward = make(tr("Forward 5 Seconds"), [this] { seekBy(kShortSeek); }, {Qt::Key_Right});
     QAction *backLong = make(tr("Back 30 Seconds"), [this] { seekBy(-kLongSeek); },
                              {QKeySequence(Qt::SHIFT | Qt::Key_Left)});
     QAction *forwardLong = make(tr("Forward 30 Seconds"), [this] { seekBy(kLongSeek); },
                                 {QKeySequence(Qt::SHIFT | Qt::Key_Right)});
-    QAction *volUp = make(tr("Volume Up"), [this] { changeVolume(kVolumeStep); }, {Qt::Key_Up});
-    QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); }, {Qt::Key_Down});
+    QAction *volUp = make(tr("Volume Up"), [this] { changeVolume(kVolumeStep); },
+                          {QKeySequence(Qt::CTRL | Qt::Key_Up)});
+    QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); },
+                            {QKeySequence(Qt::CTRL | Qt::Key_Down)});
     m_actMute = make(tr("Mute"), &MainWindow::toggleMute, {Qt::Key_M});
     m_actMute->setCheckable(true);
     m_actUndo = make(tr("Undo Clear Playlist"), &MainWindow::undoClear, {QKeySequence::Undo});
@@ -483,6 +490,8 @@ void MainWindow::createActions()
     // full-screen keys, Ctrl+Cmd+F the Mac's (Qt::META is the Control key
     // there). The first key of each is the one menus and tooltips show.
     m_actFit = make(tr("Fit Window to Video"), &MainWindow::fitWindowToVideo, {Qt::Key_W});
+    m_actAutoFit = make(tr("Fit Every Video Automatically"), &MainWindow::setAutoFit);
+    m_actAutoFit->setCheckable(true);
     m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen,
                            {Qt::Key_F, Qt::Key_F11, Qt::Key_Return, Qt::Key_Enter,
 #ifdef Q_OS_MACOS
@@ -492,10 +501,10 @@ void MainWindow::createActions()
 #endif
                            });
     m_actFullscreen->setCheckable(true);
-    m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_L});
+    m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_P});
     m_actPlaylist->setCheckable(true);
     make(tr("Leave Fullscreen"), &MainWindow::leaveFullscreen, {Qt::Key_Escape});
-    m_viewActions = {m_actFit, m_actFullscreen, m_actPlaylist};
+    m_viewActions = {m_actFit, m_actAutoFit, m_actFullscreen, m_actPlaylist};
 
     m_actAbout = make(tr("&About Video Player"), [this] {
         QMessageBox::about(this, tr("About Video Player"),
@@ -660,6 +669,15 @@ void MainWindow::enableTestHooks()
     });
 }
 
+void MainWindow::useAppDefaults()
+{
+    m_fillFromFolder = true;
+    m_biggestFirst = true;
+    const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), true).toBool();
+    m_actAutoFit->setChecked(autoFit);
+    m_sizer->setAutoFit(autoFit);
+}
+
 void MainWindow::openFiles(const QStringList &paths)
 {
     addPaths(paths, true);
@@ -686,6 +704,24 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
         return;
     const bool empty = m_playlist->count() == 0 && m_pending.empty() && !isReadingFolders();
     const int current = m_playlist->currentIndex();
+    if (m_fillFromFolder && !m_exitOnEnd && paths.size() == 1) {
+        // One file that is in the list already (its folder came with the
+        // first): play it there rather than list it twice.
+        const QUrl url(paths.first());
+        const QString path = QDir::cleanPath(
+            QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : paths.first()));
+#ifdef Q_OS_WIN
+        constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+        constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+        for (int row = 0; row < m_playlist->count(); ++row) {
+            if (m_playlist->fileAt(row).compare(path, cs) == 0) {
+                playRow(row);
+                return;
+            }
+        }
+    }
     if (empty)
         addPaths(paths, true, -1, false, order);
     else if (current >= 0)
@@ -783,8 +819,12 @@ void MainWindow::classify(AddRequest &request)
     if (request.skip != 0 || request.paths.size() > kQuickItems || !media::namesOnlyFiles(request.paths))
         return;
     const quint64 look = ++m_lastLook;
+    FolderScan::LookOptions options;
+    options.folder = m_fillFromFolder && !m_exitOnEnd && request.paths.size() == 1 && !isReadingFolders()
+                     && (request.replace || m_playlist->isEmpty());
+    options.biggestFirst = sortsBySize();
     const std::optional<FolderScan::Look> answer =
-        FolderScan::look(request.paths, request.order, kLookWaitMs, this,
+        FolderScan::look(request.paths, request.order, options, kLookWaitMs, this,
                          [this, look](const FolderScan::Look &late) { onLookAnswered(look, late); });
     if (!answer) {
         qInfo("The disk is slow to answer for %s: it joins the list when it does",
@@ -797,6 +837,7 @@ void MainWindow::classify(AddRequest &request)
     if (!answer->read) {
         request.kind = AddRequest::Kind::Quick;
         request.files = answer->files;
+        request.start = answer->start;
     }
 }
 
@@ -809,6 +850,7 @@ void MainWindow::onLookAnswered(quint64 look, const FolderScan::Look &answer)
         return;   // replaced or cleared meanwhile
     it->kind = answer.read ? AddRequest::Kind::Read : AddRequest::Kind::Quick;
     it->files = answer.files;
+    it->start = answer.start;
     // Files join the list now, where they would have at once: before files
     // opened after them at the same place, after what was opened before
     // them and is still to come. Not into a list about to be replaced by
@@ -860,6 +902,7 @@ void MainWindow::runRequest(const AddRequest &request)
     }
 
     auto *scan = new FolderScan(request.paths, request.order, request.skip, this);
+    scan->setBiggestFirst(sortsBySize());
     ScanJob job;
     job.scan = scan;
     job.request = request;
@@ -895,17 +938,20 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // end of the list otherwise).
     const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
-    const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst);
+    const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst,
+                               request.start);
     // The start waits for what was opened before (playHeldStart()). A late
     // look at the disk may answer after one opened later (fewer files to
     // look at), so each held start keeps when it was opened, and the first
     // opened plays.
     if (!started && earlierFirst && nothingLoaded())
-        m_heldStarts.push_back({QPersistentModelIndex(m_playlist->index(first)), request.open});
+        m_heldStarts.push_back({QPersistentModelIndex(m_playlist->index(first + request.start)), request.open});
     // "Play now" goes right after the playing file, ahead of anything still
     // to come, as it does once a folder's first files show.
-    if (request.replace || request.playNow)
+    if (request.replace || request.playNow) {
+        sortAfter(request);
         return;
+    }
     // Opens made before it that are still to come, and were to go to the
     // same place (the end, or the same row), go before it, as they would
     // have had they come first.
@@ -918,6 +964,13 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
         goesAfter(m_scan->request);
     for (size_t i = 0; i < ahead; ++i)
         goesAfter(m_queue[i]);
+    sortAfter(request);
+}
+
+void MainWindow::sortAfter(const AddRequest &request)
+{
+    if (sortsBySize() && request.skip == 0 && (request.playNow || !request.before.isValid()))
+        m_playlist->sortBySize();
 }
 
 QPersistentModelIndex MainWindow::placeBefore(const AddRequest &request)
@@ -972,11 +1025,12 @@ void MainWindow::runQueue()
 }
 
 int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                         bool *started, bool idleStarts)
+                         bool *started, bool idleStarts, int startAt)
 {
     if (replace) {
         startAfresh();
         m_playlist->setFiles(files);
+        m_playlist->setCurrentIndex(startAt);
         playCurrent();
         if (started)
             *started = true;
@@ -991,7 +1045,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
     const bool start = (nothingPlaying && idleStarts) || playNow;
     if (start) {
         startAfresh();
-        m_playlist->setCurrentIndex(first);
+        m_playlist->setCurrentIndex(first + startAt);
         playCurrent();
     } else if (announce) {
         const QString name = QFileInfo(files.first()).fileName();
@@ -1084,6 +1138,8 @@ void MainWindow::onScanFinished()
     const ScanJob job = *m_scan;
     m_scan.reset();
     job.scan->deleteLater();
+    if (job.added > 0)
+        sortAfter(job.request);
 
     if (job.scan->leftOut().any())
         reportLeftOut(job.request.paths, job.scan->leftOut(), job.added, job.scan->askedOneFolder());
@@ -1346,6 +1402,13 @@ void MainWindow::playPrevious()
     }
 }
 
+void MainWindow::playPreviousItem()
+{
+    showControls();
+    if (m_playlist->previous())
+        playCurrent();
+}
+
 void MainWindow::playFromStart()
 {
     if (m_player->canSeek()) {
@@ -1599,6 +1662,13 @@ void MainWindow::fitWindowToVideo()
     // is the whole client area: Fit counts only the window's frame.
     m_sizer->fit();
     showControls();
+}
+
+void MainWindow::setAutoFit(bool on)
+{
+    m_actAutoFit->setChecked(on);
+    QSettings().setValue(QLatin1String(kAutoFitKey), on);
+    m_sizer->setAutoFit(on);
 }
 
 // ---------------------------------------------------------------------------

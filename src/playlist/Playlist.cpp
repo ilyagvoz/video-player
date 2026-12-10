@@ -1,14 +1,18 @@
 #include "Playlist.h"
 
+#include "MediaFiles.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QFont>
+#include <QLocale>
 #include <QMimeData>
 #include <QPersistentModelIndex>
 #include <QSet>
 #include <QUrl>
 
 #include <algorithm>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -157,17 +161,36 @@ int Playlist::move(const QList<int> &rows, int destination)
     if (same)
         return destInRest;
     emit rowsAboutToMove(sorted);
+    reorder(rest);
+    return destInRest;
+}
 
+void Playlist::sortBySize()
+{
+    std::vector<qint64> sizes;
+    sizes.reserve(static_cast<size_t>(count()));
+    for (const QString &file : std::as_const(m_files))
+        sizes.push_back(media::knownSize(file));
+    std::vector<int> order(sizes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [&sizes](int a, int b) { return sizes[size_t(a)] > sizes[size_t(b)]; });
+    if (!std::is_sorted(order.begin(), order.end()))
+        reorder(order);
+}
+
+void Playlist::reorder(const std::vector<int> &order)
+{
     // A layout change, not a reset: rows that others keep track of (the
     // panel's selection, where a folder still being read adds its files)
     // follow their entries.
     emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
-    std::vector<int> newRow(rest.size());
+    std::vector<int> newRow(order.size());
     QStringList files;
-    files.reserve(qsizetype(rest.size()));
-    for (int i = 0; i < int(rest.size()); ++i) {
-        newRow[size_t(rest[size_t(i)])] = i;
-        files.append(m_files.at(rest[size_t(i)]));
+    files.reserve(qsizetype(order.size()));
+    for (int i = 0; i < int(order.size()); ++i) {
+        newRow[size_t(order[size_t(i)])] = i;
+        files.append(m_files.at(order[size_t(i)]));
     }
     const int oldCurrent = m_current;
     m_files = files;
@@ -184,7 +207,6 @@ int Playlist::move(const QList<int> &rows, int destination)
     emit filesChanged();
     if (m_current != oldCurrent)
         emit currentIndexChanged(m_current);
-    return destInRest;
 }
 
 void Playlist::clear()
@@ -324,6 +346,11 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
         return displayName(path);
+    case SizeTextRole: {
+        const qint64 size = media::knownSize(path);
+        // Units of 1024, as Explorer counts.
+        return size < 0 ? QString() : QLocale().formattedDataSize(size, 2, QLocale::DataSizeTraditionalFormat);
+    }
     case Qt::AccessibleTextRole:
         // What a screen reader says of the row: the playing file and one
         // that can't be played are told apart by colour and a mark alone.

@@ -12,19 +12,21 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 namespace media {
 
 namespace {
 
-// Extensions of formats libmpv (FFmpeg) plays, lower case.
-const QSet<QString> &mediaExtensions()
+// Extensions of formats libmpv (FFmpeg) plays, lower case: mediaExtensions()
+// has video and audio, mediaExtensions(true) video alone.
+const QSet<QString> &mediaExtensions(bool videoOnly = false)
 {
     // Never destroyed: a folder scan still running on its own thread while
     // the app quits may read it after static objects are gone.
-    static const QSet<QString> &set = *new QSet<QString>{
-        // video
+    static const QSet<QString> &video = *new QSet<QString>{
         "3g2", "3gp", "3gp2", "3gpp", "amv", "asf", "avi", "bik", "divx", "drc", "dv",
         "dvr-ms", "evo", "f4v", "flv", "h264", "h265", "hevc", "m1v", "m2t", "m2ts",
         "m2v", "m4v", "mjpeg", "mjpg", "mk3d", "mkv", "mov", "mp2v", "mp4", "mp4v",
@@ -34,7 +36,8 @@ const QSet<QString> &mediaExtensions()
         // camcorder and recorder files under names of their own: JVC's .TOD
         // (MPEG-TS), DVD recorders' .VRO and .m2p (MPEG-PS), Topfield's .trp
         "tod", "vro", "m2p", "trp",
-        // audio
+    };
+    static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
         "dff", "dsf", "dts", "dtshd", "eac3", "flac", "m4a", "m4b", "m4r", "mka",
         "mlp", "mp1", "mp2", "mp3", "mpa", "mpc", "oga", "ogg", "opus", "ra", "shn",
@@ -45,7 +48,8 @@ const QSet<QString> &mediaExtensions()
         // MIDI music: notes the app plays with its own synthesizer (player/MidiStream.h)
         "mid", "midi", "kar", "rmi",
     };
-    return set;
+    static const QSet<QString> &all = *new QSet<QString>(video + audio);
+    return videoOnly ? video : all;
 }
 
 // Extensions that are certainly not something to play, lower case.
@@ -1266,6 +1270,103 @@ QStringList orderDroppedItems(const QStringList &paths)
     for (const Item &item : items)
         out.append(item.entry);
     return out;
+}
+
+bool hasVideoExtension(const QString &fileName)
+{
+    return hasMediaExtension(fileName) && mediaExtensions(true).contains(lowerSuffix(fileName));
+}
+
+QStringList videosBeside(const QString &file)
+{
+    const QFileInfo info(file);
+    if (!info.isFile() || !hasVideoExtension(info.fileName()))
+        return {file};
+    const QDir dir = info.absoluteDir();
+    QStringList names{info.fileName()};
+    const QFileInfoList entries = dir.entryInfoList(QDir::Files, QDir::NoSort);
+    for (const QFileInfo &entry : entries) {
+        // `file` itself is there already, spelled the way it was given (which
+        // may differ in case from the folder's listing).
+        if (!hasVideoExtension(entry.fileName()) || entry.fileName().startsWith(QLatin1Char('.')) || isHidden(entry)
+            || (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info))
+            continue;
+        names.append(entry.fileName());
+    }
+    std::sort(names.begin(), names.end(), naturalLess);
+    QStringList files;
+    for (const QString &name : std::as_const(names))
+        files.append(name == info.fileName() ? file : dir.absoluteFilePath(name));
+    return files;
+}
+
+namespace {
+
+// Never destroyed, as a reading thread may outlive static objects.
+std::mutex &sizesLock()
+{
+    static std::mutex &m = *new std::mutex;
+    return m;
+}
+QHash<QString, qint64> &sizes()   // under sizesLock()
+{
+    static QHash<QString, qint64> &s = *new QHash<QString, qint64>;
+    return s;
+}
+
+} // namespace
+
+QStringList biggestFirst(const QStringList &files)
+{
+    // On a network drive each look at one file is a round trip to the
+    // server; a folder's listing has all its sizes at once. So a folder with
+    // many of the files is listed.
+    constexpr int kListFrom = 16;
+    const auto localPath = [](const QString &file) {
+        const QUrl url(file);
+        return url.isLocalFile() ? url.toLocalFile() : file;
+    };
+    const auto folderOf = [](const QString &path) { return path.left(path.lastIndexOf(QLatin1Char('/')) + 1); };
+    QHash<QString, int> inFolder;
+    for (const QString &file : files)
+        ++inFolder[folderOf(localPath(file))];
+    QHash<QString, qint64> listed;
+    for (auto it = inFolder.cbegin(); it != inFolder.cend(); ++it) {
+        if (it.value() < kListFrom || it.key().contains(QLatin1String("://")))
+            continue;
+        const QFileInfoList entries = QDir(it.key()).entryInfoList(QDir::Files | QDir::Hidden, QDir::NoSort);
+        for (const QFileInfo &entry : entries)
+            listed.insert(it.key() + entry.fileName(), entry.size());
+    }
+
+    std::vector<std::pair<qint64, QString>> sized;
+    sized.reserve(size_t(files.size()));
+    for (const QString &file : files) {
+        const QString path = localPath(file);
+        qint64 size = listed.value(path, -1);
+        if (size < 0 && !path.contains(QLatin1String("://"))) {
+            const QFileInfo info(path);
+            size = info.isFile() ? info.size() : -1;
+        }
+        sized.emplace_back(size, file);
+    }
+    {
+        const std::lock_guard<std::mutex> lock(sizesLock());
+        for (const auto &entry : sized)
+            sizes().insert(entry.second, entry.first);
+    }
+    std::stable_sort(sized.begin(), sized.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    QStringList out;
+    out.reserve(files.size());
+    for (const auto &entry : sized)
+        out.append(entry.second);
+    return out;
+}
+
+qint64 knownSize(const QString &path)
+{
+    const std::lock_guard<std::mutex> lock(sizesLock());
+    return sizes().value(path, -1);
 }
 
 } // namespace media

@@ -5,9 +5,9 @@ The rule for this repository's GitHub Actions:
 - **Linux runners only.** No macOS or Windows runner, ever. The Windows and
   macOS builds, the installers and their smoke tests run on the owner's own
   computers ([packaging/README.md](../packaging/README.md)).
-- **No workflow run takes more than 4-5 minutes in total**, counting every
+- **No workflow run takes more than 4 minutes in total**, counting every
   job. GitHub rounds each job up to a whole minute, so each workflow is one
-  job, and that job's `timeout-minutes: 5` is the hard cap.
+  job, and that job's `timeout-minutes: 4` is the hard cap.
 
 Check a workflow against this rule before pushing a change that would start
 it (a commit message with `[skip ci]` starts nothing).
@@ -91,6 +91,6 @@ How the time is kept down, all inside the one job:
 Add steps to the existing job rather than a new job, and new tests to the
 existing `ctest` run, which runs them side by side. A new test program that
 opens a window needs `${VP_DISPLAY_LAUNCHER}` in front of its command (see
-`tests/CMakeLists.txt`). Time the new step on a 2-core Linux machine first and keep the run under 4 minutes of steps, which
-leaves room for GitHub's overhead under the 5-minute timeout. Anything that
+`tests/CMakeLists.txt`). Time the new step on a 2-core Linux machine first and keep the run under 3 minutes of steps, which
+leaves room for GitHub's overhead under the 4-minute timeout. Anything that
 needs Windows or macOS goes into the scripts run on the owner's computers.

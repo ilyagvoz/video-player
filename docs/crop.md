@@ -1,0 +1,116 @@
+# Crops in the container: "show only this part"
+
+Some files say in their container, not in the video stream, that only a part
+of each stored frame is the picture:
+
+- **MP4 and QuickTime: the clean aperture** (a `clap` box in the video's
+  sample description). Some cameras and ProRes files carry one; a 640x480
+  frame may say "show the middle 640x360".
+- **Matroska and WebM: PixelCrop** (`PixelCropTop`, `-Bottom`, `-Left`,
+  `-Right` in the video track).
+
+A crop inside the video stream (H.264's and HEVC's own cropping, as in every
+1080p file, which stores 1088 lines) is applied by FFmpeg as it decodes, and
+needs nothing from the player. Black bars that are part of the picture's
+pixels are not a crop at all.
+
+## What went wrong
+
+Measured with the clips in `tests/data` (`crop_*`, `color_640x480_*`) on
+Ubuntu's mpv 0.37 with FFmpeg 6.1 and on mpv 0.42 with FFmpeg 8.1 (the
+engine of the Windows and Mac builds), each with mpv's full renderer and
+with its simple mode (`gpu-dumb-mode`, which CI's software OpenGL uses), and
+on the Windows build itself, under Wine (`scripts/wine`), with its own libmpv:
+
+| File | Before | Now |
+|---|---|---|
+| MP4 clean aperture 640x360 of 640x480 | the whole 640x480 frame, bars and all; Fit sized the window to it | 640x360 alone; Fit sizes to it |
+| MKV PixelCrop 640x352 of 640x480 | cropped, but the top and bottom rows darker: 63,132,186 against the picture's 47,142,215 | every edge row and column the picture's colour |
+
+FFmpeg 8 reads the clean aperture (as `AV_PKT_DATA_FRAME_CROPPING` side data
+on the stream), but mpv, up to 0.42 at least, never passes it on. mpv reads
+PixelCrop itself and crops in its renderer: the frame goes to the graphics
+card whole, and as the renderer scales the picture and fills in the colour
+(stored at half height), it reads the stored rows just outside the crop, the
+black bar, into the picture's edge rows.
+
+## What the player does
+
+`src/player/ContainerCrop.cpp` reads the crop from the file's headers before
+mpv opens it, on the same thread of its own that decides how other odd files
+are opened (`LocalStreams.h`, mpv's `on_load` hook): the box headers on the
+way to the first video track's sample description in MP4 and QuickTime, the
+elements on the way to the track list in Matroska. It reads no media, skips
+`mdat` and clusters by their sizes, asks the drive for each header alone
+(unbuffered: on a network share that has gone silent past the first bytes, a
+buffer's worth more would hold up the file's opening), and gives up on anything damaged or cut
+short (a Matroska file still being copied is read as far as it goes).
+
+For a file with a crop, these settings hold for that file alone
+(`file-local-options`):
+
+- `vf=lavfi-crop=w=[min(W,iw)]:h=[min(H,ih)]:x=X:y=Y:exact=1`: FFmpeg's crop filter cuts the part
+  out of each frame in memory, before the renderer sees it. The renderer gets
+  a frame that is the picture and nothing else, so nothing outside it can
+  bleed in. `exact=1` keeps an odd offset exact where the colour is stored at
+  half size. The `min()` keeps the filter working on a frame smaller than the
+  container said (a stream that changes size part-way): mpv drops a filter
+  that fails, and would show the frame uncut under the `video-crop` below.
+- `video-crop=WxH+0+0` (the whole cut frame): a Matroska crop that mpv read
+  itself stays marked on each frame as it leaves the filter, and mpv would cut
+  it a second time out of the cut frame (640x240 of 640x360). This puts all
+  of the cut frame back on view.
+- `hwdec`, where the graphics chip decodes: its copy mode
+  (`playback::copyBackHwdec()`: `auto-safe` becomes `auto-copy-safe`,
+  `videotoolbox` `videotoolbox-copy`). FFmpeg's crop filter cuts only frames
+  in memory; a frame still on the graphics card it would only mark, adding to
+  the Matroska mark, for the renderer to crop.
+
+The picture's size (`video-out-params`) is then the cut frame's, so the
+window-size rules and Fit work on it as on any other file: the picture
+fills the user's window, and Fit sizes the window to the part shown
+(docs/sizing.md).
+
+If a later mpv starts to crop clean apertures itself, in the decoder, the
+frames arrive already cut: the filter finds the part's size equal to the
+frame's and cuts nothing. If it marks them for the renderer instead, as it
+does PixelCrop, the filter cuts and `video-crop` clears the mark, as for
+Matroska now.
+
+## Limits
+
+- The crop is the first video track's. A file with several video tracks
+  whose first has a crop and another, chosen instead, has none or another,
+  gets the first's.
+- Where a copy mode can't copy a frame back, mpv falls back to software, and
+  the app remembers that codec as failing on the graphics chip
+  (`PlaybackPolicy.h`, hwdecmemory), for every file. No machine here has a
+  graphics chip that decodes, so the copy modes run on the owner's own
+  computers only: CI and Wine decode in software.
+- A frame left on the graphics card (an `hwdec` value with no copy mode)
+  would reach the filter, which then only marks the part; `video-crop` would
+  show the frame's top-left corner instead. The app sets only `auto-safe` and
+  `videotoolbox`, which have copy modes (`copyBackHwdec()` turns each entry
+  of a list too).
+
+## Tests
+
+- `tst_container_crop`: the reader, on the clips (centred, off the centre,
+  four uneven sides), on files with no crop, on made-up clean aperture boxes
+  (fractions, offsets, the whole frame, broken values, a sound track) and on
+  files cut short at every few bytes.
+- `tst_player` (`displaySizeOfTurnedAndNonSquareVideo`): headless libmpv
+  reports each clip at the size of its part, with frames as high as it; a
+  clean aperture turned 90 degrees is cut, then turned (352x640).
+- `tst_window_size` (`containerCropShowsOnlyItsPart`): in the real window
+  (on Linux, and as a Windows program under Wine),
+  the picture fills the user's window with clean edge rows, Fit makes a
+  bar-free window for the part, the solid-colour clips' edge rows and
+  columns are the middle's colour within 6 levels after Fit, and the
+  four-colour clips show each quarter nearest its own colour.
+
+With the settings taken out, all four window rows fail, on Linux with both
+engines and on the Windows build under Wine: the clean aperture
+clips show 640x480, the Matroska ones have darker edge rows (29 levels off
+in blue) and a black row after Fit. With them, the edges match the middle
+to the level.

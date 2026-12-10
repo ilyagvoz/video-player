@@ -40,6 +40,7 @@ protected:
 
 private:
     bool acceptable(const QMimeData *mime) const;
+    bool m_tabbedInto = false;   // Tab brought the keyboard here, not a click
     /// Moves the chosen rows one place up (-1) or down (1).
     void moveSelected(int by);
 };

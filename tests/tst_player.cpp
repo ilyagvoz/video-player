@@ -846,6 +846,14 @@ private slots:
         QTest::newRow("16:9 PAL DVD, 64:45 pixels") << "color_720x576_widepixels.mp4" << QSize(1024, 576) << 576;
         QTest::newRow("4:3 PAL DVD, 16:15 pixels") << "color_720x576_43pixels.mp4" << QSize(768, 576) << 576;
         QTest::newRow("HDV 1440x1080, 4:3 pixels") << "color_1440x1080_anamorphic.mp4" << QSize(1920, 1080) << 1080;
+        // Crops in the container (ContainerCrop.h): the frames are cut to
+        // the part shown, so they are as high as it.
+        QTest::newRow("MP4 clean aperture 640x360 of 640x480") << "crop_mp4_clap.mp4" << QSize(640, 360) << 360;
+        QTest::newRow("MKV PixelCrop 640x360 of 640x480") << "crop_mkv_pixelcrop.mkv" << QSize(640, 360) << 360;
+        QTest::newRow("MP4 clean aperture off the centre") << "clap_offcentre_320x240.mp4" << QSize(160, 120) << 120;
+        QTest::newRow("MKV PixelCrop on four sides") << "pixelcrop_uneven_320x240.mkv" << QSize(280, 180) << 180;
+        // Cut, then turned upright: 640x352 stored part, shown 352x640.
+        QTest::newRow("MP4 clean aperture, turned 90") << "color_640x480_clap352_rotated90.mp4" << QSize(352, 640) << 640;
     }
 
     void displaySizeOfTurnedAndNonSquareVideo()

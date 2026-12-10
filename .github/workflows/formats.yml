@@ -7,7 +7,7 @@ name: Format playback
 #
 # Linux only, one job, about 2-3 minutes. The owner's rule for this
 # repository: no macOS or Windows runners (those runs are done on the owner's
-# own computers), and no workflow run may take more than 4-5 minutes in total
+# own computers), and no workflow run may take more than 4 minutes in total
 # across its jobs. One job, because GitHub bills each job rounded up to a
 # whole minute. The clips play in four lanes at once, each on a virtual
 # display of its own (playback is real-time, so the 2 cores are mostly idle):
@@ -39,7 +39,7 @@ jobs:
   linux:
     name: Play formats on Linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 4
     env:
       APT_PACKAGES: >-
         qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build

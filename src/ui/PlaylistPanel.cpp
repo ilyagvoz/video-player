@@ -23,7 +23,8 @@
 
 namespace {
 
-bool isListKey(const QKeyEvent *key)
+/// `arrows`: whether plain Up and Down belong to the list.
+bool isListKey(const QKeyEvent *key, bool arrows)
 {
     // With Alt, Ctrl or Cmd held it is a window command (Alt+Enter is full
     // screen); Shift still extends the selection.
@@ -32,6 +33,7 @@ bool isListKey(const QKeyEvent *key)
     switch (key->key()) {
     case Qt::Key_Up:
     case Qt::Key_Down:
+        return arrows || (key->modifiers() & Qt::ShiftModifier);
     case Qt::Key_Home:
     case Qt::Key_End:
     case Qt::Key_PageUp:
@@ -84,11 +86,45 @@ QIcon failedIcon()
 /// A selected row keeps its own text colour: the playing file's orange (and
 /// an unplayable file's dimmed grey) used to turn white once its row was
 /// clicked, so the file that plays no longer stood out (the first-use walk
-/// of 7 December).
+/// of 7 December). The file's size, if known, is at the right edge.
 class RowColourDelegate : public QStyledItemDelegate
 {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const QString size = index.data(Playlist::SizeTextRole).toString();
+        if (size.isEmpty()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QStyle *style = opt.widget->style();
+
+        // The row's background across its whole width...
+        QStyleOptionViewItem row = opt;
+        row.text.clear();
+        row.icon = QIcon();
+        row.features &= ~(QStyleOptionViewItem::HasDisplay | QStyleOptionViewItem::HasDecoration);
+        style->drawControl(QStyle::CE_ItemViewItem, &row, painter, opt.widget);
+
+        // ...then the name, elided before the size.
+        constexpr int margin = 10;
+        const int width = opt.fontMetrics.horizontalAdvance(size);
+        QStyleOptionViewItem name = opt;
+        name.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus);
+        name.rect.setRight(opt.rect.right() - width - margin);
+        style->drawControl(QStyle::CE_ItemViewItem, &name, painter, opt.widget);
+
+        painter->save();
+        painter->setFont(opt.font);
+        const QVariant color = index.data(Qt::ForegroundRole);
+        painter->setPen(color.isValid() ? color.value<QColor>() : QColor(0x9A, 0xA0, 0xAA));
+        painter->drawText(opt.rect.adjusted(0, 0, -margin, 0), Qt::AlignRight | Qt::AlignVCenter, size);
+        painter->restore();
+    }
 
 protected:
     void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
@@ -158,10 +194,12 @@ int PlaylistView::dropRow(const QPoint &pos) const
 bool PlaylistView::event(QEvent *event)
 {
     // These keys belong to the list while it has focus, not to the window's
-    // shortcuts (Up/Down = volume, Return = fullscreen, ...).
+    // shortcuts (Return = fullscreen, ...). Up and Down only after Tab
+    // brought the keyboard here; after a click they play the next and
+    // previous file, as everywhere in the window.
     if (event->type() == QEvent::ShortcutOverride) {
         auto *key = static_cast<QKeyEvent *>(event);
-        if (isListKey(key)) {
+        if (isListKey(key, m_tabbedInto)) {
             event->accept();
             return true;
         }
@@ -172,6 +210,10 @@ bool PlaylistView::event(QEvent *event)
 void PlaylistView::focusInEvent(QFocusEvent *event)
 {
     QListView::focusInEvent(event);
+    if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason)
+        m_tabbedInto = true;
+    else if (event->reason() == Qt::MouseFocusReason)
+        m_tabbedInto = false;
     // Reached by Tab with nothing chosen: choose the playing file (else the
     // first), so the row the keys act on shows, as a click shows it. The
     // list draws no focus frame of its own.
@@ -371,7 +413,7 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
                                     QStyle::SP_DialogResetButton, tr("Clear the playlist"));
     QToolButton *close = makeButton(QStringLiteral("PlaylistCloseButton"), QStringLiteral("close"),
                                     QStyle::SP_TitleBarCloseButton,
-                                    tr("Hide the playlist (%1)").arg(QKeySequence(QStringLiteral("L")).toString(QKeySequence::NativeText)));
+                                    tr("Hide the playlist (%1)").arg(QKeySequence(QStringLiteral("P")).toString(QKeySequence::NativeText)));
     add->setAccessibleName(tr("Add files"));
     clear->setAccessibleName(tr("Clear playlist"));
     close->setAccessibleName(tr("Hide playlist"));

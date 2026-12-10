@@ -59,12 +59,12 @@ ControlBar::ControlBar(QWidget *parent)
     // Past its first 3 seconds Previous starts the file again, as in most
     // players: say so, or the first press looks like it did nothing.
     m_previous = addButton(QStringLiteral("PreviousButton"),
-                           tr("Back to the start, or the previous file (%1)").arg(shortcutText("P")));
+                           tr("Back to the start, or the previous file (%1)").arg(shortcutText("B")));
     m_playPause = addButton(QStringLiteral("PlayPauseButton"), tr("Play/Pause (%1)").arg(shortcutText("Space")));
     m_next = addButton(QStringLiteral("NextButton"), tr("Next (%1)").arg(shortcutText("N")));
     m_mute = addButton(QStringLiteral("MuteButton"), tr("Mute (%1)").arg(shortcutText("M")));
     m_fit = addButton(QStringLiteral("FitButton"), tr("Fit window to video (%1)").arg(shortcutText("W")));
-    m_playlist = addButton(QStringLiteral("PlaylistButton"), tr("Playlist (%1)").arg(shortcutText("L")));
+    m_playlist = addButton(QStringLiteral("PlaylistButton"), tr("Playlist (%1)").arg(shortcutText("P")));
     m_fullscreen = addButton(QStringLiteral("FullscreenButton"), tr("Fullscreen (%1)").arg(shortcutText("F")));
     m_undo = addButton(QStringLiteral("UndoButton"), tr("Undo (%1)").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
     m_undo->setText(tr("Undo"));

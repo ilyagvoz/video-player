@@ -812,26 +812,26 @@ private slots:
         QTest::keyClick(m_window.get(), Qt::Key_Space);
         QTRY_VERIFY(player->isPaused());
 
-        // Up / Down: volume 5 % a step; M mutes.
+        // Ctrl+Up / Ctrl+Down: volume 5 % a step; M mutes.
         m_window->setVolumeLevel(50);
-        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTest::keyClick(m_window.get(), Qt::Key_Up, Qt::ControlModifier);
         QTRY_COMPARE(player->volume(), 55.0);
         QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 55 %"));
-        QTest::keyClick(m_window.get(), Qt::Key_Down);
-        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
         QTRY_COMPARE(player->volume(), 45.0);
         QTest::keyClick(m_window.get(), Qt::Key_M);
         QTRY_VERIFY(player->isMuted());
         QTest::keyClick(m_window.get(), Qt::Key_M);
         QTRY_VERIFY(!player->isMuted());
 
-        // N / P: next and previous item.
+        // N / B: next and previous item.
         QTest::keyClick(m_window.get(), Qt::Key_N);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
-        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTest::keyClick(m_window.get(), Qt::Key_B);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
 
-        // P more than 3 s into a file starts it again. (Right after the
+        // B more than 3 s into a file starts it again. (Right after the
         // switch back: the seek goes to 12 s, not to the 2 s clip's end.)
         player->pause();
         player->seek(12);
@@ -841,15 +841,15 @@ private slots:
                                                  .arg(player->duration())
                                                  .arg(player->isSeeking() ? "seeking" : "not seeking")),
                                   5000);
-        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTest::keyClick(m_window.get(), Qt::Key_B);
         QTRY_VERIFY_WITH_TIMEOUT(player->position() < 1, 5000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
-        // L: playlist panel. F: fullscreen, and F again or Esc leaves it;
+        // P: playlist panel. F: fullscreen, and F again or Esc leaves it;
         // F11, Return and Alt+Return (Windows) do the same.
-        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QTest::keyClick(m_window.get(), Qt::Key_P);
         QVERIFY(m_window->playlistPanel()->isVisible());
-        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QTest::keyClick(m_window.get(), Qt::Key_P);
         QVERIFY(!m_window->playlistPanel()->isVisible());
         QTest::keyClick(m_window.get(), Qt::Key_F);
         QTRY_VERIFY(m_window->isFullScreen());
@@ -1038,6 +1038,12 @@ private slots:
         box->windowHandle()->requestActivate();
         QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(box));
 
+        // Minimize is grey here (macWindowItemsGreyWithNoWindowInFront), and
+        // a grey item's trigger() does nothing, so this would pass with or
+        // without the guard. Turn it on to prove the guard itself: even if
+        // the item failed to grey out, Cmd+M must minimize neither window.
+        QTRY_VERIFY(!minimize->isEnabled());
+        minimize->setEnabled(true);
         minimize->trigger();
         QTest::qWait(300);
         QVERIFY2(!m_window->isMinimized(), "Cmd+M in the About box minimized the player");
@@ -1496,7 +1502,7 @@ private slots:
         showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
 
         // Previous plays the file before it.
-        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTest::keyClick(m_window.get(), Qt::Key_B);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
         showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
@@ -1835,7 +1841,7 @@ private slots:
         QVERIFY(player->position() > MainWindow::kRestartThreshold);
         setSpeed(player, 1);
         // One press: the file before plays, not a rewind of the last one.
-        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTest::keyClick(m_window.get(), Qt::Key_B);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QTRY_VERIFY(!player->isPaused() && !player->isAtEnd());
@@ -2226,18 +2232,93 @@ private slots:
         QVERIFY2(volume->value() <= 30, qPrintable(QString::number(volume->value())));
     }
 
+    // Down and Up: next and previous item, also deep into a file, and after a
+    // click in the playlist.
+    void arrowKeysGoThroughThePlaylist()
+    {
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25, 10000);
+        player->pause();
+        player->seek(12);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 10, 5000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        view->setFocus(Qt::MouseFocusReason);
+        QTest::keyClick(view, Qt::Key_Down);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTest::keyClick(view, Qt::Key_Down);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 25, 10000);
+        player->pause();
+        player->seek(12);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 10, 5000);
+        QTest::keyClick(view, Qt::Key_Up);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
+    // A folder starts with its biggest file; one video brings its folder,
+    // starts with itself and goes on to the smaller ones.
+    void playsBiggestFirst()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name, qint64 extra) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile::copy(data("clip_30s.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(make("a small.mp4", 0) && make("b big.mp4", 3 << 20) && make("c middle.mp4", 1 << 20));
+        const QStringList sorted = {"b big.mp4", "c middle.mp4", "a small.mp4"};
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->setBiggestFirst(true);
+        m_window->setFillFromFolder(true);
+        m_window->openFiles({dir.path()});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), sorted, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
+
+        m_window->openFiles({dir.filePath("c middle.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(1), 10000);
+        QCOMPARE(names(m_window->playlist()), sorted);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(2), 10000);
+
+        // Opened from Explorer, and in the list already: played there.
+        m_window->openFromOutside({QDir::toNativeSeparators(dir.filePath("b big.mp4"))}, FolderScan::Order::AsGiven);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
+        QCOMPARE(names(m_window->playlist()), sorted);
+
+        // Added while one plays: sorted in, and the same one plays on.
+        QVERIFY(make("d huge.mp4", 5 << 20));
+        m_window->addFiles({dir.filePath("d huge.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList{"d huge.mp4"} + sorted, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QCOMPARE(playing(), sorted.at(0));
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+
+        // A scripted run plays what it was given.
+        m_window->setExitOnEnd(true);
+        m_window->openFiles({dir.filePath("a small.mp4")});
+        QTRY_COMPARE(names(m_window->playlist()), QStringList{"a small.mp4"});
+        m_window->setExitOnEnd(false);
+        m_window.reset();
+    }
+
     void deleteInPanelRemovesAndMovesOn()
     {
         m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("tone.opus")});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
-        view->setFocus();
+        view->setFocus(Qt::TabFocusReason);
         view->setCurrentIndex(m_window->playlist()->index(0));   // the playing one
         QTest::keyClick(view, Qt::Key_Delete);
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_160x90.mp4", "tone.opus"}));
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
-        // Up/Down move in the list while it has focus (not the volume).
+        // Up/Down move in the list that Tab went to.
         const double volume = m_window->player()->volume();
         QTest::keyClick(view, Qt::Key_Down);
         QCOMPARE(view->currentIndex().row(), 1);
@@ -2264,7 +2345,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controls()->isVisible(), 2000);
         // A key that changes something brings them back...
-        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTest::keyClick(m_window.get(), Qt::Key_Up, Qt::ControlModifier);
         QVERIFY(m_window->controlsShown());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
         // ... and so does moving the mouse.

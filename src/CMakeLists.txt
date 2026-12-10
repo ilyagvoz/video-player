@@ -20,6 +20,8 @@
 # twice. MpvPlayer.h is the same in both: no #ifdef in it.
 # ---------------------------------------------------------------------------
 add_library(vp_core_parts OBJECT
+    player/ContainerCrop.cpp
+    player/ContainerCrop.h
     player/DiskLooks.cpp
     player/DiskLooks.h
     player/EngineClose.cpp
