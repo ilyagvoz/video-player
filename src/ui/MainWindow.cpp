@@ -39,6 +39,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWheelEvent>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -529,15 +530,28 @@ void MainWindow::createActions()
     m_actCloseWindow = new QAction(tr("Close Window"), this);
     m_actCloseWindow->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
     m_actCloseWindow->setMenuRole(QAction::NoRole);
-    connect(m_actCloseWindow, &QAction::triggered, this, [this] { windowInFront()->close(); });
+    connect(m_actCloseWindow, &QAction::triggered, this, [this] {
+        if (QWidget *front = windowInFront())
+            front->close();
+    });
     m_actMinimize = new QAction(tr("Minimize"), this);
     m_actMinimize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
     m_actMinimize->setMenuRole(QAction::NoRole);
     connect(m_actMinimize, &QAction::triggered, this, [this] {
         QWidget *front = windowInFront();
-        if (front == this ? !isFullScreen() : front->windowFlags().testFlag(Qt::WindowMinimizeButtonHint))
+        if (canMinimize(front))
             front->showMinimized();
     });
+    // Like any Mac app, both are grey when there is nothing in front for
+    // them to act on: with the player minimized (in the Dock), Close Window
+    // must not quit it mid-film. Minimize is grey, too, where it can't act
+    // (full screen, or the About box in front). Qt leaves a main window's
+    // menu items enabled while another window is key, so the state follows
+    // the window in front: its change, and the player's own minimizing,
+    // full screen and restoring (changeEvent). The items are in no menu
+    // elsewhere, so Windows' and Linux's menus don't change.
+    connect(qApp, &QGuiApplication::focusWindowChanged, this, &MainWindow::updateWindowItems);
+    updateWindowItems();
 
 #ifdef Q_OS_MACOS
     // macOS keeps its global menu bar: it costs no room in the window.
@@ -548,10 +562,27 @@ void MainWindow::createActions()
 #endif
 }
 
-QWidget *MainWindow::windowInFront()
+QWidget *MainWindow::windowInFront() const
 {
+    // A minimized window isn't in front, whatever Qt still calls active.
     QWidget *front = QApplication::activeWindow();
-    return front ? front : this;
+    return front && front->isVisible() && !front->isMinimized() ? front : nullptr;
+}
+
+bool MainWindow::canMinimize(const QWidget *front) const
+{
+    // The player, unless in full screen; another window (the About box)
+    // only if it has a minimize button.
+    if (!front)
+        return false;
+    return front == this ? !isFullScreen() : front->windowFlags().testFlag(Qt::WindowMinimizeButtonHint);
+}
+
+void MainWindow::updateWindowItems()
+{
+    QWidget *front = windowInFront();
+    m_actCloseWindow->setEnabled(front != nullptr);
+    m_actMinimize->setEnabled(canMinimize(front));
 }
 
 void MainWindow::fillMenuBar(QMenuBar *bar)
@@ -2091,6 +2122,7 @@ void MainWindow::changeEvent(QEvent *event)
     if (event->type() == QEvent::WindowStateChange) {
         m_controls->setFullscreen(isFullScreen());
         m_actFullscreen->setChecked(isFullScreen());
+        updateWindowItems();
     }
     QMainWindow::changeEvent(event);
 }
