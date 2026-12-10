@@ -106,6 +106,7 @@ vp_add_test(tst_player HOOKS)   # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
+vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
@@ -422,14 +423,18 @@ if(VP_UI_TESTS)
         vp_copy_soundfont(${name})
     endforeach()
 
-    # tst_big_folder's network drive that is slow to answer (SlowDrive.h):
-    # the C library's file calls defined in the test program itself, which
-    # Qt's and mpv's calls reach only if the program exports them (Linux).
-    target_sources(tst_big_folder PRIVATE SlowDrive.cpp)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_target_properties(tst_big_folder PROPERTIES ENABLE_EXPORTS ON)
-        target_link_libraries(tst_big_folder PRIVATE ${CMAKE_DL_LIBS})
-    endif()
+    # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
+    # and tst_window_size's (Fit still looking for bars when the person
+    # resizes): the C library's file calls defined in the test program
+    # itself, which Qt's and mpv's calls reach only if the program exports
+    # them (Linux).
+    foreach(name tst_big_folder tst_window_size)
+        target_sources(${name} PRIVATE SlowDrive.cpp)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set_target_properties(${name} PROPERTIES ENABLE_EXPORTS ON)
+            target_link_libraries(${name} PRIVATE ${CMAKE_DL_LIBS})
+        endif()
+    endforeach()
 
     # Closing the window while its film's reads wait on a silent network
     # share (tst_closing.cpp): a stand-in silent server, loaded with
