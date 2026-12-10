@@ -62,8 +62,8 @@ in the dialog's file-type list.
 - **Opens files the usual way**: double-click a video in Explorer or Finder
   (once you have chosen Video Player for it), use **Open with**, drop files
   or a folder on the Dock icon, or give them on the command line. There is one window: a
-  file opened while the player is open plays there at once, right after the
-  current one (as "Play now"), and several files opened together become one
+  file opened while the player is open plays there at once: a video from another
+  folder starts a new playlist with that folder's videos, and several files opened together become one
   playlist. `--new-instance` opens a separate window.
 - **Every video as large as it fits.** As a video starts, the window takes the
   largest size with no black bars, as if you pressed Fit. Turn it off with
