@@ -212,12 +212,15 @@ public static class Harness {
     // line a process: "id<TAB>start ms as the watch noted it ('-': never
     // seen; 'before': there before the watch)<TAB>start ms of the one running
     // now<TAB>path ('-': unreadable)<TAB>command line ('-': none)<TAB>window
-    // 1/0<TAB>closes when asked 1/0<TAB>holding it is denied 1/0<TAB>name";
+    // 1/0<TAB>closes when asked<TAB>holding it is denied 1/0<TAB>name";
     // "player<TAB>start ms<TAB>path<TAB>command line<TAB>window 1/0<TAB>closes
-    // when asked 1/0<TAB>name": the person's own player, which opens when a
+    // when asked<TAB>name": the person's own player, which opens when a
     // copy quits and gets its id if nobody holds it; "quit<TAB><step> <id>":
     // the copy with that id quits just before that step on it (open, hold,
-    // start, path, cmdline, window, close, wait, kill, release).
+    // start, path, cmdline, window, close, wait, kill, release). "Closes when
+    // asked": 1 at once, 0 never, "after N": N ms after it is asked (as the
+    // player saves its window size first), so it quits within a wait of N ms
+    // or more, and a shorter wait ends it.
     // Out: "closed=N killed=N" or "windows=N"<TAB>"name:what it got" for
     // each process, ";"<TAB>"holds=N" (holds not let go at the end).
     static int Close(string[] args) {
@@ -242,7 +245,7 @@ public static class Harness {
                     p.Start = t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture));
                     p.Path = f[2] == "-" ? null : f[2];
                     p.CommandLine = f[3] == "-" ? null : f[3];
-                    p.Window = f[4] == "1"; p.ClosesWhenAsked = f[5] == "1"; p.Name = f[6];
+                    p.Window = f[4] == "1"; p.Closes(f[5]); p.Name = f[6];
                     os.Next = p;
                 } else {
                     int id = int.Parse(f[0]);
@@ -251,7 +254,7 @@ public static class Harness {
                     p.Start = t0.AddMilliseconds(double.Parse(f[2], System.Globalization.CultureInfo.InvariantCulture));
                     p.Path = f[3] == "-" ? null : f[3];
                     p.CommandLine = f[4] == "-" ? null : f[4];
-                    p.Window = f[5] == "1"; p.ClosesWhenAsked = f[6] == "1"; p.Denied = f[7] == "1"; p.Name = f[8];
+                    p.Window = f[5] == "1"; p.Closes(f[6]); p.Denied = f[7] == "1"; p.Name = f[8];
                     os.Running[id] = p;
                 }
                 procs.Add(p);
@@ -300,6 +303,12 @@ public sealed class FakeProc {
     public string CommandLine;
     public bool Window;
     public bool ClosesWhenAsked;
+    public int ClosesAfterMs = -1;   // -1: at once if it closes when asked; else ms after it is asked
+    public bool Asked;
+    public void Closes(string how) {
+        if (how.StartsWith("after ")) { ClosesWhenAsked = true; ClosesAfterMs = int.Parse(how.Substring(6)); }
+        else ClosesWhenAsked = how == "1";
+    }
     public bool Denied;
     public bool Exited;
     public int Holds;
@@ -359,11 +368,19 @@ public sealed class FakeCopy : VideoPlayerCheck.ICopy {
         FakeProc p = Now("close");
         if (p.Exited || !p.Window) return;
         p.Got.Add("asked to close");
-        if (p.ClosesWhenAsked) { p.Exited = true; p.Window = false; }
+        p.Asked = true;
+        if (p.ClosesWhenAsked && p.ClosesAfterMs < 0) { p.Exited = true; p.Window = false; }
     }
+    // Records the wait it was given ("waited 10000 ms"; -1: no limit), so a
+    // close that waits less than the check's 10 seconds shows.
     public bool WaitForExit(int ms) {
         FakeProc p = Now("wait");
-        if (!p.Exited) p.Got.Add("waited on");
+        if (p.Exited) return true;
+        p.Got.Add("waited " + ms + " ms");
+        if (p.Asked && p.ClosesWhenAsked && p.ClosesAfterMs >= 0 && (ms < 0 || ms >= p.ClosesAfterMs)) {
+            p.Exited = true;
+            p.Window = false;
+        }
         return p.Exited;
     }
     public void Kill() {
@@ -780,14 +797,24 @@ def close_cases():
         ("a copy of the check's that closes when asked is closed", "close", [100],
          [own_proc(100, "own")], "closed=1 killed=0", {"own": "asked to close"}, None),
         ("a copy that doesn't close when asked is ended after the wait", "close", [100],
-         [own_proc(100, "own", closes=0)], "closed=1 killed=1", {"own": "asked to close+waited on+ended"}, None),
+         [own_proc(100, "own", closes=0)], "closed=1 killed=1", {"own": "asked to close+waited 10000 ms+ended"}, None),
+        ("a copy that takes 5 seconds to close (saving its window size) is waited on and not ended", "close", [100],
+         [own_proc(100, "own", closes="after 5000")], "closed=1 killed=0", {"own": "asked to close+waited 10000 ms"}, None),
+        ("a copy that takes just under 10 seconds to close is waited on and not ended", "close", [100],
+         [own_proc(100, "own", closes="after 9900")], "closed=1 killed=0", {"own": "asked to close+waited 10000 ms"}, None),
+        ("a copy that takes longer than 10 seconds to close is ended after the 10-second wait", "close", [100],
+         [own_proc(100, "own", closes="after 10100")], "closed=1 killed=1",
+         {"own": "asked to close+waited 10000 ms+ended"}, None),
+        ("two slow copies are each waited on for 10 seconds", "close", [100, 101],
+         [own_proc(100, "own 1", closes="after 3000"), own_proc(101, "own 2", now="30", watched="30", closes="after 9000")],
+         "closed=2 killed=0", {"own 1": "asked to close+waited 10000 ms", "own 2": "asked to close+waited 10000 ms"}, None),
         ("the copy quits just after the check and the person opens a player: that player never gets its id, "
          "and is neither asked to close nor ended", "close", [100],
          [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "-", "theirs": "-"}, "close 100"),
         ("the copy quits while it is waited on: the person's player opened then is not ended", "close", [100],
          [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "asked to close", "theirs": "-"}, "wait 100"),
         ("the copy quits just before it would be ended: the person's player opened then is not ended", "close", [100],
-         [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "asked to close+waited on", "theirs": "-"},
+         [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "asked to close+waited 10000 ms", "theirs": "-"},
          "kill 100"),
         ("the copy quits as its start time is read: the id stays held, and nothing else is touched", "close", [100],
          [own_proc(100, "own"), THEIRS], "closed=1 killed=0", {"own": "-", "theirs": "-"}, "start 100"),
@@ -1108,7 +1135,7 @@ public sealed class Copy : VideoPlayerCheck.ICopy {
     public string Path { get { return null; } }
     public bool HasWindow { get { Log.Add("window " + id); return window; } }
     public void CloseWindow() { Log.Add("close " + id); }
-    public bool WaitForExit(int ms) { Log.Add("wait " + id); return true; }
+    public bool WaitForExit(int ms) { Log.Add("wait " + id + " " + ms); return true; }
     public void Kill() { Log.Add("kill " + id); }
     public void Release() { Log.Add("release " + id); }
 }
@@ -1143,7 +1170,7 @@ def check_pwsh_glue(work, text):
             "windows=1",
             "wlog=got 100,hold 100,start 100,window 100,release 100,got 101,hold 101,start 101,release 101",
             "closed=1,0",
-            "clog=got 100,hold 100,start 100,got 101,hold 101,start 101,release 101,close 100,wait 100,release 100"]
+            "clog=got 100,hold 100,start 100,got 101,hold 101,start 101,release 101,close 100,wait 100 10,release 100"]
     expect("PowerShell: Own-Ids and Own-Now keep the check's copies and leave a player on another file; "
            "Windowed-Own and Close-Own hold each copy before its check, count and close the check's own through "
            "that hold, and leave a player on another file on a reused id",
