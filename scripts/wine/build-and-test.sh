@@ -4,7 +4,7 @@
 # then, under Wine, installs it silently, runs the unit tests and the
 # big-folder, odd-names and HDR colour window tests, plays the format test's
 # sample clips with the installed app, checks the window-size and Fit rules, checks that the size
-# comes back after a restart, and uninstalls. Prints PASS/FAIL per check and the time of every step.
+# comes back after a restart (with "Fit Every Video Automatically" off and on), and uninstalls. Prints PASS/FAIL per check and the time of every step.
 #
 #   scripts/wine/build-and-test.sh            # everything
 #   scripts/wine/build-and-test.sh --no-apt   # don't install Ubuntu packages
