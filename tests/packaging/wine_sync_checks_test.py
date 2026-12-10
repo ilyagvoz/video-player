@@ -34,6 +34,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -118,6 +119,13 @@ def load(name, path):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="wine-sync-test-")
+    try:
+        return run(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run(tmp):
     bin_dir = os.path.join(tmp, "bin")
     hang_dir = os.path.join(tmp, "hang")
     for d, files in ((bin_dir, {"xdotool": XDOTOOL, "xwininfo": XWININFO}),
