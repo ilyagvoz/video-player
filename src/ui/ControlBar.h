@@ -22,6 +22,9 @@ class SeekSlider;
 /// name for a single file); a short message (an error, the volume, "Undo")
 /// takes its place for a moment.
 ///
+/// In a window too narrow for the volume slider, the volume button stays, and
+/// pointing at it opens the slider upright above it (the volume pop-up).
+///
 /// It only shows state and reports clicks; MainWindow decides what they do.
 /// Every button is Qt::NoFocus, so Space and the arrow keys always reach the
 /// window's shortcuts.
@@ -73,12 +76,16 @@ public:
     static constexpr int kMessageMs = 6000;
     static constexpr int kUndoMs = 8000;
 
-    /// True while the user drags the seek or volume slider.
+    /// True while the user drags the seek or volume slider, or the volume
+    /// pop-up is open (it closes itself once the pointer has left it).
     bool isInteracting() const;
 
-    /// The narrowest the bar can be with play, previous and next all shown
-    /// (the controls that are never hidden). The window keeps at least this
-    /// much room for the bar.
+    /// Whether the volume pop-up is open now.
+    bool isVolumePopupShown() const;
+
+    /// The narrowest the bar can be with play, previous, next and the volume
+    /// button all shown (the controls that are never hidden). The window
+    /// keeps at least this much room for the bar.
     int essentialWidth() const;
 
     static QString formatTime(double seconds);
@@ -122,13 +129,24 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void moveEvent(QMoveEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private:
     /// In a narrow window, hides the least needed controls first: the volume
     /// slider (as soon as it would leave what plays no readable room), then
-    /// the time, Fit, mute, the playlist button and fullscreen (each has a
-    /// key). Play, previous and next are never hidden.
+    /// the time, Fit, the playlist button and fullscreen (each has a key).
+    /// Play, previous, next and the volume button are never hidden: without
+    /// the slider, the button opens the volume pop-up.
     void fitControlsToWidth();
+
+    /// The volume pop-up: opened by pointing at the volume button while the
+    /// slider beside it is hidden; closed a moment after the pointer has
+    /// left both, or at once when the slider shows again.
+    void showVolumePopup();
+    void placeVolumePopup();
+    void hideVolumePopup();
+    bool pointerOnVolume() const;
 
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
     void updateTime();
@@ -142,6 +160,9 @@ private:
     QToolButton *m_next;
     QToolButton *m_mute;
     JumpSlider *m_volume;
+    QWidget *m_volumePopup = nullptr;      // a sibling of the bar, over the video
+    JumpSlider *m_popupVolume = nullptr;   // the upright slider in it
+    QTimer *m_popupCloseTimer = nullptr;
     QLabel *m_time;
     QLabel *m_message;
     QLabel *m_nowPlaying;

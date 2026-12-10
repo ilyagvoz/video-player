@@ -26,9 +26,11 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEnterEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QLabel>
@@ -1903,7 +1905,7 @@ private slots:
         m_window->setPlaylistVisible(true);
         ControlBar *bar = m_window->controls();
         const auto mainControlsReachable = [&](const char *where) {
-            for (const char *name : {"PreviousButton", "PlayPauseButton", "NextButton"}) {
+            for (const char *name : {"PreviousButton", "PlayPauseButton", "NextButton", "MuteButton"}) {
                 auto *w = bar->findChild<QWidget *>(QLatin1String(name));
                 const QByteArray what = QByteArray(name) + " at " + where;
                 QVERIFY2(w && w->isVisible(), what.constData());
@@ -1942,12 +1944,14 @@ private slots:
         auto *bar = new ControlBar(&host);
         host.show();
         QVERIFY(QTest::qWaitForWindowExposed(&host));
-        const QStringList order = {"FullscreenButton", "PlaylistButton", "MuteButton", "FitButton", "TimeLabel", "VolumeSlider"};
+        // The volume button is not in the list: it always stays, and opens
+        // the volume pop-up when the slider has gone (volumeInReachAtEveryWidth).
+        const QStringList order = {"FullscreenButton", "PlaylistButton", "FitButton", "TimeLabel", "VolumeSlider"};
         int previouslyShown = order.size();
         for (int width = 1000; width >= bar->essentialWidth(); width -= 10) {
             bar->setGeometry(0, 0, width, bar->sizeHint().height());
             const QByteArray at = QByteArray::number(width) + " px";
-            for (const char *name : {"PreviousButton", "PlayPauseButton", "NextButton"}) {
+            for (const char *name : {"PreviousButton", "PlayPauseButton", "NextButton", "MuteButton"}) {
                 auto *w = bar->findChild<QWidget *>(QLatin1String(name));
                 QVERIFY2(w->isVisible() && bar->rect().contains(w->geometry()), (QByteArray(name) + " at " + at).constData());
             }
@@ -1965,7 +1969,126 @@ private slots:
                 QVERIFY2(bar->rect().contains(w->geometry()), qPrintable(order.at(i) + " clipped at " + at));
             }
         }
-        QCOMPARE(previouslyShown, 0);   // at the narrowest, only play, previous and next
+        QCOMPARE(previouslyShown, 0);   // at the narrowest, only play, previous, next and volume
+    }
+
+    void volumeInReachAtEveryWidth()
+    {
+        // The everyday walks: Fit on a phone video gives a window about
+        // 540-580 px wide, too narrow for the volume slider, so the volume
+        // could be changed only by keys, the wheel or muting. At every width
+        // the bar can have, the volume can now be seen and set with the
+        // mouse: the slider, or the volume button, which, pointed at, opens
+        // the slider upright above it, inside the window.
+        QWidget host;
+        host.resize(1000, 400);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setNowPlaying(QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setVolume(40);
+        auto *slider = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = host.findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = host.findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(slider && button);
+        QVERIFY2(popup && upright, "no volume pop-up");
+        QSignalSpy requested(bar, &ControlBar::volumeRequested);
+        const auto point = [](QWidget *w, bool enter) {
+            if (enter) {
+                const QPointF at(w->width() / 2.0, w->height() / 2.0);
+                QEnterEvent e(at, at, w->mapToGlobal(at));
+                QApplication::sendEvent(w, &e);
+            } else {
+                QEvent e(QEvent::Leave);
+                QApplication::sendEvent(w, &e);
+            }
+        };
+        int popupFrom = 0;   // the widest width that needed the pop-up, for the log
+        for (int width = 1000; width >= bar->essentialWidth(); width -= 2) {
+            bar->setGeometry(0, host.height() - bar->sizeHint().height(), width, bar->sizeHint().height());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            const QByteArray at = QByteArray::number(width) + " px";
+            QVERIFY2(button->isVisible() && bar->rect().contains(button->geometry()), ("volume button at " + at).constData());
+            if (slider->isVisible()) {
+                QVERIFY2(bar->rect().contains(slider->geometry()), ("slider clipped at " + at).constData());
+                // No pop-up beside the slider.
+                point(button, true);
+                QVERIFY2(!popup->isVisible(), ("pop-up beside the slider at " + at).constData());
+                point(button, false);
+                continue;
+            }
+            if (popupFrom == 0)
+                popupFrom = width;
+            point(button, true);
+            QVERIFY2(popup->isVisible() && bar->isVolumePopupShown(), ("no pop-up at " + at).constData());
+            // Inside the window, above the button, the slider upright in it
+            // and showing the level.
+            const QRect shown = popup->geometry();
+            const QRect buttonRect(button->mapTo(&host, QPoint(0, 0)), button->size());
+            QVERIFY2(host.rect().contains(shown), ("pop-up outside the window at " + at).constData());
+            QVERIFY2(shown.bottom() < buttonRect.top() && shown.left() <= buttonRect.center().x()
+                         && shown.right() >= buttonRect.center().x(),
+                     ("pop-up not above the button at " + at).constData());
+            QVERIFY2(upright->isVisible() && upright->height() >= 60, ("slider too short at " + at).constData());
+            QCOMPARE(upright->value(), 40);
+            point(button, false);
+        }
+        QVERIFY2(popupFrom > 0, "never narrow enough to need the pop-up");
+        qInfo("The volume pop-up stands in for the slider from %d px down", popupFrom);
+
+        // At a phone video's fitted width: it sets the volume by a click, a
+        // drag and the wheel, and it stays while the pointer is on it.
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY(!slider->isVisible());
+        point(button, true);
+        QVERIFY(popup->isVisible());
+        QVERIFY(bar->isInteracting());   // the controls don't fade under the pointer
+        point(button, false);
+        point(popup, true);              // on into the pop-up
+        requested.clear();
+        QTest::mouseClick(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 10));
+        QVERIFY2(!requested.isEmpty() && requested.last().first().toDouble() >= 75,
+                 qPrintable(QString::number(upright->value())));
+        QTest::mousePress(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 2));
+        QTest::mouseMove(upright, QPoint(upright->width() / 2, upright->height() * 8 / 10));
+        QTest::mouseRelease(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() * 8 / 10));
+        QVERIFY2(requested.last().first().toDouble() <= 35, qPrintable(QString::number(upright->value())));
+        const int before = upright->value();
+        QWheelEvent wheel(QPointF(upright->width() / 2.0, upright->height() / 2.0),
+                          upright->mapToGlobal(QPointF(upright->width() / 2.0, upright->height() / 2.0)), QPoint(),
+                          QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(upright, &wheel);
+        QVERIFY2(upright->value() > before, qPrintable(QString::number(upright->value())));
+        QCOMPARE(requested.last().first().toDouble(), double(upright->value()));
+        // The level set elsewhere (keys, the wheel over the video) shows in it.
+        bar->setVolume(70);
+        QCOMPARE(upright->value(), 70);
+        QCOMPARE(slider->value(), 70);
+
+        // The pointer leaves: it closes a moment later (unless the pointer
+        // is really still on it: the test moves it away first).
+        QCursor::setPos(host.mapToGlobal(QPoint(host.width() - 5, 5)));
+        point(popup, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->isVisible(), 3000);
+        QVERIFY(!bar->isInteracting());
+
+        // Open, then the window widens enough for the slider: it closes.
+        point(button, true);
+        QVERIFY(popup->isVisible());
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY(slider->isVisible());
+        QVERIFY(!popup->isVisible());
+
+        // Open, then the controls hide (faded out, fullscreen): it goes too.
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        point(button, true);
+        QVERIFY(popup->isVisible());
+        bar->hide();
+        QVERIFY(!popup->isVisible());
     }
 
     void nowPlayingReadsAtEveryWidth()

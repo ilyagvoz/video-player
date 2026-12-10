@@ -192,6 +192,39 @@ QSlider#VolumeSlider::handle:horizontal {
     background: #FFFFFF;
 }
 
+/* The volume pop-up of a narrow window: the slider upright above the volume
+   button, where the window has no room for it beside the button. */
+
+#VolumePopup {
+    background: rgba(22, 24, 30, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+}
+
+QSlider#VolumePopupSlider {
+    min-width: 18px;
+}
+
+QSlider#VolumePopupSlider::groove:vertical {
+    width: 3px;
+    border-radius: 1px;
+    background: rgba(255, 255, 255, 0.22);
+}
+
+QSlider#VolumePopupSlider::add-page:vertical {  /* below the handle: the level */
+    width: 3px;
+    border-radius: 1px;
+    background: #ECECEC;
+}
+
+QSlider#VolumePopupSlider::handle:vertical {
+    width: 10px;
+    height: 10px;
+    margin: 0 -4px;
+    border-radius: 5px;
+    background: #FFFFFF;
+}
+
 /* ---- Playlist panel (slides over the right edge of the video) ---------- */
 /* Also needs Qt::WA_StyledBackground. */
 

@@ -20,6 +20,7 @@
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "sizing/WindowMemory.h"
+#include "ui/ControlBar.h"
 #include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
 #include "ui/WindowSizer.h"
@@ -34,6 +35,7 @@
 #include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTest>
@@ -481,6 +483,70 @@ private slots:
         QTest::qWait(600);   // the window system leaves it that way
         QCOMPARE(m_window->geometry(), fit.geometry);
         QVERIFY(m_window->screen()->availableGeometry().contains(visiblePart(m_window.get())));
+    }
+
+    // The everyday walks: after Fit on a phone video the window is too
+    // narrow for the volume slider (about 540 px here, 573 px on a 1080p
+    // screen), so the volume could only be changed by keys, the wheel or
+    // muting, just when Fit had done its job. The volume button stays, and
+    // pointing at it with the real pointer opens the slider above it, inside
+    // the window, where a click sets the player's volume. Fit's own rules
+    // stay as they were: no bars, as large as the screen allows.
+    void fitOnAPhoneVideoKeepsVolumeInReach()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        m_window->setVolumeLevel(100);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 1);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QCOMPARE(m_video->size(), fit.videoArea);
+
+        ControlBar *bar = m_window->controls();
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *slider = bar->findChild<QWidget *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(button && slider);
+        m_window->showControls();
+        QTRY_VERIFY(bar->isVisible());
+        QTest::qWait(100);   // the bar laid out at the fitted width
+        qInfo("Fitted phone video: window %d px wide, volume slider %s", m_window->width(),
+              slider->isVisible() ? "shown" : "hidden");
+        if (slider->isVisible())
+            VP_SKIP("This screen is wide enough for the slider beside a fitted phone video");
+        QVERIFY2(button->isVisible() && bar->rect().contains(button->geometry()), "no volume button after Fit");
+
+        // The real pointer onto the volume button.
+        QTest::mouseMove(button, QPoint(button->width() / 2, button->height() / 2));
+        auto *popup = m_window->findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = m_window->findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY2(popup && upright, "no volume pop-up");
+        QTRY_VERIFY2_WITH_TIMEOUT(popup->isVisible(), "pointing at the volume button opened nothing", 3000);
+        const QRect inWindow(popup->mapTo(m_window.get(), QPoint(0, 0)), popup->size());
+        QVERIFY2(m_window->rect().contains(inWindow), "the pop-up is cut off by the window's edge");
+        QCOMPARE(upright->value(), 100);
+
+        // Up into it, and a click a quarter of the way up: about 25 %.
+        QTest::mouseMove(upright, QPoint(upright->width() / 2, upright->height() / 2));
+        QTest::mouseClick(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() * 3 / 4));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(m_window->player()->volume() - upright->value()) < 1
+                                      && upright->value() >= 15 && upright->value() <= 35,
+                                  qPrintable(QStringLiteral("slider %1, player %2")
+                                                 .arg(upright->value()).arg(m_window->player()->volume())),
+                                  5000);
+        // The controls stay up while the pointer is on it.
+        QTest::qWait(300);
+        QVERIFY(m_window->controlsShown());
+
+        // Away onto the picture: it closes.
+        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2, m_window->height() / 3));
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->isVisible(), 3000);
+        // Fit's window is untouched by it all.
+        QCOMPARE(m_window->geometry(), fit.geometry);
+        m_window->setVolumeLevel(100);
     }
 
     void fitKeyFitsToo()
