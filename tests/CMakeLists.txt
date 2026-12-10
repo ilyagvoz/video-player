@@ -308,8 +308,11 @@ if(VP_APP_QUIT_TEST)
                          --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
                          --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
-        set_tests_properties(app_close_with_drive_silent app_quit_with_drive_silent app_quit_with_count_stuck
-                             app_quit_with_look_stuck PROPERTIES TIMEOUT 120)
+        set(vp_quit_timing_tests app_close_with_drive_silent app_quit_with_drive_silent
+                                 app_quit_with_count_stuck app_quit_with_look_stuck)
+        set_tests_properties(${vp_quit_timing_tests} PROPERTIES TIMEOUT 120)
+        # They time the app's exit, so they run last, once the busy tests
+        # are done (vp_quiet_tests at the end of this file).
     endif()
 
     # The app's own decoder settings (hwdec, src/player/PlaybackPolicy.h) on
@@ -642,10 +645,30 @@ if(VP_UI_TESTS)
 endif()
 if(VP_TEST_OWN_DISPLAY)
     get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
-    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests})
+    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests})
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
 else()
     set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
+endif()
+
+# The quit checks with a drive that doesn't answer (app_close_with_drive_silent
+# and the three after it) time the app's exit: within 1 s (3 s for the looks),
+# against 0.3-0.6 s on an idle computer. Beside the busy tests (ctest -j 12 on
+# two cores) every program there waits its turn for a core: a plain Qt
+# window's close took up to 12 times as long, the app's own close with nothing
+# stuck up to 20 times (0.02 s to 0.44 s), and these checks, which add the
+# app's set waits to that, up to 1.8 s. So they run last, together, once every
+# other test has ended (as the quiet tests above, after them): 4-6 s more in
+# all, and each still fails if the exit waits for the drive. Otherwise (one
+# shared display, or a desktop) each runs alone.
+if(vp_quit_timing_tests)
+    if(VP_TEST_OWN_DISPLAY)
+        get_property(vp_before_quit_timing DIRECTORY PROPERTY TESTS)
+        list(REMOVE_ITEM vp_before_quit_timing ${vp_quit_timing_tests})
+        set_tests_properties(${vp_quit_timing_tests} PROPERTIES DEPENDS "${vp_before_quit_timing}")
+    else()
+        set_tests_properties(${vp_quit_timing_tests} PROPERTIES RUN_SERIAL TRUE)
+    endif()
 endif()
 
 # A test whose program printed a crash report fails, whatever its exit code:

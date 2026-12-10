@@ -65,7 +65,11 @@ How the time is kept down, all inside the one job:
   (`tst_playlist`, whose background-scan test expects the window's thread to
   keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
   tests: they run together once every other test has ended (`DEPENDS` in
-  `tests/CMakeLists.txt`). The longest mostly-waiting tests are started first
+  `tests/CMakeLists.txt`). The quit checks with a drive that doesn't answer
+  (`app_close_with_drive_silent` and the three after it), which time the
+  app's exit against 1 s or 3 s, run last of all, together, after those:
+  beside the busy tests every program waits its turn for a core, and the
+  app's exit took up to 1.8 s there with nothing slow in the app. The longest mostly-waiting tests are started first
   (`COST`). One after another the tests take ~130 s; side by side about 46 s.
 - **The clips play in four lanes** (`tests/formats/play_lanes.py`), each on
   its own display; the step fails unless every clip has exactly one result.
