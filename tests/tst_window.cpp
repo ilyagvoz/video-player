@@ -1249,13 +1249,20 @@ private slots:
         const QString again = QStringLiteral("Space plays the playlist from the start");
         const QString why = QStringLiteral("It is not a video or audio file, or it is damaged or incomplete");
         // Says so, and still says so once mpv's last news is in.
-        const auto showsStopped = [&](const QString &heading, const QString &lines) {
+        const auto checkStopped = [&](const QString &heading, const QString &lines) {
             QTRY_VERIFY_WITH_TIMEOUT(player->isIdle() && empty->isVisible() && title->text() == heading, 10000);
             QTest::qWait(400);
             QVERIFY2(empty->isVisible(), qPrintable(heading));
             QCOMPARE(title->text(), heading);
             QCOMPARE(text->text(), lines);
         };
+        // A failed check in the lambda ends the test here, not only the lambda.
+#define showsStopped(heading, lines) \
+    do { \
+        checkStopped(heading, lines); \
+        if (QTest::currentTestFailed()) \
+            return; \
+    } while (false)
 
         setSpeed(player, 4);
         m_window->openFiles({data("clip_160x90.mp4"), lastBroken});
@@ -1327,6 +1334,7 @@ private slots:
             showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
             m_window->grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/failed-last-file.png");
         }
+#undef showsStopped
     }
 
     void newFileShowsItsNameInFullscreen()
