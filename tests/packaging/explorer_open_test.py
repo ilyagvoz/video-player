@@ -17,6 +17,11 @@ script's own C# text, compiles it, and runs the reader on:
     explorer-open/*.log, made with --record below): five copies started
     together on Linux (one list) and 450 ms apart (two parts), and what
     Wine's shell did (see that folder's README.md).
+And it runs the script's own choice of which copies of the player are the
+check's (ProcessWatch.Own: counted, and closed at the end): a player
+someone opens meanwhile on another file is neither, also when the shell
+started the check's copies from another process, and a split selection
+still fails then.
 It also checks that the script is plain ASCII and that its C# is C# 5
 (Windows PowerShell 5.1 compiles Add-Type with the .NET Framework's C# 5
 compiler), and, where PowerShell 7 is installed (GitHub's Linux runners
@@ -67,6 +72,7 @@ HARNESS = r"""
 namespace VideoPlayerCheckTest {
 public static class Harness {
     public static int Main(string[] args) {
+        if (args.Length > 0 && args[0] == "--own") return Own(args);
         foreach (string file in args) {
             string[] all = System.IO.File.ReadAllLines(file);
             string[] names = all[0].Split('|');
@@ -81,6 +87,48 @@ public static class Harness {
             System.Array.Copy(all, 2, log, 0, log.Length);
             VideoPlayerCheck.TraceReading r = VideoPlayerCheck.TraceReading.Read(log, names, created);
             System.Console.WriteLine(r.Verdict + "\t" + r.Detail + "\t" + r.Awaited + "\t" + string.Join("|", r.Played.ToArray()));
+        }
+        return 0;
+    }
+
+    // Which copies are the check's. A case file: line 1 the check's own
+    // process id; line 2 its folders, "|" between; then one line a process,
+    // "id<TAB>start ms<TAB>parent<TAB>command line" (as the watch notes it
+    // when it starts), or "live<TAB>id<TAB>command line" (read again before
+    // closing); then, after a line "---", the names in order ("|" between)
+    // and the app's log, read with the start times of the copies it kept.
+    // Out: "kept ids<TAB>their start offsets<TAB>verdict<TAB>detail".
+    static int Own(string[] args) {
+        for (int a = 1; a < args.Length; a++) {
+            string[] all = System.IO.File.ReadAllLines(args[a]);
+            int self = int.Parse(all[0]);
+            string[] folders = all[1].Split('|');
+            VideoPlayerCheck.ProcessWatch w = new VideoPlayerCheck.ProcessWatch("vp-check-test-no-such-process");
+            w.Stop();
+            System.DateTime t0 = new System.DateTime(2026, 12, 10, 12, 0, 0);
+            int i = 2;
+            for (; i < all.Length && all[i] != "---"; i++) {
+                string[] f = all[i].Split('\t');
+                if (f[0] == "live") { w.NoteCommandLine(int.Parse(f[1]), f[2]); continue; }
+                w.Record(int.Parse(f[0]), t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture)),
+                         int.Parse(f[2]), null, f[3].Length == 0 ? null : f[3]);
+            }
+            int[] own = w.Own(self, folders);
+            double[] offsets = own.Length > 0 ? w.StartOffsetsOf(own) : new double[0];
+            string verdict = "-", detail = "-";
+            if (i < all.Length) {
+                string[] names = all[i + 1].Split('|');
+                string[] log = new string[all.Length - i - 2];
+                System.Array.Copy(all, i + 2, log, 0, log.Length);
+                VideoPlayerCheck.TraceReading r = VideoPlayerCheck.TraceReading.Read(log, names, offsets);
+                verdict = r.Verdict; detail = r.Detail;
+            }
+            string[] ids = new string[own.Length], ms = new string[own.Length];
+            for (int k = 0; k < own.Length; k++) {
+                ids[k] = own[k].ToString();
+                ms[k] = offsets[k].ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            System.Console.WriteLine(string.Join(",", ids) + "\t" + string.Join(",", ms) + "\t" + verdict + "\t" + detail);
         }
         return 0;
     }
@@ -142,17 +190,7 @@ class Reader:
                 f.write(PWSH_RUNNER)
             self.mode = ("pwsh", runner)
 
-    def read(self, cases):
-        """cases: list of (names, created or None, log lines) -> list of (verdict, detail, awaited, played)."""
-        files = []
-        for i, (names, created, lines) in enumerate(cases):
-            path = os.path.join(self.work, "case-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
-            with open(path, "w", encoding="utf-8", newline="") as f:
-                f.write("|".join(names) + "\n")
-                f.write(("-" if created is None else ",".join("%g" % c for c in created)) + "\n")
-                for line in lines:
-                    f.write(line if line.endswith("\n") else line + "\n")
-            files.append(path)
+    def run(self, files):
         if self.mode is None:
             raise SystemExit("FAIL: no reader to run the cases with")
         if self.mode[0] == "mono":
@@ -165,8 +203,46 @@ class Reader:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
             raise SystemExit("FAIL: the reader did not run (%s): %s" % (self.mode[0], (r.stdout + r.stderr)[-800:]))
+        return r.stdout
+
+    def own(self, cases):
+        """cases: list of (self pid, folders, process lines, names or None, log lines)
+        -> list of (kept ids, their start offsets, verdict, detail)."""
+        files = []
+        for i, (me, folders, procs, names, lines) in enumerate(cases):
+            path = os.path.join(self.work, "own-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write("%d\n%s\n" % (me, "|".join(folders)))
+                for p in procs:
+                    f.write("\t".join(str(x) for x in p) + "\n")
+                if names is not None:
+                    f.write("---\n" + "|".join(names) + "\n")
+                    for line in lines:
+                        f.write(line + "\n")
+            files.append(path)
         out = []
-        for line in r.stdout.splitlines():
+        for line in self.run(["--own"] + files).splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4:
+                out.append(([int(x) for x in parts[0].split(",") if x], [int(x) for x in parts[1].split(",") if x],
+                            parts[2], parts[3]))
+        if len(out) != len(cases):
+            raise SystemExit("FAIL: the harness gave %d results for %d cases" % (len(out), len(cases)))
+        return out
+
+    def read(self, cases):
+        """cases: list of (names, created or None, log lines) -> list of (verdict, detail, awaited, played)."""
+        files = []
+        for i, (names, created, lines) in enumerate(cases):
+            path = os.path.join(self.work, "case-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write("|".join(names) + "\n")
+                f.write(("-" if created is None else ",".join("%g" % c for c in created)) + "\n")
+                for line in lines:
+                    f.write(line if line.endswith("\n") else line + "\n")
+            files.append(path)
+        out = []
+        for line in self.run(files).splitlines():
             parts = line.split("\t")
             if len(parts) == 4:
                 out.append((parts[0], parts[1], int(parts[2]), [p for p in parts[3].split("|") if p]))
@@ -302,6 +378,81 @@ def check_made_up(reader):
     expect("made-up log: the played list is the five, once each", got[3][3] == NAMES, repr(got[3][3]))
 
 
+# ---- which copies are the check's -----------------------------------------------------
+
+ME = 7000            # the check's own process
+SHELL = 4242         # another process the shell may hand the Open to (Explorer, say)
+EXE = "C:\\Program Files\\Video Player\\VideoPlayer.exe"
+SEL = "C:\\Users\\a\\AppData\\Local\\Temp\\x\\Selected files"
+SEL_SHORT = "C:\\Users\\a\\AppData\\Local\\Temp\\x\\SELECT~1"
+FOLDERS = [SEL, SEL_SHORT]
+HOLIDAY = '"%s" "C:\\Users\\a\\Videos\\Holiday.mp4"' % EXE   # a player the person opens meanwhile
+
+
+def check_copy(i, spacing, parent=ME, folder=SEL, name=None, quoted=True):
+    """(id, start ms, parent, command line) of the check's copy i: last name first, as handed over."""
+    name = name or list(reversed(NAMES))[i]
+    path = folder + "\\" + name
+    return (100 + i, i * spacing, parent, '"%s" %s' % (EXE, '"%s"' % path if quoted else path))
+
+
+def split_log():
+    e = [(40, 40.0, "Qt started"), (60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"),
+         (301, 301.0, "open: 1 item(s)"), (320, 320.0, "file asked of mpv: {F}Part 20.mp4"),
+         (1900, 1900.0, "files from outside wait for the rest of their batch: 300 ms"),
+         (2160, 2160.0, "batch complete"), (2161, 2161.0, "open: 4 item(s)")]
+    return log(e, folder=SEL)
+
+
+def own_cases():
+    """(name, case, kept ids, offsets or None, verdict or None, parts)."""
+    out = []
+    five = [check_copy(i, 15) for i in range(5)]
+    out.append(("the copies the check started count; a player opened meanwhile on another file does not",
+                (ME, FOLDERS, five[:2] + [(900, 20, SHELL, HOLIDAY)] + five[2:], NAMES, log(one_list(), folder=SEL)),
+                [100, 101, 102, 103, 104], None, "PASS", ["Windows started the 5 copies within 60 ms"]))
+    fb = [check_copy(i, 15, parent=SHELL) for i in range(5)]
+    out.append(("the shell started the copies elsewhere: those on the check's files count, a player opened "
+                "meanwhile by the same process on another file does not",
+                (ME, FOLDERS, fb[:3] + [(900, 35, SHELL, HOLIDAY)] + fb[3:], NAMES, log(one_list(), folder=SEL)),
+                [100, 101, 102, 103, 104], [0, 15, 30, 45, 60], "PASS", ["one list of 5", "Windows started the 5 copies within 60 ms"]))
+    sp = [check_copy(i, 450, parent=SHELL) for i in range(5)]
+    out.append(("the shell started the copies elsewhere and split the selection: still a FAIL, the player "
+                "opened meanwhile not among the copies",
+                (ME, FOLDERS, sp[:1] + [(900, 200, SHELL, HOLIDAY)] + sp[1:], NAMES, split_log()),
+                [100, 101, 102, 103, 104], [0, 450, 900, 1350, 1800], "FAIL",
+                ["not one list", "2 parts", "Windows started the 5 copies within 1800 ms (450, 450, 450, 450 ms apart)"]))
+    odd = [(900, 5, SHELL, '"%s"' % EXE),                                                  # no file at all
+           (901, 6, SHELL, '"%s" "%s 2\\Part 1.mp4"' % (EXE, SEL)),                      # a folder whose name only starts the same
+           (902, 7, SHELL, '"%s" "%s\\"' % (EXE, SEL)),                                  # the folder itself, no file in it
+           (903, 8, SHELL, '"%s" "D:\\Copies\\Selected files\\Part 1.mp4"' % EXE),   # the same folder name elsewhere
+           (904, 9, SHELL, ""),                                                           # quit before its command line was read
+           (905, 10, ME, ""),                                                             # the check's, quit before that: parent says so
+           (906, 11, SHELL, '"%s" "%s"' % (EXE, (SEL + "\\Part 3.mp4").lower())),        # Windows paths ignore case
+           (907, 12, SHELL, '"%s" "%s\\PART20~1.MP4"' % (EXE, SEL_SHORT)),              # short (8.3) names
+           (908, 13, SHELL, '%s %s\\Part 2.mp4' % (EXE.replace(" ", ""), SEL.replace("Selected files", "Sel"))),  # unquoted, other folder
+           (909, 14, SHELL, '"%s" %s\\Part 10.mp4' % (EXE, SEL))]                       # unquoted, the check's folder
+    out.append(("only a file in the check's own folder makes a copy the check's",
+                (ME, FOLDERS, odd, None, []), [905, 906, 907, 909], None, None, []))
+    live = [(910, 1, SHELL, ""), (911, 2, SHELL, ""), ("live", 910, '"%s" "%s\\Part 1.mp4"' % (EXE, SEL)),
+            ("live", 911, HOLIDAY), ("live", 999, '"%s" "%s\\Part 2.mp4"' % (EXE, SEL))]
+    out.append(("before closing: a command line read again from Windows' list counts; one the watch never saw does not",
+                (ME, FOLDERS, live, None, []), [910], None, None, []))
+    out.append(("no folder known yet: only the parent counts",
+                (ME, [], [check_copy(0, 0, parent=SHELL), check_copy(1, 5)], None, []), [101], None, None, []))
+    return out
+
+
+def check_own(reader):
+    found = own_cases()
+    got = reader.own([c for _, c, _, _, _, _ in found])
+    for (name, _, ids, offsets, verdict, parts), (gids, goffsets, v, detail) in zip(found, got):
+        ok = gids == ids and (offsets is None or goffsets == offsets)
+        if verdict is not None:
+            ok = ok and v == verdict and all(p in detail for p in parts)
+        expect("copies: " + name, ok, "kept %r at %r; %s: %s" % (gids, goffsets, v, detail))
+
+
 # ---- recorded and live logs of the real app ----------------------------------------------
 
 def fixture_cases():
@@ -413,11 +564,22 @@ def check_script_text(text):
         expect("the script gives the copies %s" % env, ("$env:%s = " % env) in text)
     expect("the script never sets VP_PLAIN_OPEN (the copies open as Explorer's would)",
            "Remove-Item env:VP_PLAIN_OPEN" in text and "$env:VP_PLAIN_OPEN =" not in text)
-    # A player the person opens meanwhile is not the check's: it counts and
-    # closes only the copies the shell started from its own process.
-    expect("the script counts and closes only the copies it started",
-           text.count("$started = @(Own-Ids $watch)") == 1 and "$ids = @(Own-Ids $watch)" in text
-           and "$watch.ParentOf($_) -eq $PID" in text)
+    # A player the person opens meanwhile is not the check's: it counts the
+    # copies by ProcessWatch.Own (run above), and closes them by it too, with
+    # the command lines read again from Windows' own process list.
+    own_ids = re.search(r"^function Own-Ids\(\$watch\) \{\n(.*?)\n\}$", text, re.S | re.M)
+    own_now = re.search(r"^function Own-Now\(\$watch\) \{\n(.*?)\n\}$", text, re.S | re.M)
+    expect("the script counts and closes only its own copies, by the choice tested here",
+           own_ids is not None and own_ids.group(1).strip() == "return @($watch.Own($PID, [string[]]$script:OwnFolders))"
+           and own_now is not None and "Get-CimInstance Win32_Process" in own_now.group(1)
+           and "$watch.NoteCommandLine(" in own_now.group(1) and "return @(Own-Ids $watch)" in own_now.group(1)
+           and text.count("$ids = @(Own-Ids $watch)") == 1 and text.count("$started = @(Own-Now $watch)") == 1
+           and text.count("Own-Ids $watch") == 2 and "foreach ($id in $started)" in text)
+    expect("the script knows its own folder, by long and short name, before it opens anything",
+           re.search(r"\$sel = Join-Path \$WorkDir 'Selected files'\n(?:.*\n){2}\s*\$OwnFolders = @\(\$sel\)\n"
+                     r"\s*\$short = \[VideoPlayerCheck\.ProcessWatch\]::ShortPath\(\$sel\)\n"
+                     r"\s*if \(\$short -and \$short -ne \$sel\) \{ \$OwnFolders \+= \$short \}", text) is not None
+           and text.index("$OwnFolders = @($sel)") < text.index("$watch = New-Object VideoPlayerCheck.ProcessWatch"))
 
 
 def check_pwsh_parse(work):
@@ -455,6 +617,7 @@ def main():
         else:
             print("reader compiled with %s" % reader.mode[0])
             check_made_up(reader)
+            check_own(reader)
             check_fixtures(reader)
             if args.app:
                 check_live(reader, args.app, work, args.record)

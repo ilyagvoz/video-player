@@ -35,8 +35,11 @@
   (VP_INSTANCE_KEY), so your player's settings and an open player are
   never touched; a first probe (a small .cmd file opened the same way)
   shows that the shell passes them on. If it doesn't, nothing is opened,
-  and the result is NOT TESTED. The copies the check started are closed
-  at the end (asked first, then ended after 10 s).
+  and the result is NOT TESTED. Only the check's own copies are counted
+  and closed at the end (asked first, then ended after 10 s): those the
+  shell started from this check's own process, and those whose command
+  line names a file in this run's own Selected files folder. A player
+  you open meanwhile, on any other file, is neither counted nor closed.
 
   Never hangs: the shell call has 20 s, the files 45 s, the close 10 s.
   Plain ASCII, for Windows PowerShell 5.1 (the C# part is C# 5).
@@ -282,13 +285,15 @@ public static class ExplorerOpen {
 }
 
 // Notes each process of a name that starts while it watches, with the
-// time Windows created it: the copies that hand their file over live only
-// a moment, so it looks every 5 ms.
+// time Windows created it, the process that started it and its command
+// line: the copies that hand their file over live only a moment, so it
+// looks every 5 ms.
 public sealed class ProcessWatch {
     readonly string name;
     readonly Dictionary<int, DateTime> seen = new Dictionary<int, DateTime>();
     readonly Dictionary<int, string> paths = new Dictionary<int, string>();
     readonly Dictionary<int, int> parents = new Dictionary<int, int>();
+    readonly Dictionary<int, string> commandLines = new Dictionary<int, string>();
     readonly DateTime from;
     volatile bool stop;
     Thread thread;
@@ -316,7 +321,8 @@ public sealed class ProcessWatch {
                     string path = null;
                     try { path = p.MainModule.FileName; } catch { }
                     int parent = ParentPid(p.Id);
-                    lock (seen) { paths[p.Id] = path; parents[p.Id] = parent; }
+                    string commandLine = CommandLineNow(p.Id);
+                    lock (seen) { paths[p.Id] = path; parents[p.Id] = parent; commandLines[p.Id] = commandLine; }
                 } catch { }
             }
             Thread.Sleep(5);
@@ -394,6 +400,98 @@ public sealed class ProcessWatch {
 
     public string PathOf(int id) {
         lock (seen) { string p; return paths.TryGetValue(id, out p) ? p : null; }
+    }
+
+    // Its command line as noted when it started (null: unknown).
+    public string CommandLineOf(int id) {
+        lock (seen) { string c; return commandLines.TryGetValue(id, out c) ? c : null; }
+    }
+
+    // A command line read later, from Windows' own process list
+    // (Win32_Process), for a copy that still runs: it wins over the one
+    // noted at the start, which a copy that quits at once may not have.
+    public void NoteCommandLine(int id, string commandLine) {
+        if (string.IsNullOrEmpty(commandLine)) return;
+        lock (seen) { if (seen.ContainsKey(id)) commandLines[id] = commandLine; }
+    }
+
+    // Notes a process as if the watch had seen it start (start: when
+    // Windows created it). For the step's tests, which have no Windows.
+    public void Record(int id, DateTime start, int parent, string path, string commandLine) {
+        lock (seen) { seen[id] = start; paths[id] = path; parents[id] = parent; commandLines[id] = commandLine; }
+    }
+
+    // The check's own copies, oldest first: those that the process self
+    // (this check) started, and those whose command line names a file in
+    // one of folders (this run's own "Selected files" folder, by its long
+    // and short name), in case the shell handed the Open to another
+    // process. A player that someone opens meanwhile has neither: it is
+    // never counted, and never closed.
+    public int[] Own(int self, string[] folders) {
+        int[] ids = Ids();
+        List<int> own = new List<int>();
+        foreach (int id in ids) {
+            if (ParentOf(id) == self || NamesFileIn(CommandLineOf(id), folders)) own.Add(id);
+        }
+        return own.ToArray();
+    }
+
+    // Whether a command line names a file inside one of these folders.
+    public static bool NamesFileIn(string commandLine, string[] folders) {
+        if (string.IsNullOrEmpty(commandLine) || folders == null) return false;
+        string line = commandLine.Replace('/', '\\');
+        foreach (string f in folders) {
+            if (string.IsNullOrEmpty(f)) continue;
+            string dir = f.Replace('/', '\\').TrimEnd('\\') + "\\";
+            if (dir.Length < 4) continue;   // never a whole drive
+            int at = 0;
+            while ((at = line.IndexOf(dir, at, StringComparison.OrdinalIgnoreCase)) >= 0) {
+                int after = at + dir.Length;   // a file's name must follow, not only the folder
+                if (after < line.Length && line[after] != '"' && line[after] != ' ') return true;
+                at = after;
+            }
+        }
+        return false;
+    }
+
+    // Windows' short (8.3) name of a path, or null.
+    public static string ShortPath(string path) {
+        try {
+            StringBuilder sb = new StringBuilder(1024);
+            int n = GetShortPathNameW(path, sb, sb.Capacity);
+            return n > 0 && n < sb.Capacity ? sb.ToString() : null;
+        } catch { return null; }
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetShortPathNameW(string longPath, StringBuilder shortPath, int size);
+
+    // A process's command line (Windows 8.1 and later), or null.
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationProcess(IntPtr process, int infoClass, IntPtr info, int length, out int returned);
+
+    static string CommandLineNow(int pid) {
+        IntPtr h = IntPtr.Zero;
+        IntPtr buf = IntPtr.Zero;
+        try {
+            h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return null;
+            int size = 0;
+            NtQueryInformationProcess(h, 60, IntPtr.Zero, 0, out size);   // ProcessCommandLineInformation
+            if (size <= 0 || size > 1 << 20) return null;
+            buf = Marshal.AllocHGlobal(size);
+            if (NtQueryInformationProcess(h, 60, buf, size, out size) != 0) return null;
+            int bytes = Marshal.ReadInt16(buf) & 0xFFFF;              // UNICODE_STRING.Length
+            IntPtr text = Marshal.ReadIntPtr(buf, IntPtr.Size);       // .Buffer, after Length, MaximumLength and padding
+            if (text == IntPtr.Zero || bytes == 0) return null;
+            return Marshal.PtrToStringUni(text, bytes / 2);
+        } catch {
+            return null;
+        } finally {
+            if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+            if (h != IntPtr.Zero) CloseHandle(h);
+        }
     }
 }
 
@@ -553,13 +651,26 @@ function Done($verdict, $why) {
 }
 
 # The copies this check started: those the shell started from this
-# script's own process; if it started none from here (it handed the Open to
-# another process), every copy of the player that started meanwhile.
+# script's own process, and those whose command line names a file in this
+# run's own "Selected files" folder (if the shell handed the Open to another
+# process). Any other copy of the player that starts meanwhile, like one you
+# open yourself, is neither counted nor closed. The watch notes each copy's
+# parent, start time and command line the moment it starts: the copies that
+# hand their file over live only a moment.
+$OwnFolders = @()
 function Own-Ids($watch) {
-    $all = @($watch.Ids())
-    $byUs = @($all | Where-Object { $watch.ParentOf($_) -eq $PID })
-    if ($byUs.Count) { return $byUs }
-    return $all
+    return @($watch.Own($PID, [string[]]$script:OwnFolders))
+}
+
+# The same, for closing: the command lines of the copies still running, read
+# again from Windows' own process list, win over those noted at the start.
+function Own-Now($watch) {
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='VideoPlayer.exe'" -ErrorAction Stop)) {
+            $watch.NoteCommandLine([int]$p.ProcessId, [string]$p.CommandLine)
+        }
+    } catch { }
+    return @(Own-Ids $watch)
 }
 
 function Read-Shared($path) {
@@ -605,6 +716,10 @@ try {
     # biggest-first order leaves name order), made out of name order.
     $sel = Join-Path $WorkDir 'Selected files'
     [void][System.IO.Directory]::CreateDirectory($sel)
+    # A copy is the check's if it names a file in here (by either name).
+    $OwnFolders = @($sel)
+    $short = [VideoPlayerCheck.ProcessWatch]::ShortPath($sel)
+    if ($short -and $short -ne $sel) { $OwnFolders += $short }
     foreach ($name in 'Part 3.mp4', 'Part 10.mp4', 'Part 1.mp4', 'Part 20.mp4', 'Part 2.mp4') {
         [System.IO.File]::Copy($Clip, (Join-Path $sel $name), $true)
     }
@@ -695,8 +810,13 @@ try {
     $watch.Stop()
     $ids = @(Own-Ids $watch)
     $started = $ids
-    if ($ids.Count -and $watch.ParentOf($ids[0]) -ne $PID) {
-        [void]$Notes.Add('note: Explorer open: the shell started the copies from another process than this check''s, so any copy of this player that started meanwhile counted as the check''s')
+    $byFile = @($ids | Where-Object { $watch.ParentOf($_) -ne $PID })
+    if ($byFile.Count) {
+        [void]$Notes.Add("note: Explorer open: the shell started $($byFile.Count) of the copies from another process than this check's; they counted as the check's because their command line names a file of its own Selected files folder")
+    }
+    $others = @($watch.Ids()).Count - $ids.Count
+    if ($others -gt 0) {
+        [void]$Notes.Add("note: Explorer open: $others other copy(ies) of Video Player started meanwhile, not on this check's files; they were neither counted nor closed")
     }
     $ours = @($ids | Where-Object { $p = $watch.PathOf($_); -not $p -or (Same-Path $p $AppExe) })
     $created = $null
@@ -725,7 +845,7 @@ try {
         $Result = @('ERROR', "stopped by an error at line $($_.InvocationInfo.ScriptLineNumber): $_")
     }
 } finally {
-    if ($watch) { try { $watch.Stop() } catch { } ; $started = @(Own-Ids $watch) }
+    if ($watch) { try { $watch.Stop() } catch { } ; $started = @(Own-Now $watch) }
     # The copies this check started: asked to close (the window saves its
     # size to this run's own settings), then ended after 10 s.
     $left = @()
