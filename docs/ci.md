@@ -36,24 +36,29 @@ Measured on GitHub on 10 December 2026 (pull request 209), job time from
 start to end. GitHub's runner for this repository has 4 cores
 (`ubuntu24 20261129.29.1`).
 
-| Step | CI, before | CI, snapshot made | Formats, before | Formats, snapshot made |
-|---|---|---|---|---|
-| Install the packages | 33-57 s | 64 s (apt 54 s, snapshot 10 s) | 43-55 s | 46 s (apt 38 s, snapshot 8 s) |
-| Build (formats: also make the clips) | 20-55 s | 24 s | 16-36 s | 13 s |
-| Tests (CI) / play every clip (formats) | 90-109 s | 97 s | 70-75 s | 70 s |
-| **Whole job** | **2 min 37 s-3 min 54 s** | **3 min 43 s** | **2 min 29 s-3 min 4 s** | **2 min 23 s** |
+| Step | CI, before | CI, snapshot made | CI, snapshot unpacked | Formats, before | Formats, snapshot made | Formats, snapshot unpacked |
+|---|---|---|---|---|---|---|
+| Restore the snapshot | - | - | 2 s | - | - | 9 s |
+| Install the packages | 33-57 s | 64 s (apt 54 s, snapshot 10 s) | 2 s | 43-55 s | 46 s (apt 38 s, snapshot 8 s) | 1 s |
+| Build (formats: also make the clips) | 20-59 s | 24 s | 62 s | 16-36 s | 13 s | 29 s |
+| Tests (CI) / play every clip (formats) | 90-119 s | 97 s | 113 s | 70-84 s | 70 s | 70 s |
+| **Whole job** | **2 min 37 s-3 min 56 s** | **3 min 43 s** | **3 min 11 s** | **2 min 26 s-3 min 4 s** | **2 min 23 s** | **2 min 7 s** |
 
-"Before" is `main` and the pull requests of 10 December (#203-#205); the
-build takes longer when a change touches a header many files include.
-"Snapshot made" is the first run on a runner image (or after the package
-list or `scripts/ci/apt-install.sh` changed): apt installs, then the
-snapshot is made. Later runs on the same image unpack the snapshot instead
-(measured in pull request 209's description).
+"Before" is `main` and the pull requests of 10 December (#203-#205, and
+`main` after #205, whose CI job took 3 min 56 s). The build takes longer when
+a change touches a header that many files include, or after `main` was
+merged in (the "snapshot unpacked" run above). "Snapshot made" is the first
+run on a runner image (or after the package list or
+`scripts/ci/apt-install.sh` changed): apt installs, then the snapshot is
+made. Later runs on the same image unpack it instead; more runs are in
+pull request 209's description.
 
-The tests are what is left. They keep the 4 cores busy (about 80 %, with
-`ctest -j 12`): a build with optimisation (`-O1`), three shares instead
-of two for the long window tests, and fewer llvmpipe threads each made no
-difference to the time locally.
+The tests are what is left. They keep the 4 cores busy (about 80 % on
+average with `ctest -j 12`, near 100 % in the middle), and about half of
+that is Mesa's software OpenGL (llvmpipe) drawing the video in the window
+tests. A build with optimisation (`-O1`), three shares instead of two for
+the long window tests, and fewer llvmpipe threads (`LP_NUM_THREADS=0`) each
+made no difference to the time, measured locally on 4 cores.
 
 How the time is kept down, all inside the one job:
 
@@ -85,6 +90,8 @@ How the time is kept down, all inside the one job:
   down, so four it is. FFmpeg makes the clips while the app builds.
 - **The packages come from a snapshot** of an earlier install on the same
   runner image (below): a few seconds instead of 33-57 s of apt and dpkg.
+- **CI links with mold** (`-fuse-ld=mold`): linking the ~25 test programs
+  and the app took GNU ld about 5 s of the build on 4 cores, mold about 1 s.
 - **Resource code stays in the compiler cache.** rcc writes each resource
   file's date into the code it makes, and a checkout gives every file a new
   date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so
