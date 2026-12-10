@@ -530,6 +530,11 @@ private slots:
 
     // --- 3. With the player ---------------------------------------------------
 
+    // Paused here and in the tests below that read the trimmed size: with
+    // no picture shown (a headless player), the newer mpv of the Windows
+    // build at times holds the new size back while it plays (seen under
+    // Wine: no report in 20 s); paused, mpv redraws at once. Fit while
+    // playing, with a picture, is tst_window_size's fitTrimsBarsInThePicture.
     void trimShowsThePictureAndEndsWithTheFile()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -537,6 +542,7 @@ private slots:
         PictureTrim trim(&player);
         player.load(media("bars_letterbox.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        player.pause();
         QCOMPARE(player.videoSize(), k169);   // as stored: opening trims nothing
         QCOMPARE(player.videoFrameSize(), k169);
         QCOMPARE(player.videoCrop(), QRect(QPoint(0, 0), k169));
@@ -564,6 +570,7 @@ private slots:
         // The next file starts as stored.
         player.load(media("bars_pillarbox.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        player.pause();
         QCOMPARE(player.videoSize(), k169);
         QVERIFY(!player.isPictureTrimmed());
         COMPARE_MARGINS(trim.trim(), QMargins());
@@ -680,6 +687,53 @@ private slots:
         QVERIFY(!player.isPictureTrimmed());
     }
 
+    // A crop set for the file as it opened, as the player sets one that a
+    // file's container names (mpv's file-local video-crop, here the whole
+    // frame, as after a filter that cut it): the trim neither looks nor
+    // replaces it, and taking a trim off leaves it. The next file, with no
+    // such crop, is trimmed as usual, and its trim is the trim's own.
+    void trimLeavesACropSetForTheFile()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        PictureTrim trim(&player);
+        player.load(media("bars_letterbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QVERIFY(!player.isVideoCropSetForFile());
+        const QString fileCrop = QStringLiteral("640x360+0+0");
+        player.setMpvProperty(QStringLiteral("file-local-options/video-crop"), fileCrop);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoCropSetForFile(), 5000);
+
+        QVERIFY(trim.prepare());   // ready at once: no look
+        QVERIFY(!trim.isPreparing());
+        COMPARE_MARGINS(trim.trim(), QMargins());
+        QVERIFY(!player.setPictureTrim(QRect(0, 47, 640, 266)));
+        QVERIFY(!player.isPictureTrimmed());
+        QVERIFY(player.setPictureTrim(QRect()));
+        QTest::qWait(200);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-crop")).toString(), fileCrop);
+        QCOMPARE(player.videoSize(), k169);
+
+        // The next file: mpv puts video-crop back as it was before the last.
+        player.load(media("bars_letterbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isVideoCropSetForFile(), 5000);
+        player.pause();
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QVERIFY(!trim.prepare());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QVERIFY(player.isPictureTrimmed());
+        const QMargins t = trim.trim();
+        QVERIFY2(t.top() > 0 && t.bottom() > 0, qPrintable(describe(t)));
+        QCOMPARE(player.videoSize(), QSize(640, 360 - t.top() - t.bottom()));
+        // mpv says the trim back as the player set it: it is the trim's
+        // own, not a crop set for the file.
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-crop")).toString(),
+                 QStringLiteral("640x%1+0+%2").arg(360 - t.top() - t.bottom()).arg(t.top()));
+        QTest::qWait(200);
+        QVERIFY(!player.isVideoCropSetForFile());
+    }
+
     // The trim of bars_change.mp4 that the first round makes is taken off
     // when a later frame shows picture where the bars were.
     void trimComesOffWhenTheBarsGo()
@@ -689,6 +743,7 @@ private slots:
         PictureTrim trim(&player);
         player.load(media("bars_change.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        player.pause();
         QSignalSpy ready(&trim, &PictureTrim::ready);
         QVERIFY(!trim.prepare());
         QSignalSpy changed(&trim, &PictureTrim::trimChanged);

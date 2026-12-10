@@ -98,10 +98,12 @@ bool PictureTrim::prepare()
         return true;
     }
     const QRect whole(QPoint(0, 0), m_frameSize);
-    if (m_player->videoCrop().isValid() && m_player->videoCrop() != whole) {
-        // The file asks for a crop of its own (an MKV's PixelCrop): shown
-        // as that crop has it, not trimmed. Both would be mpv's video-crop,
-        // and the trim, taken off, would leave the file's crop off too.
+    if ((m_player->videoCrop().isValid() && m_player->videoCrop() != whole) || m_player->isVideoCropSetForFile()) {
+        // The file asks for a crop of its own (an MKV's PixelCrop, or one
+        // its container names that the player sets as the file opens):
+        // shown as that crop has it, not trimmed. Both would be mpv's
+        // video-crop, and the trim, taken off, would leave the file's crop
+        // off too.
         qInfo("Fit: the file crops its own picture: no look for bars");
         m_looked = true;
         return true;
@@ -186,8 +188,11 @@ bool PictureTrim::apply(const blackbars::Decision &decision)
     qInfo("Fit: showing %s of the %dx%d frames (bars: %d,%d,%d,%d)",
           crop.isValid() ? qPrintable(describe(crop)) : "all", m_frameSize.width(), m_frameSize.height(),
           decision.bars.left(), decision.bars.top(), decision.bars.right(), decision.bars.bottom());
+    if (!m_player->setPictureTrim(crop)) {
+        qInfo("Fit: the file's own crop stays: no trim");
+        return false;
+    }
     m_applied = crop;
-    m_player->setPictureTrim(crop);
     return true;
 }
 

@@ -59,6 +59,7 @@ enum PropertyId : quint64 {
     PropVideoParams,
     PropHwdecCurrent,
     PropEofReached,
+    PropVideoCrop,
 };
 static_assert(PropDuration == MpvPlayer::kLengthReportId);
 static_assert(PropVideoParams == MpvPlayer::kVideoSizeReportId);
@@ -440,6 +441,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
     mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoCrop, "video-crop", MPV_FORMAT_STRING);
     if (mode == Mode::Render)
         mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
 
@@ -1927,6 +1929,11 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         if (prop->format == MPV_FORMAT_STRING && prop->data)
             onHwdecCurrent(QString::fromUtf8(*static_cast<char **>(prop->data)));
         break;
+    case PropVideoCrop:
+        m_videoCropOption = prop->format == MPV_FORMAT_STRING && prop->data
+                                ? QString::fromUtf8(*static_cast<char **>(prop->data))
+                                : QString();
+        break;
     default:
         break;
     }
@@ -1978,7 +1985,7 @@ void MpvPlayer::applyVideoParams(const mpv_node *params)
     updateVideoSize(size);
 }
 
-void MpvPlayer::setPictureTrim(const QRect &crop)
+bool MpvPlayer::setPictureTrim(const QRect &crop)
 {
     // mpv's video-crop: "WxH+X+Y" in the frame's pixels; empty is none, so
     // a crop of the file's own applies again.
@@ -1986,9 +1993,16 @@ void MpvPlayer::setPictureTrim(const QRect &crop)
                               ? QStringLiteral("%1x%2+%3+%4").arg(crop.width()).arg(crop.height()).arg(crop.x()).arg(crop.y())
                               : QString();
     if (value.isEmpty() && !m_pictureTrimmed)
-        return;
+        return true;
+    // A crop set for the file as it opened (its container's) stays: the
+    // trim would take its place, and taken off, leave the file uncropped.
+    if (!value.isEmpty() && !m_pictureTrimmed && isVideoCropSetForFile())
+        return false;
     m_pictureTrimmed = !value.isEmpty();
+    if (m_pictureTrimmed)
+        m_pictureTrimValue = value;
     setMpvProperty(QStringLiteral("video-crop"), value);
+    return true;
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)

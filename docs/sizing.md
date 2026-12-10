@@ -250,10 +250,13 @@ first, then fits the window to the picture that is left.
   on hardware-decoded ones FFmpeg's crop only marks the frame, and the
   renderer crops anyway: the margin works for both.)
 - **A file that crops its own picture** (Matroska's `PixelCrop`, which
-  mpv applies): not trimmed, and fitted as its crop shows it. The trim and
-  that crop would both be mpv's `video-crop`. Files whose frames reach mpv
-  in another size than the look finds them (a crop filter in the player)
-  are not trimmed either.
+  mpv applies, or a crop its container names that the player sets as the
+  file opens): not trimmed, and fitted as its crop shows it. The trim and
+  that crop would both be mpv's `video-crop`: the trim never replaces a
+  `video-crop` set for the file, and taking a trim off never clears one
+  (`MpvPlayer::isVideoCropSetForFile()`). Files whose frames reach mpv in
+  another size than the look finds them (a crop filter in the player) are
+  not trimmed either.
 
 Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
 

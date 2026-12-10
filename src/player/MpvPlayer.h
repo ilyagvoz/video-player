@@ -148,9 +148,20 @@ public:
     /// once, paused too, and reports the new size (videoSizeChanged()). A
     /// null `crop` shows the frames whole again. The trim ends by itself
     /// when another file is loaded, or playback stops.
-    void setPictureTrim(const QRect &crop);
+    /// Returns false, and changes nothing, for a trim of a file whose crop
+    /// is set otherwise (isVideoCropSetForFile()).
+    bool setPictureTrim(const QRect &crop);
     /// A trim set by setPictureTrim() is in force.
     bool isPictureTrimmed() const { return m_pictureTrimmed; }
+    /// mpv's video-crop was set for the file playing now by something other
+    /// than setPictureTrim(): a crop that the file's container names, set
+    /// as the file opens (with a video filter that cuts the frames first).
+    /// The trim leaves such a file alone: it neither replaces nor clears
+    /// that crop.
+    bool isVideoCropSetForFile() const
+    {
+        return !m_videoCropOption.isEmpty() && m_videoCropOption != m_pictureTrimValue;
+    }
     /// videoSize() is the size of the file playing now. False from load(),
     /// and from the start of each next file, until that file's first picture
     /// is shown (or it turns out to have none), when videoSizeSettled()
@@ -488,6 +499,8 @@ private:
     QSize m_videoFrameSize;            // videoFrameSize()
     QRect m_videoCrop;                 // videoCrop()
     bool m_pictureTrimmed = false;     // setPictureTrim() is in force
+    QString m_videoCropOption;         // mpv's video-crop, as last reported
+    QString m_pictureTrimValue;        // the last video-crop setPictureTrim() set
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
