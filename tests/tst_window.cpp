@@ -1293,7 +1293,18 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(title->text(), QStringLiteral("Drop videos or a folder here"), 5000);
         QVERIFY(openButtonsShown());
         m_window->undoClear();
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 5000);
+        QCOMPARE(m_window->playlist()->count(), 2);
+        // Undo puts the files back before it picks their row, so the screen
+        // waits for the whole change: never "2 files in the playlist" on the
+        // way, and the failed file's name at the next turn of the event loop,
+        // long before mpv has anything to say. Counted in turns, not ms.
+        QVERIFY2(title->text() != QStringLiteral("2 files in the playlist"), "the list's count before its row");
+        for (int turn = 0; turn < 5 && title->text() != QStringLiteral("Can't play last broken.mp4"); ++turn) {
+            QCoreApplication::processEvents();
+            QVERIFY2(title->text() != QStringLiteral("2 files in the playlist"), "the list's count before its row");
+        }
+        QCOMPARE(title->text(), QStringLiteral("Can't play last broken.mp4"));
+        QVERIFY(empty->isVisible());
         showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
 
         // The failed row deleted: the list is still there.

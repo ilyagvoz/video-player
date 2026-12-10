@@ -540,6 +540,32 @@ private slots:
         // The controls stay up while the pointer is on it.
         QTest::qWait(300);
         QVERIFY(m_window->controlsShown());
+        // It stays open under the resting pointer, well past its close delay
+        // (0.4 s, kPopupCloseMs in ControlBar.cpp).
+        QTest::qWait(700);
+        QVERIFY2(popup->isVisible(), "closed under the pointer");
+
+        // A drag that strays out of it for a while: it stays open and the
+        // handle stays held; let go out there, it closes and nothing is held.
+        QTest::mousePress(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 2));
+        QVERIFY(upright->isSliderDown());
+        const QPoint away(m_window->width() / 2, m_window->height() / 3);
+        QTest::mouseMove(m_window.get(), away);        // the drag's move (a held button: no real pointer move)
+        QCursor::setPos(m_window->mapToGlobal(away));  // and the real pointer
+        QTest::qWait(700);
+        QVERIFY2(popup->isVisible() && upright->isSliderDown(), "closed in the middle of a drag");
+        QTest::mouseRelease(upright, Qt::LeftButton, {}, upright->mapFrom(m_window.get(), away));
+        QVERIFY(!upright->isSliderDown());
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->isVisible(), 3000);
+
+        // Back to the button and up into the pop-up with the real pointer:
+        // the path from one to the other keeps it open.
+        QTest::mouseMove(button, QPoint(button->width() / 2, button->height() / 2));
+        QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible(), 3000);
+        QTest::mouseMove(upright, QPoint(upright->width() / 2, upright->height() - 2));
+        QTest::mouseMove(upright, QPoint(upright->width() / 2, upright->height() / 2));
+        QTest::qWait(700);
+        QVERIFY2(popup->isVisible(), "closed on the way from the button into it");
 
         // Away onto the picture: it closes.
         QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2, m_window->height() / 3));
