@@ -611,8 +611,13 @@ def quit_app(w, p):
 # Films with black bars stored in the picture (docs/sizing.md, "Bars inside
 # the picture"), from tests/data: Fit trims them, and the window takes the
 # shape of the picture without them (shapes as found on Linux: the bars and
-# 2 rows or columns more, give or take the encoder's dim edge row).
-BAR_CLIPS = [("bars_letterbox.mp4", 640 / 266), ("bars_pillarbox.mp4", 477 / 360)]
+# 2 rows or columns more, give or take the encoder's dim edge row), and the
+# seconds to wait after the fit before the picture is checked: for the
+# 10-bit HEVC clip, until the look's second round has met its uneven edge
+# (2 and 1 rows more, within the margin cut beyond the bars: the trim and
+# the window stay, with no thin black line at the top and bottom).
+BAR_CLIPS = [("bars_letterbox.mp4", 640 / 266, 0), ("bars_pillarbox.mp4", 477 / 360, 0),
+             ("bars_edge_hevc10.mkv", 640 / 266, 10)]
 TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "data")
 
 
@@ -715,7 +720,7 @@ def phase_bars(a):
     the size that the window phase saved stays its own."""
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
-    for c, shape in BAR_CLIPS:
+    for c, shape, settle in BAR_CLIPS:
         p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
         w = find_window(30)
         if not w:
@@ -748,6 +753,11 @@ def phase_bars(a):
         ok, d = onscreen(w)
         log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
         quiet(2.8)
+        if settle:
+            time.sleep(settle)
+            g2 = geom(w)
+            log(g2 == g, f"Fit {c}: the window keeps its size while the look goes on", f"{g2} vs {g}")
+            g = g2
         img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
         e = edge_black(img)
         got = g[2] / g[3]
