@@ -248,5 +248,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
 | hdr_pq_untagged.mkv | hdr_pq's picture and HDR10 metadata with every colour tag lost, in the stream and the MKV |
 | hdr_pq_untagged_pixelcrop.mkv | hdr_pq_untagged.mkv with a Matroska PixelCrop of 20 rows top and bottom (`mkvmerge -o hdr_pq_untagged_pixelcrop.mkv --cropping 0:0,20,0,20 hdr_pq_untagged.mkv`): shows 320x140, as HDR10 (tst_player) |
+| hdr_pq_untagged_wide_pixelcrop.mkv | the same crop with a display size of 480x180 (`mkvmerge -o hdr_pq_untagged_wide_pixelcrop.mkv --display-dimensions 0:480x180 --cropping 0:0,20,0,20 hdr_pq_untagged.mkv`): pixels half again as wide, shows 480x140 (tst_player) |
+| hdr_pq_untagged_pasp_clap.mp4 | hdr_pq_untagged.mkv's stream in MP4 with 3:2 pixels and a 280x140 clean aperture from the container (`ffmpeg -i hdr_pq_untagged.mkv -c copy -bsf:v hevc_mp4toannexb u.hevc`, then `MP4Box -add u.hevc:fps=25:par=3:2:clap=280,1,140,1,0,1,0,1 -new hdr_pq_untagged_pasp_clap.mp4`): shows 420x140 (tst_player) |
 | hdr_sdr10_untagged.mkv | the SDR picture as 10-bit HEVC with no colour tags and no HDR metadata (BT.601 matrix, as mpv assumes for its size) |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |

@@ -1955,52 +1955,53 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
     const auto stillThisFile = [this, generation, loads, stops] {
         return generation == m_fileGeneration && loads == m_nextLoadToken && stops == m_stops;
     };
-    readMpvProperty(QStringLiteral("current-tracks/video/dolby-vision-profile"), this,
-                    [this, stillThisFile, decoderParams](const QVariant &dolbyVision) {
-        if (!stillThisFile())
+    // Everything the decision needs is asked for at once, and the filter is
+    // written when the last answer is in: one look at the file, with no
+    // later question whose answer could come after mpv has moved on. The
+    // file may have filters of its own already (a container's crop, set
+    // before it opened: LocalStreams.cpp), and the picture's shape is
+    // mpv's own (`video-params`: the container's pixel shape and crop mark
+    // on top of the decoder's).
+    struct Answers {
+        QVariant dolbyVision, filters, videoParams, videoCrop;
+        int waiting = 4;
+    };
+    const auto answers = std::make_shared<Answers>();
+    const auto decide = [this, stillThisFile, decoderParams, answers] {
+        if (--answers->waiting > 0 || !stillThisFile())
             return;
-        const QString filter = playback::untaggedHdr10Filter(decoderParams, dolbyVision.isValid());
+        const QString filter = playback::untaggedHdr10Filter(decoderParams, answers->dolbyVision.isValid());
         if (filter.isEmpty())
             return;
-        // The file may have filters of its own already (a container's crop,
-        // set before it opened: LocalStreams.cpp): the colours go after them,
-        // so they see the frame as cut. Read without waiting, like the rest.
-        readMpvProperty(QStringLiteral("vf"), this,
-                        [this, stillThisFile, filter, decoderParams](const QVariant &current) {
-            if (!stillThisFile())
-                return;
-            const auto apply = [this, filter](QVariantList filters, const QString &shape) {
-                const QString withShape = filter + shape;
-                emit logMessage(QStringLiteral("info"),
-                                QStringLiteral("[player] colours: HDR10 data but no colour tags; shown as HDR10 (%1)")
-                                    .arg(withShape));
-                // For this file only: mpv applies the file-local option at
-                // once, puts the filter list back when the file ends, and
-                // refuses the write when no file is playing, so the filter
-                // never outlives it.
-                filters.append(playback::mpvFilterEntry(withShape));
-                setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
-            };
-            const QVariantList filters = current.toList();
-            const bool cut = std::any_of(filters.cbegin(), filters.cend(), [](const QVariant &entry) {
-                return entry.toMap().value(QStringLiteral("name")).toString() == QLatin1String("lavfi-crop");
-            });
-            if (!cut) {
-                apply(filters, {});
-                return;
-            }
-            // After a container's crop filter, the colour filter would
-            // squash the cut picture (playback::keepCroppedShapeOptions()):
-            // it keeps the shape shown instead (video-crop, set for the file
-            // with the crop; a trim of burnt-in bars never sets it on such a
-            // file).
-            readMpvProperty(QStringLiteral("video-crop"), this,
-                            [stillThisFile, apply, filters, decoderParams](const QVariant &videoCrop) {
-                if (stillThisFile())
-                    apply(filters, playback::keepCroppedShapeOptions(decoderParams, videoCrop.toString()));
-            });
-        });
-    });
+        // Before the first frame mpv gives only a size here: the decoder's
+        // report is then the best there is.
+        QVariantMap shapeParams = answers->videoParams.toMap();
+        if (!shapeParams.contains(QStringLiteral("dw")))
+            shapeParams = decoderParams;
+        QVariantList filters = answers->filters.toList();
+        // The colours go after the file's own filters, so they see the frame
+        // as cut, and state the shape shown (playback::untaggedHdr10Shape()).
+        const QString withShape =
+            filter + playback::untaggedHdr10Shape(shapeParams, filters, answers->videoCrop.toString());
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] colours: HDR10 data but no colour tags; shown as HDR10 (%1)")
+                            .arg(withShape));
+        // For this file only: mpv applies the file-local option at once,
+        // puts the filter list back when the file ends, and refuses the
+        // write when no file is playing, so the filter never outlives it.
+        filters.append(playback::mpvFilterEntry(withShape));
+        setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+    };
+    const auto keep = [answers, decide](QVariant Answers::*slot) {
+        return [answers, decide, slot](const QVariant &value) {
+            (*answers).*slot = value;
+            decide();
+        };
+    };
+    readMpvProperty(QStringLiteral("current-tracks/video/dolby-vision-profile"), this, keep(&Answers::dolbyVision));
+    readMpvProperty(QStringLiteral("vf"), this, keep(&Answers::filters));
+    readMpvProperty(QStringLiteral("video-params"), this, keep(&Answers::videoParams));
+    readMpvProperty(QStringLiteral("video-crop"), this, keep(&Answers::videoCrop));
 }
 
 void MpvPlayer::readVideoParams()

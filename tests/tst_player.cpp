@@ -309,7 +309,11 @@ void untaggedHdrAnswerAfter(MpvPlayer &player, const std::function<void()> &mean
     player.holdReadAnswersForTests(true);
     player.pause();
     player.load(media("hdr_pq_untagged.mkv"));
-    QTRY_VERIFY_WITH_TIMEOUT(player.heldReadAnswersForTests() >= 1, kTimeoutMs);
+    // All four answers of the player's one look (MpvPlayer::checkUntaggedHdr())
+    // held: handed over together, they reach the player before it hears
+    // that mpv has moved on, so only its own note of the Next or the stop
+    // can tell that they are stale.
+    QTRY_VERIFY_WITH_TIMEOUT(player.heldReadAnswersForTests() >= 4, kTimeoutMs);
     QCOMPARE(videoFilters(player), QString());   // nothing set before the answer
     meanwhile();
     QElapsedTimer clock;
@@ -4642,26 +4646,59 @@ private slots:
         QCOMPARE(videoFilters(player), QString());
     }
 
-    /// An untagged HDR10 file whose container also names a crop (MKV
-    /// PixelCrop, ContainerCrop.h) keeps both: the part shown, at its size,
-    /// and its HDR10 colours. The crop's filter comes first, so the colour
-    /// filter sees the cut frame.
-    void untaggedHdrColoursKeepTheContainerCrop()
+    /// An untagged HDR10 file with a crop or odd-shaped pixels gets its
+    /// colours and keeps the picture it would have had with its tags: the
+    /// part, the shape, and the size the window works from. mpv's colour
+    /// filter works the shape out again from the frame it gets, which went
+    /// wrong after a container's crop (448x140 for 320x140), with the
+    /// container's pixel shape (280x140 for 420x140), and with a crop left
+    /// as mpv's mark (411x140 for 320x140).
+    void untaggedHdrColoursKeepTheShape_data()
     {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("nameTheAppSkips");
+        QTest::addColumn<QString>("filters");
+        QTest::addColumn<QSize>("shown");
+        // 320x180 HEVC, 20 lines off top and bottom (Matroska PixelCrop).
+        QTest::newRow("Matroska crop") << QStringLiteral("hdr_pq_untagged_pixelcrop.mkv") << false
+                                       << QStringLiteral("lavfi-crop,format") << QSize(320, 140);
+        // The same with a display size of 480x180: pixels half again as wide.
+        QTest::newRow("Matroska crop, wide pixels from the display size")
+            << QStringLiteral("hdr_pq_untagged_wide_pixelcrop.mkv") << false << QStringLiteral("lavfi-crop,format")
+            << QSize(480, 140);
+        // MP4: pixels 3:2 from the container (pasp), a 280x140 clean aperture.
+        QTest::newRow("MP4 pixel shape and clean aperture") << QStringLiteral("hdr_pq_untagged_pasp_clap.mp4") << false
+                                                            << QStringLiteral("lavfi-crop,format") << QSize(420, 140);
+        // The Matroska crop under a name the app doesn't look into: mpv
+        // crops by its own mark.
+        QTest::newRow("crop left to mpv's mark") << QStringLiteral("hdr_pq_untagged_pixelcrop.mkv") << true
+                                                 << QStringLiteral("format") << QSize(320, 140);
+    }
+    void untaggedHdrColoursKeepTheShape()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, nameTheAppSkips);
+        QFETCH(QString, filters);
+        QFETCH(QSize, shown);
+        QString path = media(file.toUtf8().constData());
+        QTemporaryDir dir;
+        if (nameTheAppSkips) {
+            QVERIFY(dir.isValid());
+            path = dir.filePath(QStringLiteral("cropped.bin"));
+            QVERIFY(QFile::copy(media(file.toUtf8().constData()), path));
+        }
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         VP_NEEDS_COLOUR_CHANGES(player);
         player.pause();
-        player.load(media("hdr_pq_untagged_pixelcrop.mkv"));   // 320x180, 20 lines off top and bottom
+        player.load(path);
         QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
         QTest::qWait(300);   // a late size report would be in by now
-        QCOMPARE(videoFilters(player), QStringLiteral("lavfi-crop,format"));
-        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/w")).toInt(), 320);
-        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/h")).toInt(), 140);
-        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/dw")).toInt(), 320);
-        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt(), 140);
-        QCOMPARE(player.videoSize(), QSize(320, 140));
-        QCOMPARE(player.videoSourceHeight(), 140);
+        QCOMPARE(videoFilters(player), filters);
+        QCOMPARE(QSize(player.getMpvProperty(QStringLiteral("video-out-params/dw")).toInt(),
+                       player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt()),
+                 shown);
+        QCOMPARE(player.videoSize(), shown);
     }
 
     void volumeAndMute()

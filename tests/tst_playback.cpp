@@ -356,6 +356,74 @@ private slots:
         QCOMPARE(playback::keepCroppedShapeOptions(params, videoCrop), options);
     }
 
+    // The shape the colour filter states for an untagged HDR10 file, from
+    // mpv's own picture details (video-params) and the file's filters.
+    void untaggedHdr10Shape_data()
+    {
+        QTest::addColumn<QVariantMap>("videoParams");
+        QTest::addColumn<QVariantList>("filters");
+        QTest::addColumn<QString>("videoCrop");
+        QTest::addColumn<QString>("options");
+        const auto params = [](int w, int h, int dw, int dh, int cropW, int cropH) {
+            QVariantMap m{{QStringLiteral("w"), w}, {QStringLiteral("h"), h},
+                          {QStringLiteral("dw"), dw}, {QStringLiteral("dh"), dh}};
+            if (cropW > 0) {
+                m.insert(QStringLiteral("crop-w"), cropW);
+                m.insert(QStringLiteral("crop-h"), cropH);
+            }
+            return m;
+        };
+        // The container's crop filter, as mpv reports it back.
+        const auto cut = [](int w, int h) {
+            return QVariantList{QVariantMap{
+                {QStringLiteral("name"), QStringLiteral("lavfi-crop")},
+                {QStringLiteral("params"),
+                 QVariantMap{{QStringLiteral("w"), QStringLiteral("min(%1,iw)").arg(w)},
+                             {QStringLiteral("h"), QStringLiteral("min(%1,ih)").arg(h)},
+                             {QStringLiteral("x"), QStringLiteral("0")},
+                             {QStringLiteral("y"), QStringLiteral("20")},
+                             {QStringLiteral("exact"), QStringLiteral("1")}}}}};
+        };
+        QTest::newRow("Matroska crop, square pixels")
+            << params(320, 180, 320, 140, 320, 140) << cut(320, 140) << QStringLiteral("320x140+0+0")
+            << QStringLiteral(":dw=320:dh=140");
+        // The display size makes the pixels 3:2 (480 over the 320 shown).
+        QTest::newRow("Matroska crop, wide pixels from the display size")
+            << params(320, 180, 480, 140, 320, 140) << cut(320, 140) << QStringLiteral("320x140+0+0")
+            << QStringLiteral(":dw=480:dh=140");
+        // MP4: no mark on the frames, 3:2 pixels from the container.
+        QTest::newRow("MP4 pixel shape and clean aperture")
+            << params(320, 180, 480, 180, 0, 0) << cut(280, 140) << QStringLiteral("280x140+0+0")
+            << QStringLiteral(":dw=420:dh=140");
+        QTest::newRow("crop filter's size unreadable: the part shown")
+            << params(320, 180, 480, 180, 0, 0)
+            << QVariantList{QVariantMap{{QStringLiteral("name"), QStringLiteral("lavfi-crop")}}}
+            << QStringLiteral("280x140+0+0") << QStringLiteral(":dw=420:dh=140");
+        QTest::newRow("crop filter larger than the frame") << params(320, 180, 320, 180, 0, 0) << cut(400, 140)
+                                                           << QString() << QStringLiteral(":dw=320:dh=140");
+        // No cut: the whole frame's shape, for mpv to crop by its mark.
+        QTest::newRow("crop left to mpv's mark") << params(320, 180, 320, 140, 320, 140) << QVariantList()
+                                                 << QString() << QStringLiteral(":dw=320:dh=180");
+        QTest::newRow("crop left to mpv's mark, wide pixels") << params(320, 180, 480, 140, 320, 140)
+                                                              << QVariantList() << QString()
+                                                              << QStringLiteral(":dw=480:dh=180");
+        // Nothing for mpv to get wrong: left to it.
+        QTest::newRow("no crop, square pixels") << params(320, 180, 320, 180, 320, 180) << QVariantList()
+                                                << QString() << QString();
+        QTest::newRow("no crop, wide pixels") << params(320, 180, 480, 180, 0, 0) << QVariantList() << QString()
+                                              << QString();
+        QTest::newRow("nothing from mpv") << QVariantMap() << cut(320, 140) << QStringLiteral("320x140+0+0")
+                                          << QString();
+    }
+    void untaggedHdr10Shape()
+    {
+        QFETCH(QVariantMap, videoParams);
+        QFETCH(QVariantList, filters);
+        QFETCH(QString, videoCrop);
+        QFETCH(QString, options);
+        QCOMPARE(playback::untaggedHdr10Shape(videoParams, filters, videoCrop), options);
+    }
+
     // The ProRes log from GitHub's macOS machine, shortened.
     void detectorCountsFailureBeforeFirstFrame()
     {

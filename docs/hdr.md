@@ -106,12 +106,16 @@ and refuses when no file is playing (`tst_player`'s
 `untaggedHdrColours...` tests). It goes after the filters the file already
 has: a container's crop (crop.md) sets its own cutting filter for the file
 before it opens, and the colours must not replace it. mpv's `format` filter
-works the picture's shape out again from the crop mark each frame carries,
-and after the cut that mark no longer fits (a 320x140 cut came out 448x140),
-so after a crop the filter also states the shape shown (`dw`, `dh`, from
-`video-crop` and the pixels' shape: `playback::keepCroppedShapeOptions()`).
-A trim of burnt-in bars works on screen (`video-crop`), after all filters,
-and needs nothing. Brightness values past 10000 nits, which the
+works the picture's shape out again from the frame it gets and the crop
+mark on it, which goes wrong after a container's crop (a 320x140 cut came
+out 448x140) and with a crop left as mpv's own mark (411x140 for 320x140).
+So in those cases the filter also states the shape (`dw`, `dh`:
+`playback::untaggedHdr10Shape()`), in the pixel shape mpv shows
+(`video-params`, which holds the container's pixel shape, such as an MP4
+`pasp` box or a Matroska display size; the decoder's report has only the
+stream's). Everything the decision needs is asked of mpv at once, so the
+answers describe one moment of one file. A trim of burnt-in bars works on
+screen (`video-crop`), after all filters, and needs nothing. Brightness values past 10000 nits, which the
 filter refuses, are capped. With libmpv before 0.38 the
 change never reaches the screen (the same "colours only" limit as above),
 so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have

@@ -83,17 +83,25 @@ QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision);
 /// Values must hold no ':' or '=' (names and numbers).
 QVariantMap mpvFilterEntry(const QString &filter);
 
-/// The `format` filter options (":dw=W:dh=H") that keep the shape of a
-/// picture cut by a crop earlier in the filter chain, or empty when there is
-/// nothing to keep. mpv's format filter works the picture's shape out again
-/// from the crop mark on each frame; after a container's crop
-/// (ContainerCrop.h: its filter cuts the frame, and mpv's own Matroska
-/// mark, which `video-crop` clears only on screen, still rides on it) that
-/// mark no longer fits the cut frame, and the picture came out squashed
-/// (448x140 for 320x140). `videoCrop` is mpv's `video-crop` ("WxH+X+Y", the
-/// part of the cut frame shown); `decoderParams` gives the pixels' shape
-/// (`video-dec-params`: dw, dh, crop-w, crop-h).
-QString keepCroppedShapeOptions(const QVariantMap &decoderParams, const QString &videoCrop);
+/// The `format` filter options (":dw=W:dh=H") for a frame of `frameSize`
+/// ("WxH", any "+X+Y" after it ignored) in the pixel shape of `params`
+/// (mpv's image parameters: w, h, dw, dh, crop-w, crop-h; the shape is the
+/// display size over the part its crop mark shows), or empty when either
+/// gives no size. Used by untaggedHdr10Shape().
+QString keepCroppedShapeOptions(const QVariantMap &params, const QString &frameSize);
+
+/// The `format` filter options (":dw=W:dh=H") that keep the picture's shape
+/// when the colour filter for untagged HDR10 is added after `filters` (the
+/// file's own, node form), or empty when mpv's own reckoning is right.
+/// mpv's format filter works the shape out again from the frame it gets
+/// and the crop mark on it, which goes wrong in two cases: after a
+/// container's crop filter (the frame is cut, the mark still rides on it:
+/// 448x140 for 320x140), and with a crop left as mpv's mark alone (411x140).
+/// The shape is the pixels' as mpv shows them: `videoParams` is mpv's
+/// `video-params` (the container's pixel shape and crop mark included;
+/// `video-dec-params` has neither), `videoCrop` its `video-crop`, used only
+/// when the crop filter's own size can't be read.
+QString untaggedHdr10Shape(const QVariantMap &videoParams, const QVariantList &filters, const QString &videoCrop);
 
 /// Watches one file's start: did the hardware decoder fail before showing a
 /// single frame, so mpv switched to software? Feed it mpv's events in order.
