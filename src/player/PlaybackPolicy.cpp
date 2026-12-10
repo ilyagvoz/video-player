@@ -1,9 +1,12 @@
 #include "PlaybackPolicy.h"
 
+#include <algorithm>
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QUrl>
 
@@ -74,6 +77,119 @@ QString codecListWithout(const QString &codecs, const QStringList &remove)
             kept.append(codec);
     }
     return kept.join(QLatin1Char(','));
+}
+
+QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision)
+{
+    if (dolbyVision)
+        return {};
+    const auto untagged = [&](const char *key) {
+        const QString v = decoderParams.value(QLatin1String(key)).toString();
+        return v.isEmpty() || v == QLatin1String("auto");
+    };
+    if (decoderParams.isEmpty() || !untagged("gamma"))
+        return {};
+    // HDR data: the mastering display's peak, or the brightest pixel's.
+    const bool hdrData = decoderParams.value(QStringLiteral("max-luma")).toDouble() > 0
+                         || decoderParams.value(QStringLiteral("max-cll")).toDouble() > 0;
+    if (!hdrData)
+        return {};
+    QString filter = QStringLiteral("format=gamma=pq");
+    if (untagged("primaries"))
+        filter += QStringLiteral(":primaries=bt.2020");
+    if (untagged("colormatrix"))
+        filter += QStringLiteral(":colormatrix=bt.2020-ncl");
+    // mpv forgets a file's HDR data when a filter changes its transfer, so
+    // the filter carries it on; without it, tone mapping assumes the
+    // brightest possible master and shows the picture too dark.
+    static const struct { const char *param, *option; } kHdrData[] = {
+        {"min-luma", "min-luma"}, {"max-luma", "max-luma"},
+        {"max-cll", "max_cll"}, {"max-fall", "max_fall"}};
+    // mpv takes 0 to 10000 nits and refuses the whole filter past that;
+    // some files carry bogus light levels (65535), so cap them.
+    for (const auto &d : kHdrData) {
+        const double v = std::min(decoderParams.value(QLatin1String(d.param)).toDouble(), 10000.0);
+        if (v > 0)
+            filter += QLatin1Char(':') + QLatin1String(d.option) + QLatin1Char('=') + QString::number(v, 'g', 7);
+    }
+    return filter;
+}
+
+QVariantMap mpvFilterEntry(const QString &filter)
+{
+    const qsizetype eq = filter.indexOf(QLatin1Char('='));
+    const QString name = eq < 0 ? filter : filter.left(eq);
+    if (name.isEmpty())
+        return {};
+    QVariantMap params;
+    if (eq >= 0) {
+        for (const QString &pair : filter.mid(eq + 1).split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+            const qsizetype at = pair.indexOf(QLatin1Char('='));
+            if (at > 0)
+                params.insert(pair.left(at), pair.mid(at + 1));
+        }
+    }
+    return {{QStringLiteral("name"), name}, {QStringLiteral("params"), params}};
+}
+
+QString keepCroppedShapeOptions(const QVariantMap &params, const QString &frameSize)
+{
+    static const QRegularExpression kCrop(QStringLiteral("^(\\d+)x(\\d+)(?:[+-]\\d+[+-]\\d+)?$"));
+    const QRegularExpressionMatch m = kCrop.match(frameSize.trimmed());
+    if (!m.hasMatch())
+        return {};
+    const qint64 cutW = m.captured(1).toLongLong(), cutH = m.captured(2).toLongLong();
+    const auto number = [&](const char *key, qint64 otherwise) {
+        const QVariant v = params.value(QLatin1String(key));
+        return v.isValid() ? v.toLongLong() : otherwise;
+    };
+    const qint64 w = number("w", 0), h = number("h", 0);
+    const qint64 dw = number("dw", w), dh = number("dh", h);
+    const qint64 cropW = number("crop-w", w), cropH = number("crop-h", h);
+    if (cutW <= 0 || cutH <= 0 || dw <= 0 || dh <= 0 || cropW <= 0 || cropH <= 0)
+        return {};
+    // The pixels' shape (width over height): the display size over the
+    // part the crop mark shows.
+    const double pixel = double(dw) * double(cropH) / (double(dh) * double(cropW));
+    qint64 outW = cutW, outH = cutH;
+    if (pixel >= 1.0)
+        outW = qMax<qint64>(1, qRound64(double(cutW) * pixel));
+    else
+        outH = qMax<qint64>(1, qRound64(double(cutH) / pixel));
+    return QStringLiteral(":dw=%1:dh=%2").arg(outW).arg(outH);
+}
+
+QString untaggedHdr10Shape(const QVariantMap &videoParams, const QVariantList &filters, const QString &videoCrop)
+{
+    const auto number = [&](const char *key) {
+        return videoParams.value(QLatin1String(key)).toLongLong();
+    };
+    const qint64 w = number("w"), h = number("h");
+    if (w <= 0 || h <= 0)
+        return {};
+    for (const QVariant &entry : filters) {
+        const QVariantMap map = entry.toMap();
+        if (map.value(QStringLiteral("name")).toString() != QLatin1String("lavfi-crop"))
+            continue;
+        // A container's crop cuts each frame (ContainerCrop.h): the frame
+        // the colours see is the cut's size, "[min(W,iw)]" by "[min(H,ih)]",
+        // or failing that the part mpv is told to show of it (video-crop).
+        static const QRegularExpression kFirstNumber(QStringLiteral("(\\d+)"));
+        const QVariantMap params = map.value(QStringLiteral("params")).toMap();
+        const QRegularExpressionMatch cw = kFirstNumber.match(params.value(QStringLiteral("w")).toString());
+        const QRegularExpressionMatch ch = kFirstNumber.match(params.value(QStringLiteral("h")).toString());
+        if (cw.hasMatch() && ch.hasMatch()) {
+            const qint64 cutW = std::min(w, cw.captured(1).toLongLong()), cutH = std::min(h, ch.captured(1).toLongLong());
+            return keepCroppedShapeOptions(videoParams, QStringLiteral("%1x%2").arg(cutW).arg(cutH));
+        }
+        return keepCroppedShapeOptions(videoParams, videoCrop);
+    }
+    // No cut: a crop mark on the frames (a Matroska crop mpv applies
+    // itself) still makes the format filter work the shape out from the
+    // marked part alone; the whole frame's shape is stated instead.
+    const QVariant cropW = videoParams.value(QStringLiteral("crop-w")), cropH = videoParams.value(QStringLiteral("crop-h"));
+    const bool marked = cropW.isValid() && cropH.isValid() && (cropW.toLongLong() != w || cropH.toLongLong() != h);
+    return marked ? keepCroppedShapeOptions(videoParams, QStringLiteral("%1x%2").arg(w).arg(h)) : QString();
 }
 
 bool isSoftwareGlRenderer(const QByteArray &glRenderer)

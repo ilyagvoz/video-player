@@ -82,6 +82,10 @@ For a file with a crop, these settings hold for that file alone
   in memory; a frame still on the graphics card it would only mark, adding to
   the Matroska mark, for the renderer to crop.
 
+Another filter for the same file goes after the crop's, never in its place:
+HDR10 whose colour tags were lost gets a `format` filter for its colours
+(hdr.md), added to this list, with the cut picture's shape stated in it.
+
 The picture's size (`video-out-params`) is then the cut frame's, so the
 window-size rules and Fit work on it as on any other file: the picture
 fills the user's window, and Fit sizes the window to the part shown

@@ -304,6 +304,7 @@ private:
     void handlePropertyChange(const mpv_event &event);
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
+    void checkUntaggedHdr(const QVariantMap &decoderParams);
     void readVideoParams();
     /// What describeLoadError() needs to know of a local file, from the disk.
     struct FileLook
@@ -469,6 +470,7 @@ private:
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
+    quint64 m_colourCheckedGeneration = 0;   // file whose colour tags were checked (checkUntaggedHdr())
 
     // Reads asked by readMpvProperty(), by their number, until mpv answers.
     struct PendingRead

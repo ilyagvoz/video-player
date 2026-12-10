@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 
 #include "WindowsPaths.h"
 
@@ -55,6 +56,52 @@ QString codecListWithout(const QString &codecs, const QStringList &remove);
 /// full renderer showed some formats black or misshapen on them; its simple
 /// mode (gpu-dumb-mode) drew them all correctly.
 bool isSoftwareGlRenderer(const QByteArray &glRenderer);
+
+/// The `vf` value that shows an HDR10 video whose file lost its colour tags
+/// as HDR10, or empty to leave the video as mpv shows it.
+///
+/// `decoderParams` is mpv's `video-dec-params` (what the decoder says, before
+/// mpv guesses anything). HDR10 is PQ brightness with BT.2020 colours, and its
+/// files carry mastering-display or content-light data (max-luma, max-cll).
+/// When a file has that data but no transfer tag (gamma "auto"), it was
+/// HDR10 whose tags a converter or muxer dropped: mpv would guess an SDR
+/// picture (BT.1886) and show it grey and washed out. The returned mpv
+/// `format` filter puts PQ back, and BT.2020 for the primaries and matrix
+/// that are untagged too; tags the file has are kept. It also repeats the
+/// file's HDR data (min-luma, max-luma, max_cll, max_fall), which mpv drops
+/// when a filter changes the transfer: without it, tone mapping assumes the
+/// brightest possible master and shows the picture too dark. Values past
+/// 10000 nits, which mpv's filter refuses, are capped. A file with any
+/// transfer tag, or with no HDR data, is left alone, so a 10-bit SDR file
+/// without tags (common) is never darkened. `dolbyVision`: a Dolby Vision
+/// stream, whose own metadata decides its colours; left alone.
+QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision);
+
+/// `filter` ("name=key=value:key=value", as untaggedHdr10Filter() gives it)
+/// as one entry of mpv's video filter list in node form ({name, params}),
+/// to add to the filters a file already has; empty for an empty `filter`.
+/// Values must hold no ':' or '=' (names and numbers).
+QVariantMap mpvFilterEntry(const QString &filter);
+
+/// The `format` filter options (":dw=W:dh=H") for a frame of `frameSize`
+/// ("WxH", any "+X+Y" after it ignored) in the pixel shape of `params`
+/// (mpv's image parameters: w, h, dw, dh, crop-w, crop-h; the shape is the
+/// display size over the part its crop mark shows), or empty when either
+/// gives no size. Used by untaggedHdr10Shape().
+QString keepCroppedShapeOptions(const QVariantMap &params, const QString &frameSize);
+
+/// The `format` filter options (":dw=W:dh=H") that keep the picture's shape
+/// when the colour filter for untagged HDR10 is added after `filters` (the
+/// file's own, node form), or empty when mpv's own reckoning is right.
+/// mpv's format filter works the shape out again from the frame it gets
+/// and the crop mark on it, which goes wrong in two cases: after a
+/// container's crop filter (the frame is cut, the mark still rides on it:
+/// 448x140 for 320x140), and with a crop left as mpv's mark alone (411x140).
+/// The shape is the pixels' as mpv shows them: `videoParams` is mpv's
+/// `video-params` (the container's pixel shape and crop mark included;
+/// `video-dec-params` has neither), `videoCrop` its `video-crop`, used only
+/// when the crop filter's own size can't be read.
+QString untaggedHdr10Shape(const QVariantMap &videoParams, const QVariantList &filters, const QString &videoCrop);
 
 /// Watches one file's start: did the hardware decoder fail before showing a
 /// single frame, so mpv switched to software? Feed it mpv's events in order.
