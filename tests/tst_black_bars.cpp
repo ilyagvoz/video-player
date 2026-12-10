@@ -91,6 +91,11 @@ QString describe(const QMargins &m)
     return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
 }
 
+QString describe(const QRect &r)
+{
+    return QStringLiteral("%1x%2+%3+%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y());
+}
+
 /// A 2.39:1 film in a 16:9 frame: 268 rows of picture, 46 black rows above
 /// and below.
 const QRect kLetterbox(0, 46, 640, 268);
@@ -676,14 +681,21 @@ private slots:
         PictureTrim trim(&player);
         player.load(media("bars_letterbox_pixelcrop.mkv"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
-        QCOMPARE(player.videoSize(), QSize(640, 340));
-        QCOMPARE(player.videoCrop(), QRect(0, 10, 640, 340));
+        // mpv crops the stored frames itself (its PixelCrop), or the player
+        // has the frames cut to the crop as the file opens, with a
+        // video-crop of all of the cut frame set for the file.
+        const auto croppedAsTheFileSays = [&player] {
+            return player.videoSize() == QSize(640, 340)
+                   && (player.videoCrop() == QRect(0, 10, 640, 340)
+                       || (player.videoFrameSize() == QSize(640, 340) && player.videoCrop() == QRect(0, 0, 640, 340)
+                           && player.isVideoCropSetForFile()));
+        };
+        QVERIFY2(croppedAsTheFileSays(), qPrintable(describe(player.videoCrop())));
         QVERIFY(trim.prepare());   // ready at once
         QVERIFY(!trim.isPreparing());
         QVERIFY(!trim.isStillLooking());
         QTest::qWait(200);
-        QCOMPARE(player.videoSize(), QSize(640, 340));
-        QCOMPARE(player.videoCrop(), QRect(0, 10, 640, 340));
+        QVERIFY2(croppedAsTheFileSays(), qPrintable(describe(player.videoCrop())));
         QVERIFY(!player.isPictureTrimmed());
     }
 
