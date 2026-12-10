@@ -322,6 +322,7 @@ private slots:
 
         // The rows: the playing one must say so.
         QAccessibleInterface *list = QAccessible::queryAccessibleInterface(byName("PlaylistView"));
+        QVERIFY(list);
         QStringList rowNames;
         for (int i = 0; i < list->childCount(); ++i) {
             QAccessibleInterface *row = list->child(i);
@@ -531,7 +532,8 @@ private slots:
         open2();
         MpvPlayer *player = m_window->player();
         const auto nameOf = [this](const char *object) {
-            return QAccessible::queryAccessibleInterface(byName(object))->text(QAccessible::Name);
+            QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(byName(object));
+            return iface ? iface->text(QAccessible::Name) : QStringLiteral("(no such control: %1)").arg(QLatin1String(object));
         };
         QCOMPARE(nameOf("PlayPauseButton"), QStringLiteral("Play"));
         player->play();
@@ -546,6 +548,7 @@ private slots:
         QTRY_COMPARE(nameOf("FullscreenButton"), QStringLiteral("Fullscreen"));
         // The playlist button is a toggle: its state says open or closed.
         QAccessibleInterface *list = QAccessible::queryAccessibleInterface(byName("PlaylistButton"));
+        QVERIFY(list);
         QVERIFY(list->state().checkable);
         QVERIFY(!list->state().checked);
         key(m_window.get(), Qt::Key_L);
@@ -598,6 +601,7 @@ private slots:
         QTest::qWait(200);
         QVERIFY2(std::abs(player->position() - at) < 0.5, "the arrows seeked the film");
         QAccessibleInterface *volume = QAccessible::queryAccessibleInterface(byName("VolumeSlider"));
+        QVERIFY(volume && volume->valueInterface());
         QCOMPARE(volume->text(QAccessible::Name), QStringLiteral("Volume"));
         QCOMPARE(volume->valueInterface()->currentValue().toInt(), 45);
         volume->valueInterface()->setCurrentValue(70);

@@ -32,7 +32,9 @@ protected:
     {
         if (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress)
             return false;
-        auto *button = static_cast<QAbstractButton *>(watched);
+        auto *button = qobject_cast<QAbstractButton *>(watched);
+        if (!button)
+            return false;
         auto *key = static_cast<QKeyEvent *>(event);
         const bool pressKey = key->key() == Qt::Key_Space || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
         if (!pressKey || !plain(key) || !button->hasFocus())
@@ -60,7 +62,9 @@ protected:
     {
         if (event->type() != QEvent::ShortcutOverride)
             return false;
-        auto *slider = static_cast<QSlider *>(watched);
+        auto *slider = qobject_cast<QSlider *>(watched);
+        if (!slider)
+            return false;
         auto *key = static_cast<QKeyEvent *>(event);
         if (!plain(key) || !slider->hasFocus())
             return false;
