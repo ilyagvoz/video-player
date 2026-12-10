@@ -624,6 +624,20 @@ if(VP_UI_TESTS)
             "QTEST_FUNCTION_TIMEOUT=240000;${vp_xrandr_env}")
     endif()
 
+    # The move back onto the screens after a monitor is unplugged, at 150 %
+    # and 175 %: there the window's minimum is moved onto X11's resize steps
+    # (WindowSizer::alignSizeSteps()), and the move back must keep to the
+    # window's own (about 3 s each).
+    if(VP_TEST_OWN_DISPLAY)
+        foreach(scale 1.5 1.75)
+            set(test "tst_screens_at_${scale}x")
+            add_test(NAME ${test}
+                     COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                             $<TARGET_FILE:tst_screens> movedBackKeepsTheWindowsOwnMinimum)
+            set_tests_properties(${test} PROPERTIES ENVIRONMENT "${vp_screens_env}" TIMEOUT 120)
+        endforeach()
+    endif()
+
     # tst_odd_names also starts the app itself, as Explorer does. Under Wine
     # its path needs Wine's drive letter, as the test data's does.
     add_dependencies(tst_odd_names VideoPlayer)

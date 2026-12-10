@@ -93,7 +93,10 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   copied from mpv's `video/out/aspect.c`), including the conversion to
   physical pixels at the screen's scaling, and picks a size mpv fills
   completely. If the full length does not give one, it tries a pixel shorter,
-  and so on, by at most 16 logical pixels (`kFitSearchRange`). Among the
+  and so on, by at most 16 logical pixels at a whole scaling (100 %, 200 %,
+  300 %) and 48 at any other (125 %, 150 %, 175 %, 225 %...)
+  (`fitSearchRange()`). It stops at the first length that works, so the
+  window is as large as a bar-free window can be. Among the
   sizes mpv fills at the chosen length, the one closest to the video's true
   shape wins.
 - **Where:** centred in the screen's available area (or, optionally, centred
@@ -136,18 +139,31 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   with mpv's `user-data`, and holds mpv with `tests/HoldMpv.h`). mpv got
   `user-data` in 0.36: on an older mpv those four tests skip and say so.
 
-How close Fit gets, measured on 4,000 random screens at each of eight scaling
-levels (100 % to 300 %):
+How close Fit gets, at 13 scaling levels from 100 % to 500 % (40,000 random
+screens and videos at each for the arbitrary shapes):
 
-- **Common shapes** (16:9, 4:3, 1.85:1, 1.9:1, 21:9, 2.39:1, portrait 9:16
-  and 3:4, 853 x 480 and 720 x 576): bar-free in all but 7 of 32,000 cases,
-  all at 175 %. The bar-free size is within 2 px of the full length at
-  100 %, within 8 px at 125-150 %, and within 16 px above that.
-- **Any shape from 1:20 to 20:1** with odd sizes: no bar-free size within
-  16 px in 0.1 % of cases at 100 %, 2-4 % at 125-175 % and 5-6.5 % at
-  200-300 % (where only every other physical size exists). Those get the
-  full length and the thinnest bar there is, at most 3 physical pixels in
-  all, split between two edges, and `exact` is false.
+- **Common shapes** (16:9, 4:3, 3:2, 5:4, 1.85:1, 1.9:1, 2.2:1, 21:9,
+  2.39:1, portrait 9:16, 4:5 and 3:4, 853 x 480 and 1024 x 576), tried at
+  every limiting length from 150 to 2400 px (4800 across), at 100-300 % in
+  steps of 25, 350 % and 400 %: all bar-free. The bar-free size is within
+  2 px of the full length at 100 %, 7 px at 125-150 %, 10 px at 200 %,
+  14-16 px at 250 %, 300 % and 400 %, 22 px at 275 %, 29 px at 175 %, 31 px
+  at 225 % and 35 px at 350 %. Only at 450 % and 500 % does about 1 in
+  10,000 have none in range.
+- **Any shape from 1:20 to 20:1** with odd sizes: no bar-free size in range
+  in 0.2 % of cases at 100 %, 0.2-1.1 % at 125-275 %, about 2 % at
+  350-450 %, and 4-6.5 % at whole scalings from 200 % (where only every
+  other physical size, or fewer, exists). Those get the full length and the
+  thinnest bar there is, at most 3 physical pixels in all, split between two
+  edges, and `exact` is false.
+- **Why 48 at fractional scaling:** with the range at 16 everywhere, about
+  1 in 1,000 common-shape fits at 175 % had no bar-free size in range (wide
+  films, 2.39:1 and 21:9, needing up to 29 px), and a few at 225 %, 275 %
+  and 350 %: they got a 1 px bar. At 175 % a logical pixel is 1 or 2
+  physical ones, so only 4 in 7 physical sizes exist on each side, and a
+  size where both sides fit the film's shape can lie further in. Windows
+  makes any window size, so this was the whole story there; on Linux the
+  window manager's steps are moved to the Fit size first (below).
 
 ### Fit, in numbers
 
@@ -553,8 +569,11 @@ a smaller one in over it and unplugs it), its title bar counted (a
 frame remembered from the last run stands in for the window manager's),
 the size the user chose still the remembered one when the larger monitor
 comes back, a change of theirs after the shrink remembered again, and left
-alone across both monitors; and Fit sized to the screen holding most of the
-window.
+alone across both monitors; brought back no smaller and no larger than the
+window's own minimum size, also at 150 % and 175 % (`tst_screens_at_1.5x`
+and `_1.75x` run that one test scaled), where the minimum moved onto the
+window manager's steps had kept it a pixel or two wider; and Fit sized to the
+screen holding most of the window.
 
 ## Calling the rules directly
 
