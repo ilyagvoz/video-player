@@ -2170,12 +2170,14 @@ private:
         if (fit.frameMargins.isNull()) {
             // No window manager (a bare virtual display): the window had no
             // title bar to measure, and a start-up without one assumes a
-            // title bar (docs/sizing.md, rule 3), so a window filling the
-            // screen's height comes back that much smaller. It keeps the
-            // fitted shape. Real desktops always have a frame.
+            // title bar and borders (docs/sizing.md, rule 3), so a window
+            // filling the screen's height comes back that much smaller. It
+            // keeps the fitted shape. Real desktops always have a frame.
             qInfo("No window frame here: checking the shape only (%dx%d after %dx%d)", restored.width(),
                   restored.height(), fit.geometry.width(), fit.geometry.height());
-            QVERIFY(restored.height() >= fit.geometry.height() - sizing::kAssumedTitleBarHeight);
+            QVERIFY2(restored.height()
+                         >= fit.geometry.height() - sizing::kAssumedTitleBarHeight - sizing::kAssumedBorder,
+                     qPrintable(QStringLiteral("%1 after %2").arg(describe(restored), describe(fit.geometry))));
             QVERIFY(qAbs(double(restored.width()) / restored.height()
                          - double(fit.geometry.width()) / fit.geometry.height()) < 0.01);
         } else if (runsUnderWine()
