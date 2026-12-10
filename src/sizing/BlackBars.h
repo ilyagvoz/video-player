@@ -91,7 +91,10 @@ struct FrameScan
     bool informative = false;
     /// Tells frames apart: a keyframe seek can land on the frame an earlier
     /// one did, and a still picture is the same frame everywhere. Counted
-    /// once.
+    /// once: frames with the same signature and the same edges above. (A
+    /// signature samples a grid, so two frames that differ only between its
+    /// points, as by a line of subtitles, share it; their edges tell them
+    /// apart.)
     quint64 signature = 0;
 };
 

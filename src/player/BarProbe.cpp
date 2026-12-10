@@ -300,10 +300,23 @@ void BarProbe::scanReply(const mpv_event &event)
         qInfo("Fit: bars: frames are %lldx%lld, the player's %dx%d: no trim", w, h, m_frameSize.width(),
               m_frameSize.height());
         m_wrongSize = true;
-        if (!m_decided)
+        if (!m_decided) {
             decideFirst();
-        else
+        } else {
+            // The file's frames change size (a TV recording, a joined
+            // file): a trim found in the others' pixels is wrong here.
+            // Take it off.
+            if (m_decision.trims()) {
+                m_decision.bars = m_decision.trim = QMargins();
+                m_decision.why = QStringLiteral("frames of another size later in the file");
+                qInfo("Fit: bars: after %d frames, no trim (frames of another size later in the file)",
+                      int(m_scans.size()));
+                emit revised(m_decision);
+                if (!m_mpv)
+                    return;
+            }
             finish("frames of another size");
+        }
         return;
     }
     m_scans.append(blackbars::scanBgr0(static_cast<const uchar *>(data->u.ba->data), int(w), int(h), int(stride)));

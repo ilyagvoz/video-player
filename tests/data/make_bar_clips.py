@@ -24,6 +24,11 @@ but bars_change.mp4:
                        black at the top, getting lighter towards the
                        horizon, with stars and a moon rising, lit windows,
                        dark ground
+  bars_size_change.mkv the letterboxed film, 10 frames a second, each a
+                       keyframe, whose frames are 480x360 (the same bars)
+                       from 2.9 s to 3.2 s, as a joined file or a TV
+                       recording can be: the first look trims, its second
+                       round meets the other frames and takes the trim off
   bars_letterbox_pixelcrop.mkv  bars_letterbox.mp4 in Matroska with a crop
                        of its own (PixelCrop, 10 rows off the top and the
                        bottom), which mpv applies: Fit leaves such a file as
@@ -35,6 +40,7 @@ it, so each frame differs from the others.
 
   python3 make_bar_clips.py     (in tests/data; needs numpy, ffmpeg and mkvmerge)
 """
+import os
 import subprocess
 
 import numpy as np
@@ -102,6 +108,25 @@ def write(name, frames, fps=FPS, gop=3):
                    input=raw.tobytes(), check=True)
 
 
+def h264_part(name, width, frames):
+    """Raw H.264 (Annex B) at 10 frames a second, every frame a keyframe."""
+    raw = np.clip(np.stack(frames), 0, 255).astype(np.uint8)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{H}",
+                    "-r", "10", "-i", "-", "-c:v", "libx264", "-preset", "veryslow", "-crf", "30", "-g", "1",
+                    "-pix_fmt", "yuv420p", "-bsf:v", "h264_mp4toannexb", "-f", "h264", name],
+                   input=raw.tobytes(), check=True)
+
+
+def letterboxed(width, i):
+    """The 2.39:1 film (268 rows) letterboxed in a frame `width` wide, at
+    frame i of 60 (10 a second)."""
+    img = np.zeros((H, width, 3), float)
+    img[46:46 + 268] = BLUE * (1.0 + 0.12 * np.sin(i * 0.45))
+    x = int((width - 60) * i / 59)
+    img[150:210, x:x + 60] = (225, 225, 210)
+    return img
+
+
 write("bars_letterbox.mp4", [boxed(picture(640, 268, i), 46, 0) for i in range(N)])
 write("bars_pillarbox.mp4", [boxed(picture(480, 360, i), 0, 80) for i in range(N)])
 write("bars_fade_in.mp4", [fade(boxed(picture(640, 268, i), 46, 0), i) for i in range(N)])
@@ -112,3 +137,16 @@ write("bars_change.mp4", [picture(W, H, i // 2) if 29 <= i < 32 else boxed(pictu
 write("bars_dark_scene.mp4", [night(i) for i in range(N)])
 subprocess.run(["mkvmerge", "-q", "-o", "bars_letterbox_pixelcrop.mkv", "--cropping", "0:0,10,0,10",
                 "bars_letterbox.mp4"], check=True)
+
+# Three parts, 640, 480 and 640 wide, joined as one H.264 stream in Matroska.
+h264_part("part_a.h264", 640, [letterboxed(640, i) for i in range(0, 29)])
+h264_part("part_b.h264", 480, [letterboxed(480, i) for i in range(29, 32)])
+h264_part("part_c.h264", 640, [letterboxed(640, i) for i in range(32, 60)])
+with open("parts.h264", "wb") as joined:
+    for part in ("part_a.h264", "part_b.h264", "part_c.h264"):
+        with open(part, "rb") as f:
+            joined.write(f.read())
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-r", "10", "-i", "parts.h264", "-c", "copy", "bars_size_change.mkv"],
+               check=True)
+for part in ("part_a.h264", "part_b.h264", "part_c.h264", "parts.h264"):
+    os.remove(part)

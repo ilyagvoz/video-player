@@ -193,6 +193,23 @@ bool PictureTrim::apply(const blackbars::Decision &decision)
 
 void PictureTrim::onVideoSize(const QSize &size)
 {
+    if (m_state == State::Idle) {
+        // The file's frames changed size while trimmed (a TV recording, a
+        // joined file): the trim was found in the other frames' pixels and
+        // could cut this picture. Off for the rest of the file.
+        const QSize frames = m_player->videoFrameSize();
+        if (m_applied.isValid() && sameFile() && frames.isValid() && frames != m_frameSize) {
+            qInfo("Fit: the frames are now %dx%d, the trim was for %dx%d: taken off", frames.width(),
+                  frames.height(), m_frameSize.width(), m_frameSize.height());
+            m_probe.stop();
+            m_decision = blackbars::Decision();
+            m_decision.why = QStringLiteral("frames of another size later in the file");
+            m_applied = QRect();
+            m_player->setPictureTrim(QRect());
+            emit trimChanged();
+        }
+        return;
+    }
     if (m_state != State::Cropping)
         return;
     if (!sameFile()) {

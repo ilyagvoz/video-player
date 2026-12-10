@@ -233,7 +233,11 @@ first, then fits the window to the picture that is left.
   picture inside a trimmed bar (a film whose IMAX scenes fill the 16:9
   frame), the trim is made smaller, or taken off, at once. The window keeps
   its size then (rule 1): the picture gets bars back rather than losing any
-  of itself. The trim never grows after the first answer.
+  of itself. The trim never grows after the first answer. The round stops
+  when the file ends, is stopped or another starts.
+- **Frames that change size** (a TV recording, a joined file): the trim
+  comes off as soon as the second round, or the player itself, meets
+  frames of another size than the ones it was found in.
 - **Two rows more:** mpv's renderer, scaling a cropped picture, still mixes
   in the pixels just outside the crop, so a crop right at a bar's edge
   leaves a dark line (measured: the edge row 30 % darker with bilinear
@@ -261,6 +265,7 @@ Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
 | no bars, fading in from black | none | 640 x 360 | |
 | a night scene, black at its top, dark ground | none | 640 x 360 | 1600 x 900 |
 | the letterboxed film with 0.3 s that fill the frame | 45 rows at first, none once the second round reaches those frames | 640 x 266, then 640 x 360 | |
+| the letterboxed film with 0.3 s of 480 x 360 frames | 45 rows at first, none once those frames are met | 640 x 266, then whole | |
 
 `tst_window_size` checks, in the pixels mpv drew, that the fitted window
 shows no black edge and no edge row or column darker than the picture

@@ -1,6 +1,5 @@
 #include "BlackBars.h"
 
-#include <QSet>
 #include <QStringList>
 
 #include <algorithm>
@@ -148,12 +147,15 @@ Decision decide(const QVector<FrameScan> &all)
 {
     Decision d;
     QVector<FrameScan> frames;
-    QSet<quint64> seen;
     for (const FrameScan &f : all) {
-        if (!f.size.isValid() || seen.contains(f.signature))
+        if (!f.size.isValid())
             continue;
-        seen.insert(f.signature);
-        frames.append(f);
+        const bool repeat = std::any_of(frames.cbegin(), frames.cend(), [&f](const FrameScan &g) {
+            return g.signature == f.signature && g.size == f.size && g.black == f.black && g.content == f.content
+                   && g.edge == f.edge && g.informative == f.informative;
+        });
+        if (!repeat)
+            frames.append(f);
     }
     d.frames = int(frames.size());
     if (frames.isEmpty()) {

@@ -328,6 +328,25 @@ private slots:
         QCOMPARE(decide(frames).trim.bottom(), 18);
     }
 
+    // A frame whose subtitle falls between the points its signature samples
+    // has the signature of the same frame without it: it still counts with
+    // its own edges, and the subtitle stays.
+    void subtitlesBetweenSamplePointsStay()
+    {
+        QVector<FrameScan> frames = brightFrames(kLetterbox, 9);
+        QImage img = frame(k169, kLetterbox, bright(1));
+        // Rows 316-330: between the sampled rows 311 and 335.
+        QPainter(&img).fillRect(QRect(200, 316, 240, 15), Qt::white);
+        const FrameScan withText = scan(img);
+        QCOMPARE(withText.signature, frames.first().signature);   // the same, as sampled
+        frames << withText;
+        const Decision d = decide(frames);
+        qInfo("%s", qPrintable(d.why));
+        QCOMPARE(d.frames, 10);
+        QVERIFY2(d.trim.bottom() <= 360 - 331, qPrintable(describe(d.trim)));
+        QCOMPARE(d.trim.top(), 46 + kEdgeMargin);
+    }
+
     void barsNotAtBlackLevelAreKept()
     {
         // Grey bars (luma 30): a frame painted that way, or a picture.
@@ -472,6 +491,24 @@ private slots:
         QCOMPARE(probe.decision().trim, QMargins());
     }
 
+    // bars_size_change.mkv's frames are 480x360 for 0.3 s, between two
+    // places of the first round: it trims; the second round meets those
+    // frames, whose pixels the trim doesn't fit, and takes it off.
+    void probeTakesTheTrimOffWhenTheFramesChangeSize()
+    {
+        BarProbe probe;
+        probe.setSecondRoundPause(10);
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        QSignalSpy revised(&probe, &BarProbe::revised);
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(media("bars_size_change.mkv"), k169);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 20000);
+        QCOMPARE(decided.count(), 1);
+        QVERIFY(decided.first().first().value<Decision>().trims());
+        QCOMPARE(revised.count(), 1);
+        QCOMPARE(probe.decision().trim, QMargins());
+    }
+
     void probeOfAFileThatIsNotThere()
     {
         BarProbe probe;
@@ -598,6 +635,30 @@ private slots:
         QCOMPARE(player.videoSize(), k169);
         QVERIFY(!player.isPictureTrimmed());
         QVERIFY(trim.prepare());   // known: no look again
+    }
+
+    // The file's frames change size while trimmed: the trim comes off (here
+    // as the player shows the other frames, paused there, before the
+    // look's second round gets to them, or by that round: either way).
+    void trimComesOffWhenTheFramesChangeSize()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        PictureTrim trim(&player);
+        player.load(media("bars_size_change.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        player.pause();
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QSignalSpy changed(&trim, &PictureTrim::trimChanged);
+        QVERIFY(!trim.prepare());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QVERIFY(player.isPictureTrimmed());
+        player.seek(3.0);   // inside the 480x360 frames
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoFrameSize(), QSize(480, 360), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isPictureTrimmed(), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(480, 360), 3000);
+        QCOMPARE(changed.count(), 1);
+        COMPARE_MARGINS(trim.trim(), QMargins());
+        QVERIFY(trim.prepare());   // known: no trim, and no new look
     }
 
     // A file with a crop of its own (Matroska's PixelCrop) shows as that

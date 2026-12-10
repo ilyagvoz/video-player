@@ -30,6 +30,9 @@ class MpvPlayer;
 /// A file that asks for a crop of its own (MpvPlayer::videoCrop(), like
 /// an MKV's PixelCrop) is not trimmed: it shows as its crop has it.
 ///
+/// If the file's frames change size while it plays (a TV recording, a
+/// joined file), the trim comes off: it was found in the other frames.
+///
 /// While the file plays on (not after it has ended or stopped), a second
 /// round looks at more frames; if one
 /// shows picture inside a bar (a film whose bars change, like the IMAX
@@ -71,7 +74,7 @@ signals:
     void ready();
     void dropped();
     /// While the file plays: the second round found picture inside a bar,
-    /// and the trim is now smaller, or none.
+    /// or the frames changed size, and the trim is now smaller, or none.
     void trimChanged();
 
 private:
