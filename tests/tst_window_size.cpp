@@ -2389,6 +2389,21 @@ private:
             stop();
         QVERIFY2(faded, "the controls did not fade");
         QTest::qWait(400);   // the fade itself
+        // The client area on the screen's own pixels, as Qt rounds its corner
+        // and size on their way to the window system: a row past the
+        // screen's edge isn't shown, and the grab below reads it as black.
+        // (Fit on a 1600 x 1000 screen at 150 %, which Qt shows as 1067 x 667
+        // logical pixels, made the window a physical pixel too large.)
+        QScreen *const on = m_window->screen();
+        const QSize screenPixels = on->grabWindow(0).size();
+        const qreal dpr = on->devicePixelRatio();
+        const QPoint corner = m_window->geometry().topLeft() - on->geometry().topLeft();
+        const QRect physical(QPoint(qRound(corner.x() * dpr), qRound(corner.y() * dpr)), m_window->size() * dpr);
+        if (!QRect(QPoint(0, 0), screenPixels).contains(physical))
+            stop();
+        QVERIFY2(QRect(QPoint(0, 0), screenPixels).contains(physical),
+                 qPrintable(QStringLiteral("the window is at %1 physical px, past the screen's %2x%3")
+                                .arg(describe(physical)).arg(screenPixels.width()).arg(screenPixels.height())));
         QImage img;
         EdgeBars bars;
         const bool clean = QTest::qWaitFor([&] {
