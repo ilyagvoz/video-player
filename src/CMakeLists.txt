@@ -95,6 +95,7 @@ function(vp_add_core name)
     add_library(${name} STATIC
         player/MpvPlayer.cpp
         player/MpvPlayer.h
+        player/MpvPlayerTestHooks.h
         player/PictureTrim.cpp
         player/PictureTrim.h
     )
@@ -140,8 +141,12 @@ endfunction()
 #                           ExternalOpen (files from the command line, Finder
 #                           and later starts of the app),
 #                           Notices (third-party licences)
+# An object library, without MpvPlayer.cpp: each program that links it links
+# a core too, vp_core (the app, most window tests) or vp_core_test_hooks (a
+# window test that uses MpvPlayer's test-only hooks, tests/CMakeLists.txt),
+# never both. So the widgets are compiled once for either.
 # ---------------------------------------------------------------------------
-add_library(vp_ui STATIC
+add_library(vp_ui OBJECT
     player/MpvVideoWidget.cpp
     player/MpvVideoWidget.h
     ui/MainWindow.cpp
@@ -171,7 +176,7 @@ add_library(vp_ui STATIC
     ui/WindowSizer.h
 )
 target_link_libraries(vp_ui PUBLIC
-    vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+    vp_core_parts Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
 if(WIN32)
     # WindowSizer asks the desktop window manager which part of the window's
     # frame shows (Fit keeps all of that on screen).
@@ -184,7 +189,7 @@ endif()
 qt_add_executable(VideoPlayer WIN32 MACOSX_BUNDLE
     main.cpp
 )
-target_link_libraries(VideoPlayer PRIVATE vp_ui)
+target_link_libraries(VideoPlayer PRIVATE vp_ui vp_core)
 target_compile_definitions(VideoPlayer PRIVATE
     VP_VERSION="${PROJECT_VERSION}")
 set_target_properties(VideoPlayer PROPERTIES
