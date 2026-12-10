@@ -106,13 +106,16 @@ def run(args, timeout=120, env=None, log_to=None):
 
 
 # As in check-wine.py: an X tool that never returns (xdotool's --sync waits
-# for the window manager) must cost one check, not the run.
+# for the window manager) must cost one check, not the run, and it does cost
+# that check: a tool that was ended is a FAIL, so the run fails. A key press,
+# resize, move or close that never happened would otherwise let a check after
+# it pass without testing anything.
 SH_TIMEOUT = 30.0
 
 
 def sh(*a):
-    """A short X tool's output; "" if it didn't return in SH_TIMEOUT s (ended,
-    and said in the log)."""
+    """A short X tool's output; "" if it didn't return in SH_TIMEOUT s: then
+    it is ended, and logged as a failed check, so the run fails."""
     p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                          start_new_session=True)
     try:
@@ -123,7 +126,9 @@ def sh(*a):
         except ProcessLookupError:
             pass
         p.communicate()
-        note(f"{' '.join(a)}: did not return within {SH_TIMEOUT:.0f} s; ended it")
+        log(False, f"{' '.join(a)} returned",
+            f"did not return within {SH_TIMEOUT:.0f} s; ended it. What it was to do may not have "
+            f"happened, so the checks after it in this scenario prove nothing")
         return ""
 
 
