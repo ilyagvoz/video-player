@@ -199,7 +199,7 @@ void WindowSizer::keepOnScreen()
     here.geometry = m_window->geometry();
     here.frameMargins = margins;
     const sizing::RestoredPlacement placed =
-        sizing::restorePlacement(here, screens, kDefaultSize, m_window->minimumSize());
+        sizing::restorePlacement(here, screens, kDefaultSize, ownMinimum());
     if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
         return;
     qInfo("Window: %s after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
@@ -239,7 +239,7 @@ void WindowSizer::restore()
     if (saved.isValid())
         m_margins = saved.frameMargins;   // until the real frame can be measured
     const sizing::RestoredPlacement placed = sizing::restorePlacement(
-        saved, sizing::currentScreens(), kDefaultSize, m_window->minimumSize());
+        saved, sizing::currentScreens(), kDefaultSize, ownMinimum());
     // A fitted size comes back as it was, also where it lies on other steps
     // than the default ones (alignSizeSteps()).
     alignSizeSteps(placed.geometry.isValid() ? placed.geometry.size() : kDefaultSize);
@@ -652,13 +652,20 @@ QMargins WindowSizer::chrome() const
                     std::max(0, client.height() - topLeft.y() - m_videoArea->height()));
 }
 
-QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
+QSize WindowSizer::ownMinimum() const
 {
     // The window's own minimum, not the one moved onto the window manager's
-    // steps for the size it has now (alignSizeSteps()): those are moved to
-    // the size Fit picks.
-    const QSize own = m_minimumWanted.isEmpty() ? m_window->minimumSize() : m_minimumWanted;
-    QSize min = own.expandedTo(kMinimumVideoArea.grownBy(chrome()));
+    // steps for the size it has now (alignSizeSteps()): Fit, the restore at
+    // start-up and a move back onto the screens keep to this one, and the
+    // steps are then moved to the size they pick. Kept to the moved one, a
+    // window fitted at its minimum height (150, an odd number of physical
+    // pixels at 150 % and 175 %) came back a pixel or two taller.
+    return m_minimumWanted.isEmpty() ? m_window->minimumSize() : m_minimumWanted;
+}
+
+QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
+{
+    QSize min = ownMinimum().expandedTo(kMinimumVideoArea.grownBy(chrome()));
 #ifdef Q_OS_WIN
     // Windows makes no window smaller than its minimum tracking size (about
     // the width of the title bar's buttons); asked for less, it would widen

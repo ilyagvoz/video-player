@@ -481,7 +481,10 @@ if(VP_UI_TESTS)
         set(test "tst_window_size_at_${scale}x")
         set(extra "")
         if(scale STREQUAL "1.5")
-            set(extra playlistOfTurnedAndPlainVideo)
+            set(extra playlistOfTurnedAndPlainVideo fitAtTheMinimumSizeIsRememberedAcrossRestarts)
+        endif()
+        if(scale STREQUAL "1.75")
+            set(extra fitAtTheMinimumSizeIsRememberedAcrossRestarts)
         endif()
         # At 200 % a fitted phone video's window is the narrowest Fit makes
         # (about 270 px here): the volume pop-up still opens inside it. And

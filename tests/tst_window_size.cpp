@@ -1922,6 +1922,34 @@ private slots:
         QCOMPARE(m_window->geometry(), restored);
     }
 
+    // A Fit at the window's minimum size (a very wide strip: its height is
+    // the minimum) comes back as it was after a restart. On X11 at 150 % and
+    // 175 % that height, 150, is an odd number of physical pixels, which the
+    // window manager makes only on steps moved to it: the restart must not
+    // round it up to the minimum moved for the steps of the window's first
+    // size (152 at 150 %).
+    void fitAtTheMinimumSizeIsRememberedAcrossRestarts()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_3200x40.mp4", {3200, 40}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid);
+        QCOMPARE(fit.geometry.height(), m_window->sizer()->lastFitRequest().minimumSize.height());
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        qInfo("Fit at the minimum height: %dx%d, %dx%d physical", fit.geometry.width(), fit.geometry.height(),
+              qRound(fit.geometry.width() * m_window->devicePixelRatioF()),
+              qRound(fit.geometry.height() * m_window->devicePixelRatioF()));
+        m_window->sizer()->flush();
+        cleanupWindow();
+
+        STEP(openWindow());
+        STEP(checkRestoredAfterFit(fit, m_window->geometry()));
+    }
+
 private:
     /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
     /// test function too.

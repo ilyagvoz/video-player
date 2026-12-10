@@ -74,7 +74,7 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
 # Solid colour, for the window-size test: a black row or column at the
 # picture's edge is a bar. tallpixels: 720x480 stored with 8:9 pixels, shown
 # as 720x540 (DVD-like).
-for s in 3840x2160 1920x804 720x1280 40x3200 160x90; do
+for s in 3840x2160 1920x804 720x1280 40x3200 3200x40 160x90; do
   ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=$s:rate=5:duration=2" \
          -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
          -movflags +faststart color_$s.mp4

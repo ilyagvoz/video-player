@@ -192,6 +192,7 @@ private:
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
+    QSize ownMinimum() const;
     QSize minimumClientSize(const QMargins &frameMargins) const;
     bool isNormal() const;
     bool isSizeFromBeforeFit() const;
