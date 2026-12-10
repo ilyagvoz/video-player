@@ -1847,11 +1847,37 @@ private slots:
         look();
         const bool opening = !player->isIdle();
         const QString meanwhile = shown.last();
+        // Past the wait for a picture again: the window waits 0.6 s from the
+        // load before it shows a sound file's card. A timer of the test's
+        // own, 0.7 s from the same load and on the same thread, measures
+        // that, not the wall clock: Qt runs the window's timer, due first,
+        // before this one, however late a busy machine lets the thread run.
+        // A plain 0.7 s wait could end, after a stretch with no CPU for the
+        // thread, before the window's timer had its turn.
+        QTimer pastPictureWait;
+        pastPictureWait.setSingleShot(true);
+        pastPictureWait.setTimerType(Qt::PreciseTimer);
+        pastPictureWait.setInterval(700);
+        bool past = false;
+        QString atPast;   // what the screen said then
+        connect(&pastPictureWait, &QTimer::timeout, this, [&] {
+            look();
+            atPast = shown.last();
+            past = true;
+        });
+        // After the window's own handler (connected first): its wait has
+        // started.
+        connect(player, &MpvPlayer::fileLoaded, &pastPictureWait, [&](const QString &path) {
+            if (!past && !pastPictureWait.isActive() && holdmpv::sameFile(path, starting))
+                pastPictureWait.start();
+        });
         slowdrive::letGo();
         QVERIFY(untilLoaded(*player, starting));
         if (!sound)
             QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
-        QTest::qWait(700);   // past the wait for a picture again
+        QTRY_VERIFY_WITH_TIMEOUT(past, 10000);
+        if (!sound)
+            QTest::qWait(700);   // and past it from the picture on
         look();
         watch.stop();
         slowdrive::reset();
@@ -1860,6 +1886,7 @@ private slots:
         qInfo("%s: %s | %s", qPrintable(way), qPrintable(screens), qPrintable(titlesSeen));
         QVERIFY2(!shown.mid(1).contains(aCard), qPrintable(screens));
         const QString own = sound ? QFileInfo(starting).fileName() : QStringLiteral("(no card)");
+        QVERIFY2(atPast == own, qPrintable(atPast + QStringLiteral(" at 0.7 s; ") + screens));
         QVERIFY2(shown.last() == own, qPrintable(screens));
         // While it opens: black, as while any file starts (A's card, from
         // before Next, gone too).

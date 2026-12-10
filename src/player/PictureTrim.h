@@ -40,7 +40,12 @@ class MpvPlayer;
 /// shows picture inside a bar (a film whose bars change, like the IMAX
 /// scenes of some films), the trim is made smaller or taken off at once,
 /// so nothing of the picture stays cut off. The window keeps its size then,
-/// as for any change of picture (rule 1).
+/// as for any change of picture (rule 1). A smaller trim that would show
+/// again only the rows or columns cut beyond the bars as a margin (no more
+/// than blackbars::kEdgeMargin on any side: an encoder's uneven edge row)
+/// is not shown: the trim in force stays (blackbars::withinEdgeMargin()),
+/// as it would only bring back a thin black line. Where no margin was cut
+/// (subtitles burnt into a bar), every smaller trim is shown.
 class PictureTrim : public QObject
 {
     Q_OBJECT
@@ -67,7 +72,8 @@ public:
     /// playing now, in their stored pixels; none if none.
     QMargins trim() const;
     /// What the newest look found, for the file playing now (none before
-    /// Fit was pressed for it).
+    /// Fit was pressed for it). Its trim can be smaller than trim() by up
+    /// to blackbars::kEdgeMargin a side: such a change is not shown.
     const blackbars::Decision &decision() const { return m_decision; }
     /// The look's second round still runs (it may make the trim smaller).
     bool isStillLooking() const { return m_probe.isRunning(); }
@@ -100,6 +106,7 @@ private:
     quint64 m_load = 0;           // MpvPlayer::loadSerial() then
     bool m_looked = false;        // decided for that file
     blackbars::Decision m_decision;
+    blackbars::Decision m_shown;  // the decision whose trim is in force
     QSize m_frameSize;            // the frames then
     QRect m_applied;              // the trim's crop in force, null if none
     QSize m_sizeBefore;           // the picture's size before the crop
