@@ -1976,15 +1976,23 @@ private:
     /// `seam`: as blackEdges(), in screen pixels.
     void checkScreenHasNoBars(const QSize &framebuffer, int seam = 0)
     {
-        // The pointer off the window, so the controls fade.
+        // The pointer off the window, so the controls fade. A window that
+        // covers the whole screen (16:9 on a 16:9 screen with no window
+        // manager's frame) has no place off it: there the pointer rests
+        // still over the picture, away from the controls, as a viewer's
+        // does, and they fade all the same.
         const QRect frame = m_window->frameGeometry();
         const QRect screen = m_window->screen()->geometry();
+        bool off = false;
         for (const QPoint &corner : {screen.bottomRight(), screen.topLeft(), screen.bottomLeft(), screen.topRight()}) {
             if (!frame.contains(corner)) {
                 QCursor::setPos(m_window->screen(), corner);
+                off = true;
                 break;
             }
         }
+        if (!off)
+            QCursor::setPos(m_window->screen(), m_window->mapToGlobal(QPoint(m_window->width() / 2, m_window->height() / 4)));
         const bool faded = QTest::qWaitFor([&] { return !m_window->controlsShown(); }, 6000);
         if (!faded)
             stop();

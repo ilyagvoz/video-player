@@ -192,11 +192,20 @@ own pixels read afterwards:
 | No window manager (as Windows sizes windows) | 6 of 6 bar-free | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
 | openbox, before the step fix | 6 of 6 | 6 of 6 | 1 of 6 (1-2 px bars) | 4 of 6 | 6 of 6 |
 | openbox, after | 6 of 6 | 6 of 6 | 6 of 6 | 5 of 6 | 6 of 6 |
+| openbox, steps moved to the Fit size | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
 
-The one left is the 2.39:1 clip at 175 % under openbox: no size within reach
-is both bar-free and a whole step there, so it gets a 1 px bar, and Fit says
-so (`exact` false). Over random screens, Fit in whole steps is bar-free in
-100 % of common-shape cases at 150 % and 98 % at 175 % (`tst_sizing`).
+The one left after the step fix was the 2.39:1 clip at 175 % under openbox:
+with Fit keeping to whole steps from the default origin (even physical
+sizes), the nearest bar-free size was 39 px in, past the 32 px Fit looked,
+so it got a 1 px bar (`exact` false). Over random screens that was 2 % of
+common-shape cases at 175 %, needing up to 77 px. Now `WindowSizer` moves
+the steps to the size Fit picks (see "On Linux (X11) at 150 % or 175 %"
+below), so Fit picks sizes as on Windows and macOS, and the window manager
+makes them exactly: 1915 x 802 physical for that clip, and at 150 % a
+window 5 px wider than before. The scaled window tests now run on a
+1920 x 1080 screen with 2.39:1, 16:9, 4:3 and portrait clips, and check
+that Fit is as large as without steps; `tst_sizing` models the window
+manager counting from the base size and from the minimum.
 
 Restarts, same clips and screen: at the same scaling the window comes back
 to the pixel. Across scalings, before the fix a fitted 1920 x 804 window
@@ -505,11 +514,16 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
   - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
     the window in steps of one logical pixel, which are 2 physical pixels
     there, and the window manager cuts any other size down by a pixel: a bar
-    again. Fit then picks only sizes that are whole steps
-    (`FitRequest::logicalPixelSteps`), looking up to 32 logical pixels in,
-    and `WindowSizer` makes the window's minimum size a whole number of
-    steps too (window managers such as openbox count the steps from it).
-    Windows and macOS make any size asked for, so nothing changes there.
+    again. The steps count from the window's base size (Qt's own is minus
+    one step) or, for a window manager that takes that for unset, as openbox
+    does, from its minimum size. So before it asks for a size (a Fit, the
+    remembered place at start-up, a move back onto the screens),
+    `WindowSizer` sets both so the steps go through that size
+    (`sizing::stepOrigin()`: the base a logical pixel or two, the minimum at
+    most a pixel or two over the window's own). Any size is then made as
+    asked, and Fit picks sizes as on Windows and macOS
+    (`FitRequest::logicalPixelSteps` false). Windows and macOS make any size
+    asked for, so nothing changes there.
   - Each Fit logs the video size, the window chosen, the screen and whether
     there is a bar, and warns if the video area's physical size differs from
     the one Fit computed, or if 1 s later the window system has made the
