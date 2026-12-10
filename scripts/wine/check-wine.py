@@ -930,16 +930,15 @@ def phase_restart(a):
         f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; before quitting {final[2]}x{final[3]} at {final[0]},{final[1]}")
     log(ok, "restart: window on screen", d)
     check_fill(w, "restart portrait", (720, 1280), shots)
-    kept = geom(w)
     quit_app(w, p)
     check_settings_kept_apart(a)
-    restart_auto_fit(a, shots, kept)
+    restart_auto_fit(a, shots, final)
 
 
 def same_place(g, want, what):
     """Logs whether the window `g` has the size and place `want`."""
     log(g == tuple(want), what, f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; "
-        f"when it quit {want[2]}x{want[3]} at {want[0]},{want[1]}")
+        f"the person's {want[2]}x{want[3]} at {want[0]},{want[1]}")
 
 
 def restart_auto_fit(a, shots, kept):
@@ -948,7 +947,8 @@ def restart_auto_fit(a, shots, kept):
     before quitting come back (MainWindow restores them before any file
     plays), then a video that starts is fitted as the Fit button fits it,
     unless the window already has that size, which stays where the person
-    put it. `kept` is the window as the restart with it off quit."""
+    put it. `kept` is the size and place the person gave the window last
+    (the window phase's last), which the restart with it off kept."""
     set_auto_fit(a, None)   # never chosen: on by default
     # Nothing to play: nothing to fit, so the window is as it was.
     p = start_app(a, [], "restart-autofit-empty-app.log")
@@ -958,7 +958,7 @@ def restart_auto_fit(a, shots, kept):
         p.kill()
         return
     g = settled(w)
-    same_place(g, kept, "restart, auto-fit on, no file: the window comes back at the size and place it had")
+    same_place(g, kept, "restart, auto-fit on, no file: the window comes back at the size and place the person gave it")
     ok, d = onscreen(w)
     log(ok, "restart, auto-fit on, no file: window on screen", d)
     rc = quit_app(w, p)
