@@ -83,6 +83,8 @@ lists="$cache/lists"
 mkdir -p "$cache/partial" "$lists/partial"
 
 marker="$(mktemp)"   # what installing changes is newer than this (ctime)
+before="$(mktemp)"   # the packages installed before
+installed_packages > "$before"
 sleep 0.05
 
 sudo rm -f /var/lib/man-db/auto-update
@@ -109,31 +111,58 @@ sudo chown -R "$(id -u):$(id -g)" "$cache"
 
 # --- Make the snapshot for the next run -----------------------------------
 # Every file, link and folder that installing made or changed: its ctime is
-# newer than the marker. Folders are kept as entries alone (--no-recursion),
-# so nothing that was already there comes along. apt's own caches and the
-# runner's service state are left out. A failure here only costs the next
+# newer than the marker. A runner's /usr holds millions of files of its own
+# tools (the first try, a find over all of /usr, took 187 s on GitHub), so
+# under /usr only the folders that the new or changed packages use are
+# looked at: each folder three levels down that is theirs or holds one of
+# their files (/usr/lib/x86_64-linux-gnu, /usr/lib/ccache, ...), with all
+# that is in it, and the two-level ones (/usr/bin, /usr/share, ...) without
+# their subfolders. That also takes in what the packages' scripts made there
+# (caches, links). /etc, /var/lib and /var/cache are looked at whole, bar
+# apt's own caches and the runner's service state. Folders are kept as
+# entries alone (--no-recursion), so nothing that was already there comes
+# along. Each search has a time limit: a failure here only costs the next
 # run its snapshot.
+list="$(mktemp)"     # the snapshot's entries; removed below in every case
 make_snapshot() {
-    local list
-    list="$(mktemp)"
-    (cd / && sudo find usr etc var/lib var/cache -xdev \
-        \( -path var/cache/apt -o -path var/lib/apt/lists \
-           -o -path var/lib/systemd -o -path var/lib/docker \
-           -o -path var/lib/containerd -o -path var/lib/waagent \
-           -o -path var/lib/snapd -o -path var/lib/private \) -prune \
-        -o -cnewer "$marker" -print0) > "$list" || return 1
+    local changed roots
+    changed="$(comm -13 "$before" <(installed_packages) | awk '{ print $2 }')" || return 1
+    [ -n "$changed" ] || return 1
+    # shellcheck disable=SC2086
+    roots="$(dpkg-query -L $changed 2>/dev/null | grep '^/usr/' | awk -F/ '
+        NF == 3 { print "2 /usr/" $3 }                  # /usr/bin
+        NF == 4 { print "2 /usr/" $3; print "3 /usr/" $3 "/" $4 }
+        NF >= 5 { print "3 /usr/" $3 "/" $4 }' | sort -u)" || return 1
+    {
+        (cd / && sudo timeout 20 find etc var/lib var/cache -xdev \
+            \( -path var/cache/apt -o -path var/lib/apt/lists \
+               -o -path var/lib/systemd -o -path var/lib/docker \
+               -o -path var/lib/containerd -o -path var/lib/waagent \
+               -o -path var/lib/snapd -o -path var/lib/private \) -prune \
+            -o -cnewer "$marker" -print0) || return 1
+        while read -r depth dir; do
+            [ $((SECONDS - snap_start)) -lt 25 ] || return 1   # the whole search
+            [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+            if [ "$depth" = 2 ]; then
+                sudo timeout 20 find "$dir" -maxdepth 1 -xdev -cnewer "$marker" -print0
+            else
+                sudo timeout 20 find "$dir" -xdev -cnewer "$marker" -print0
+            fi || return 1
+        done <<< "$roots"
+    } | sed -z 's|^/||' | sort -zu > "$list" || return 1
     mkdir -p "$snap" || return 1
     rm -f "$snap/key" "$snap/packages" "$snap_file"
     installed_packages > "$snap/packages" || return 1
-    sudo tar -c -C / --null --no-recursion -T "$list" \
+    sudo timeout 60 tar -c -C / --null --no-recursion -T "$list" \
         --xattrs --xattrs-include='*' --ignore-failed-read \
         -I 'zstd -T0 -3' -f "$snap_file" || return 1
     sudo chown -R "$(id -u):$(id -g)" "$snap" || return 1
     echo "$snap_key" > "$snap/key" || return 1
-    echo "apt-install: made a snapshot for the next run: $(tr -cd '\0' < "$list" | wc -c)" \
-         "entries, $(du -m "$snap_file" | cut -f1) MB; those outside /usr:"
+    echo "apt-install: made a snapshot for the next run: $(echo "$changed" | wc -l)" \
+         "new or changed packages, $(tr -cd '\0' < "$list" | wc -c) entries" \
+         "under $(echo "$roots" | wc -l) folders of /usr and /etc, /var/lib," \
+         "/var/cache, $(du -m "$snap_file" | cut -f1) MB; those outside /usr:"
     tr '\0' '\n' < "$list" | grep -v '^usr/' | sed 's|^|  /|'
-    rm -f "$list"
 }
 if [ -n "$snap_key" ]; then
     snap_start=$SECONDS
@@ -144,4 +173,4 @@ if [ -n "$snap_key" ]; then
         rm -f "$snap/key" "$snap/packages" "$snap_file"
     fi
 fi
-rm -f "$marker"
+rm -f "$marker" "$before" "$list"

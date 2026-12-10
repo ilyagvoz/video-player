@@ -75,11 +75,29 @@ How the time is kept down, all inside the one job:
   its own display; the step fails unless every clip has exactly one result.
   One after another they take ~200 s; six lanes on two cores slowed each clip
   down, so four it is. FFmpeg makes the clips while the app builds.
-- **apt installs from the cache alone** when it can (below).
+- **The packages come from a snapshot** of an earlier install on the same
+  runner image (below): a few seconds instead of 33-57 s of apt and dpkg.
+- **Resource code stays in the compiler cache.** rcc writes each resource
+  file's date into the code it makes, and a checkout gives every file a new
+  date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so
+  the 20 programs' resource code no longer misses ccache on every run.
 
 ## Caches
 
-- **apt**: the downloaded `.deb` files and the package lists that chose
+- **The installed packages' snapshot** (`~/apt-snapshot`, see
+  `scripts/ci/apt-install.sh`): every file under `/usr`, `/etc`, `/var/lib`
+  and `/var/cache` that installing the packages made or changed (programs,
+  libraries, dpkg's own records, the users and caches the packages' scripts
+  made), about 100 MB compressed. The first run on a runner image installs
+  with apt (below) and then makes it, a few seconds more; later runs on the
+  same image unpack it instead of running apt, and check that dpkg then lists
+  exactly the packages it listed after that install (else they install with
+  apt). The key names the runner image (`ImageOS`, `ImageVersion`), the
+  package list and the install script, so a new image, a changed list or a
+  changed script makes a new snapshot. GitHub updates the image about once a
+  week: the first run after that, on `main` and on each pull request, takes
+  the slow way once.
+- **apt**, for runs without a snapshot: the downloaded `.deb` files and the package lists that chose
   them (`~/apt-cache`, see `scripts/ci/apt-install.sh`). With both cached,
   apt installs without `apt-get update` and without downloading; without
   them, or for a package new to the list, it updates and installs as before.
