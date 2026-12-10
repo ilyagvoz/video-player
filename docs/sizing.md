@@ -227,20 +227,28 @@ first, then fits the window to the picture that is left.
   resized by hand, full screen and back) and ends when another file starts,
   the same file is opened again, or playback stops. No setting, no menu.
 - **The person's size wins.** If the window is resized, or moved, while the
-  look still runs (up to 2 s, or longer on a drive slow to answer), that
+  look still runs (up to 2 s, 4 s on a busy computer, or longer on a drive
+  slow to answer), that
   Fit is dropped: the window keeps what the person gave it, and that is
   what is remembered. The picture is trimmed all the same. (A size or place
   the window system puts back as the window leaves full screen or
   maximised doesn't count.)
 - **How it looks:** a second mpv core of its own, decoding only (no picture
   shown, no sound, software decoding, no cache), takes the keyframe nearest
-  each of 10 places spread from 5 % to 95 % of the file, as stored: not
-  turned, not stretched to its pixel shape, not cropped. The film playing is
-  not disturbed. Measured: about 0.25 s for the test clips and a 1080p H.264
+  each of 10 places spread from 5 % to 95 % of the file (in an order that
+  puts even the first few across all of it: the middle, the two ends, ...),
+  as stored: not turned, not stretched to its pixel shape, not cropped. The
+  film playing is not disturbed. Measured: about 0.25 s for the test clips and a 1080p H.264
   film, 2.1-2.7 s for 4K 10-bit HEVC (nearly all of it decoding); after 2 s
   it answers from the frames it has. So the first press of Fit for a 4K
   film takes up to about 2 s; after 5 s without an answer (a drive that
-  stopped answering) Fit goes on without a trim.
+  stopped answering) Fit goes on without a trim. If the frames it has by
+  2 s are too few to be sure of any bar (fewer than 4 different ones that
+  show picture: a 4K film on a slow computer, or one busy with other work),
+  which could only end in no trim, it looks on, and answers as soon as it
+  has enough, by 4 s at the latest. Measured on a test machine kept busy
+  on purpose (the full test suite at once on two cores): the 640x360 test
+  clips gave 1-3 frames in 2 s.
 - **When it trims** (`src/sizing/BlackBars.h`, pure functions, unit-tested
   on made-up frames in `tst_black_bars`): only what is black in *every*
   frame looked at is a bar (no pixel above luma 20, on average at most 6),

@@ -537,7 +537,7 @@ private slots:
         const Decision d = probe.decision();
         qInfo("%s: %lld ms, %d frames: trim %s (%s)", qPrintable(file), static_cast<long long>(ms),
               probe.framesScanned(), qPrintable(describe(d.trim)), qPrintable(d.why));
-        QVERIFY2(ms < BarProbe::kFirstRoundMs + 1000, "the first round in good time");
+        QVERIFY2(ms < BarProbe::kFirstRoundLongestMs + 1000, "the first round in good time");
         // A bar is found to the row; an encoder's darker edge row may make it
         // one row smaller, but never larger (never into the picture).
         for (int side = 0; side < 4; ++side) {

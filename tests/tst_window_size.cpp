@@ -1372,8 +1372,7 @@ private slots:
         QVERIFY(!player->isPictureTrimmed());
 
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        STEP(pressFitForAFullLook(fitted, file));
         const QMargins trim = m_window->sizer()->trim()->trim();
         const QSize picture = player->videoSize();
         qInfo("%s: trim %d,%d,%d,%d, picture %dx%d", qPrintable(file), trim.left(), trim.top(), trim.right(),
@@ -1406,8 +1405,9 @@ private slots:
         QVERIFY2(qAbs(double(fb.width()) / fb.height() - double(picture.width()) / picture.height()) < 0.01,
                  "the window has the picture's shape");
         // A second press uses what was found: fitted at once, the same.
+        const int fits = fitted.count();
         m_window->fitWindowToVideo();
-        QCOMPARE(fitted.count(), 2);
+        QCOMPARE(fitted.count(), fits + 1);
         QCOMPARE(m_window->sizer()->lastFit().geometry, fit.geometry);
 
         if (bars.isNull())
@@ -1443,9 +1443,9 @@ private slots:
         STEP(setUserGeometry());
         STEP(play("bars_letterbox.mp4", {640, 360}));
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        STEP(pressFitForAFullLook(fitted, QStringLiteral("bars_letterbox.mp4")));
         QVERIFY(m_window->player()->isPictureTrimmed());
+        const int fits = fitted.count();
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), m_window->sizer()->lastFit().geometry, 5000);
         const QRect fitted1 = m_window->geometry();
         QTest::qWait(100);
@@ -1460,7 +1460,7 @@ private slots:
         QVERIFY(!m_window->player()->isPictureTrimmed());
         QTest::qWait(150);
         QCOMPARE(m_window->geometry(), fitted1);
-        QCOMPARE(fitted.count(), 1);
+        QCOMPARE(fitted.count(), fits);
     }
 
     // The automatic Fit, as a video opens, fits the picture as stored: it
@@ -1503,37 +1503,41 @@ private slots:
         STEP(setUserGeometry());
         m_window->setAutoFit(true);
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        STEP(play("bars_letterbox.mp4", {640, 360}));
+        STEP(play("bars_fade_in.mp4", {640, 360}));
         QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 5000);
         QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
         STEP(moveByThePerson(QPoint(0, 60)));
         QRect placed = m_window->geometry();
-        STEP(play("bars_fade_in.mp4", {640, 360}));   // the next episode: the same frames
+        STEP(play("bars_letterbox.mp4", {640, 360}));   // the next episode: the same frames
         QTest::qWait(1500);
         QCOMPARE(fitted.count(), 1);
         QCOMPARE(m_window->geometry(), placed);
         QVERIFY(!m_window->player()->isPictureTrimmed());
 
         // The Fit button trims this one's bars; the person moves the window.
-        m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 2, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        STEP(pressFitForAFullLook(fitted, QStringLiteral("bars_letterbox.mp4")));
         QVERIFY(m_window->player()->isPictureTrimmed());
-        const QRect trimmedFit = m_window->sizer()->lastFit().geometry;
-        QTRY_COMPARE(m_window->geometry(), trimmedFit);
+        int fits = fitted.count();
+        QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
         STEP(moveByThePerson(QPoint(0, 60)));
         placed = m_window->geometry();
-        STEP(play("bars_letterbox.mp4", {640, 360}));
+        STEP(play("bars_fade_in.mp4", {640, 360}));
         QTest::qWait(1500);
-        QCOMPARE(fitted.count(), 2);
+        QCOMPARE(fitted.count(), fits);
         QCOMPARE(m_window->geometry(), placed);
         QVERIFY(!m_window->player()->isPictureTrimmed());
+        STEP(play("bars_letterbox.mp4", {640, 360}));   // and the one after
+        QTest::qWait(1500);
+        QCOMPARE(fitted.count(), fits);
+        QCOMPARE(m_window->geometry(), placed);
 
         // Trimmed again, not moved: the next episode is fitted, as stored.
-        m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 3, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        STEP(pressFitForAFullLook(fitted, QStringLiteral("bars_letterbox.mp4")));
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        fits = fitted.count();
         QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
         STEP(play("bars_fade_in.mp4", {640, 360}));
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 4, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits + 1, 5000);
         QVERIFY(!m_window->player()->isPictureTrimmed());
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY2(qAbs(double(fit.videoArea.width()) / fit.videoArea.height() - 640.0 / 360.0) < 0.01,
@@ -1805,6 +1809,34 @@ private:
         m_window->setGeometry(wanted);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
         QTest::qWait(100);   // a window manager may still move it a little
+    }
+
+    /// Presses Fit for `file`, playing now, and waits for the fit, after a
+    /// look that saw enough frames to be sure. On a machine this busy the
+    /// look may run out of time (BarProbe::kFirstRoundLongestMs) with too
+    /// few frames to be sure of any bar, and trim nothing, as meant, also on
+    /// later presses for that file; then the file is opened again, and Fit
+    /// pressed again.
+    void pressFitForAFullLook(QSignalSpy &fitted, const QString &file)
+    {
+        for (int attempt = 1;; ++attempt) {
+            const int before = fitted.count();
+            m_window->fitWindowToVideo();
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), before + 1,
+                                      PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+            const blackbars::Decision &d = m_window->sizer()->trim()->decision();
+            if (d.informative >= qMax(blackbars::kMinInformative, blackbars::kMinPictures))
+                return;
+            QVERIFY2(attempt < 3, "the look ran out of time three times");
+            qInfo("Fit: the look ran out of time on this busy machine (%d frames, %d different with picture); "
+                  "opening %s again", d.frames, d.informative, qPrintable(file));
+            const quint64 generation = m_window->player()->fileGeneration();
+            m_window->openFiles({data(file)});
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->fileGeneration() != generation, 10000);
+            waitForPicture(file, {640, 360});
+            if (QTest::currentTestFailed())
+                return;
+        }
     }
 
     /// Moves the window by `by`, as the person would by its title bar, and

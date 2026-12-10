@@ -21,7 +21,9 @@ struct mpv_event;
 /// and 95 %), each the keyframe nearest to it: one picture decoded per
 /// place, which is fast (about 20 ms a 1080p H.264 frame, 200 ms a 4K HEVC
 /// one, measured). decided() comes when they are scanned, or after
-/// kFirstRoundMs with the frames scanned by then. If that trims, a second
+/// kFirstRoundMs with the frames scanned by then (or, if those are too few
+/// to be sure of any bar, as soon as there are enough, by
+/// kFirstRoundLongestMs at the latest). If that trims, a second
 /// round goes on, one frame at a time, to kSecondRound more places between
 /// those, and revised() comes as soon as one shows picture inside a bar
 /// (an IMAX scene of a film whose bars change): a smaller trim, or none.
@@ -39,6 +41,14 @@ public:
     static constexpr int kFirstRound = 10;
     static constexpr int kSecondRound = 30;
     static constexpr int kFirstRoundMs = 2000;
+    /// Frames come, but too few by kFirstRoundMs to be sure of any bar
+    /// (fewer different ones showing picture than blackbars::decide() needs
+    /// for a trim, kMinInformative and kMinPictures: a 4K film on a slow or
+    /// busy computer): the look waits on for
+    /// enough, deciding as soon as it has them, and at this at the latest.
+    /// No frame at all by kFirstRoundMs (a drive slow to answer): it
+    /// decides then.
+    static constexpr int kFirstRoundLongestMs = 2 * kFirstRoundMs;
     /// Between two frames of the second round: it runs while the film
     /// plays, so it takes turns with it.
     static constexpr int kSecondRoundPauseMs = 150;
@@ -81,6 +91,8 @@ private:
     void shoot();
     void scanReply(const mpv_event &event);
     void decideFirst();
+    /// The frames scanned are enough to be sure of a bar, if there is one.
+    bool enoughToBeSure() const;
     void finish(const char *why);
     void failToStart();
     void close();
@@ -93,6 +105,7 @@ private:
     QVector<blackbars::FrameScan> m_scans;
     blackbars::Decision m_decision;
     bool m_decided = false;
+    bool m_waitingOn = false;      // past kFirstRoundMs, for enough frames
     bool m_wrongSize = false;
     quint64 m_serial = 0;          // tells this look's mpv replies from an earlier one's
     QElapsedTimer m_clock;

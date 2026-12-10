@@ -7,7 +7,9 @@
 
 #include <QMetaObject>
 
+#include <algorithm>
 #include <clocale>
+#include <cmath>
 #include <cstring>
 #include <memory>
 
@@ -24,13 +26,35 @@ constexpr quint64 kKindMask = quint64(0xf) << 60;
 // credits say little about the film's picture). The first round takes
 // every fourth, spread over all of it; the second the rest, a quarter at a
 // time, so the places looked at early lie across the whole file too.
+// Within the first round, each next place is the one farthest from those
+// before it (the middle, the two ends, ...): so a first round cut short (a
+// slow or busy computer) has its few frames from across the file as well,
+// not from its opening third.
 QVector<double> places()
 {
     constexpr int n = BarProbe::kFirstRound + BarProbe::kSecondRound;
     static_assert(n % 4 == 0 && BarProbe::kFirstRound * 4 == n, "a first round of every fourth place");
     const auto at = [](int k) { return 5.0 + 90.0 * (k + 0.5) / n; };
+    QVector<double> first;
+    for (int k = 2; k < n; k += 4)
+        first.append(at(k));
     QVector<double> order;
-    for (const int phase : {2, 0, 1, 3}) {
+    order.append(first.takeAt(first.size() / 2));
+    while (!first.isEmpty()) {
+        int farthest = 0;
+        double farthestGap = -1;
+        for (int i = 0; i < first.size(); ++i) {
+            double gap = 100;
+            for (const double taken : order)
+                gap = std::min(gap, std::abs(first[i] - taken));
+            if (gap > farthestGap + 1e-9) {
+                farthest = i;
+                farthestGap = gap;
+            }
+        }
+        order.append(first.takeAt(farthest));
+    }
+    for (const int phase : {0, 1, 3}) {
         for (int k = phase; k < n; k += 4)
             order.append(at(k));
     }
@@ -69,12 +93,21 @@ BarProbe::BarProbe(QObject *parent)
     m_firstRoundTimer.setSingleShot(true);
     m_firstRoundTimer.setInterval(kFirstRoundMs);
     connect(&m_firstRoundTimer, &QTimer::timeout, this, [this] {
+        if (m_decided)
+            return;
         // Slow to decode (4K on a slow computer): decide with what there
         // is; the frame on its way, and the rest, are the second round's.
-        if (!m_decided) {
-            qInfo("Fit: bars: %d frames in %d ms", int(m_scans.size()), kFirstRoundMs);
-            decideFirst();
+        // But too few frames can only end in no trim: if frames do come,
+        // wait on for enough, a while.
+        if (!m_waitingOn && !m_wrongSize && !m_scans.isEmpty() && !enoughToBeSure()) {
+            m_waitingOn = true;
+            qInfo("Fit: bars: %d frames in %d ms, too few to be sure: looking on, %d ms at most",
+                  int(m_scans.size()), kFirstRoundMs, kFirstRoundLongestMs);
+            m_firstRoundTimer.start(kFirstRoundLongestMs - kFirstRoundMs);
+            return;
         }
+        qInfo("Fit: bars: %d frames in %d ms", int(m_scans.size()), m_waitingOn ? kFirstRoundLongestMs : kFirstRoundMs);
+        decideFirst();
     });
     m_stepTimer.setSingleShot(true);
     m_stepTimer.setInterval(kStepTimeoutMs);
@@ -99,6 +132,7 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     m_scans.clear();
     m_decision = blackbars::Decision();
     m_decided = false;
+    m_waitingOn = false;
     m_wrongSize = false;
     m_step = Step::Opening;
     m_clock.start();
@@ -152,7 +186,7 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     const QByteArray file = path.toUtf8();
     const char *load[] = {"loadfile", file.constData(), nullptr};
     mpv_command_async(m_mpv, 0, load);
-    m_firstRoundTimer.start();
+    m_firstRoundTimer.start(kFirstRoundMs);
     m_stepTimer.start();
 }
 
@@ -320,8 +354,11 @@ void BarProbe::scanReply(const mpv_event &event)
         return;
     }
     m_scans.append(blackbars::scanBgr0(static_cast<const uchar *>(data->u.ba->data), int(w), int(h), int(stride)));
-    if (!m_decided)
+    if (!m_decided) {
+        if (m_waitingOn && enoughToBeSure())
+            decideFirst();
         return;
+    }
     // Second round: a smaller trim as soon as a frame shows picture inside one.
     const blackbars::Decision later = blackbars::atMost(blackbars::decide(m_scans), m_decision);
     if (later.trim != m_decision.trim) {
@@ -356,6 +393,11 @@ void BarProbe::decideFirst()
     // Nothing to trim: nothing for more frames to make smaller.
     if (!m_decision.trims() || m_wrongSize)
         finish(m_wrongSize ? "frames of another size" : "no trim");
+}
+
+bool BarProbe::enoughToBeSure() const
+{
+    return blackbars::decide(m_scans).informative >= std::max(blackbars::kMinInformative, blackbars::kMinPictures);
 }
 
 void BarProbe::finish(const char *why)
