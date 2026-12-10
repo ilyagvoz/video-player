@@ -399,7 +399,14 @@ if(VP_UI_TESTS)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names tst_access
                  tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
-        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test ${VP_CRASH_REPORT})
+        # tst_open_files holds back a step of mpv's to force a race of a
+        # busy computer (MpvPlayer's test-only hooks, src/CMakeLists.txt).
+        if(name STREQUAL "tst_open_files")
+            set(core vp_core_test_hooks)
+        else()
+            set(core vp_core)
+        endif()
+        target_link_libraries(${name} PRIVATE vp_ui ${core} Qt6::Test ${VP_CRASH_REPORT})
         # The app's stylesheet and icons, so the window looks as it does in the app.
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
@@ -454,7 +461,7 @@ if(VP_UI_TESTS)
     # where the reads stop.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(tst_closing tst_closing.cpp SlowDrive.cpp)
-        target_link_libraries(tst_closing PRIVATE vp_ui Qt6::Test ${CMAKE_DL_LIBS} ${VP_CRASH_REPORT})
+        target_link_libraries(tst_closing PRIVATE vp_ui vp_core Qt6::Test ${CMAKE_DL_LIBS} ${VP_CRASH_REPORT})
         set_target_properties(tst_closing PROPERTIES ENABLE_EXPORTS ON)   # SlowDrive.h
         set_target_properties(tst_closing PROPERTIES AUTORCC ON)
         target_sources(tst_closing PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
