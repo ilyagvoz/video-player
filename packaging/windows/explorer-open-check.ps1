@@ -463,7 +463,7 @@ public sealed class ProcessWatch {
     public bool SameStart(int id, DateTime start) {
         lock (seen) {
             DateTime s;
-            if (!seen.TryGetValue(id, out s) || s == DateTime.MinValue) return false;
+            if (!seen.TryGetValue(id, out s)) return false;   // never seen: not the check's
             return Math.Abs((start - s).TotalMilliseconds) < 1.0;
         }
     }
