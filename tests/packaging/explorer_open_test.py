@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""The PC check's Explorer step reads the app's timing log right (run by ctest).
+
+packaging/windows/explorer-open-check.ps1 (a step of the ready-made PC
+check) opens five selected video files with Windows' own Open, as File
+Explorer does for a selection, and decides from the app's timing log
+(VP_STARTUP_LOG) whether they became one list in name order, or, if not,
+how far apart the copies of the app started. That decision is C# inside
+the script (class VideoPlayerCheck.TraceReading), so this test takes the
+script's own C# text, compiles it, and runs the reader on:
+  - made-up logs: one list in order (PASS); the selection split in two
+    (FAIL, naming both parts and the copies' spacing); two windows; the
+    wrong order; one copy only; not finished yet (no verdict); the lines
+    of pull request #205's file opened ahead, which must not count as
+    played; Windows line ends and paths;
+  - real logs, recorded from the real app (tests/packaging/data/
+    explorer-open/*.log, made with --record below): five copies started
+    together on Linux (one list) and 450 ms apart (two parts), and what
+    Wine's shell did (see that folder's README.md).
+It also checks that the script is plain ASCII and that its C# is C# 5
+(Windows PowerShell 5.1 compiles Add-Type with the .NET Framework's C# 5
+compiler), and, where PowerShell 7 is installed (GitHub's Linux runners
+have it), that PowerShell parses the script without an error.
+
+The compiler: Mono's mcs (-langversion:5) where it is installed, else
+PowerShell 7's Add-Type. With neither, the test is skipped (exit 77),
+except on CI (CI=true), where that fails.
+
+  --app <VideoPlayer>   also start the real app (Linux, a display needed)
+                        five times, 0 ms and 450 ms apart, and read those
+                        logs (about 25 s).
+  --record <folder>     with --app: keep those logs there, as fixtures.
+
+Usage: explorer_open_test.py [--app <path> [--record <folder>]]
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+SCRIPT = os.path.join(REPO, "packaging", "windows", "explorer-open-check.ps1")
+FIXTURES = os.path.join(HERE, "data", "explorer-open")
+CLIP = os.path.join(REPO, "tests", "data", "h264_640x360.mp4")
+NAMES = ["Part 1.mp4", "Part 2.mp4", "Part 3.mp4", "Part 10.mp4", "Part 20.mp4"]
+
+FAILURES = []
+
+
+def expect(name, ok, detail=""):
+    print("%s %s%s" % ("ok:  " if ok else "FAIL:", name, (" -- " + detail) if detail and not ok else ""))
+    if not ok:
+        FAILURES.append(name)
+
+
+# The harness: one line per case file, "verdict<TAB>detail<TAB>awaited<TAB>played".
+# A case file: line 1 the names in order, "|" between; line 2 the copies'
+# start times as Windows recorded them ("-": none); then the log.
+HARNESS = r"""
+namespace VideoPlayerCheckTest {
+public static class Harness {
+    public static int Main(string[] args) {
+        foreach (string file in args) {
+            string[] all = System.IO.File.ReadAllLines(file);
+            string[] names = all[0].Split('|');
+            double[] created = null;
+            if (all[1] != "-") {
+                string[] parts = all[1].Split(',');
+                created = new double[parts.Length];
+                for (int i = 0; i < parts.Length; i++)
+                    created[i] = double.Parse(parts[i], System.Globalization.CultureInfo.InvariantCulture);
+            }
+            string[] log = new string[all.Length - 2];
+            System.Array.Copy(all, 2, log, 0, log.Length);
+            VideoPlayerCheck.TraceReading r = VideoPlayerCheck.TraceReading.Read(log, names, created);
+            System.Console.WriteLine(r.Verdict + "\t" + r.Detail + "\t" + r.Awaited + "\t" + string.Join("|", r.Played.ToArray()));
+        }
+        return 0;
+    }
+}
+}
+"""
+
+PWSH_RUNNER = r"""
+param([string]$Src, [string]$Harness, [string[]]$Cases)
+$ErrorActionPreference = 'Stop'
+Add-Type -IgnoreWarnings -TypeDefinition ((Get-Content -Raw -LiteralPath $Src) + "`n" + (Get-Content -Raw -LiteralPath $Harness))
+[void][VideoPlayerCheckTest.Harness]::Main([string[]]$Cases)
+"""
+
+PWSH_PARSE = r"""
+param([string]$Path)
+$tokens = $null; $errors = $null
+[void][System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
+foreach ($e in $errors) { Write-Output ("line {0}: {1}" -f $e.Extent.StartLineNumber, $e.Message) }
+"""
+
+
+def script_source():
+    text = open(SCRIPT, encoding="utf-8").read()
+    m = re.search(r"^\$ExplorerOpenSource = @'\n(.*?)\n'@$", text, re.S | re.M)
+    if not m:
+        raise SystemExit("FAIL: no $ExplorerOpenSource here-string in %s" % SCRIPT)
+    return text, m.group(1)
+
+
+class Reader:
+    """Runs the script's own C# reader on case files."""
+
+    def __init__(self, work):
+        self.work = work
+        _, src = script_source()
+        self.src = os.path.join(work, "explorer-open.cs")
+        self.harness = os.path.join(work, "harness.cs")
+        with open(self.src, "w", encoding="utf-8") as f:
+            f.write(src)
+        with open(self.harness, "w", encoding="utf-8") as f:
+            f.write(HARNESS)
+        self.mode = None
+        self.compile_failed = False
+        self.pwsh = shutil.which("pwsh")
+        if shutil.which("mcs") and shutil.which("mono"):
+            exe = os.path.join(work, "reader.exe")
+            r = subprocess.run(["mcs", "-langversion:5", "-nologo", "-out:" + exe, self.src, self.harness],
+                               capture_output=True, text=True)
+            expect("the script's C# compiles as C# 5 (Windows PowerShell 5.1's Add-Type)", r.returncode == 0,
+                   (r.stdout + r.stderr).strip()[-600:])
+            if r.returncode == 0:
+                self.mode = ("mono", exe)
+            else:
+                self.compile_failed = True
+        elif self.pwsh:
+            runner = os.path.join(work, "run.ps1")
+            with open(runner, "w", encoding="utf-8") as f:
+                f.write(PWSH_RUNNER)
+            self.mode = ("pwsh", runner)
+
+    def read(self, cases):
+        """cases: list of (names, created or None, log lines) -> list of (verdict, detail, awaited, played)."""
+        files = []
+        for i, (names, created, lines) in enumerate(cases):
+            path = os.path.join(self.work, "case-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write("|".join(names) + "\n")
+                f.write(("-" if created is None else ",".join("%g" % c for c in created)) + "\n")
+                for line in lines:
+                    f.write(line if line.endswith("\n") else line + "\n")
+            files.append(path)
+        if self.mode is None:
+            raise SystemExit("FAIL: no reader to run the cases with")
+        if self.mode[0] == "mono":
+            cmd = ["mono", self.mode[1]] + files
+        else:
+            # -Command, so the case files arrive as one array.
+            cmd = [self.pwsh, "-NoProfile", "-NonInteractive", "-Command",
+                   "& '%s' -Src '%s' -Harness '%s' -Cases @(%s)" % (
+                       self.mode[1], self.src, self.harness, ",".join("'%s'" % f for f in files))]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if r.returncode != 0:
+            raise SystemExit("FAIL: the reader did not run (%s): %s" % (self.mode[0], (r.stdout + r.stderr)[-800:]))
+        out = []
+        for line in r.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4:
+                out.append((parts[0], parts[1], int(parts[2]), [p for p in parts[3].split("|") if p]))
+        if len(out) != len(cases):
+            raise SystemExit("FAIL: the reader gave %d results for %d cases: %s" % (len(out), len(cases), r.stdout[-800:]))
+        return out
+
+
+# ---- made-up logs -------------------------------------------------------------------
+
+def log(entries, base=1797000000000, crlf=False, folder="C:\\Users\\a\\AppData\\Local\\Temp\\x\\Selected files"):
+    """entries: (wall ms after base, ms since that copy's main(), step). Paths: Windows style."""
+    out = []
+    for wall, ms, step in entries:
+        step = step.replace("{F}", folder + "\\")
+        line = "vp.startup: %.1f ms (%d): %s" % (ms, base + wall, step)
+        out.append(line + ("\r" if crlf else ""))
+    return out
+
+
+def copies(spacing, first_ms=40.0):
+    """'Qt started' of five copies, each spacing ms after the last."""
+    return [(i * spacing + first_ms, first_ms, "Qt started") for i in range(5)]
+
+
+def one_list(order=NAMES, ahead=None):
+    e = copies(15)
+    e += [(60, 60.0, "single-instance check done"), (150, 150.0, "window made (mpv started)")]
+    if ahead:
+        e += [(160, 160.0, "file asked of mpv ahead, out of sight: {F}" + ahead)]
+    e += [(170, 170.0, "files from outside wait for the rest of their batch: 130 ms"),
+          (300, 300.0, "batch complete"), (301, 301.0, "open: 5 item(s)"), (302, 302.0, "files looked at: 5 file(s)")]
+    t = 320
+    for i, name in enumerate(order):
+        if ahead and i == 0 and name == ahead:
+            e.append((t, t, "file asked of mpv (opened ahead): {F}" + name))
+        else:
+            if ahead and i == 0:
+                e.append((t, t, "file asked ahead is dropped unseen: {F}" + ahead))
+            e.append((t, t, "file asked of mpv: {F}" + name))
+        t += 1000
+    return e
+
+
+def made_up_cases():
+    cases = []
+    want = []
+    # 1. one list in order, copies 15 ms apart
+    cases.append((NAMES, None, log(one_list())))
+    want.append(("one list in order", "PASS", ["one list of 5 in name order", "the 5 copies began within 60 ms (15, 15, 15, 15 ms apart)"]))
+    # 2. the same, with Windows' own start times
+    cases.append((NAMES, [0, 11, 23, 30, 47], log(one_list())))
+    want.append(("Windows' own start times are named", "PASS", ["Windows started the 5 copies within 47 ms (11, 12, 7, 17 ms apart)"]))
+    # 3. Windows line ends and Windows paths
+    cases.append((NAMES, None, log(one_list(), crlf=True)))
+    want.append(("Windows line ends", "PASS", ["one list of 5 in name order"]))
+    # 4. #205: the file opened ahead is another, dropped unseen
+    cases.append((NAMES, None, log(one_list(ahead="Part 20.mp4"))))
+    want.append(("a file opened ahead and dropped does not count as played", "PASS", ["(Part 1.mp4, Part 2.mp4, Part 3.mp4, Part 10.mp4, Part 20.mp4)"]))
+    # 5. #205: the file opened ahead is the first by name
+    cases.append((NAMES, None, log(one_list(ahead="Part 1.mp4"))))
+    want.append(("a file opened ahead and kept counts once", "PASS", ["one list of 5 in name order"]))
+    # 6. split: the first copy alone, the other four 0.45 s later
+    e = copies(450)
+    e += [(60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"), (301, 301.0, "open: 1 item(s)"),
+          (320, 320.0, "file asked of mpv: {F}Part 20.mp4"), (1900, 1900.0, "files from outside wait for the rest of their batch: 300 ms"),
+          (2160, 2160.0, "batch complete"), (2161, 2161.0, "open: 4 item(s)"), (2170, 2170.0, "file asked of mpv: {F}Part 1.mp4")]
+    cases.append((NAMES, None, log(e)))
+    want.append(("a selection split in two fails, naming both parts and the spacing", "FAIL",
+                 ["not one list", "2 parts (1 at 0.30 s, then 4 at 2.16 s after the first start)", "within 1800 ms (450, 450, 450, 450 ms apart)"]))
+    # 7. two windows
+    e = copies(10) + [(60, 60.0, "single-instance check done"), (70, 60.0, "single-instance check done")]
+    cases.append((NAMES, None, log(e)))
+    want.append(("two windows fail", "FAIL", ["2 copies opened a window each"]))
+    # 8. wrong order
+    order = ["Part 1.mp4", "Part 10.mp4", "Part 2.mp4", "Part 20.mp4", "Part 3.mp4"]
+    cases.append((NAMES, None, log(one_list(order=order))))
+    want.append(("order by plain text, not by name as Explorer shows it, fails", "FAIL", ["not in name order", "Part 1.mp4, Part 10.mp4, Part 2.mp4"]))
+    # 9. one copy only (a shell that opened the first file alone)
+    e = [(40, 40.0, "Qt started"), (60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"),
+         (301, 301.0, "open: 1 item(s)"), (320, 320.0, "file asked of mpv: {F}Part 20.mp4")]
+    cases.append((NAMES, None, log(e)))
+    want.append(("one copy only fails, saying so", "FAIL", ["only 1 of 5 copies started, and the player listed 1 file(s), not 5", "(played: Part 20.mp4)", "one copy started"]))
+    # 10. not finished: no batch yet
+    e = copies(15) + [(60, 60.0, "single-instance check done")]
+    cases.append((NAMES, None, log(e)))
+    want.append(("no batch yet: no verdict", "", ["has not opened the files yet"]))
+    # 11. not finished: three of five played
+    cases.append((NAMES, None, log(one_list())[:-2]))
+    want.append(("three of five played: no verdict yet, five awaited", "", ["played so far: Part 1.mp4, Part 2.mp4, Part 3.mp4"]))
+    # 12. lines that aren't the log's are passed over
+    lines = ["garbage", "vp.startup: x ms (1): Qt started", ""] + log(one_list())
+    cases.append((NAMES, None, lines))
+    want.append(("other lines are passed over", "PASS", ["one list of 5 in name order"]))
+    # 13. no log at all
+    cases.append((NAMES, None, []))
+    want.append(("an empty log: no verdict", "", ["no copy of the player started"]))
+    # 14. Windows: copies appending at once overwrite each other's lines (seen under
+    # Wine: 5 copies, 1 "Qt started" left), so Windows' own start times count the copies
+    e = [copies(15)[3]] + [x for x in one_list() if x[2] != "Qt started"]
+    cases.append((NAMES, [0, 3, 5, 9, 12], log(e)))
+    want.append(("lost start lines: Windows' start times count the copies", "PASS",
+                 ["one list of 5 in name order", "Windows started the 5 copies within 12 ms (3, 2, 4, 3 ms apart)"]))
+    # 15. no start line left at all: the other lines' own clocks still place the batches
+    e = [x for x in log(e) if "Qt started" not in x]
+    cases.append((NAMES, [0, 3, 5, 9, 12], e))
+    want.append(("no start line left: still read", "PASS", ["one list of 5 in name order", "Windows started the 5 copies"]))
+    # 16. a split whose late copies' start lines were lost still fails, by Windows' times
+    e = [(40, 40.0, "Qt started"), (60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"),
+         (301, 301.0, "open: 1 item(s)"), (320, 320.0, "file asked of mpv: {F}Part 20.mp4"),
+         (1900, 1900.0, "files from outside wait for the rest of their batch: 300 ms"),
+         (2160, 2160.0, "batch complete"), (2161, 2161.0, "open: 4 item(s)")]
+    cases.append((NAMES, [0, 450, 900, 1350, 1800], log(e)))
+    want.append(("a split with lost start lines fails, with Windows' spacing", "FAIL",
+                 ["2 parts (1 at 0.30 s, then 4 at 2.16 s", "Windows started the 5 copies within 1800 ms"]))
+    # 17. only one copy, as Windows saw it, and it listed one file
+    e = [(40, 40.0, "Qt started"), (60, 60.0, "single-instance check done"), (300, 300.0, "batch complete"),
+         (301, 301.0, "open: 1 item(s)")]
+    cases.append((NAMES, [0], log(e)))
+    want.append(("one copy by Windows' count fails, saying so", "FAIL", ["only 1 of 5 copies started", "one copy started"]))
+    return cases, want
+
+
+def check_made_up(reader):
+    cases, want = made_up_cases()
+    got = reader.read(cases)
+    for (name, verdict, parts), (v, detail, awaited, played) in zip(want, got):
+        ok = v == verdict and all(p in detail for p in parts)
+        expect("made-up log: " + name, ok, "got %r: %s" % (v, detail))
+    # awaited: the list's length once it is known
+    expect("made-up log: a list of five awaits five plays", got[10][2] == 5, "awaited %d" % got[10][2])
+    expect("made-up log: a list of one awaits one play", got[8][2] == 1, "awaited %d" % got[8][2])
+    expect("made-up log: the played list is the five, once each", got[3][3] == NAMES, repr(got[3][3]))
+
+
+# ---- recorded and live logs of the real app ----------------------------------------------
+
+def fixture_cases():
+    """(name, file, verdict, parts) of each recorded log."""
+    out = []
+    if not os.path.isdir(FIXTURES):
+        return out
+    for name in sorted(os.listdir(FIXTURES)):
+        if not name.endswith(".log"):
+            continue
+        path = os.path.join(FIXTURES, name)
+        with open(path, encoding="utf-8", newline="") as f:
+            lines = f.read().split("\n")
+        # The file's own first lines say what it must read as:
+        # "# expect: PASS|FAIL|<blank>" and "# says: <text>" (each repeatable).
+        verdict, says, created = None, [], None
+        for line in lines:
+            if line.startswith("# expect:"):
+                verdict = line.split(":", 1)[1].strip()
+            elif line.startswith("# says:"):
+                says.append(line.split(":", 1)[1].strip())
+            elif line.startswith("# created:"):
+                created = [float(x) for x in line.split(":", 1)[1].split(",")]
+        out.append((name, [l for l in lines if not l.startswith("#")], verdict, says, created))
+    return out
+
+
+def check_fixtures(reader):
+    found = fixture_cases()
+    expect("recorded logs of the real app are there", len(found) >= 2, "found %d in %s" % (len(found), FIXTURES))
+    if not found:
+        return
+    got = reader.read([(NAMES, c, lines) for _, lines, _, _, c in found])
+    for (name, _, verdict, says, _), (v, detail, _, _) in zip(found, got):
+        ok = verdict is not None and v == verdict and all(s in detail for s in says)
+        expect("recorded log %s reads as %s" % (name, verdict), ok, "got %r: %s" % (v, detail))
+
+
+def live_run(app, spacing_ms, work, record=None, tag="", expect_line=""):
+    """Starts the real app once per file, last name first, spacing_ms apart,
+    as Explorer starts it for a selection: no option, one path each."""
+    run = os.path.join(work, "live-%d" % spacing_ms)
+    sel = os.path.join(run, "Selected files")
+    os.makedirs(sel)
+    for name in ["Part 3.mp4", "Part 10.mp4", "Part 1.mp4", "Part 20.mp4", "Part 2.mp4"]:
+        shutil.copyfile(CLIP, os.path.join(sel, name))
+    trace = os.path.join(run, "timing.log")
+    env = dict(os.environ)
+    env.pop("VP_PLAIN_OPEN", None)
+    env.update(VP_STARTUP_LOG=trace, VP_INSTANCE_KEY="vp-explorer-test-" + uuid.uuid4().hex,
+               VP_SETTINGS_DIR=os.path.join(run, "settings"))
+    procs = []
+    created = []
+    t0 = time.monotonic()
+    for i, name in enumerate(reversed(NAMES)):
+        if i:
+            time.sleep(max(0.0, t0 + i * spacing_ms / 1000.0 - time.monotonic()))
+        created.append((time.monotonic() - t0) * 1000.0)
+        procs.append(subprocess.Popen([app, os.path.join(sel, name)], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    time.sleep(9 + 4 * spacing_ms / 1000.0)
+    for p in procs:
+        if p.poll() is None:
+            p.terminate()
+    for p in procs:
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    lines = []
+    if os.path.exists(trace):   # none if no copy ever started: the reader then says so
+        with open(trace, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    if record:
+        os.makedirs(record, exist_ok=True)
+        with open(os.path.join(record, "linux-%dms%s.log" % (spacing_ms, tag)), "w", encoding="utf-8") as f:
+            f.write("# Recorded by explorer_open_test.py --app --record on Linux: five copies of the real app,\n")
+            f.write("# one file each, last name first, started %d ms apart (Python's own start times below).\n" % spacing_ms)
+            f.write("# created: %s\n" % ",".join("%.1f" % c for c in created))
+            f.write(expect_line)
+            f.write("\n".join(l for l in lines if l))
+            f.write("\n")
+    return lines, created
+
+
+def check_live(reader, app, work, record):
+    together, c0 = live_run(app, 0, work, record, expect_line="# expect: PASS\n# says: one list of 5 in name order\n")
+    apart, c1 = live_run(app, 450, work, record, expect_line="# expect: FAIL\n# says: not one list\n")
+    got = reader.read([(NAMES, c0, together), (NAMES, c1, apart)])
+    v, detail, _, _ = got[0]
+    expect("live: five copies started together are one list in name order", v == "PASS", "%s: %s" % (v, detail))
+    v, detail, _, _ = got[1]
+    # The spacing it names: four gaps of about 450 ms (the machine's timing wobbles a little).
+    gaps = re.search(r"copies within \d+ ms \((\d+), (\d+), (\d+), (\d+) ms apart\)", detail)
+    near = gaps is not None and all(380 <= int(g) <= 550 for g in gaps.groups())
+    expect("live: five copies 450 ms apart are not one list, and the step says how far apart",
+           v == "FAIL" and "not one list" in detail and near, "%s: %s" % (v, detail))
+
+
+def check_script_text(text):
+    bad = [i + 1 for i, line in enumerate(text.split("\n")) if re.search(r"[^\x00-\x7F]", line)]
+    expect("the script is plain ASCII", not bad, "lines %s" % bad[:5])
+    m = re.search(r"^\$NameOrder = @\((.*)\)$", text, re.M)
+    names = re.findall(r"'([^']*)'", m.group(1)) if m else []
+    expect("the script's name order is the one read here", names == NAMES, repr(names))
+    expect("the script makes the copies out of name order and hands them over last to first",
+           "'Part 3.mp4', 'Part 10.mp4', 'Part 1.mp4', 'Part 20.mp4', 'Part 2.mp4'" in text and "[array]::Reverse($paths)" in text)
+    for env in ("VP_STARTUP_LOG", "VP_INSTANCE_KEY", "VP_SETTINGS_DIR"):
+        expect("the script gives the copies %s" % env, ("$env:%s = " % env) in text)
+    expect("the script never sets VP_PLAIN_OPEN (the copies open as Explorer's would)",
+           "Remove-Item env:VP_PLAIN_OPEN" in text and "$env:VP_PLAIN_OPEN =" not in text)
+    # A player the person opens meanwhile is not the check's: it counts and
+    # closes only the copies the shell started from its own process.
+    expect("the script counts and closes only the copies it started",
+           text.count("$started = @(Own-Ids $watch)") == 1 and "$ids = @(Own-Ids $watch)" in text
+           and "$watch.ParentOf($_) -eq $PID" in text)
+
+
+def check_pwsh_parse(work):
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        print("note: no PowerShell 7 here: the script's PowerShell syntax was not parsed")
+        return
+    runner = os.path.join(work, "parse.ps1")
+    with open(runner, "w", encoding="utf-8") as f:
+        f.write(PWSH_PARSE)
+    r = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", runner, "-Path", SCRIPT],
+                       capture_output=True, text=True, timeout=120)
+    expect("PowerShell parses the script with no error", r.returncode == 0 and not r.stdout.strip(),
+           (r.stdout + r.stderr).strip()[-600:])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--app")
+    ap.add_argument("--record")
+    args = ap.parse_args()
+    text, _ = script_source()
+    work = tempfile.mkdtemp(prefix="vp-explorer-test-")
+    try:
+        check_script_text(text)
+        reader = Reader(work)
+        if reader.mode is None:
+            if reader.compile_failed:
+                pass   # already a failed case: the script's C# doesn't compile
+            elif os.environ.get("CI") == "true":
+                expect("a C# compiler (Mono's mcs, or PowerShell 7) is there", False, "none on this CI machine")
+            else:
+                print("SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh)")
+                return 77
+        else:
+            print("reader compiled with %s" % reader.mode[0])
+            check_made_up(reader)
+            check_fixtures(reader)
+            if args.app:
+                check_live(reader, args.app, work, args.record)
+        check_pwsh_parse(work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if FAILURES:
+        print("%d case(s) failed" % len(FAILURES))
+        return 1
+    print("every case holds")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

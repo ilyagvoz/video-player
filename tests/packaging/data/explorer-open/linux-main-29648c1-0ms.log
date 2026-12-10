@@ -1,0 +1,60 @@
+# Recorded by explorer_open_test.py --app --record on Linux, main 29648c1: five copies of the real app,
+# one file each, last name first, started 0 ms apart (Python's own start times below).
+# created: 0.0,0.6,9.4,9.9,21.3
+# expect: PASS
+# says: one list of 5 in name order
+vp.startup: 14.0 ms (1796935576621): Qt started
+vp.startup: 22.6 ms (1796935576625): Qt started
+vp.startup: 22.5 ms (1796935576629): single-instance check done
+vp.startup: 25.7 ms (1796935576632): Qt started
+vp.startup: 27.0 ms (1796935576634): mpv options set
+vp.startup: 29.1 ms (1796935576636): mpv initialized
+vp.startup: 33.4 ms (1796935576649): Qt started
+vp.startup: 15.4 ms (1796935576662): Qt started
+vp.startup: 94.3 ms (1796935576701): window made (mpv started)
+vp.startup: 195.1 ms (1796935576802): OpenGL ready
+vp.startup: 196.3 ms (1796935576803): video surface ready
+vp.startup: 199.4 ms (1796935576806): window shown
+vp.startup: 199.4 ms (1796935576806): files from outside wait for the rest of their batch: 106 ms
+vp.startup: 199.9 ms (1796935576807): files from outside wait for the rest of their batch: 300 ms
+vp.startup: 199.9 ms (1796935576807): files from outside wait for the rest of their batch: 300 ms
+vp.startup: 199.9 ms (1796935576807): files from outside wait for the rest of their batch: 300 ms
+vp.startup: 200.0 ms (1796935576807): files from outside wait for the rest of their batch: 300 ms
+vp.startup: 516.0 ms (1796935577123): batch complete
+vp.startup: 516.0 ms (1796935577123): open: 5 item(s)
+vp.startup: 517.0 ms (1796935577124): files looked at: 5 file(s)
+vp.startup: 519.3 ms (1796935577126): file asked of mpv: /tmp/vp-explorer-test/live-0/Selected files/Part 1.mp4
+vp.startup: 519.8 ms (1796935577127): header look starts (crop, stream)
+vp.startup: 520.3 ms (1796935577127): header look done
+vp.startup: 522.0 ms (1796935577129): mpv: file starts
+vp.startup: 569.2 ms (1796935577176): mpv: file opened
+vp.startup: 683.6 ms (1796935577290): mpv: first picture ready
+vp.startup: 695.0 ms (1796935577302): picture on screen
+vp.startup: 1655.5 ms (1796935578262): file asked of mpv: /tmp/vp-explorer-test/live-0/Selected files/Part 2.mp4
+vp.startup: 1660.0 ms (1796935578267): header look starts (crop, stream)
+vp.startup: 1664.0 ms (1796935578271): header look done
+vp.startup: 1716.9 ms (1796935578324): mpv: file starts
+vp.startup: 1762.8 ms (1796935578370): mpv: file opened
+vp.startup: 1846.2 ms (1796935578453): mpv: first picture ready
+vp.startup: 1850.2 ms (1796935578457): picture on screen
+vp.startup: 2871.6 ms (1796935579478): file asked of mpv: /tmp/vp-explorer-test/live-0/Selected files/Part 3.mp4
+vp.startup: 2871.9 ms (1796935579479): mpv: file starts
+vp.startup: 2872.0 ms (1796935579479): header look starts (crop, stream)
+vp.startup: 2872.3 ms (1796935579479): header look done
+vp.startup: 2913.7 ms (1796935579521): mpv: file opened
+vp.startup: 2996.4 ms (1796935579603): mpv: first picture ready
+vp.startup: 3000.7 ms (1796935579608): picture on screen
+vp.startup: 3954.4 ms (1796935580561): file asked of mpv: /tmp/vp-explorer-test/live-0/Selected files/Part 10.mp4
+vp.startup: 3958.0 ms (1796935580565): header look starts (crop, stream)
+vp.startup: 3958.5 ms (1796935580565): header look done
+vp.startup: 3998.3 ms (1796935580605): mpv: file starts
+vp.startup: 3998.4 ms (1796935580605): mpv: file opened
+vp.startup: 4043.9 ms (1796935580651): mpv: first picture ready
+vp.startup: 4048.6 ms (1796935580655): picture on screen
+vp.startup: 5025.7 ms (1796935581633): file asked of mpv: /tmp/vp-explorer-test/live-0/Selected files/Part 20.mp4
+vp.startup: 5026.1 ms (1796935581633): header look starts (crop, stream)
+vp.startup: 5026.4 ms (1796935581633): header look done
+vp.startup: 5028.0 ms (1796935581635): mpv: file starts
+vp.startup: 5057.0 ms (1796935581664): mpv: file opened
+vp.startup: 5105.1 ms (1796935581712): mpv: first picture ready
+vp.startup: 5109.3 ms (1796935581716): picture on screen
