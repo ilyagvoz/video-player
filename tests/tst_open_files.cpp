@@ -198,6 +198,66 @@ private slots:
                  (QStringList{file("a-first.mp4"), file("b-second.mp4"), file("c-third.mp4")}));
     }
 
+    // The app's own files, given at its start (a double-click, "Open
+    // with"): they wait for the rest of their batch (other selected files,
+    // whose starts Explorer made with this one) only until 0.3 s after the
+    // start, and at least ExternalOpen::kSettleMs once the window takes
+    // others' files; not the whole 0.3 s more after the window is up,
+    // which was half the time to a double-clicked file's first picture
+    // (docs/startup-time.md). Files another start hands over still wait
+    // the whole moment, as more may follow, and the batch is one list in
+    // name order. The waits checked are the ones planned, not timed, so a
+    // busy machine can't trip them.
+    void filesOfTheStartWaitFromTheStart_data()
+    {
+        QTest::addColumn<qint64>("sinceStart");
+        QTest::addColumn<int>("most");   // the longest the batch may still wait
+        QTest::newRow("window up 0.25 s after the start") << qint64(250) << ExternalOpen::kSettleMs;
+        QTest::newRow("window up 0.1 s after the start") << qint64(100) << 200;
+        QTest::newRow("a slow start, 3 s") << qint64(3000) << ExternalOpen::kSettleMs;
+    }
+
+    void filesOfTheStartWaitFromTheStart()
+    {
+        QFETCH(qint64, sinceStart);
+        QFETCH(int, most);
+        m_external->addAtStart({file("c-third.mp4")}, sinceStart);
+        QVERIFY(m_external->hasPending());
+        const int planned = m_external->remainingMs();
+        // (A coarse timer may say a few ms more than it was given.)
+        QVERIFY2(planned <= most + 10 && planned > most - 50,
+                 qPrintable(QStringLiteral("waits %1 ms (most: %2)").arg(planned).arg(most)));
+        // Another start's files: the whole moment again.
+        m_external->addFromOtherStart({file("a-first.mp4")});
+        QVERIFY2(m_external->remainingMs() > 250, qPrintable(QString::number(m_external->remainingMs())));
+        // Files that count from the start (Finder's at launch) don't cut
+        // that wait short.
+        m_external->addAtStart({file("b-second.mp4")}, sinceStart);
+        QVERIFY2(m_external->remainingMs() > 200, qPrintable(QString::number(m_external->remainingMs())));
+        waitPlaying(file("a-first.mp4"));
+        QCOMPARE(m_window->playlist()->files(),
+                 (QStringList{file("a-first.mp4"), file("b-second.mp4"), file("c-third.mp4")}));
+    }
+
+    // macOS: Finder's files at launch come as QFileOpenEvents once the
+    // window is up; they count from the start too. Once a batch was opened,
+    // Finder's next files wait the whole moment, as before.
+    void finderFilesAtLaunchWaitFromTheStart()
+    {
+        QElapsedTimer started;
+        started.start();
+        m_external->setStartClock(started);
+        QTest::qSleep(250);   // the window took this long to come up (at least)
+        finderOpens(file("b-second.mp4"));
+        QVERIFY(m_external->hasPending());
+        QVERIFY2(m_external->remainingMs() <= ExternalOpen::kSettleMs + 10,
+                 qPrintable(QString::number(m_external->remainingMs())));
+        waitPlaying(file("b-second.mp4"));
+        finderOpens(file("d-fourth.mp4"));
+        QVERIFY2(m_external->remainingMs() > 250, qPrintable(QString::number(m_external->remainingMs())));
+        waitPlaying(file("d-fourth.mp4"));
+    }
+
     // A double-click on a file, with the window empty: the file waits a
     // moment for the rest of its batch (other selected files), then plays.
     // Meanwhile the window shows black, never its "Drop videos here"

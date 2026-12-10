@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "player/MpvVideoWidget.h"
+#include "player/StartupTrace.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
@@ -773,6 +774,7 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
 {
     if (paths.isEmpty())
         return;
+    startuptrace::mark("open", QString::number(paths.size()) + QStringLiteral(" item(s)"));
     if (!m_video->isReady() && !m_video->hasFailed()) {
         // Files loaded before the video surface exists would play without a
         // picture; keep them until it is ready (a moment after the start).
@@ -833,6 +835,8 @@ void MainWindow::classify(AddRequest &request)
     const std::optional<FolderScan::Look> answer =
         FolderScan::look(request.paths, request.order, options, kLookWaitMs, this,
                          [this, look](const FolderScan::Look &late) { onLookAnswered(look, late); });
+    startuptrace::mark("files looked at", answer ? QString::number(answer->files.size()) + QStringLiteral(" file(s)")
+                                                : QStringLiteral("late"));
     if (!answer) {
         qInfo("The disk is slow to answer for %s: it joins the list when it does",
               qPrintable(request.paths.first()));
@@ -908,6 +912,7 @@ void MainWindow::runRequest(const AddRequest &request)
         return;
     }
 
+    startuptrace::mark("folder reading starts");
     auto *scan = new FolderScan(request.paths, request.order, request.skip, this);
     scan->setBiggestFirst(sortsBySize());
     ScanJob job;
@@ -1073,6 +1078,7 @@ void MainWindow::onScanFiles(const QStringList &files)
     ScanJob &job = *m_scan;
     int firstRow = 0;
     const bool firstFiles = job.added == 0;
+    startuptrace::mark("folder files found", QString::number(files.size()));
     if (firstFiles) {
         // The first files: in place of the list, or where they were
         // dropped; the first one starts if nothing plays (or "Play now").
@@ -1145,6 +1151,7 @@ void MainWindow::onScanFinished()
     const ScanJob job = *m_scan;
     m_scan.reset();
     job.scan->deleteLater();
+    startuptrace::mark("folder read to its end");
     if (job.added > 0)
         sortAfter(job.request);
 

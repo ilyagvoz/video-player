@@ -3,6 +3,7 @@
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/LocalStreams.h"
+#include "player/StartupTrace.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
@@ -462,9 +463,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         QMetaObject::invokeMethod(self, &MpvPlayer::onWakeup, Qt::QueuedConnection);
     }, this);
 
+    startuptrace::mark("mpv options set");
     const int err = mpv_initialize(m_mpv);
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
+    startuptrace::mark("mpv initialized");
 
     // MIDI files play through the app's own synthesizer (MidiStream.h).
     if (!midi::registerProtocol(m_mpv))
@@ -746,6 +749,7 @@ void MpvPlayer::load(const QString &path)
     const bool local = !path.contains(QLatin1String("://"));
     const QString target = local && midi::isMidiFileName(path) ? midi::streamUrl(path)
                                                                 : pathForMpv(path, kWindows);
+    startuptrace::mark("file asked of mpv", path);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
@@ -1663,6 +1667,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_START_FILE: {
+        startuptrace::mark("mpv: file starts");
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
         m_endedAtEof = false;
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
@@ -1728,6 +1733,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_FILE_LOADED:
+        startuptrace::mark("mpv: file opened");
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
         // A file that has loaded plays from its start: it is neither idle
@@ -1790,6 +1796,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_PLAYBACK_RESTART:
+        startuptrace::mark("mpv: first picture ready");
+        startuptrace::awaitPicture();
 #ifdef VP_TEST_HOOKS
         if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdRestarts) {
             ++held->second.heldRestarts;   // holdPlaybackRestartsForTests()

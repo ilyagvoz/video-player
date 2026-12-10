@@ -23,6 +23,7 @@
 #include <QTest>
 #include <QUuid>
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -246,6 +247,44 @@ private slots:
         QVERIFY2(log.contains(QStringLiteral("Playing 1/3: ") + data("clip_160x90.mp4")), qPrintable(log));
         for (auto &p : starts)
             stop(p.get());
+    }
+
+    // A double-clicked file (the start's own file): the wait for the other
+    // selected files, whose starts Explorer made with this one, counts from
+    // the app's start. So the file is asked for 0.3 s after main() began,
+    // or 0.1 s (ExternalOpen::kSettleMs) after the window can take the
+    // other starts' files if that is later; not 0.3 s after the window is
+    // up, which was half the time to its first picture
+    // (docs/startup-time.md). Read from the app's own timing log
+    // (vp.startup): the wait it planned, not a clock, so a busy machine
+    // can't trip it; and the file plays.
+    void launchedFileWaitsFromTheStart()
+    {
+        qputenv("QT_LOGGING_RULES", "vp.startup.info=true");
+        auto app = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), data("clip_160x90.mp4")});
+        qunsetenv("QT_LOGGING_RULES");
+        QString log;
+        QVERIFY2(waitLog(app.get(), &log, [](const QString &l) { return played(l).size() == 1; }), qPrintable(log));
+        stop(app.get());
+        static const QRegularExpression waitLine(
+            QStringLiteral("vp\\.startup: ([\\d.]+) ms \\(\\d+\\): files from outside wait for the rest of "
+                           "their batch: (\\d+) ms"));
+        const QRegularExpressionMatch m = waitLine.match(log);
+        QVERIFY2(m.hasMatch(), qPrintable(log));
+        const double at = m.captured(1).toDouble();   // ms since main() began
+        const int wait = m.captured(2).toInt();
+        constexpr int kBatchMs = 300;
+        constexpr int kSettleMs = 100;
+        // The mark comes just after the wait is set, and a coarse timer may
+        // say a few ms more than it was given: 20 ms over is allowed (the
+        // old wait, 0.3 s after the window, was 0.1 s and more over).
+        const double latest = std::max<double>(kBatchMs, at + kSettleMs) + 20;
+        QVERIFY2(at + wait <= latest,
+                 qPrintable(QStringLiteral("asked for %1 ms after the start (at %2 ms, then a wait of %3 ms); "
+                                           "the latest: %4 ms")
+                                .arg(at + wait).arg(at).arg(wait).arg(latest)));
+        QVERIFY2(wait >= kSettleMs - 10, qPrintable(QString::number(wait)));
+        QCOMPARE(played(log), QStringList{data("clip_160x90.mp4")});
     }
 
     // A crash (killed, no clean-up) leaves the lock and the socket behind:

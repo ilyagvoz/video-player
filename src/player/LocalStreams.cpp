@@ -5,6 +5,7 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
+#include "player/StartupTrace.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -278,7 +279,9 @@ void OnLoad::run()
                 const QString path = QString::fromUtf8(name);
                 mpv_free(name);
                 if (!path.contains(QLatin1String("://")) && mayGoThroughAStream(path)) {
+                    startuptrace::mark("header look starts (crop, stream)");
                     const Route route = routeOf(path);
+                    startuptrace::mark("header look done");
                     if (!route.url.isEmpty())
                         mpv_set_property_string(m_client, "stream-open-filename", route.url.toUtf8().constData());
                     // For this file only: mpv sets them back when the file ends.
