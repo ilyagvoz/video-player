@@ -37,9 +37,14 @@ jobs:
       APT_PACKAGES: >-
         qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
         xvfb xauth libgl1-mesa-dri ccache openbox
-        pulseaudio pulseaudio-utils
+        pulseaudio pulseaudio-utils mold
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 200M
+      # rcc writes each resource file's date into the code it makes, and a
+      # checkout gives every file a new date, so the resource code of every
+      # program missed the compiler cache on every run. A fixed date makes
+      # that code the same from run to run.
+      QT_RCC_SOURCE_DATE_OVERRIDE: '1'
     steps:
       - uses: actions/checkout@v5
 
@@ -47,20 +52,44 @@ jobs:
       - name: Third-party notices match the build (versions, texts)
         run: python3 packaging/third-party/make-notices.py --check
 
-      # The .deb files and the package lists that chose them are cached, so
-      # apt only unpacks them. The key changes with the package list (in this
-      # file) and with the install script.
+      # Installing the packages is the slowest step to set up (30-55 s with
+      # apt, even from cached .deb files: dpkg unpacks ~300 packages and runs
+      # their scripts). So the first run on a runner image installs them and
+      # keeps a snapshot of every file that installing changed; later runs on
+      # the same image unpack that snapshot in a few seconds
+      # (scripts/ci/apt-install.sh). The key names the runner image and the
+      # package list: a new image or list makes a new snapshot.
+      - name: Name the runner image and package list
+        id: image
+        run: |
+          echo "Runner image $ImageOS $ImageVersion, $(nproc) cores"
+          echo "id=$ImageOS-$ImageVersion-$(echo "$APT_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the installed packages' snapshot
+        id: snapshot
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-snapshot
+          key: apt-snapshot-ci-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
+
+      # Without a snapshot: the .deb files and the package lists that chose
+      # them are cached, so apt only unpacks them. The key changes with the
+      # package list (in this file) and with the install script.
       - name: Restore apt packages
+        if: steps.snapshot.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/apt-cache
           key: apt-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml', 'scripts/ci/apt-install.sh') }}
           restore-keys: apt-ubuntu-24.04-
 
-      # From the cached lists and .deb files alone when they cover the
-      # packages (no 'apt-get update', no download); else update and install
-      # as before. dpkg skips fsync (a throwaway machine).
-      - name: Install Qt 6, libmpv, Ninja, Xvfb, openbox, PulseAudio, ccache
+      # From the snapshot when there is one; else from the cached lists and
+      # .deb files alone when they cover the packages (no 'apt-get update',
+      # no download), else update and install as before, and then make the
+      # snapshot. dpkg skips fsync (a throwaway machine).
+      - name: Install Qt 6, libmpv, Ninja, Xvfb, openbox, PulseAudio, ccache, mold
+        env:
+          APT_SNAPSHOT: '1'
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
       - name: Restore compiler cache
@@ -73,12 +102,18 @@ jobs:
       # One Debug build for everything: Debug keeps the app's own asserts on,
       # so app_quit_clean catches a crash or assert at exit, and the unit,
       # sizing and window tests run in the same build.
+      # Linked with mold: the ~25 test programs and the app each link
+      # against the same large Debug libraries, which took GNU ld about 5 s of
+      # the build on 4 cores and mold about 1 s (the same programs, the same
+      # tests pass).
       - name: Configure (Debug, window test and app-quit test on)
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
             -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=2 \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold \
+            -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=mold
 
       - name: Build
         run: |

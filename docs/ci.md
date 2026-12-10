@@ -32,20 +32,33 @@ cancels the older run on the same branch.
 
 ## How long a run takes
 
-Measured on GitHub on 6 December 2026 (pull request 23, before the newest
-tests from `main` were merged into it), job time from start to end. Before
-that change, the same workflows took 3 min 21 s-3 min 56 s (CI) and
-2 min 36 s-3 min 52 s (Format playback).
+Measured on GitHub on 10 December 2026 (pull request 209), job time from
+start to end. GitHub's runner for this repository has 4 cores
+(`ubuntu24 20261129.29.1`).
 
-| Step | CI, first run | CI, caches warm | Formats, first run | Formats, caches warm |
-|---|---|---|---|---|
-| apt install | 35-48 s | 29 s | 40-43 s | 33 s |
-| Configure and build (formats: also make the clips) | 15-25 s | 5 s | 15-25 s | 11 s |
-| Tests (CI) / play every clip (formats) | 33-36 s | 30 s | 56-60 s | 55 s |
-| **Whole job** | **1 min 46 s-1 min 58 s** | **1 min 17 s** | **2 min 7 s-2 min 26 s** | **1 min 51 s** |
+| Step | CI, before | CI, snapshot made | CI, snapshot unpacked | Formats, before | Formats, snapshot made | Formats, snapshot unpacked |
+|---|---|---|---|---|---|---|
+| Restore the snapshot | - | - | 2 s | - | - | 1-9 s |
+| Install the packages | 33-57 s | 64-73 s (apt 54-63 s, snapshot 10 s) | 2 s | 43-55 s | 46 s (apt 38 s, snapshot 8 s) | 1-2 s |
+| Build (formats: also make the clips) | 20-59 s | 24 s | 62 s | 16-36 s | 13 s | 17-29 s |
+| Tests (CI) / play every clip (formats) | 90-119 s | 97-98 s | 113 s | 70-84 s | 70 s | 70-77 s |
+| **Whole job** | **2 min 37 s-3 min 56 s** | **3 min 40 s-3 min 43 s** | **3 min 11 s** | **2 min 26 s-3 min 4 s** | **2 min 23 s** | **1 min 47 s-2 min 7 s** |
 
-"First run" is a run whose apt cache key is new (the workflow file or
-`scripts/ci/apt-install.sh` changed), so apt also updates its package lists.
+"Before" is `main` and the pull requests of 10 December (#203-#205, and
+`main` after #205, whose CI job took 3 min 56 s). The build takes longer when
+a change touches a header that many files include, or after `main` was
+merged in (the "snapshot unpacked" run above). "Snapshot made" is the first
+run on a runner image (or after the package list or
+`scripts/ci/apt-install.sh` changed): apt installs, then the snapshot is
+made. Later runs on the same image unpack it instead; more runs are in
+pull request 209's description.
+
+The tests are what is left. They keep the 4 cores busy (about 80 % on
+average with `ctest -j 12`, near 100 % in the middle), and about half of
+that is Mesa's software OpenGL (llvmpipe) drawing the video in the window
+tests. A build with optimisation (`-O1`), three shares instead of two for
+the long window tests, and fewer llvmpipe threads (`LP_NUM_THREADS=0`) each
+made no difference to the time, measured locally on 4 cores.
 
 How the time is kept down, all inside the one job:
 
@@ -75,11 +88,31 @@ How the time is kept down, all inside the one job:
   its own display; the step fails unless every clip has exactly one result.
   One after another they take ~200 s; six lanes on two cores slowed each clip
   down, so four it is. FFmpeg makes the clips while the app builds.
-- **apt installs from the cache alone** when it can (below).
+- **The packages come from a snapshot** of an earlier install on the same
+  runner image (below): a few seconds instead of 33-57 s of apt and dpkg.
+- **CI links with mold** (`-fuse-ld=mold`): linking the ~25 test programs
+  and the app took GNU ld about 5 s of the build on 4 cores, mold about 1 s.
+- **Resource code stays in the compiler cache.** rcc writes each resource
+  file's date into the code it makes, and a checkout gives every file a new
+  date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so
+  the 20 programs' resource code no longer misses ccache on every run.
 
 ## Caches
 
-- **apt**: the downloaded `.deb` files and the package lists that chose
+- **The installed packages' snapshot** (`~/apt-snapshot`, see
+  `scripts/ci/apt-install.sh`): every file under `/usr`, `/etc`, `/var/lib`
+  and `/var/cache` that installing the packages made or changed (programs,
+  libraries, dpkg's own records, the users and caches the packages' scripts
+  made), about 100 MB compressed. The first run on a runner image installs
+  with apt (below) and then makes it, a few seconds more; later runs on the
+  same image unpack it instead of running apt, and check that dpkg then lists
+  exactly the packages it listed after that install (else they install with
+  apt). The key names the runner image (`ImageOS`, `ImageVersion`), the
+  package list and the install script, so a new image, a changed list or a
+  changed script makes a new snapshot. GitHub updates the image about once a
+  week: the first run after that, on `main` and on each pull request, takes
+  the slow way once.
+- **apt**, for runs without a snapshot: the downloaded `.deb` files and the package lists that chose
   them (`~/apt-cache`, see `scripts/ci/apt-install.sh`). With both cached,
   apt installs without `apt-get update` and without downloading; without
   them, or for a package new to the list, it updates and installs as before.
