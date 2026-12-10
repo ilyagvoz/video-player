@@ -36,7 +36,11 @@ read. This test fails if a FAIL line loses them.
    program's joins and order, and its handling of that marker; every FAIL that the script sets outside Step sets a cause
    beside it; both summaries (screen and file) print the why: lines under
    each line; it reads the same rules file. Whether Get-StepCause chooses as
-   the awk program does is not run.
+   the awk program does is not run. Its line cut (Limit-CauseLine) runs here,
+   statement by statement in a twin that knows each of its lines, on text as
+   .NET holds it (UTF-16 units): a cut never leaves half an emoji, or of
+   any other letter outside the BMP, as the Mac's never splits a UTF-8
+   letter. Windows PowerShell itself is not run.
 
 Usage: failure_causes_test.py            (exit 0 when every case holds)
 """
@@ -625,6 +629,98 @@ def test_pc():
            and '"$ROOT/scripts/local/failure-causes.txt"' in read(MAC))
 
 
+# --- 3a. the PC's line cut, run by a twin ---------------------------------------------
+
+# No PowerShell runs here, so Limit-CauseLine in build-windows.ps1 is run
+# statement by statement by limit_cause_line below: each line of its body
+# must be one that PC_STATEMENTS knows, and does what that line does in .NET,
+# on a string as .NET holds it (UTF-16 units, where a letter outside the BMP,
+# like an emoji, takes two: a high surrogate, then a low one). Both the cut
+# before the fix (by units alone) and the one after it are known, so a case
+# fails on the old line, not only on a line the twin doesn't know.
+PC_STATEMENTS = {
+    # each: f(vars) -> the value it returns, or None to go on
+    "if ($s.Length -gt $limit) { return $s.Substring(0, $limit - 3) + '...' }":
+        lambda v: v["s"][:v["limit"] - 3] + utf16("...") if len(v["s"]) > v["limit"] else None,
+    "if ($s.Length -le $limit) { return $s }":
+        lambda v: v["s"] if len(v["s"]) <= v["limit"] else None,
+    "$n = $limit - 3":
+        lambda v: v.__setitem__("n", v["limit"] - 3),
+    "if ($n -gt 0 -and [char]::IsHighSurrogate($s, $n - 1)) { $n-- }":
+        lambda v: v.__setitem__("n", v["n"] - 1) if v["n"] > 0 and 0xD800 <= v["s"][v["n"] - 1] <= 0xDBFF else None,
+    "return $s.Substring(0, $n) + '...'":
+        lambda v: v["s"][:v["n"]] + utf16("..."),
+    "return $s":
+        lambda v: v["s"],
+}
+PC_LIMIT_HEAD = "function Limit-CauseLine([string]$s, [int]$limit = 200) {"
+
+
+def utf16(s):
+    b = s.encode("utf-16-le")
+    return [int.from_bytes(b[i:i + 2], "little") for i in range(0, len(b), 2)]
+
+
+def from_utf16(units):
+    """The text, or None if it holds half a surrogate pair (a broken character)."""
+    try:
+        return b"".join(u.to_bytes(2, "little") for u in units).decode("utf-16-le")
+    except UnicodeDecodeError:
+        return None
+
+
+def pc_limit_body():
+    """Limit-CauseLine's statements, and the lines that the twin doesn't know."""
+    m = re.search(r"^function Limit-CauseLine\(.*?^\}$", read(PC), re.M | re.S)
+    lines = [ln.strip() for ln in (m.group(0) if m else "").splitlines()]
+    lines = [ln for ln in lines if ln and not ln.startswith("#")]
+    if len(lines) < 3 or lines[0] != PC_LIMIT_HEAD or lines[-1] != "}":
+        return [], ["(no function Limit-CauseLine([string]$s, [int]$limit = 200) found)"]
+    body = lines[1:-1]
+    return body, [ln for ln in body if ln not in PC_STATEMENTS]
+
+
+def limit_cause_line(body, units, limit=200):
+    v = {"s": units, "limit": limit}
+    for ln in body:
+        r = PC_STATEMENTS[ln](v)
+        if isinstance(r, list):
+            return r
+    raise AssertionError("Limit-CauseLine returned nothing")
+
+
+def test_pc_cut():
+    body, unknown = pc_limit_body()
+    expect("PC: every line of Limit-CauseLine is one that the twin here runs", bool(body) and not unknown,
+           "\n".join(unknown))
+    if unknown or not body:
+        return
+    cases = [
+        # (what, text, limit, what it must print)
+        ("an emoji across the cut at 200 is left out whole", "a" * 196 + "\U0001F3AC" + "b" * 20, 200,
+         "a" * 196 + "..."),
+        ("an emoji across the cut at 300 (a joined line) is left out whole", "x" * 296 + "\U0001F600" + "y" * 9, 300,
+         "x" * 296 + "..."),
+        ("an emoji just before the cut stays whole", "a" * 195 + "\U0001F3AC" + "b" * 20, 200,
+         "a" * 195 + "\U0001F3AC" + "..."),
+        ("a letter outside the BMP in a user name (not an emoji) is left out whole",
+         "C:\\Users\\" + "\U00020BB7" * 120, 200, "C:\\Users\\" + "\U00020BB7" * 94 + "..."),
+        ("a line of BMP letters is cut at 197 and '...'", "\u6f22" * 250, 200, "\u6f22" * 197 + "..."),
+        ("a line of exactly 200 units is kept", "a" * 198 + "\U0001F3AC", 200, "a" * 198 + "\U0001F3AC"),
+        ("a short line is kept", "error: \U0001F3AC film", 200, "error: \U0001F3AC film"),
+    ]
+    for what, s, limit, want in cases:
+        out = from_utf16(limit_cause_line(body, utf16(s), limit))
+        expect("PC: Limit-CauseLine: " + what,
+               out == want and len(utf16(out)) <= limit, "got %r" % (out,))
+    # Every place a cut can fall, in a line of emoji and letters mixed.
+    s = "".join("\U0001F3AC" if i % 3 == 0 else "e" for i in range(400))
+    bad = [lim for lim in range(4, 400) if from_utf16(limit_cause_line(body, utf16(s), lim)) is None
+           or len(limit_cause_line(body, utf16(s), lim)) > lim]
+    expect("PC: Limit-CauseLine: no limit from 4 to 399 leaves a broken character or a line too long",
+           not bad, "limits: %s" % bad[:10])
+
+
 def main():
     test_rules()
     # The Mac parts run the script's own code under bash with stand-in tools
@@ -640,6 +736,7 @@ def main():
             shutil.rmtree(tmp, ignore_errors=True)
         test_help()
     test_pc()
+    test_pc_cut()
     if FAILURES:
         print("\n%d case(s) failed" % len(FAILURES))
         return 1
