@@ -71,6 +71,45 @@ Crop readBytes(QByteArray bytes, bool matroska = false)
     return matroska ? readMatroska(buffer) : readMp4(buffer);
 }
 
+/// A file that counts the reads asked of it, as a network share would
+/// answer each with a round trip to its server, and the furthest byte read.
+class CountingFile : public QBuffer
+{
+public:
+    explicit CountingFile(QByteArray bytes) : m_bytes(std::move(bytes))
+    {
+        setBuffer(&m_bytes);
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+    }
+    int reads = 0;
+    qint64 furthest = 0;   // one past the last byte read
+
+protected:
+    qint64 readData(char *data, qint64 maxSize) override
+    {
+        const qint64 got = QBuffer::readData(data, maxSize);
+        ++reads;
+        furthest = qMax(furthest, pos() + qMax<qint64>(got, 0));
+        return got;
+    }
+
+private:
+    QByteArray m_bytes;
+};
+
+/// The MP4 of mp4() with its movie box first, its media last, as
+/// "faststart" files have them: `moovPadding` bytes of a free box in the
+/// movie box before its track, `media` bytes of media after it.
+QByteArray mp4MoovFirst(const QByteArray &clapBody, int moovPadding, int media)
+{
+    const QByteArray last = mp4(640, 480, clapBody);
+    // mp4(): ftyp (20), mdat (108), then moov.
+    const QByteArray ftyp = last.left(20);
+    QByteArray moovBody = last.mid(20 + 108 + 8);
+    moovBody.prepend(box("free", QByteArray(moovPadding, '\0')));
+    return ftyp + box("moov", moovBody) + box("mdat", QByteArray(media, '\0'));
+}
+
 } // namespace
 
 class TestContainerCrop : public QObject
@@ -200,6 +239,62 @@ private slots:
         QVERIFY(found > 0);
         QVERIFY(!readBytes(QByteArray("\x1A\x45\xDF\xA3\xFF\xFF\xFF", 7), true).isValid());
         QVERIFY(!readBytes(QByteArray(64, '\xFF'), true).isValid());
+    }
+
+    // The headers are read in one or two large reads, not one per box or
+    // element (on a slow network share each read waits for the server),
+    // and nothing past what mpv reads as it opens the file: in an MP4 with
+    // its movie box first, nothing of the media after the file's first
+    // 8 KiB, so that on a share gone silent part-way the reader waits no
+    // sooner than mpv would.
+    void fewReads()
+    {
+        const QByteArray aperture = clap(640, 1, 360, 1, 0, 1, 0, 1);
+        // Movie box first: within the first read, then past it.
+        for (const int padding : {100, 40000, 300000}) {
+            const QByteArray bytes = mp4MoovFirst(aperture, padding, 2000000);
+            const qint64 moovEnd = 20 + 8 + padding + 8 + (mp4(640, 480, aperture).size() - 136);
+            CountingFile file(bytes);
+            const Crop crop = readMp4(file);
+            QCOMPARE(crop.rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
+            QVERIFY2(file.furthest <= qMax<qint64>(8192, moovEnd),
+                     qPrintable(QStringLiteral("read to %1, the movie box ends at %2").arg(file.furthest).arg(moovEnd)));
+        }
+        // Movie box last, after 3 MB of media: the file's start, then the
+        // movie box.
+        {
+            QByteArray bytes = mp4(640, 480, aperture);
+            bytes.replace(20, 108, box("mdat", QByteArray(3000000, '\0')));
+            CountingFile file(bytes);
+            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
+        }
+        // The clips, MP4 and Matroska, by cropOf() too.
+        for (const char *name : {"crop_mp4_clap.mp4", "crop_mkv_pixelcrop.mkv", "clap_offcentre_320x240.mp4",
+                                 "pixelcrop_uneven_320x240.mkv", "prores_1s.mov", "hevc10_160x90.mkv"}) {
+            QFile f(data(name));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            CountingFile file(f.readAll());
+            const bool matroska = QByteArray(name).endsWith(".mkv");
+            const Crop crop = matroska ? readMatroska(file) : readMp4(file);
+            QCOMPARE(crop.isValid(), cropOf(data(name)).isValid());
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1: %2 reads").arg(name).arg(file.reads)));
+        }
+    }
+
+    // A movie box whose track lies past more than the reader keeps in
+    // memory (4 MiB) of boxes it walks over: still found.
+    void longWalk()
+    {
+        QByteArray last = mp4(640, 480, clap(640, 1, 360, 1, 0, 1, 0, 1));
+        QByteArray moovBody = last.mid(20 + 108 + 8);
+        QByteArray frees;
+        for (int i = 0; i < 120; ++i)
+            frees += box("free", QByteArray(50000, '\0'));
+        moovBody.prepend(frees);
+        CountingFile file(last.left(20) + box("moov", moovBody) + box("mdat", QByteArray(1000, '\0')));
+        QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
     }
 
     // What mpv is told for a crop: cut the part out of each frame, exact to

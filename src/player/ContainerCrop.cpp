@@ -17,6 +17,83 @@ namespace {
 constexpr int kMaxBoxes = 4096;          // boxes or elements looked at, in all
 constexpr qint64 kMaxStsdBytes = 1 << 20;   // a sample description read whole
 
+// How the headers are read: in a few large reads, kept in memory, as each
+// read from a network share can cost a round trip to its server (tens of
+// ms on a slow one; the walk to a track list looks at 20-50 headers).
+constexpr qint64 kFirstRead = 8 * 1024;     // from the file's start
+constexpr qint64 kReadAhead = 64 * 1024;    // at least, for any later read
+constexpr qint64 kMaxHeld = 4 << 20;        // kept in memory at most
+
+// The file's bytes for the readers below, read ahead and kept in memory.
+// The first read takes the file's first 8 KiB: the whole header region of
+// most files (FFmpeg's, and mkvmerge's after its 4 KB of reserved space).
+// A read for bytes not held takes 64 KiB from there, never past the
+// region's end: once in an MP4's movie box ("moov"), its end. So an MP4 or
+// Matroska file's headers take one or two reads, and the readers ask the
+// drive only for bytes that mpv reads too as it opens the file and starts
+// to play (the movie box whole, the first of the file's media), never
+// beyond: on a share that goes silent part-way, they wait no sooner than
+// mpv would.
+class Reader
+{
+public:
+    explicit Reader(QIODevice &file) : m_file(file), m_size(qMax<qint64>(file.size(), 0)), m_region(m_size) {}
+
+    qint64 size() const { return m_size; }
+
+    /// Later reads read ahead no further than `end`.
+    void setRegion(qint64 end) { m_region = qBound<qint64>(0, end, m_size); }
+
+    /// Up to `len` bytes at `at`, none at or past `limit` (the end of what
+    /// holds them): fewer where the file ends or a read fails.
+    QByteArray read(qint64 at, qint64 len, qint64 limit)
+    {
+        len = qMin(len, qMin(limit, m_size) - at);
+        if (at < 0 || len <= 0)
+            return {};
+        if (at < m_heldAt || at + len > m_heldAt + m_held.size())
+            fetch(at, at + len);
+        const qint64 from = at - m_heldAt;
+        if (from < 0 || from >= m_held.size())
+            return {};
+        return m_held.mid(int(from), int(qMin(len, m_held.size() - from)));
+    }
+
+private:
+    // Reads in what [at, needEnd) lacks, and what follows it, in one read.
+    void fetch(qint64 at, qint64 needEnd)
+    {
+        const qint64 heldEnd = m_heldAt + m_held.size();
+        // Go on from what is held, if this follows on from it.
+        const bool append = !m_held.isEmpty() && at >= m_heldAt && at <= heldEnd;
+        const qint64 from = append ? heldEnd : at;
+        const qint64 ahead = (from == 0 && m_held.isEmpty()) ? kFirstRead : kReadAhead;
+        const qint64 to = qMin(m_size, qMax(needEnd, qMin(from + ahead, m_region)));
+        if (to <= from || !m_file.seek(from)) {
+            m_held.clear();
+            m_heldAt = at;
+            return;
+        }
+        const QByteArray got = m_file.read(to - from);
+        if (append && m_held.size() + got.size() <= kMaxHeld) {
+            m_held += got;
+        } else if (append) {
+            // Too much to keep: from `at` on alone.
+            m_held = m_held.mid(int(at - m_heldAt)) + got;
+            m_heldAt = at;
+        } else {
+            m_held = got;
+            m_heldAt = at;
+        }
+    }
+
+    QIODevice &m_file;
+    const qint64 m_size;
+    qint64 m_region;
+    QByteArray m_held;     // the file's bytes from m_heldAt on
+    qint64 m_heldAt = 0;
+};
+
 quint64 bigEndian(const QByteArray &b, int at, int bytes)
 {
     quint64 v = 0;
@@ -36,11 +113,11 @@ struct Box {
 
 // The box whose header starts at `at`, inside [.., limit); nullopt at the
 // end or where the header can't be read.
-std::optional<Box> boxAt(QIODevice &file, qint64 at, qint64 limit)
+std::optional<Box> boxAt(Reader &file, qint64 at, qint64 limit)
 {
-    if (at + 8 > limit || !file.seek(at))
+    if (at + 8 > limit)
         return std::nullopt;
-    const QByteArray head = file.read(16);
+    const QByteArray head = file.read(at, 16, limit);
     if (head.size() < 8)
         return std::nullopt;
     Box box;
@@ -63,7 +140,7 @@ std::optional<Box> boxAt(QIODevice &file, qint64 at, qint64 limit)
 }
 
 // The first child of type `type` among the boxes in [from, to).
-std::optional<Box> findChild(QIODevice &file, qint64 from, qint64 to, const char *type, int &budget)
+std::optional<Box> findChild(Reader &file, qint64 from, qint64 to, const char *type, int &budget)
 {
     for (qint64 at = from; budget-- > 0;) {
         const std::optional<Box> box = boxAt(file, at, to);
@@ -180,11 +257,11 @@ int readVint(const QByteArray &b, int at, bool keepMarker, quint64 &value)
 // end, where its header can't be read, or where it runs past `limit`
 // (unless `mayBeCut`: then it ends at `limit`, as a file still being
 // downloaded or copied ends before its segment does).
-std::optional<Element> elementAt(QIODevice &file, qint64 at, qint64 limit, bool mayBeCut = false)
+std::optional<Element> elementAt(Reader &file, qint64 at, qint64 limit, bool mayBeCut = false)
 {
-    if (at >= limit || !file.seek(at))
+    if (at >= limit)
         return std::nullopt;
-    const QByteArray head = file.read(12);
+    const QByteArray head = file.read(at, 12, limit);
     quint64 id = 0, size = 0;
     const int idLength = readVint(head, 0, true, id);
     if (idLength == 0 || idLength > 4)
@@ -206,11 +283,11 @@ std::optional<Element> elementAt(QIODevice &file, qint64 at, qint64 limit, bool 
     return e;
 }
 
-std::optional<quint64> readUnsigned(QIODevice &file, const Element &e)
+std::optional<quint64> readUnsigned(Reader &file, const Element &e)
 {
-    if (e.size == 0 || e.size > 8 || !file.seek(e.body))
+    if (e.size == 0 || e.size > 8)
         return e.size == 0 ? std::optional<quint64>(0) : std::nullopt;
-    const QByteArray b = file.read(qint64(e.size));
+    const QByteArray b = file.read(e.body, qint64(e.size), e.body + qint64(e.size));
     if (b.size() != int(e.size))
         return std::nullopt;
     return bigEndian(b, 0, b.size());
@@ -218,7 +295,7 @@ std::optional<quint64> readUnsigned(QIODevice &file, const Element &e)
 
 // The crop of the first video track among the TrackEntry elements in
 // [from, to).
-Crop matroskaTracks(QIODevice &file, qint64 from, qint64 to, int &budget)
+Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget)
 {
     for (qint64 at = from; budget-- > 0;) {
         const std::optional<Element> entry = elementAt(file, at, to);
@@ -274,32 +351,14 @@ Crop matroskaTracks(QIODevice &file, qint64 from, qint64 to, int &budget)
     return {};
 }
 
-} // namespace
-
-bool Crop::isValid() const
-{
-    return frame.width() > 0 && frame.height() > 0 && !rect.isEmpty() && QRect(QPoint(), frame).contains(rect)
-           && rect.size() != frame;
-}
-
-bool mayHaveCrop(const QString &path)
-{
-    static const char *const kSuffixes[] = {"mp4", "m4v", "mov", "qt", "3gp", "3g2", "mkv", "mk3d", "webm"};
-    const QString suffix = QFileInfo(path).suffix().toLower();
-    for (const char *s : kSuffixes) {
-        if (suffix == QLatin1String(s))
-            return true;
-    }
-    return false;
-}
-
-Crop readMp4(QIODevice &file)
+Crop mp4(Reader &file)
 {
     int budget = kMaxBoxes;
     const qint64 size = file.size();
     const std::optional<Box> moov = findChild(file, 0, size, "moov", budget);
     if (!moov)
         return {};
+    file.setRegion(moov->end);
     for (qint64 at = moov->body; budget-- > 0;) {
         const std::optional<Box> trak = findChild(file, at, moov->end, "trak", budget);
         if (!trak)
@@ -309,16 +368,16 @@ Crop readMp4(QIODevice &file)
         if (!mdia)
             continue;
         const std::optional<Box> hdlr = findChild(file, mdia->body, mdia->end, "hdlr", budget);
-        if (!hdlr || hdlr->end - hdlr->body < 12 || !file.seek(hdlr->body + 8) || file.read(4) != "vide")
+        if (!hdlr || hdlr->end - hdlr->body < 12 || file.read(hdlr->body + 8, 4, hdlr->end) != "vide")
             continue;   // not a video track
         std::optional<Box> box = findChild(file, mdia->body, mdia->end, "minf", budget);
         if (box)
             box = findChild(file, box->body, box->end, "stbl", budget);
         if (box)
             box = findChild(file, box->body, box->end, "stsd", budget);
-        if (!box || box->end - box->body > kMaxStsdBytes || !file.seek(box->body))
+        if (!box || box->end - box->body > kMaxStsdBytes)
             return {};
-        const QByteArray stsd = file.read(box->end - box->body);
+        const QByteArray stsd = file.read(box->body, box->end - box->body, box->end);
         // Version and flags (4 bytes), the number of entries (4), then the
         // entries: the first describes the video.
         if (stsd.size() < 16 || bigEndian(stsd, 4, 4) == 0)
@@ -331,7 +390,7 @@ Crop readMp4(QIODevice &file)
     return {};
 }
 
-Crop readMatroska(QIODevice &file)
+Crop matroska(Reader &file)
 {
     int budget = kMaxBoxes;
     const qint64 size = file.size();
@@ -342,6 +401,7 @@ Crop readMatroska(QIODevice &file)
     if (!segment || segment->id != kSegment)
         return {};
     const qint64 end = segment->end(size);
+    file.setRegion(end);
     std::optional<qint64> tracksAt;   // as the seek head gives it
     for (qint64 at = segment->body; budget-- > 0;) {
         const std::optional<Element> e = elementAt(file, at, end);
@@ -390,17 +450,51 @@ Crop readMatroska(QIODevice &file)
     return {};
 }
 
+} // namespace
+
+bool Crop::isValid() const
+{
+    return frame.width() > 0 && frame.height() > 0 && !rect.isEmpty() && QRect(QPoint(), frame).contains(rect)
+           && rect.size() != frame;
+}
+
+bool mayHaveCrop(const QString &path)
+{
+    static const char *const kSuffixes[] = {"mp4", "m4v", "mov", "qt", "3gp", "3g2", "mkv", "mk3d", "webm"};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    for (const char *s : kSuffixes) {
+        if (suffix == QLatin1String(s))
+            return true;
+    }
+    return false;
+}
+
+Crop readMp4(QIODevice &file)
+{
+    Reader reader(file);
+    return mp4(reader);
+}
+
+Crop readMatroska(QIODevice &file)
+{
+    Reader reader(file);
+    return matroska(reader);
+}
+
 Crop cropOf(const QString &path)
 {
+    // Unbuffered: the file is read only as Reader asks, in its few reads
+    // (QFile's own buffer would read 16 KB at a time, past what is needed).
     QFile file;
     if (!localstreams::openToRead(file, path, true))
         return {};
-    const QByteArray head = file.read(8);
+    Reader reader(file);
+    const QByteArray head = reader.read(0, 8, reader.size());
     Crop crop;
     if (head.startsWith(QByteArray("\x1A\x45\xDF\xA3", 4)))
-        crop = readMatroska(file);
+        crop = matroska(reader);
     else if (head.size() == 8)
-        crop = readMp4(file);
+        crop = mp4(reader);
     return crop.isValid() ? crop : Crop();
 }
 
