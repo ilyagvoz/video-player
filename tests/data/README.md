@@ -106,6 +106,35 @@ ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $T a.ts
 ffmpeg -f lavfi -i "$C:size=480x360:rate=2:duration=20" $T b.ts
 cat a.ts b.ts > color_640x360_then_480x360.ts
 
+# A "show only this part" crop in the container (src/player/ContainerCrop.h;
+# needs GPAC's MP4Box and MKVToolNix's mkvmerge). Each stores 640x480: a
+# picture between a black bar above and below, which the crop cuts off.
+# Four colours (red, green / blue, yellow by quarters), 60-line bars:
+Q="color=c=black:size=640x480:rate=25:duration=2,format=yuv420p"
+Q="$Q,drawbox=x=0:y=60:w=320:h=180:c=0xbf0000:t=fill,drawbox=x=320:y=60:w=320:h=180:c=0x00bf00:t=fill"
+Q="$Q,drawbox=x=0:y=240:w=320:h=180:c=0x0000bf:t=fill,drawbox=x=320:y=240:w=320:h=180:c=0xbfbf00:t=fill"
+ffmpeg -f lavfi -i "$Q" -c:v libx264 -preset veryfast -crf 18 -g 25 -pix_fmt yuv420p -an four.mp4
+ffmpeg -i four.mp4 -c copy four.mkv
+MP4Box -add "four.mp4#video:clap=640,1,360,1,0,1,0,1" -new crop_mp4_clap.mp4
+mkvmerge -o crop_mkv_pixelcrop.mkv --cropping 0:0,60,0,60 four.mkv
+# Solid colour, 64-line bars: on the codec's 16-line blocks, with its
+# deblocking off, so the picture's edge rows are its colour, exactly.
+S="color=c=0x2f8fd8:size=640x352:rate=5:duration=2,pad=640:480:0:64:black"
+ffmpeg -f lavfi -i "$S" -c:v libx264 -preset veryslow -crf 30 -g 10 -x264-params no-deblock=1 \
+       -pix_fmt yuv420p -an boxed.mp4
+ffmpeg -i boxed.mp4 -c copy boxed.mkv
+MP4Box -add "boxed.mp4#video:clap=640,1,352,1,0,1,0,1" -new color_640x480_clap352.mp4
+mkvmerge -o color_640x480_pixelcrop352.mkv --cropping 0:0,64,0,64 boxed.mkv
+ffmpeg -display_rotation 90 -i boxed.mp4 -c copy rotboxed.mp4   # (FFmpeg drops a clean aperture box)
+MP4Box -add "rotboxed.mp4#video:clap=640,1,352,1,0,1,0,1" -new color_640x480_clap352_rotated90.mp4
+# Off the centre: a clean aperture of 160x120 whose centre is 40 right and
+# 30 down from the frame's, and a crop of 10 left, 20 top, 30 right, 40 bottom.
+ffmpeg -f lavfi -i "testsrc2=size=320x240:rate=5:duration=1" \
+       -c:v libx264 -preset veryslow -crf 45 -pix_fmt yuv420p -an small.mp4
+ffmpeg -i small.mp4 -c copy small.mkv
+MP4Box -add "small.mp4#video:clap=160,1,120,1,40,1,30,1" -new clap_offcentre_320x240.mp4
+mkvmerge -o pixelcrop_uneven_320x240.mkv --cropping 0:10,20,30,40 small.mkv
+
 # Audio only, and the same with cover art (one solid-colour picture each).
 S="sine=frequency=660:sample_rate=44100:duration=2"
 ffmpeg -f lavfi -i "$S" -c:a libmp3lame -b:a 32k -ac 1 tone.mp3
@@ -195,6 +224,12 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | color_720x576_43pixels.mp4 | 4:3 PAL DVD: 720x576 with 16:15 pixels, shown 768x576 |
 | color_1440x1080_anamorphic.mp4 | HDV camcorder: 1440x1080 with 4:3 pixels, shown 1920x1080 |
 | color_640x360_then_480x360.ts | MPEG-TS whose picture changes from 640x360 to 480x360 after 2 s |
+| crop_mp4_clap.mp4 | MP4 storing 640x480, four colours between 60-line black bars, with a clean aperture box: shows 640x360 (tst_container_crop, tst_player, tst_window_size) |
+| crop_mkv_pixelcrop.mkv | the same in Matroska, with PixelCrop 60 top and bottom |
+| color_640x480_clap352.mp4, color_640x480_pixelcrop352.mkv | the same two crops of a solid colour between 64-line bars, shown 640x352: the edge rows must be the picture's colour, not darker (tst_window_size) |
+| color_640x480_clap352_rotated90.mp4 | the clean aperture clip turned 90°: cut, then shown 352x640 (tst_player) |
+| clap_offcentre_320x240.mp4 | MP4 320x240 whose clean aperture is 160x120 at 120,90: off the centre (tst_container_crop, tst_player) |
+| pixelcrop_uneven_320x240.mkv | Matroska 320x240 with PixelCrop left 10, top 20, right 30, bottom 40: shows 280x180 |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
