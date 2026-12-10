@@ -468,12 +468,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             killed.set()
             proc.kill()
             proc.wait()
+    exited_at = time.monotonic()   # the app's process is gone by now
     r["exit_code"] = proc.returncode
-    r["seconds"] = round(time.monotonic() - start, 2)
+    r["seconds"] = round(exited_at - start, 2)
     if idle_at is not None:
-        # From the end of the file (the player first seen idle) to the
-        # app's quit, or to now when it was killed.
-        r["quit_seconds"] = round((ended_at or time.monotonic()) - idle_at, 2)
+        # From the end of the file (the player first seen idle) to the end
+        # of the app's process, or to its kill: the app closes its player's
+        # connection before the rest of its shutdown, which counts too.
+        r["quit_seconds"] = round(exited_at - idle_at, 2)
     if ended_at is not None:
         # The most of the clip that can have played: playback runs in real
         # time (ao=null keeps time like a sound card), so from the first
