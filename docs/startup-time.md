@@ -181,7 +181,8 @@ again), `filesOpenedTogetherNeverShowTheFileOpenedAhead` (a file opened
 ahead and then not first: every frame drawn is checked for its colour, and
 every report the window gets for its name, size, start and end; the check
 is shown to find that file's picture when it does play),
-`fileOpenedAheadNeverLooksPaused` and
+`fileOpenedAheadNeverLooksPaused`, `fileOpenedAheadThatFailsIsReported`
+(a double-clicked file that can't be played still says why) and
 `fileOpenedAheadAndDroppedLeavesNoTrace`; in `tst_launch`,
 `launchedFileIsAskedForAtOnce` reads the real app's timing log. Each was
 seen to fail with its part of the change taken out.

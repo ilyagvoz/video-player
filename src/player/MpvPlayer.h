@@ -452,6 +452,8 @@ private:
         bool wasPaused = false;   // pause before preload() set it
     } m_preload;
     bool m_eventsHeld = false;    // preload(): mpv's events wait unread
+    quint64 m_adoptedReply = 0;   // load() took a preload over: mpv's reply comes under this
+    quint64 m_adoptedToken = 0;   // ... and is that load's
     bool m_pauseComingBack = false;   // endPreloadHold(): mpv still to say pause is back
     QHash<quint64, QString> m_pendingLoads;   // command token -> path
     QHash<qint64, QString> m_entryPaths;      // playlist entry id -> path

@@ -834,6 +834,28 @@ private slots:
         QVERIFY(!player->isPaused());
     }
 
+    // A double-clicked file that can't be played, opened ahead: its
+    // failure is reported as any file's is (why, in the window; the list
+    // goes on), not taken for one of a list replaced since.
+    void fileOpenedAheadThatFailsIsReported()
+    {
+        QVERIFY(QFile::exists(file("broken.mp4")) || QFile::copy(kData + QStringLiteral("/not_media.txt"), file("broken.mp4")));
+        auto *external = new ExternalOpen(m_window.get(), 300);
+        MpvPlayer *player = m_window->player();
+        QStringList failed;
+        int ended = 0;
+        QObject watch;
+        connect(player, &MpvPlayer::loadFailed, &watch, [&](const QString &p, const QString &) { failed << p; });
+        connect(player, &MpvPlayer::endOfFile, &watch, [&](MpvPlayer::EndReason reason, const QString &) {
+            ended += reason == MpvPlayer::EndReason::Error;
+        });
+        external->addAtStart({file("broken.mp4")}, 0);
+        QVERIFY(player->hasPreload());
+        QTRY_COMPARE_WITH_TIMEOUT(failed, QStringList{file("broken.mp4")}, 10000);
+        QTRY_COMPARE(ended, 1);
+        delete external;
+    }
+
     // A file opened ahead and then not played at all (its batch's files
     // were still being read, say) leaves no trace: the window is told
     // nothing of it, mpv is idle and not paused, and the next file opened

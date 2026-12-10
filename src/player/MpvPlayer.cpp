@@ -917,8 +917,13 @@ void MpvPlayer::load(const QString &path)
                 applyHwdecCodecs();
             setPictureTrim(QRect());
             m_pictureTrimCheck->stop();
-            const quint64 token = m_preload.token;
-            ++m_nextLoadToken;   // loadSerial(): a new load, as for any
+            // A number of its own, as any load(): after a fresh start
+            // (forgetEarlierFailures()), whose failures are reported. mpv's
+            // reply, under the number it was asked with, is read as this
+            // one's (onWakeup()).
+            const quint64 token = m_nextLoadToken++;
+            m_adoptedReply = m_preload.token | kLoadReplyTag;
+            m_adoptedToken = token;
             m_pendingLoads.insert(token, path);
             m_lastRequested = path;
             m_lastLoadToken = token;
@@ -1727,6 +1732,15 @@ void MpvPlayer::onWakeup()
         }
         if (swallowDroppedPreload(*event))
             continue;
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY && m_adoptedReply != 0
+            && event->reply_userdata == m_adoptedReply) {
+            // The reply to a file opened ahead and taken over by load().
+            mpv_event reply = *event;
+            reply.reply_userdata = m_adoptedToken | kLoadReplyTag;
+            m_adoptedReply = 0;
+            handleEvent(reply);
+            continue;
+        }
         handleEvent(*event);
     }
 }
