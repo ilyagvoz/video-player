@@ -23,6 +23,7 @@ class PlaylistPanel;
 class QAction;
 class QGraphicsOpacityEffect;
 class QMenu;
+class QMenuBar;
 class QPropertyAnimation;
 class QTimer;
 class WindowSizer;
@@ -63,6 +64,15 @@ public:
     /// Shows the window at its remembered size and place, maximised if it
     /// was (use in place of show()).
     void showRestored();
+
+    /// The menus of the Mac's menu bar, put into `bar` (on a Mac, the
+    /// window's own menuBar(); tests pass one of their own on any system):
+    /// File (Open Files, Open Folder, Add to Playlist, Close Window Cmd+W,
+    /// Quit Cmd+Q, which Qt moves to the application menu), Playback, View,
+    /// Window (Minimize Cmd+M) and Help (About, also moved to the
+    /// application menu, and the third-party notices). Other systems show no
+    /// menu bar: the same commands are in the right-click menu.
+    void fillMenuBar(QMenuBar *bar);
 
     /// Quit when the playlist finishes; exit code 1 if any file failed.
     /// For scripted runs (--exit-on-end).
@@ -181,6 +191,13 @@ protected:
 private:
     void createActions();
     QMenu *buildContextMenu();
+    /// The window that has the keyboard (the player, or a box of its own
+    /// such as About); none when no window has, or that one is minimized.
+    QWidget *windowInFront() const;
+    /// Whether the Mac's Minimize can act on `front`.
+    bool canMinimize(const QWidget *front) const;
+    /// Greys out the Mac's Close Window and Minimize when they can't act.
+    void updateWindowItems();
     void layoutOverlays();
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
@@ -300,6 +317,10 @@ private:
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
     void advanceOrFinish();
+    /// A scripted run (--exit-on-end) at the end of its list: says so in the
+    /// log (packaging/macos/finder-open-test.sh, which can't see the exit
+    /// code, looks for the line), then quits, with 1 if any file failed.
+    void finishScriptedRun();
     void onFileLoaded(const QString &path);
     void onReachedEnd();
     void updateNowPlaying();
@@ -391,6 +412,8 @@ private:
     QList<QAction *> m_viewActions;
     QAction *m_actAbout = nullptr;
     QAction *m_actNotices = nullptr;   // third-party licences (Notices)
+    QAction *m_actCloseWindow = nullptr;   // the Mac's File > Close Window
+    QAction *m_actMinimize = nullptr;      // the Mac's Window > Minimize
 
     // The folder being read, and where its files go.
     struct ScanJob {

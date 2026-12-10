@@ -23,6 +23,13 @@
 # folder) fails the test. This Mac may well have Homebrew, where an app that
 # still points at it would start and play anyway.
 #
+# Last, finder-open-test.sh opens the first media file in the installed app
+# the way Finder does (open -a: LaunchServices and an open-documents Apple
+# Event, not the command line), with this run's own settings folder, and
+# fails unless it plays to the end; it prints a "not tested:" line instead
+# when this Mac's open can't start the app that way. So the first file needs
+# a picture and sound.
+#
 # VP_PYTHON: the Python 3 to run the checks with (default: python3).
 set -euo pipefail
 EXPECTED_NOTICES="$(cd "$(dirname "$0")/../third-party" && pwd)/THIRD-PARTY-NOTICES-macos.txt"
@@ -144,4 +151,5 @@ if lipo -archs "$BIN" | grep -qw x86_64 && [[ "$(uname -m)" == arm64 ]]; then
         echo "note: Rosetta is not installed here; the Intel half was not run"
     fi
 fi
+"$(dirname "$0")/finder-open-test.sh" "$APP" "${MEDIA[0]}"
 rm -rf "${WORK:?}"

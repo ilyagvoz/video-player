@@ -174,6 +174,13 @@ if(Python3_Interpreter_FOUND)
     # them), with little CPU: started among the first, so it doesn't end
     # after the window tests.
     set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60 COST 100)
+    # The PC check kit's script (kept outside this repository) cuts its summary
+    # lines with build-windows.ps1's Limit-CauseLine, never inside a letter:
+    # here the twin that checks it, on build-windows.ps1 and made-up old and
+    # fixed cuts; give it --kit <the kit's script or zip> before a kit build.
+    add_test(NAME pc_kit_line_cut
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/kit_line_cut_test.py")
+    set_tests_properties(pc_kit_line_cut PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's Mac shows in the Mac summary as
     # "not tested", under its step, never as a pass: the script's own code,
     # under bash (also as bash 3.2) and each awk found, on ctest's own log.
@@ -193,6 +200,21 @@ if(Python3_Interpreter_FOUND)
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_not_tested_summary_test.py"
                      "${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}")
     set_tests_properties(local_build_not_tested_pc PROPERTIES TIMEOUT 60)
+    # The Mac check's Finder-way open (packaging/macos/finder-open-test.sh:
+    # open -a, an open-documents Apple Event): the script under bash, also
+    # as bash 3.2, with stand-ins for macOS's open and the app. It plays,
+    # says "not tested" (never FAIL) when open can't start the app with the
+    # run's own settings folder, fails when the file doesn't arrive or play,
+    # and leaves no copy of the app running; and the real app's probe start
+    # (--notices-path) names that folder and writes no setting. About 18 s,
+    # mostly the cases' own time limits, with little CPU: started early.
+    # Not on Windows: the stand-ins are shell scripts.
+    if(NOT WIN32)
+        add_test(NAME mac_finder_open
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/finder_open_test.py"
+                         --app $<TARGET_FILE:VideoPlayer>)
+        set_tests_properties(mac_finder_open PROPERTIES TIMEOUT 90 COST 100)
+    endif()
     # The display launcher (tests/tools/with-xvfb.sh), with a stand-in Xvfb
     # that fails: it prints Xvfb's own error output, tries the start once
     # more, and stops a hung Xvfb. About 5 s, mostly waiting.
@@ -499,6 +521,17 @@ if(VP_UI_TESTS)
         set_tests_properties(tst_access_keys_without_system PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
             TIMEOUT 300 COST 50)
+
+        # tst_access's focus ring at 200 % display scaling, as on a Retina
+        # Mac (two pixels to a point): a ring 2 points wide is 4 pixels in
+        # the control's picture there, and the check inside it must allow
+        # for that. About 1 s.
+        add_test(NAME tst_access_at_2x
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" 2
+                         $<TARGET_FILE:tst_access> focusRingShowsOnlyThereAndMovesNothing)
+        set_tests_properties(tst_access_at_2x PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
+            TIMEOUT 120)
     endif()
 
     # tst_screens plays the window manager's part (maximised, then normal

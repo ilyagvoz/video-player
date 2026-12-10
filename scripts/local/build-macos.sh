@@ -26,10 +26,14 @@
 #      that every library it loads is inside it or part of macOS: nothing
 #      from Homebrew or this folder).
 #   7. packaging/macos/smoke-test.sh: mounts the .dmg, copies the app out,
-#      checks its signature, libraries and notices, plays four sample files
-#      (one MIDI) to the end, failing if it loaded any library from outside
-#      the app and macOS (and again as Intel code under Rosetta, if Rosetta
-#      is installed).
+#      checks its signature, libraries and notices, plays five sample files
+#      (one MIDI, one tracker tune) to the end, failing if it loaded any
+#      library from outside the app and macOS (and again as Intel code under
+#      Rosetta, if Rosetta is installed). Then it opens the first sample in
+#      that app the way Finder does (open -a: macOS's open-documents Apple
+#      Event, not the command line), with the run's own settings folder, and
+#      fails unless it plays; when this Mac's open can't start it that way,
+#      the summary says "not tested" under the step, with the reason.
 #   8. Checks that an ordinary H.264 clip uses Apple's hardware decoder, and
 #      times a 1-second ProRes clip in the app, twice, once more with
 #      hardware decoding off (GitHub's Mac took ~30 s to start one), and as
@@ -221,8 +225,8 @@ step() {
 # step_cause <output file> <exit code> <result>: the one to three lines of a
 # failed step's output that say why it failed, chosen by the rules in
 # scripts/local/failure-causes.txt (the PC's build script reads the same
-# file), tidied and cut to 200 characters (300 with joined lines, as a
-# failed test's values). The summary prints them as "why:"
+# file), tidied and cut to 200 bytes (300 with joined lines, as a failed
+# test's values), never inside a letter. The summary prints them as "why:"
 # lines under the step's FAIL line, so the summary alone says what went
 # wrong. A line that the result itself already shows (the 4K step's) is left
 # out. Plain POSIX awk: macOS's awk is not GNU awk. In the C locale, as its
@@ -242,7 +246,15 @@ function tidy(s,   i, h) {
     if (h != "" && h != "/") { while ((i = index(s, h "/")) > 0) s = substr(s, 1, i - 1) "~/" substr(s, i + length(h) + 1) }
     return s
 }
-function cut(s, lim) { return length(s) > lim ? substr(s, 1, lim - 3) "..." : s }
+# head(s, n): the first n bytes of s, less a UTF-8 letter that the cut would split.
+function head(s, n,   i, c, need) {
+    s = substr(s, 1, n); i = length(s)
+    while (i > 0 && (c = substr(s, i, 1)) >= "\200" && c < "\300") i--
+    if (i == 0 || (c = substr(s, i, 1)) < "\300") return s
+    need = c >= "\360" ? 4 : c >= "\340" ? 3 : 2
+    return length(s) - i + 1 < need ? substr(s, 1, i - 1) : s
+}
+function cut(s, lim) { return length(s) > lim ? head(s, lim - 3) "..." : s }
 function take(a, c,   j) {
     if (c <= max) { for (j = 1; j <= c; j++) { pick[a[j]] = 1; shown++ } return }
     for (j = 1; j < max; j++) { pick[a[j]] = 1; shown++ }
@@ -345,7 +357,8 @@ set_last() { RESULTS[${#RESULTS[@]} - 1]="$1"; }
 # every test's whole output, a passed one's too; each block names its test
 # ("3/45 Test: tst_seek"). The ctest output is what ctest printed, for its
 # "The following tests did not run:" list. With --name, <output> is one test
-# program's own output. Each line is cut to 300 bytes. Plain POSIX awk:
+# program's own output. Each line is cut to 300 bytes, before a letter that
+# takes more than one (head), never inside it. Plain POSIX awk:
 # macOS's awk is not GNU awk. In the C locale, as its test runs it: in
 # Terminal's UTF-8 one, macOS's awk can stop at a byte that isn't UTF-8 in
 # some test's output, and the lines would be missing without a word.
@@ -356,7 +369,14 @@ test_notes() {
     LC_ALL=C awk -v name="$name" "$NOTES_AWK" "$@" 2>/dev/null
 }
 NOTES_AWK='
-function cut(s) { return length(s) > 300 ? substr(s, 1, 297) "..." : s }
+function head(s, n,   i, c, need) {
+    s = substr(s, 1, n); i = length(s)
+    while (i > 0 && (c = substr(s, i, 1)) >= "\200" && c < "\300") i--
+    if (i == 0 || (c = substr(s, i, 1)) < "\300") return s
+    need = c >= "\360" ? 4 : c >= "\340" ? 3 : 2
+    return length(s) - i + 1 < need ? substr(s, 1, i - 1) : s
+}
+function cut(s) { return length(s) > 300 ? head(s, 297) "..." : s }
 function tidy(s) { gsub(/\r/, "", s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
 function skipped(test, part, why,   k) {
     if (why == "") why = "no reason given"
@@ -586,10 +606,21 @@ make_dmg() {
 }
 
 # --- 7. smoke test -------------------------------------------------------------------
+# Its output is kept for the summary's "not tested:" line of the Finder-way
+# open (packaging/macos/finder-open-test.sh), when it couldn't run. Code
+# (--branch) whose smoke test doesn't have that check yet gets a line that
+# says so.
 smoke() {
-    local dmgs=("$DIST"/VideoPlayer-*-macos.dmg) media=() m
+    local dmgs=("$DIST"/VideoPlayer-*-macos.dmg) media=() m rc=0
     for m in "${SMOKE_MEDIA[@]}"; do media+=("$(from_src "$m")"); done
-    VP_PYTHON="$(cat "$STATE/python")" "$SRC/packaging/macos/smoke-test.sh" "${dmgs[0]}" "${media[@]}"
+    rm -f "$STATE/smoke-output.txt"
+    VP_PYTHON="$(cat "$STATE/python")" "$SRC/packaging/macos/smoke-test.sh" "${dmgs[0]}" "${media[@]}" 2>&1 | \
+        tee "$STATE/smoke-output.txt" || rc=$?
+    if [[ ! -f "$SRC/packaging/macos/finder-open-test.sh" ]]; then
+        echo "not tested: open from Finder (open -a): the whole check (not in this code yet: the Finder-way open pull request)" | \
+            tee -a "$STATE/smoke-output.txt"
+    fi
+    return "$rc"
 }
 
 # The app the checks below run: the one from the .dmg's bundle when this
@@ -981,11 +1012,14 @@ fi
 
 if [[ -x "$SRC/packaging/macos/make-dmg.sh" && -f "$SRC/cmake/Packaging.cmake" ]]; then
     step "Make the .dmg" make_dmg
-    step "Smoke test (install from the .dmg, play 3 files)" smoke check
+    step "Smoke test (install the .dmg, play 5 files, open one as Finder)" smoke check
+    # The Finder-way open's "not tested:" line, when it couldn't run.
+    [[ ${RESULTS[${#RESULTS[@]} - 1]} == "NOT RUN" ]] || \
+        NOTES[${#STEPS[@]} - 1]="$(grep '^not tested: ' "$STATE/smoke-output.txt" 2>/dev/null)"
 else
     rm -rf "${STAGE:?}"   # no app from an earlier run may stand in for this one
     skip "Make the .dmg" "this code has no Mac packaging yet"
-    skip "Smoke test (install from the .dmg, play 3 files)" "no .dmg"
+    skip "Smoke test (install the .dmg, play 5 files, open one as Finder)" "no .dmg"
 fi
 
 step "Decoding: hardware, ProRes start-up time" decoding check

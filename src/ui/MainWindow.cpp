@@ -39,6 +39,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWheelEvent>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -516,8 +517,76 @@ void MainWindow::createActions()
     // from the text whether an item belongs in the application menu.
     m_actNotices->setMenuRole(QAction::NoRole);
 
+    // The Mac's own window commands (Apple's menu conventions): Close Window
+    // (Cmd+W) in the File menu, as a window's close button does, and
+    // Minimize (Cmd+M) in a Window menu, as the yellow button does. Qt::CTRL
+    // is the Command key there. Made on every system for the tests, but only
+    // the Mac's menu bar has them: elsewhere Ctrl+W and Ctrl+M stay free.
+    // Both act on the window in front, as on any Mac: with the About box in
+    // front (it doesn't block the player on a Mac), Cmd+W closes the box, not
+    // the player, and Cmd+M minimizes only a window that can be minimized
+    // (the box can't), never the player behind it. The player itself isn't
+    // minimized in full screen, where macOS offers no minimising either.
+    m_actCloseWindow = new QAction(tr("Close Window"), this);
+    m_actCloseWindow->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
+    m_actCloseWindow->setMenuRole(QAction::NoRole);
+    connect(m_actCloseWindow, &QAction::triggered, this, [this] {
+        if (QWidget *front = windowInFront())
+            front->close();
+    });
+    m_actMinimize = new QAction(tr("Minimize"), this);
+    m_actMinimize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
+    m_actMinimize->setMenuRole(QAction::NoRole);
+    connect(m_actMinimize, &QAction::triggered, this, [this] {
+        QWidget *front = windowInFront();
+        if (canMinimize(front))
+            front->showMinimized();
+    });
+    // Like any Mac app, both are grey when there is nothing in front for
+    // them to act on: with the player minimized (in the Dock), Close Window
+    // must not quit it mid-film. Minimize is grey, too, where it can't act
+    // (full screen, or the About box in front). Qt leaves a main window's
+    // menu items enabled while another window is key, so the state follows
+    // the window in front: its change, and the player's own minimizing,
+    // full screen and restoring (changeEvent). The items are in no menu
+    // elsewhere, so Windows' and Linux's menus don't change.
+    connect(qApp, &QGuiApplication::focusWindowChanged, this, &MainWindow::updateWindowItems);
+    updateWindowItems();
+
 #ifdef Q_OS_MACOS
     // macOS keeps its global menu bar: it costs no room in the window.
+    // Their keys work in full screen too, with the menu bar hidden.
+    addAction(m_actCloseWindow);
+    addAction(m_actMinimize);
+    fillMenuBar(menuBar());
+#endif
+}
+
+QWidget *MainWindow::windowInFront() const
+{
+    // A minimized window isn't in front, whatever Qt still calls active.
+    QWidget *front = QApplication::activeWindow();
+    return front && front->isVisible() && !front->isMinimized() ? front : nullptr;
+}
+
+bool MainWindow::canMinimize(const QWidget *front) const
+{
+    // The player, unless in full screen; another window (the About box)
+    // only if it has a minimize button.
+    if (!front)
+        return false;
+    return front == this ? !isFullScreen() : front->windowFlags().testFlag(Qt::WindowMinimizeButtonHint);
+}
+
+void MainWindow::updateWindowItems()
+{
+    QWidget *front = windowInFront();
+    m_actCloseWindow->setEnabled(front != nullptr);
+    m_actMinimize->setEnabled(canMinimize(front));
+}
+
+void MainWindow::fillMenuBar(QMenuBar *bar)
+{
     const auto fill = [](QMenu *menu, const QList<QAction *> &actions) {
         for (QAction *a : actions) {
             if (a)
@@ -526,13 +595,17 @@ void MainWindow::createActions()
                 menu->addSeparator();
         }
     };
-    fill(menuBar()->addMenu(tr("&File")), m_fileActions);
-    fill(menuBar()->addMenu(tr("&Playback")), m_playbackActions);
-    fill(menuBar()->addMenu(tr("&View")), m_viewActions);
-    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    // Quit stays last in the File menu's list (the right-click menu takes it
+    // from there); Qt moves it to the application menu anyway.
+    QList<QAction *> file = m_fileActions;
+    file.insert(file.size() - 1, m_actCloseWindow);
+    fill(bar->addMenu(tr("&File")), file);
+    fill(bar->addMenu(tr("&Playback")), m_playbackActions);
+    fill(bar->addMenu(tr("&View")), m_viewActions);
+    bar->addMenu(tr("&Window"))->addAction(m_actMinimize);
+    QMenu *help = bar->addMenu(tr("&Help"));
     help->addAction(m_actAbout);
     help->addAction(m_actNotices);
-#endif
 }
 
 QMenu *MainWindow::buildContextMenu()
@@ -1571,7 +1644,13 @@ void MainWindow::advanceOrFinish()
         return;
     }
     if (m_exitOnEnd)
-        QApplication::exit(m_anyFailed ? 1 : 0);
+        finishScriptedRun();
+}
+
+void MainWindow::finishScriptedRun()
+{
+    qInfo("End of the list: %s", m_anyFailed ? "a file failed to play" : "every file played to its end");
+    QApplication::exit(m_anyFailed ? 1 : 0);
 }
 
 void MainWindow::onFileLoaded(const QString &path)
@@ -1617,7 +1696,7 @@ void MainWindow::onReachedEnd()
         return;
     }
     if (m_exitOnEnd)
-        QApplication::exit(m_anyFailed ? 1 : 0);
+        finishScriptedRun();
 }
 
 void MainWindow::updateNowPlaying()
@@ -2043,6 +2122,7 @@ void MainWindow::changeEvent(QEvent *event)
     if (event->type() == QEvent::WindowStateChange) {
         m_controls->setFullscreen(isFullScreen());
         m_actFullscreen->setChecked(isFullScreen());
+        updateWindowItems();
     }
     QMainWindow::changeEvent(event);
 }
