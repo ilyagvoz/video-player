@@ -23,6 +23,8 @@ namespace {
 
 constexpr Qt::WindowStates kNotNormal = Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized;
 constexpr Qt::WindowStates kSizeStates = Qt::WindowMaximized | Qt::WindowFullScreen;
+/// States the automatic Fit leaves alone: the user chose them.
+constexpr Qt::WindowStates kNoAutoFit = Qt::WindowFullScreen | Qt::WindowMinimized;
 
 } // namespace
 
@@ -75,8 +77,8 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         applyFit(true);
     });
 
-    // A new file never resizes the window: a Fit still waiting for the
-    // window system, or its check, is dropped when the video changes.
+    // A Fit still waiting for the window system, or its check, was for the
+    // video showing then: it is dropped when the video changes.
     connect(m_player, &MpvPlayer::videoSizeChanged, this, [this](const QSize &size) {
         // (The trim of the picture's bars changes its size on its own way
         // to the Fit: onTrimReady().)
@@ -101,6 +103,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         }
         fit();
     });
+    connect(m_player, &MpvPlayer::videoSizeSettled, this, &WindowSizer::onVideoSizeSettled);
 
     // Monitors unplugged, rearranged or set to a lower resolution while the
     // player runs: keep the window where it can be seen and grabbed.
@@ -322,6 +325,11 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
     if ((oldState & kNotNormal) && !(state & kNotNormal))
         m_screensTimer.start();
     m_saveTimer.start();
+    // Out of full screen, or no longer minimised: fit the video that started
+    // meanwhile. When the system changed the state (restored from the
+    // taskbar), only once it has put the window back in its place.
+    if (m_autoFitWaiting && !(state & kNoAutoFit))
+        QTimer::singleShot(event->spontaneous() ? kStateChangeTimeoutMs : 0, this, &WindowSizer::fitAutomatically);
 }
 
 void WindowSizer::onSystemStateReported()
@@ -372,10 +380,57 @@ void WindowSizer::confirmState(const char *how)
 }
 
 // ---------------------------------------------------------------------------
+// The automatic Fit
+
+void WindowSizer::setAutoFit(bool on)
+{
+    if (m_autoFit == on)
+        return;
+    m_autoFit = on;
+    m_autoFitWaiting = false;
+    fitAutomatically();
+}
+
+void WindowSizer::onVideoSizeSettled()
+{
+    m_videoShowing = false;
+    if (!m_player->videoSize().isValid())
+        return;   // audio only
+    // An audio file's cover art is a picture, but no video to fit.
+    m_player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), this,
+                              [this, file = m_player->fileGeneration()](const QVariant &coverArt) {
+                                  if (file != m_player->fileGeneration())
+                                      return;   // the next file has started
+                                  m_videoShowing = !coverArt.toBool();
+                                  fitAutomatically();
+                              });
+}
+
+void WindowSizer::fitAutomatically()
+{
+    if (!m_autoFit || !m_videoShowing || !m_player->isVideoSizeSettled() || !m_player->videoSize().isValid())
+        return;
+    if (m_window->windowState() & kNoAutoFit) {
+        m_autoFitWaiting = true;   // onWindowStateChanged()
+        return;
+    }
+    m_autoFitWaiting = false;
+    if (isNormal() && !m_stateUnconfirmed) {
+        // Already the right size (the next episode): leave it where it is.
+        const sizing::FitResult fit = sizing::fitWindowToVideo(
+            fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
+        if (fit.valid && fit.geometry.size() == m_window->size())
+            return;
+    }
+    fit();
+}
+
+// ---------------------------------------------------------------------------
 // Rules 2 and 4: the Fit button
 
 void WindowSizer::fit()
 {
+    m_autoFitWaiting = false;
     const QSize video = m_player->videoSize();
     if (!video.isValid())
         return;   // audio only, or nothing loaded: nothing to fit
@@ -570,6 +625,20 @@ void WindowSizer::onTrimReady()
     applyFit(m_fitAfterTrimState);
 }
 
+sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight) const
+{
+    sizing::FitRequest request;
+    request.video = video;
+    request.sourceHeight = sourceHeight;
+    request.frameGeometry = m_window->frameGeometry();
+    request.frameMargins = marginsForFit();
+    request.hiddenFrame = hiddenFrame();
+    request.chrome = chrome();
+    request.minimumSize = minimumClientSize(request.frameMargins);
+    request.logicalPixelSteps = sizing::usesLogicalPixelSteps(QGuiApplication::platformName());
+    return request;
+}
+
 void WindowSizer::applyFit(bool afterStateChange)
 {
     m_fitPending = false;
@@ -582,15 +651,7 @@ void WindowSizer::applyFit(bool afterStateChange)
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
         return;
 
-    sizing::FitRequest request;
-    request.video = m_fitVideo;
-    request.sourceHeight = m_fitSourceHeight;
-    request.frameGeometry = m_window->frameGeometry();
-    request.frameMargins = marginsForFit();
-    request.hiddenFrame = hiddenFrame();
-    request.chrome = chrome();
-    request.minimumSize = minimumClientSize(request.frameMargins);
-    request.logicalPixelSteps = sizing::usesLogicalPixelSteps(QGuiApplication::platformName());
+    const sizing::FitRequest request = fitRequest(m_fitVideo, m_fitSourceHeight);
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
     m_lastFit = fit;
     if (!fit.valid) {

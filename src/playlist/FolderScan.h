@@ -36,6 +36,11 @@ public:
         AsDrop,    ///< sorted first, as media::orderDroppedItems() does
     };
 
+    /// Sorts what is read from the biggest file to the smallest
+    /// (media::biggestFirst()), so it all arrives together, once all is read.
+    /// Call before start().
+    void setBiggestFirst(bool on) { m_biggestFirst = on; }
+
     /// `skip`: leave out the first this many files of the list (they were
     /// added already, before the reading was stopped).
     explicit FolderScan(const QStringList &paths, Order order = Order::AsGiven, int skip = 0,
@@ -58,6 +63,13 @@ public:
         /// Otherwise what they give, in order: media::expandPaths() of them
         /// (a CUE sheet's tracks, say). Empty if nothing in them plays.
         QStringList files;
+        /// Where in `files` the one asked for is (LookOptions::folder).
+        int start = 0;
+    };
+    struct LookOptions
+    {
+        bool folder = false;         ///< one video: the other videos of its folder too (media::videosBeside())
+        bool biggestFirst = false;   ///< sorted by media::biggestFirst()
     };
     /// A few files opened or dropped together, named like media files
     /// (media::namesOnlyFiles()): looks at them on the disk on a thread of
@@ -68,8 +80,8 @@ public:
     /// in time. If not, returns none, and `late` gets it on `context`'s
     /// thread once it comes, unless `context` is gone by then. Call it on
     /// the thread of `context`, which has an event loop.
-    static std::optional<Look> look(const QStringList &paths, Order order, int waitMs, QObject *context,
-                                    std::function<void(const Look &)> late);
+    static std::optional<Look> look(const QStringList &paths, Order order, LookOptions options, int waitMs,
+                                    QObject *context, std::function<void(const Look &)> late);
 
     void start();
     /// No filesFound() or finished() is sent after this returns.
@@ -113,6 +125,7 @@ private:
     QStringList m_paths;
     Order m_order;
     int m_skip = 0;
+    bool m_biggestFirst = false;
     std::shared_ptr<Shared> m_shared = std::make_shared<Shared>();
     QPointer<QThread> m_thread;   // deletes itself once it has ended
     bool m_running = false;

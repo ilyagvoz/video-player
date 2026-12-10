@@ -349,6 +349,53 @@ private slots:
         QVERIFY2(available.contains(visiblePart(m_window.get())), "the new window is on screen");
     }
 
+    // As the app starts (MainWindow::useAppDefaults()): each video is fitted
+    // as it starts; audio, and a full-screen window, are left alone.
+    void automaticFit()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->setAutoFit(true);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        int fits = 0;
+        struct Clip { const char *file; QSize video; };
+        for (const Clip &clip : {Clip{"color_3840x2160.mp4", {3840, 2160}}, Clip{"color_720x1280.mp4", {720, 1280}},
+                                 Clip{"color_1920x804.mp4", {1920, 804}}}) {
+            STEP(play(clip.file, clip.video));
+            ++fits;
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+            QTRY_COMPARE(m_window->size(), m_window->sizer()->lastFit().geometry.size());
+            QVERIFY(m_window->sizer()->lastFit().exact);
+        }
+        // The same shape again: the window, already right, stays put.
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        QTest::qWait(500);
+        QCOMPARE(fitted.count(), fits);
+        // Audio: no change.
+        const QRect before = m_window->geometry();
+        m_window->openFiles({data("tone.opus")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("tone.opus"), 10000);
+        QTest::qWait(500);
+        QCOMPARE(m_window->geometry(), before);
+        // Full screen stays; the video is fitted when it ends.
+        m_window->toggleFullscreen();
+        QTRY_VERIFY(m_window->isFullScreen() && !m_window->sizer()->stateChangePending());
+        m_window->openFiles({data("color_3840x2160.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->videoSize(), QSize(3840, 2160), 10000);
+        QTest::qWait(500);
+        QVERIFY(m_window->isFullScreen());
+        QCOMPARE(fitted.count(), fits);
+        m_window->leaveFullscreen();
+        ++fits;
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+        // Turned off: the window keeps its size.
+        m_window->setAutoFit(false);
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        QTest::qWait(500);
+        QCOMPARE(fitted.count(), fits);
+        QSettings().remove(QStringLiteral("view/autoFit"));
+    }
+
     // Rule 1: opening files of other sizes and shapes never changes the
     // window; the picture is scaled to it, larger or smaller than the video.
     void loadingVideosKeepsTheWindowSize()

@@ -161,6 +161,7 @@ class TestOddNames : public QObject
     {
         QProcessEnvironment e = QProcessEnvironment::systemEnvironment();
         e.insert(QStringLiteral("VP_INSTANCE_KEY"), key);
+        e.insert(QStringLiteral("VP_PLAIN_OPEN"), QStringLiteral("1"));
         e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_root.filePath(QStringLiteral("app-settings")));
         return e;
     }

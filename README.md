@@ -23,14 +23,13 @@ in the dialog's file-type list.
 
 - **Playlists without fuss.** Open a whole folder (see above, or drop it on
   the window) and every video and audio file in it, subfolders
-  included, plays in name order ("Episode 2" before "Episode 10"). Dragging
-  in a bunch of files puts them in name order too, and any folders in the
-  same drag come after those files, also by name, whatever order the file
-  manager sent them in. A big folder (thousands of files, or a slow network
-  drive) is read in the background: the first file plays at once and the
-  list fills in as the folder is read. Drop more files while
-  something plays and they join the end of the list. The
-  playlist panel (**L**) shows what is playing; double-click to jump, drag to
+  included, plays from the biggest file to the smallest. Open one video and
+  the other videos of its folder join the list: it plays first, then the
+  smaller ones. A big folder (thousands of files, or a slow network
+  drive) is read in the background, and plays once all of it is read. Add
+  files while something plays and they are sorted in; files dropped on a
+  row of the playlist stay where you drop them. The
+  playlist panel (**P**) shows each file with its size, and what is playing; double-click to jump, drag to
   reorder, **Delete** to remove. A file that can't be played stays in the
   list, dimmed with a warning mark; hold the pointer over it to see why.
 - **MIDI music too.** MIDI files (.mid, .midi, .kar, .rmi) hold notes, not
@@ -46,8 +45,9 @@ in the dialog's file-type list.
   previous/next, a seek bar to click or drag, volume and mute, playlist and
   fullscreen.
 - **Keyboard**: Space play/pause · Left/Right 5 s · Shift+Left/Right 30 s ·
-  Up/Down volume · M mute · N next · P back to the start of the file (in
-  its first 3 seconds: the previous file) · L playlist · F, F11, Enter or
+  Up/Down previous/next file · Ctrl+Up/Ctrl+Down or the mouse wheel volume ·
+  M mute · N next · B back to the start of the file (in
+  its first 3 seconds: the previous file) · P playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
   Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it. Tab walks every control (Space or Return presses it), and
@@ -65,8 +65,10 @@ in the dialog's file-type list.
   file opened while the player is open plays there at once, right after the
   current one (as "Play now"), and several files opened together become one
   playlist. `--new-instance` opens a separate window.
-- **Keeps the window size you set.** Loading a file never resizes the window;
-  the picture is scaled up or down to fill it. The window comes back at the
+- **Every video as large as it fits.** As a video starts, the window takes the
+  largest size with no black bars, as if you pressed Fit. Turn it off with
+  "Fit Every Video Automatically" in the right-click menu: then loading a file
+  never resizes the window, and the picture is scaled to it. The window comes back at the
   same size and place the next time the player starts (moved back onto the
   screen if that monitor is gone).
 - **One Fit button** (or **W**) resizes the window so the video fills as much

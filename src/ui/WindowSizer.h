@@ -16,8 +16,10 @@ class QWidget;
 /// Applies the window-size rules (docs/sizing.md) to the real window, so
 /// MainWindow only calls restore(), showRestored() and fit():
 ///
-///  1. Keep-size: nothing here ever resizes the window on its own. Loading a
-///     file changes nothing; mpv scales the picture to the video widget.
+///  1. Keep-size: with the automatic Fit off, nothing here resizes the window
+///     on its own; mpv scales the picture to the video widget. With it on
+///     (setAutoFit(), as the app starts), each video is fitted as it starts,
+///     as if the Fit button were pressed.
 ///  2. fit() (the Fit button) makes the window the largest one whose video
 ///     area has the video's exact shape on its screen, so there is no bar,
 ///     with the whole window, frame included, on the screen. Black bars
@@ -108,6 +110,16 @@ public:
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
     bool fitPending() const { return m_fitPending; }
+
+    /// Fit each video by itself as it starts (not an audio file's cover art).
+    /// - A window that already has the fitted size stays where it is.
+    /// - Full screen stays full screen and minimised stays minimised; the
+    ///   video is fitted when the window leaves that state. A maximised
+    ///   window goes back to normal.
+    /// Off until asked for. Turning it on fits the video showing now.
+    void setAutoFit(bool on);
+    bool autoFit() const { return m_autoFit; }
+
     /// True while a state change the program asked for waits for the window
     /// system (or for kStateChangeTimeoutMs), while the check after a Fit
     /// from full screen or maximised waits for kVerifyDelayMs, and while a
@@ -149,6 +161,9 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void onVideoSizeSettled();
+    void fitAutomatically();
+    sizing::FitRequest fitRequest(const QSize &video, int sourceHeight) const;
     void applyFit(bool afterStateChange);
     void onTrimReady();
     void cancelFit(const char *why);
@@ -196,6 +211,9 @@ private:
     bool m_keepSaved = false;
     QRect m_restoredGeometry;
     bool m_maximizedBeforeFullScreen = false;
+    bool m_autoFit = false;
+    bool m_autoFitWaiting = false;   // for the end of full screen or minimised
+    bool m_videoShowing = false;     // the picture settled last is a video, not cover art
     bool m_fitPending = false;
     bool m_fitWhenSettled = false;   // Fit pressed while the next file starts
     quint64 m_fitWhenSettledLoad = 0;   // ... for the file of this MpvPlayer::loadSerial()

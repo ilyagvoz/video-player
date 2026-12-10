@@ -16,6 +16,23 @@ namespace media {
 /// plays. Case-insensitive; the path need not exist.
 bool hasMediaExtension(const QString &fileName);
 
+/// The same for video formats only.
+bool hasVideoExtension(const QString &fileName);
+
+/// The videos in the folder of the video `file`, itself included, in natural
+/// order: no subfolders, audio or hidden files. Only `file` if it is not an
+/// existing video file. Reads the disk: not on the window's thread.
+QStringList videosBeside(const QString &file);
+
+/// `files` from the biggest to the smallest; those of the same size keep
+/// their order, and those with no size (streams, missing files) come last.
+/// Reads the disk, so not on the window's thread, and remembers each size
+/// for knownSize().
+QStringList biggestFirst(const QStringList &files);
+/// The size in bytes biggestFirst() last found for `path`; -1 if it found
+/// none. Looks at no disk; any thread.
+qint64 knownSize(const QString &path);
+
 /// The extensions hasMediaExtension() accepts, and those of playlists
 /// (M3U, M3U8, PLS) and CUE sheets, as name patterns ("*.mp4"), sorted: the
 /// "Video and audio files" filter of the Open dialogs.

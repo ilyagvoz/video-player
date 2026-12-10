@@ -72,6 +72,7 @@ class TestLaunch : public QObject
     {
         QProcessEnvironment e = QProcessEnvironment::systemEnvironment();
         e.insert(QStringLiteral("VP_INSTANCE_KEY"), m_key);
+        e.insert(QStringLiteral("VP_PLAIN_OPEN"), QStringLiteral("1"));
         e.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
         e.insert(QStringLiteral("XDG_CONFIG_HOME"), m_home.path());
         e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_settings.path());

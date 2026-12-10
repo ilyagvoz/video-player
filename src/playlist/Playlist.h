@@ -7,10 +7,12 @@
 #include <QList>
 #include <QStringList>
 
+#include <vector>
+
 /// Ordered list of files to play, and which one is current.
 ///
 /// It is also the model of the playlist panel: one row per file, showing the
-/// file name; the current row is bold, in the accent colour, with the
+/// file name and its size, if known (SizeTextRole, "1.46 GB"); the current row is bold, in the accent colour, with the
 /// "now playing" icon (the stylesheet can't tell which row plays). A file
 /// that could not be played is marked too: dimmed, with a warning icon and
 /// the reason in its tooltip, until it plays.
@@ -22,7 +24,7 @@ class Playlist : public QAbstractListModel
 {
     Q_OBJECT
 public:
-    enum Role { PathRole = Qt::UserRole + 1, IsCurrentRole };
+    enum Role { PathRole = Qt::UserRole + 1, IsCurrentRole, SizeTextRole };
 
     explicit Playlist(QObject *parent = nullptr);
 
@@ -43,6 +45,10 @@ public:
     /// the end). Returns the new row of the first moved entry, or -1 if
     /// nothing moved.
     int move(const QList<int> &rows, int destination);
+    /// Reorders from the biggest file to the smallest, by media::knownSize()
+    /// (same sizes keep their order, unknown ones come last); the current
+    /// entry stays current.
+    void sortBySize();
     void clear();
 
     QStringList files() const { return m_files; }
@@ -108,6 +114,8 @@ signals:
     void rowsAboutToMove(const QList<int> &rows);
 
 private:
+    /// `order`: the new order, as old row numbers.
+    void reorder(const std::vector<int> &order);
     void changeCurrent(int index);
     void emitRowChanged(int row);
 

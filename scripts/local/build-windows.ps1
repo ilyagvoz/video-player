@@ -917,7 +917,7 @@ Step 'Python tools (aqtinstall, CMake, Ninja)' {
         Set-Content -Path $stamp -Value $want
     }
     $env:PATH = (Join-Path $Venv 'Scripts') + ';' + $env:PATH
-    Native 'cmake --version' { & cmake --version | Select-Object -First 1 }
+    Native 'cmake --version' { @(& cmake --version)[0] }
     Native 'ninja --version' { & ninja --version }
 }
 

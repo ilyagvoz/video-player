@@ -36,9 +36,10 @@ class KeepAwake;
 /// the size of the window or of the video. The controls fade out after 2 s
 /// without mouse movement, and the pointer hides with them.
 ///
-/// Window size rules (owner's request, docs/sizing.md): loading a file NEVER
-/// resizes the window; the video is scaled to the window instead. Only an
-/// explicit user action (the Fit button, fullscreen) resizes it. The window
+/// Window size rules (owner's request, docs/sizing.md): in the app each video
+/// that starts gets the largest window with no black bars, as if the Fit
+/// button were pressed. With that turned off (right-click menu), loading a
+/// file NEVER resizes the window; the video is scaled to it. The window
 /// comes back at the size and place it had last time. WindowSizer does all of
 /// this; the window only calls it.
 ///
@@ -77,6 +78,18 @@ public:
     /// Quit when the playlist finishes; exit code 1 if any file failed.
     /// For scripted runs (--exit-on-end).
     void setExitOnEnd(bool on) { m_exitOnEnd = on; }
+
+    /// How the app starts, and tests of the plain window don't: each video
+    /// fitted as it starts (unless the user turned that off),
+    /// setFillFromFolder() and setBiggestFirst().
+    void useAppDefaults();
+    /// Opening one video into an empty (or replaced) playlist also adds the
+    /// other videos of its folder. Never with setExitOnEnd().
+    void setFillFromFolder(bool on) { m_fillFromFolder = on; }
+    /// What is opened or added plays from the biggest file to the smallest,
+    /// the whole list sorted; files dropped on a row of the playlist stay
+    /// there. Never with setExitOnEnd().
+    void setBiggestFirst(bool on) { m_biggestFirst = on; }
 
     /// True while the control bar is shown (or fading in).
     bool controlsShown() const { return m_controlsShown; }
@@ -153,6 +166,8 @@ public slots:
     /// Back to the start of the file if more than 3 s in, else the previous
     /// item.
     void playPrevious();
+    /// The previous item, wherever the current one is (the Up key).
+    void playPreviousItem();
     void playRow(int row);
     /// The file playing now, from its start, playing (Play after the end,
     /// Previous): a seek to 0, or in a file that can't be seeked in, the
@@ -170,6 +185,8 @@ public slots:
     /// Fit button: resizes the window so the video fills it with no bars,
     /// as large as the screen allows; the new size is remembered.
     void fitWindowToVideo();
+    /// Fit every video by itself as it starts; remembered.
+    void setAutoFit(bool on);
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
     /// Empties the playlist and stops; Undo (button or Ctrl+Z) brings the
@@ -213,10 +230,11 @@ private:
     /// and starts the first if asked to or if nothing plays. Returns the row
     /// of the first; `started` tells whether it started. With `announce`, a
     /// message says how many were added if none started.
+    /// `startAt`: which of `files` is the one to start.
     /// `idleStarts` false: it doesn't start just because nothing plays
     /// (something opened before it, and not found yet, plays first).
     int addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                 bool *started = nullptr, bool idleStarts = true);
+                 bool *started = nullptr, bool idleStarts = true, int startAt = 0);
 
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
@@ -229,6 +247,7 @@ private:
         };
         Kind kind = Kind::Read;
         QStringList files;   // Quick: what joins the list
+        int start = 0;       // Quick: which of them starts
         quint64 look = 0;    // Looking: the look it waits for
         // When it was made: each open or drop counts up (m_lastOpen). Late
         // looks at the disk answer in any order, and files dropped higher
@@ -291,6 +310,10 @@ private:
     /// Runs the requests that waited, up to the next folder to read (or
     /// files whose look is late).
     void runQueue();
+    bool sortsBySize() const { return m_biggestFirst && !m_exitOnEnd; }
+    /// Sorts the list after `request` has joined it, unless its files were
+    /// dropped on a row.
+    void sortAfter(const AddRequest &request);
     /// What is done once a reading (or a late look) has ended: the list
     /// that ran out goes on, files held back play, the black of an open
     /// from outside ends.
@@ -398,9 +421,12 @@ private:
     bool m_controlsShown = true;
     QPoint m_lastMousePos{-1, -1};
     int m_wheelAccum = 0;
+    bool m_fillFromFolder = false;
+    bool m_biggestFirst = false;
     QString m_noVideoReason;    // set if no picture can be shown at all
 
     QAction *m_actFit = nullptr;
+    QAction *m_actAutoFit = nullptr;
     QAction *m_actFullscreen = nullptr;
     QAction *m_actPlaylist = nullptr;
     QAction *m_actNext = nullptr;
