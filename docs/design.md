@@ -334,6 +334,13 @@ that. Tab into the list chooses the playing row; Up and Down choose another,
 Return plays it. On a Mac, Tab reaches buttons and sliders only with
 "Keyboard navigation" on in its settings (the list always).
 
+The keyboard rests on the video: the window starts there and comes back to
+it after an app switch or a dialog. Without that resting place Qt would give
+a window that becomes active the first control Tab could reach, which on a
+Mac with its default setting is the open playlist, and Up, Down and Return
+would then move in the list. When an Open button the keyboard is on goes (a
+file starts), the keyboard goes back to the video too, not on to the seek bar.
+
 Screen readers (Narrator, VoiceOver, Orca) read Qt's accessible names, so
 each control has one (`src/ui/Accessibility.h`, `setAccessibleName`): the
 icon buttons say what a press does now ("Play" or "Pause", "Mute" or
