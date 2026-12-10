@@ -77,6 +77,7 @@ void PictureTrim::forget()
     m_generation = 0;
     m_looked = false;
     m_decision = blackbars::Decision();
+    m_shown = blackbars::Decision();
     m_applied = QRect();
 }
 
@@ -169,11 +170,12 @@ void PictureTrim::onRevised(const blackbars::Decision &decision)
         return;
     m_decision = decision;
     const QMargins inForce = trim();
-    if (decision.frameSize == m_frameSize && !inForce.isNull() && blackbars::withinEdgeMargin(decision.trim, inForce)) {
+    if (decision.frameSize == m_frameSize && !inForce.isNull() && m_shown.trim == inForce
+        && blackbars::withinEdgeMargin(decision.trim, m_shown)) {
         // Only the margin cut beyond the bars would show again (an uneven
         // edge row the encoder left): the window keeps its size, so it
         // would be a thin black line on two sides. The trim stays.
-        qInfo("Fit: a later frame reaches at most %d rows or columns into the trimmed bars (trim %d,%d,%d,%d): "
+        qInfo("Fit: a later frame reaches only into the %d rows or columns cut beyond the bars (trim %d,%d,%d,%d): "
               "the trim in force (%d,%d,%d,%d) stays",
               blackbars::kEdgeMargin, decision.trim.left(), decision.trim.top(), decision.trim.right(),
               decision.trim.bottom(), inForce.left(), inForce.top(), inForce.right(), inForce.bottom());
@@ -204,6 +206,7 @@ bool PictureTrim::apply(const blackbars::Decision &decision)
         return false;
     }
     m_applied = crop;
+    m_shown = crop.isValid() ? decision : blackbars::Decision();
     return true;
 }
 
@@ -221,6 +224,7 @@ void PictureTrim::onVideoSize(const QSize &size)
             m_decision = blackbars::Decision();
             m_decision.why = QStringLiteral("frames of another size later in the file");
             m_applied = QRect();
+            m_shown = blackbars::Decision();
             m_player->setPictureTrim(QRect());
             emit trimChanged();
         }

@@ -292,14 +292,17 @@ first, then fits the window to the picture that is left.
   when the file ends, is stopped or another starts.
 - **Changes within the margin:** a smaller trim that would show again only
   the rows or columns Fit cuts beyond each bar anyway (below, "Two rows
-  more"), that is no more than 2 less on every side, is not shown: the trim
-  in force stays (`blackbars::withinEdgeMargin()`). Such a change is an
+  more"), that is no more than 2 less on every side, and still all of each
+  bar found at first, is not shown: the trim in force stays
+  (`blackbars::withinEdgeMargin()`). Such a change is an
   uneven edge the encoder left, not picture: a 10-bit HEVC copy of the
   letterboxed clip, with the Windows build's FFmpeg (run under Wine), first
   finds bars of 44 and 45 rows, then 44 and 44. Shown, it would leave a
   black line of about 4 pixels at the top and bottom of the fitted window
-  until Fit is pressed again. A change of more than 2 on any side, or to no
-  trim at all, is shown as above.
+  until Fit is pressed again. A change of more than 2 on any side, one that
+  gives back a row of a bar found at first, or one to no trim at all, is
+  shown as above. So is any change where no margin was cut: subtitles burnt
+  into a bar that later reach 2 rows further are text, and show.
 - **Frames that change size** (a TV recording, a joined file): the trim
   comes off as soon as the second round, or the player itself, meets
   frames of another size than the ones it was found in.

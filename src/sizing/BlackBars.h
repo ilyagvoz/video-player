@@ -184,14 +184,16 @@ bool barsStillPossible(const QVector<FrameScan> &frames);
 /// the picture reaches further. The smaller trim of the two on each side.
 Decision atMost(const Decision &later, const Decision &earlier);
 
-/// A later trim that may be left unshown: on every side, `later` cuts at
-/// most kEdgeMargin rows or columns less than `inForce`, and no more, and
-/// it still trims. What it would show again is no more than the margin Fit
-/// cuts beyond a bar anyway: the encoder's uneven edge row or two that a
-/// later frame lets through. Showing it would leave the window, which keeps
-/// its size, with a line of black on two sides (docs/sizing.md, "Bars that
-/// change"), so the trim in force stays. A later trim smaller by more than
-/// that on any side, or none, is picture inside a bar: it is shown.
-bool withinEdgeMargin(const QMargins &later, const QMargins &inForce);
+/// A later trim that may be left unshown: on every side, `later` still cuts
+/// all of the bar `inForce` found, and gives back at most the kEdgeMargin
+/// rows or columns cut beyond it (inForce.bars <= later <= inForce.trim),
+/// and it still trims. What it would show again is only that margin: the
+/// encoder's uneven edge row or two that a later frame lets through. Shown,
+/// it would leave the window, which keeps its size, with a line of black on
+/// two sides (docs/sizing.md, "Bars that change"), so the trim in force
+/// stays. Where no margin was cut (subtitles burnt into a bar), any smaller
+/// trim is picture, and is shown; so is one that cuts less than a bar on
+/// any side (more than the margin), or none.
+bool withinEdgeMargin(const QMargins &later, const Decision &inForce);
 
 } // namespace blackbars

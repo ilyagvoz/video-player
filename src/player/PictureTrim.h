@@ -44,7 +44,8 @@ class MpvPlayer;
 /// again only the rows or columns cut beyond the bars as a margin (no more
 /// than blackbars::kEdgeMargin on any side: an encoder's uneven edge row)
 /// is not shown: the trim in force stays (blackbars::withinEdgeMargin()),
-/// as it would only bring back a thin black line.
+/// as it would only bring back a thin black line. Where no margin was cut
+/// (subtitles burnt into a bar), every smaller trim is shown.
 class PictureTrim : public QObject
 {
     Q_OBJECT
@@ -105,6 +106,7 @@ private:
     quint64 m_load = 0;           // MpvPlayer::loadSerial() then
     bool m_looked = false;        // decided for that file
     blackbars::Decision m_decision;
+    blackbars::Decision m_shown;  // the decision whose trim is in force
     QSize m_frameSize;            // the frames then
     QRect m_applied;              // the trim's crop in force, null if none
     QSize m_sizeBefore;           // the picture's size before the crop

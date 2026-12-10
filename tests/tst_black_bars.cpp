@@ -523,33 +523,68 @@ private slots:
 
     // --- 2. Real clips, through BarProbe --------------------------------------
 
-    // A later trim smaller by no more than the margin cut beyond the bars
-    // (an encoder's uneven edge row) is left unshown; one smaller by more,
-    // or none, is picture inside a bar, and is shown. The numbers are those
-    // seen: under Wine with 10-bit HEVC (0,46,0,47 then 0,46,0,46), and on
-    // Linux in a clip whose top bar later lost 2 rows (0,8,0,8 then 0,6,0,8).
+    // A later trim that gives back no more than the margin cut beyond the
+    // bars (an encoder's uneven edge row) is left unshown; one that cuts
+    // less than a bar found at first, or that gives back rows where no margin
+    // was cut (subtitles burnt into a bar), or none, is shown. The numbers
+    // are those seen: under Wine with 10-bit HEVC (bars 44/45, trim
+    // 0,46,0,47, then 0,46,0,46), and on Linux in a clip whose top bar later
+    // lost 2 rows (0,8,0,8 then 0,6,0,8).
     void laterTrimsWithinTheMarginAreLeftUnshown()
     {
-        constexpr int m = kEdgeMargin;
-        QCOMPARE(m, 2);
-        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 46), QMargins(0, 46, 0, 47)));
-        QVERIFY(withinEdgeMargin(QMargins(0, 6, 0, 8), QMargins(0, 8, 0, 8)));
-        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 46), QMargins(0, 48, 0, 48)));   // m on both
-        QVERIFY(withinEdgeMargin(QMargins(80, 0, 81, 0), QMargins(82, 0, 82, 0)));   // pillarbox
-        QVERIFY(withinEdgeMargin(QMargins(0, 48, 0, 48), QMargins(0, 48, 0, 48)));   // no change
+        QCOMPARE(kEdgeMargin, 2);
+        const auto shown = [](QMargins bars, QMargins trim) {
+            Decision d;
+            d.frameSize = k169;
+            d.bars = bars;
+            d.trim = trim;
+            return d;
+        };
+        const Decision wine = shown(QMargins(0, 44, 0, 45), QMargins(0, 46, 0, 47));
+        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 46), wine));
+        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 45), wine));   // all of the bottom's margin
+        QVERIFY(!withinEdgeMargin(QMargins(0, 46, 0, 44), wine));  // a row of the bar: picture
+        const Decision letterbox = shown(QMargins(0, 46, 0, 46), QMargins(0, 48, 0, 48));
+        QVERIFY(withinEdgeMargin(QMargins(0, 46, 0, 46), letterbox));   // the margin on both
+        QVERIFY(withinEdgeMargin(QMargins(0, 47, 0, 48), letterbox));
+        QVERIFY(withinEdgeMargin(QMargins(0, 48, 0, 48), letterbox));   // no change
+        QVERIFY(withinEdgeMargin(QMargins(0, 6, 0, 8), shown(QMargins(0, 6, 0, 6), QMargins(0, 8, 0, 8))));
+        QVERIFY(withinEdgeMargin(QMargins(80, 0, 81, 0), shown(QMargins(80, 0, 80, 0), QMargins(82, 0, 82, 0))));
         // More than the margin on any one side: shown.
-        QVERIFY(!withinEdgeMargin(QMargins(0, 45, 0, 48), QMargins(0, 48, 0, 48)));
-        QVERIFY(!withinEdgeMargin(QMargins(0, 48, 0, 45), QMargins(0, 48, 0, 48)));
-        QVERIFY(!withinEdgeMargin(QMargins(79, 0, 82, 0), QMargins(82, 0, 82, 0)));
+        QVERIFY(!withinEdgeMargin(QMargins(0, 45, 0, 48), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(0, 48, 0, 45), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(79, 0, 82, 0), shown(QMargins(80, 0, 80, 0), QMargins(82, 0, 82, 0))));
         // A film whose bars change (bars_change.mp4, bars_size_change.mkv:
         // 47 rows): shown, as a smaller trim or none.
-        QVERIFY(!withinEdgeMargin(QMargins(0, 1, 0, 1), QMargins(0, 48, 0, 48)));
-        QVERIFY(!withinEdgeMargin(QMargins(), QMargins(0, 48, 0, 48)));
-        // None, even where the trim was within the margin of none (a thin
-        // bar with subtitles in it, no margin cut): the frame's own edge.
-        QVERIFY(!withinEdgeMargin(QMargins(), QMargins(0, 2, 0, 2)));
+        QVERIFY(!withinEdgeMargin(QMargins(0, 1, 0, 1), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(), letterbox));
+        QVERIFY(!withinEdgeMargin(QMargins(), shown(QMargins(0, 2, 0, 2), QMargins(0, 2, 0, 2))));
         // A larger trim never comes, but would not be within it.
-        QVERIFY(!withinEdgeMargin(QMargins(0, 49, 0, 48), QMargins(0, 48, 0, 48)));
+        QVERIFY(!withinEdgeMargin(QMargins(0, 49, 0, 48), letterbox));
+
+        // Subtitles burnt into the bottom bar: no margin is cut there, so
+        // text that later reaches 2 rows lower is shown; the top's film
+        // edge keeps its margin.
+        QVector<FrameScan> frames;
+        for (int i = 0; i < 10; ++i) {
+            QImage img = frame(k169, kLetterbox, bright(i));
+            if (i % 2 == 0)
+                QPainter(&img).fillRect(QRect(200, 320 + i % 4, 240, 20), Qt::white);
+            frames << scan(img);
+        }
+        const Decision first = decide(frames);
+        QCOMPARE(first.trim.top(), 46 + kEdgeMargin);
+        QCOMPARE(first.trim.bottom(), first.bars.bottom());   // no margin under the text
+        QVERIFY2(first.trim.bottom() > 2, qPrintable(describe(first.trim)));
+        QImage lower = frame(k169, kLetterbox, bright(11));
+        QPainter(&lower).fillRect(QRect(200, 322, 240, 22), Qt::white);   // ends 2 rows lower
+        frames << scan(lower);
+        const Decision later = atMost(decide(frames), first);
+        qInfo("subtitles: trim %s at first, %s later", qPrintable(describe(first.trim)),
+              qPrintable(describe(later.trim)));
+        QCOMPARE(later.trim.bottom(), first.trim.bottom() - 2);
+        QCOMPARE(later.trim.top(), first.trim.top());
+        QVERIFY(!withinEdgeMargin(later.trim, first));
     }
 
     void probeFindsTheBarsInRealFiles_data()
@@ -947,14 +982,14 @@ private slots:
         if (!shown) {
             // The second round did find the uneven edge, within the margin.
             QVERIFY2(later != first, qPrintable(describe(later)));
-            QVERIFY(withinEdgeMargin(later, first));
+            QVERIFY2(later.top() >= first.top() - kEdgeMargin && later.bottom() >= first.bottom() - kEdgeMargin,
+                     qPrintable(describe(later)));
             QTest::qWait(300);
             QCOMPARE(changed.count(), 0);
             COMPARE_MARGINS(trim.trim(), first);
             QCOMPARE(player.videoSize(), picture);
         } else {
             QVERIFY2(later.top() < first.top() - kEdgeMargin, qPrintable(describe(later)));
-            QVERIFY(!withinEdgeMargin(later, first));
             QCOMPARE(changed.count(), 1);
             COMPARE_MARGINS(trim.trim(), later);
             QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(640, 360 - later.top() - later.bottom()), 5000);
