@@ -5,6 +5,12 @@
 // copies that opened the log at once wrote over each other's lines (five
 // copies under Wine left one "Qt started" line of five). Headless: copies
 // of this program stand in for the app.
+//
+// A copy that opens the log after others wrote to it keeps their lines
+// (Explorer doesn't start every copy at the same moment, and the PC check
+// counts copies by their lines), and on Windows the log is opened by its
+// extended-length path ("\\?\C:\..."), as QFile opened it, so a log path
+// over 260 characters opens too.
 
 #include "player/StartupTrace.h"
 
@@ -12,6 +18,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -25,13 +32,15 @@
 namespace {
 
 // childMain(): opens the log, says so with a file of its own, waits for the
-// "go" file, then (after `delay` ms) writes `count` lines into the log.
+// "go" file (VP_TEST_GO names it), then (after `delay` ms) writes `count`
+// lines into the log.
 int childMain()
 {
     const QString dir = qEnvironmentVariable("VP_TEST_DIR");
     const QString id = qEnvironmentVariable("VP_TEST_CHILD");
     const int delay = qEnvironmentVariableIntValue("VP_TEST_DELAY");
     const int count = qEnvironmentVariableIntValue("VP_TEST_COUNT");
+    const QString goName = qEnvironmentVariable("VP_TEST_GO");
     startuptrace::begin();   // opens VP_STARTUP_LOG, as main() does first
     QFile ready(dir + QStringLiteral("/ready-") + id);
     if (!ready.open(QIODevice::WriteOnly))
@@ -39,7 +48,7 @@ int childMain()
     ready.close();
     QElapsedTimer waited;
     waited.start();
-    while (!QFile::exists(dir + QStringLiteral("/go"))) {
+    while (!QFile::exists(dir + QLatin1Char('/') + goName)) {
         if (waited.elapsed() > 60000)
             return 3;
         QThread::msleep(5);
@@ -57,18 +66,23 @@ class TestStartupTrace : public QObject
 {
     Q_OBJECT
 
-    // Starts `copies` copies that all open the log before any writes, lets
-    // them write (copy k after k * stagger ms), and returns the log's lines.
-    static QStringList run(const QString &dir, int copies, int stagger, int count)
+    // Starts `copies` copies (numbered from `first`) that all open the log
+    // before any of them writes, lets them write (the k-th after k * stagger
+    // ms), waits for them to end, and returns all the log's lines. The log
+    // is `logPath`, or timing.log in `dir`.
+    static QStringList run(const QString &dir, int copies, int stagger, int count, int first = 1,
+                           const QString &logPath = QString())
     {
-        const QString log = dir + QStringLiteral("/timing.log");
+        const QString log = logPath.isEmpty() ? dir + QStringLiteral("/timing.log") : logPath;
+        const QString goName = QStringLiteral("go-%1").arg(first);
         std::vector<std::unique_ptr<QProcess>> procs;
         for (int k = 0; k < copies; ++k) {
             auto p = std::make_unique<QProcess>();
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             env.insert(QStringLiteral("VP_STARTUP_LOG"), QDir::toNativeSeparators(log));
             env.insert(QStringLiteral("VP_TEST_DIR"), dir);
-            env.insert(QStringLiteral("VP_TEST_CHILD"), QStringLiteral("copy%1").arg(k + 1));
+            env.insert(QStringLiteral("VP_TEST_CHILD"), QStringLiteral("copy%1").arg(first + k));
+            env.insert(QStringLiteral("VP_TEST_GO"), goName);
             env.insert(QStringLiteral("VP_TEST_DELAY"), QString::number(k * stagger));
             env.insert(QStringLiteral("VP_TEST_COUNT"), QString::number(count));
             p->setProcessEnvironment(env);
@@ -81,11 +95,11 @@ class TestStartupTrace : public QObject
         QElapsedTimer waited;
         waited.start();
         for (int k = 0; k < copies; ++k) {
-            const QString ready = dir + QStringLiteral("/ready-copy%1").arg(k + 1);
+            const QString ready = dir + QStringLiteral("/ready-copy%1").arg(first + k);
             while (!QFile::exists(ready) && waited.elapsed() < 60000)
                 QThread::msleep(5);
             if (!QFile::exists(ready)) {
-                qWarning("copy %d didn't open the log within 60 s", k + 1);
+                qWarning("copy %d didn't open the log within 60 s", first + k);
                 for (auto &p : procs) {
                     p->kill();
                     p->waitForFinished();
@@ -93,7 +107,7 @@ class TestStartupTrace : public QObject
                 return {};
             }
         }
-        QFile go(dir + QStringLiteral("/go"));
+        QFile go(dir + QLatin1Char('/') + goName);
         if (!go.open(QIODevice::WriteOnly))
             return {};
         go.close();
@@ -114,9 +128,19 @@ class TestStartupTrace : public QObject
         return lines;
     }
 
+    // "copyN line I" for copies first..last, `count` lines each.
+    static QStringList linesOf(int first, int last, int count)
+    {
+        QStringList want;
+        for (int k = first; k <= last; ++k)
+            for (int i = 0; i < count; ++i)
+                want << QStringLiteral("copy%1 line %2").arg(k).arg(i);
+        return want;
+    }
+
     // Every line whole ("vp.startup: <ms> ms (<wall>): copy writes: copyN line I"),
-    // and every copy's every line there, once.
-    static void checkAll(const QStringList &lines, int copies, int count)
+    // and every line of `want` there, once, and no other.
+    static void checkAll(const QStringList &lines, QStringList want)
     {
         static const QRegularExpression whole(QStringLiteral(
             R"(^vp\.startup: \d+\.\d ms \(\d+\): copy writes: (copy\d+ line \d+)\r?$)"));
@@ -126,10 +150,6 @@ class TestStartupTrace : public QObject
             QVERIFY2(m.hasMatch(), qPrintable(QStringLiteral("not a whole line: %1").arg(l)));
             got << m.captured(1);
         }
-        QStringList want;
-        for (int k = 1; k <= copies; ++k)
-            for (int i = 0; i < count; ++i)
-                want << QStringLiteral("copy%1 line %2").arg(k).arg(i);
         got.sort();
         want.sort();
         QCOMPARE(got.size(), want.size());
@@ -144,7 +164,7 @@ private slots:
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        checkAll(run(dir.path(), 5, 150, 1), 5, 1);
+        checkAll(run(dir.path(), 5, 150, 1), linesOf(1, 5, 1));
     }
 
     // Five copies write 200 lines each, all at the same time: no line is
@@ -153,7 +173,77 @@ private slots:
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        checkAll(run(dir.path(), 5, 0, 200), 5, 200);
+        checkAll(run(dir.path(), 5, 0, 200), linesOf(1, 5, 200));
+    }
+
+    // Two copies write 3 lines each and end; then three more open the log
+    // together and write: opening it never empties it, so the first two
+    // copies' lines are still there. (A copy that opened the log emptied,
+    // as CREATE_ALWAYS does on Windows, would lose them: the copies in the
+    // tests above all open the log before any line is written.)
+    void lateCopiesKeepEarlierLines()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        checkAll(run(dir.path(), 2, 0, 3), linesOf(1, 2, 3));
+        if (QTest::currentTestFailed())
+            return;
+        checkAll(run(dir.path(), 3, 150, 1, 3), linesOf(1, 2, 3) + linesOf(3, 5, 1));
+    }
+
+    // The extended-length form of a full path, as QFile builds it.
+    void extendedLengthForms()
+    {
+        using startuptrace::extendedLengthPath;
+        QCOMPARE(extendedLengthPath(QStringLiteral("C:\\Users\\a\\timing.log")),
+                 QStringLiteral("\\\\?\\C:\\Users\\a\\timing.log"));
+        QCOMPARE(extendedLengthPath(QStringLiteral("\\\\server\\share\\timing.log")),
+                 QStringLiteral("\\\\?\\UNC\\server\\share\\timing.log"));
+        QCOMPARE(extendedLengthPath(QStringLiteral("\\\\?\\C:\\a\\timing.log")),
+                 QStringLiteral("\\\\?\\C:\\a\\timing.log"));
+        QCOMPARE(extendedLengthPath(QStringLiteral("\\\\?\\UNC\\server\\share\\timing.log")),
+                 QStringLiteral("\\\\?\\UNC\\server\\share\\timing.log"));
+        QCOMPARE(extendedLengthPath(QStringLiteral("\\\\.\\pipe\\log")), QStringLiteral("\\\\.\\pipe\\log"));
+    }
+
+    // Windows: the path begin() opens is full, with "\\", no "." or "..",
+    // in the extended-length form: a relative path, "/" and ".." resolved.
+    void windowsOpenPathIsFull()
+    {
+#ifdef Q_OS_WIN
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString native = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(dir.path()).absoluteFilePath()));
+        const QString want = startuptrace::extendedLengthPath(native + QStringLiteral("\\timing.log"));
+        QVERIFY2(want.startsWith(QStringLiteral("\\\\?\\")), qPrintable(want));
+        QCOMPARE(startuptrace::windowsOpenPath(native + QStringLiteral("\\timing.log")), want);
+        QCOMPARE(startuptrace::windowsOpenPath(dir.path() + QStringLiteral("/sub/./../timing.log")), want);
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(dir.path()));
+        const QString relative = startuptrace::windowsOpenPath(QStringLiteral("timing.log"));
+        QDir::setCurrent(before);
+        QCOMPARE(relative, want);
+        QCOMPARE(startuptrace::windowsOpenPath(want), want);
+#else
+        QSKIP("Windows only: elsewhere the log opens by its own path");
+#endif
+    }
+
+    // A log path over 260 characters: every copy opens it and keeps its
+    // lines (on Windows only by the extended-length path: the plain one
+    // stops at 260 characters, though Wine opens it).
+    void longLogPathKeepsEveryLine()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString deep = dir.path();
+        const QString part(60, QLatin1Char('d'));
+        while (deep.size() < 300)
+            deep += QLatin1Char('/') + part;
+        QVERIFY(QDir().mkpath(deep));
+        const QString log = deep + QStringLiteral("/timing.log");
+        QVERIFY2(log.size() > 300, qPrintable(QString::number(log.size())));
+        checkAll(run(dir.path(), 3, 100, 2, 1, log), linesOf(1, 3, 2));
     }
 };
 

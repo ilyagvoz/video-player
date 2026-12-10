@@ -13,6 +13,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <qt_windows.h>
+
+#include <algorithm>
+#include <vector>
 #endif
 
 Q_LOGGING_CATEGORY(lcStartup, "vp.startup", QtWarningMsg)
@@ -51,6 +54,41 @@ bool enabled()
 
 } // namespace
 
+QString extendedLengthPath(const QString &fullPath)
+{
+    if (fullPath.startsWith(QLatin1String("\\\\?\\")) || fullPath.startsWith(QLatin1String("\\\\.\\")))
+        return fullPath;
+    if (fullPath.startsWith(QLatin1String("\\\\")))   // \\server\share\...
+        return QLatin1String("\\\\?\\UNC\\") + fullPath.mid(2);
+    return QLatin1String("\\\\?\\") + fullPath;
+}
+
+#ifdef Q_OS_WIN
+// As QFile builds the name it opens (qfsfileengine_win.cpp, longFileName):
+// GetFullPathNameW resolves a relative path, "/", "." and "..", which an
+// extended-length path must not hold; it drops a trailing space, which Qt
+// puts back, so such a name stays the invalid one it was.
+QString windowsOpenPath(const QString &path)
+{
+    const QString native = QDir::toNativeSeparators(path);
+    if (native.startsWith(QLatin1String("\\\\?\\")) || native.startsWith(QLatin1String("\\\\.\\")))
+        return native;
+    const auto *in = reinterpret_cast<const wchar_t *>(native.utf16());
+    std::vector<wchar_t> buf(std::max<size_t>(MAX_PATH, size_t(native.size()) + 1));
+    DWORD len = GetFullPathNameW(in, DWORD(buf.size()), buf.data(), nullptr);
+    if (len >= buf.size()) {   // too small: len is the size needed
+        buf.resize(len);
+        len = GetFullPathNameW(in, DWORD(buf.size()), buf.data(), nullptr);
+    }
+    if (len == 0 || len >= buf.size())
+        return native;   // as before: CreateFileW then says whether it opens
+    QString full = QString::fromWCharArray(buf.data(), int(len));
+    if (native.endsWith(QLatin1Char(' ')))
+        full += QLatin1Char(' ');
+    return extendedLengthPath(full);
+}
+#endif
+
 void begin()
 {
     g_clock.start();
@@ -58,8 +96,10 @@ void begin()
     if (path.isEmpty())
         return;
 #ifdef Q_OS_WIN
-    const QString native = QDir::toNativeSeparators(path);
-    const HANDLE handle = CreateFileW(reinterpret_cast<const wchar_t *>(native.utf16()),
+    // The extended-length form, as QFile opened it before: the plain path
+    // stops at 260 characters, as the app declares no long-path awareness.
+    const QString openPath = windowsOpenPath(path);
+    const HANDLE handle = CreateFileW(reinterpret_cast<const wchar_t *>(openPath.utf16()),
                                       FILE_APPEND_DATA | SYNCHRONIZE,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
