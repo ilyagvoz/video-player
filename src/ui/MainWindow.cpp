@@ -237,6 +237,13 @@ MainWindow::MainWindow(QWidget *parent)
     // Hidden or disabled ones are passed over.
     access::setTabChain(QList<QWidget *>{m_area} + m_empty->tabOrder() + m_controls->tabOrder()
                         + m_panel->tabOrder());
+    // The keyboard rests on the video from the start, and comes back here
+    // whenever the window does. Without a resting place Qt gives a window
+    // that becomes active the first control Tab could reach, and on a Mac
+    // with its default keyboard setting that is the open playlist alone:
+    // after an app switch or a closed dialog, Up, Down and Return would
+    // move in the list instead of setting the volume and going fullscreen.
+    m_area->setFocus(Qt::OtherFocusReason);
 
     // --- playlist panel ---------------------------------------------------
     connect(m_panel, &PlaylistPanel::playRequested, this, &MainWindow::playRow);
@@ -1831,6 +1838,10 @@ bool MainWindow::hasPicture() const
 
 void MainWindow::updatePictureState()
 {
+    // An Open button the keyboard is on may hide below (a file starts): the
+    // keyboard then goes back to the video, not on to the seek bar, which
+    // would hold the bar up for the whole film.
+    const bool emptyHadFocus = m_empty->isAncestorOf(focusWidget());
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
@@ -1865,6 +1876,11 @@ void MainWindow::updatePictureState()
         showControls();   // with no picture the controls stay up
     }
     layoutOverlays();
+    if (emptyHadFocus) {
+        QWidget *f = focusWidget();
+        if (!f || !f->isVisible() || !m_empty->isAncestorOf(f))
+            m_area->setFocus(Qt::OtherFocusReason);
+    }
 }
 
 void MainWindow::showStoppedList()

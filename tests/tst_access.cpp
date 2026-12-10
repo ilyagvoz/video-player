@@ -40,6 +40,7 @@
 #include <QListView>
 #include <QMenu>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSlider>
@@ -179,12 +180,11 @@ private slots:
         qApp->setStyleSheet(QString::fromUtf8(qss.readAll()));
         ownsettings::use(QStringLiteral("tst_access"));
         keepawake::setBackendFactoryForTests([] { return std::make_unique<NoScreenRequests>(); });
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         // A Mac's Tab passes over buttons and sliders unless "Keyboard
         // navigation" is on in its settings (Qt follows that setting); the
         // checks here are of the window's own order, so as with it on.
+        // (The setter is in Qt 6.4 too, though documented from 6.5.)
         QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
-#endif
         QVERIFY2(QGuiApplication::styleHints()->tabFocusBehavior() == Qt::TabFocusAllControls,
                  "Tab must reach every kind of control here");
     }
@@ -367,6 +367,51 @@ private slots:
         QTRY_VERIFY(!m_window->player()->isPaused());
     }
 
+    /// On a Mac with its default keyboard setting, Tab reaches only text
+    /// and list controls, so Qt finds no other control to give a window
+    /// that becomes active. The window must still rest on the video: at the
+    /// start, and when it has the keys again after another window had them
+    /// (an app switch, a closed dialog), with the playlist open. Else the
+    /// list takes the keys: Down moves its row instead of the volume.
+    void restsOnTheVideoWithTheMacDefaultTab()
+    {
+        QStyleHints *hints = QGuiApplication::styleHints();
+        hints->setTabFocusBehavior(Qt::TabFocusBehavior(Qt::TabFocusTextControls | Qt::TabFocusListControls));
+        const auto allControlsAgain = qScopeGuard([hints] { hints->setTabFocusBehavior(Qt::TabFocusAllControls); });
+        m_window.reset();
+        init();   // a new window, made active with the Mac's Tab mode
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(describe(focused()), describe(area()));
+        open2();
+        key(m_window.get(), Qt::Key_L);
+        QTRY_VERIFY(m_window->playlistPanel()->isVisible());
+        QCOMPARE(describe(focused()), describe(area()));
+
+        // Another window has the keys, then this one again.
+        QWidget other;
+        other.resize(200, 100);
+        keysactive::prepare(&other);
+        other.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&other));
+        QVERIFY(keysactive::activate(&other) != keysactive::How::None);
+        QTRY_COMPARE(QApplication::activeWindow(), &other);
+        other.hide();
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        QTRY_COMPARE(QApplication::activeWindow(), m_window.get());
+        QCOMPARE(describe(focused()), describe(area()));
+
+        // Down still sets the volume, and leaves the list's row alone.
+        auto *list = qobject_cast<QListView *>(byName("PlaylistView"));
+        QVERIFY(list);
+        const QModelIndex row = list->currentIndex();
+        MpvPlayer *player = m_window->player();
+        const double volume = player->volume();
+        key(m_window.get(), Qt::Key_Down);
+        QTRY_VERIFY(player->volume() < volume);
+        QCOMPARE(list->currentIndex(), row);
+    }
+
     /// Tab walks every shown control once, in reading order, and comes
     /// round to the video; Shift+Tab walks it back.
     void tabWalksEveryControlInOrder()
@@ -425,6 +470,22 @@ private slots:
         QTRY_COMPARE(pressed.count(), 1);
         QTest::qWait(100);
         QVERIFY(!m_window->isFullScreen());
+    }
+
+    /// The keyboard on an Open button when a file starts (the button goes):
+    /// it goes back to the video, not on to the seek bar, which would hold
+    /// the bar up for the whole film.
+    void openButtonGivesTheKeysBackWhenAFileStarts()
+    {
+        area()->setFocus(Qt::OtherFocusReason);
+        tab(m_window.get());
+        QWidget *button = focused();
+        QVERIFY2(qobject_cast<QPushButton *>(button), qPrintable(describe(button)));
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!button->isVisible(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QApplication::processEvents();
+        QCOMPARE(describe(focused()), describe(area()));
     }
 
     /// Space and Return press the focused button, not the window's job for
