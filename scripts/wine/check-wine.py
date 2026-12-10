@@ -648,7 +648,10 @@ def set_auto_fit(a, on):
         st = line.strip()
         if st.startswith("[") and st.endswith("]"):
             if section == "view" and not done and on is not None:
-                out.append(f"autoFit={'true' if on else 'false'}")
+                at = len(out)
+                while at and not out[at - 1].strip():
+                    at -= 1   # before the blank line that ends the section
+                out.insert(at, f"autoFit={'true' if on else 'false'}")
                 done = True
             section = st[1:-1]
         elif section == "view" and st.split("=", 1)[0].strip() == "autoFit":
