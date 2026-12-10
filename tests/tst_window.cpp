@@ -1038,6 +1038,12 @@ private slots:
         box->windowHandle()->requestActivate();
         QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(box));
 
+        // Minimize is grey here (macWindowItemsGreyWithNoWindowInFront), and
+        // a grey item's trigger() does nothing, so this would pass with or
+        // without the guard. Turn it on to prove the guard itself: even if
+        // the item failed to grey out, Cmd+M must minimize neither window.
+        QTRY_VERIFY(!minimize->isEnabled());
+        minimize->setEnabled(true);
         minimize->trigger();
         QTest::qWait(300);
         QVERIFY2(!m_window->isMinimized(), "Cmd+M in the About box minimized the player");
