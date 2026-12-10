@@ -43,7 +43,9 @@
   neither counted nor closed, also if Windows gives it the id of a copy
   that has quit: before closing, a copy's start time must still match, or,
   for a later copy of the check's that got such an id, its command line,
-  read again, must name a file in that Selected files folder.
+  read again, must name a file in that Selected files folder. Each copy is
+  held open (by its process handle) from before that check until it is
+  closed, so its id can't pass to another player in between.
 
   Never hangs: the shell call has 20 s, the files 45 s, the close 10 s.
   Plain ASCII, for Windows PowerShell 5.1 (the C# part is C# 5).
@@ -496,6 +498,86 @@ public sealed class ProcessWatch {
     // Windows, put a stand-in here.
     public Func<int, DateTime, string> CommandLineReader = CommandLineIfStartedAt;
 
+    // Gets the process now running with an id, not yet held (Get-Process
+    // -Id: Windows may still give the id to another process). The step's
+    // tests, which have no Windows, put a stand-in here.
+    public Func<int, ICopy> CopyOpener = ProcessCopy.Open;
+
+    // The process running with this id now, held open before anything about
+    // it is read: from then on Windows can't give the id to another process,
+    // so the start time read next, the check that it is still the check's
+    // own, and the close all act on that one process. Null if it can't be
+    // held (gone, or access denied, like a player run as administrator):
+    // then it is left alone.
+    ICopy Hold(int id) {
+        ICopy c = null;
+        try {
+            c = CopyOpener(id);
+            if (c == null) return null;
+            c.Hold();
+            return c;
+        } catch {
+            if (c != null) { try { c.Release(); } catch { } }
+            return null;
+        }
+    }
+
+    // How many of these copies have a window of their own now, counting
+    // only those still the check's own (StillOwnNow), each held open from
+    // the check through the look at its window.
+    public int WindowedOwn(int[] ids, string[] folders) {
+        int n = 0;
+        foreach (int id in ids) {
+            ICopy c = Hold(id);
+            if (c == null) continue;
+            try {
+                if (StillOwnNow(id, c.Start, folders) && c.HasWindow) n++;
+            } catch {
+            } finally {
+                try { c.Release(); } catch { }
+            }
+        }
+        return n;
+    }
+
+    // Closes the check's own copies among these ids: each is held open
+    // first, then must be the app (if its path can be read) and still the
+    // check's own (StillOwnNow), and is then asked to close, and ended
+    // after waitMs, through that same held process. A copy that quits after
+    // the check leaves its id held, so a player opened meanwhile can't get
+    // it and is never asked to close or ended. Every hold is let go at the end.
+    public CloseResult CloseOwn(int[] ids, string appExe, string[] folders, int waitMs) {
+        List<ICopy> held = new List<ICopy>();
+        CloseResult r = new CloseResult();
+        try {
+            foreach (int id in ids) {
+                ICopy c = Hold(id);
+                if (c == null) continue;
+                bool keep = false;
+                try {
+                    string path = c.Path;
+                    keep = (path == null || SamePath(path, appExe)) && StillOwnNow(id, c.Start, folders);
+                } catch { }
+                if (keep) held.Add(c); else { try { c.Release(); } catch { } }
+            }
+            r.Closed = held.Count;
+            foreach (ICopy c in held) { try { c.CloseWindow(); } catch { } }
+            foreach (ICopy c in held) {
+                try { if (!c.WaitForExit(waitMs)) { c.Kill(); r.Killed++; } } catch { }
+            }
+        } finally {
+            foreach (ICopy c in held) { try { c.Release(); } catch { } }
+        }
+        return r;
+    }
+
+    // As the script's Same-Path: full paths, case ignored, no trailing "\".
+    public static bool SamePath(string a, string b) {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        try { a = System.IO.Path.GetFullPath(a); b = System.IO.Path.GetFullPath(b); } catch { }
+        return string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+    }
+
     // The command line of the process now running with this id, if it is the
     // one Windows created at start: both are read through one handle, which
     // keeps the id from passing on meanwhile, so the line is never another
@@ -592,6 +674,47 @@ public sealed class ProcessWatch {
             if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
         }
     }
+}
+
+// One process of the player, as the step closes it: held open from the
+// moment it is got, so that every later call acts on that same process.
+public interface ICopy {
+    void Hold();              // keeps the process open: its id can't pass on until Release
+    DateTime Start { get; }   // when Windows created it
+    string Path { get; }      // its program file (null: unknown)
+    bool HasWindow { get; }
+    void CloseWindow();
+    bool WaitForExit(int ms);
+    void Kill();
+    void Release();
+}
+
+// What CloseOwn did: copies asked to close, and how many of those were ended.
+public sealed class CloseResult {
+    public int Closed;
+    public int Killed;
+}
+
+// A real process. Process.GetProcessById keeps no handle: each call on it
+// would open the process again by its id, which Windows may have given to
+// another process by then. Reading Handle opens it once and keeps it, and
+// StartTime, WaitForExit and Kill then go through that handle; MainModule
+// and the main window are found by the id, which the held handle keeps.
+public sealed class ProcessCopy : ICopy {
+    readonly Process p;
+    ProcessCopy(Process process) { p = process; }
+    public static ICopy Open(int id) { return new ProcessCopy(Process.GetProcessById(id)); }
+    public void Hold() {
+        IntPtr held = p.Handle;   // throws if gone, or if access is denied: then left alone
+        if (held == IntPtr.Zero) throw new InvalidOperationException("no handle");
+    }
+    public DateTime Start { get { return p.StartTime; } }
+    public string Path { get { try { return p.MainModule.FileName; } catch { return null; } } }   // as PowerShell's Path: null if unreadable
+    public bool HasWindow { get { return p.MainWindowHandle != IntPtr.Zero; } }
+    public void CloseWindow() { p.CloseMainWindow(); }
+    public bool WaitForExit(int ms) { return p.WaitForExit(ms); }
+    public void Kill() { p.Kill(); }
+    public void Release() { p.Dispose(); }
 }
 
 // What the app's timing log (VP_STARTUP_LOG) says about one open of
@@ -772,14 +895,19 @@ function Own-Now($watch) {
     return @(Own-Ids $watch)
 }
 
-# Whether the copy now running with this id, which Windows created at
-# $start, is still one of the check's own: the very process the watch saw
-# start, or a later copy of the check's that Windows gave the id of one that
-# had quit, if its command line, read again from that process, names a file
-# in this run's own Selected files folder. Before its window counts, and
-# before it is closed.
-function Still-Own($watch, $id, $start) {
-    return $watch.StillOwnNow([int]$id, [datetime]$start, [string[]]$script:OwnFolders)
+# Counting their windows, and closing them: each copy is held open (its
+# process handle) before anything about it is read, and it counts or is
+# closed only if it is still one of the check's own (ProcessWatch.StillOwnNow:
+# the very process the watch saw start, or a later copy of the check's that
+# Windows gave the id of one that had quit, whose command line, read again
+# from that process, names a file in this run's own Selected files folder).
+# The close goes through that same held process: a copy that quits after the
+# check keeps its id held, so a player you open meanwhile can't get it.
+function Windowed-Own($watch, $ids) {
+    return $watch.WindowedOwn([int[]]@($ids), [string[]]$script:OwnFolders)
+}
+function Close-Own($watch, $ids, $appExe, $waitMs) {
+    return $watch.CloseOwn([int[]]@($ids), [string]$appExe, [string[]]$script:OwnFolders, [int]$waitMs)
 }
 
 function Read-Shared($path) {
@@ -945,12 +1073,10 @@ try {
     [void]$Notes.Add("note: Explorer open: through $how")
     # The log can lose a copy's lines (copies writing at once overwrite each
     # other's on Windows), so the windows on screen are counted too.
-    $windowed = @($ours | Where-Object {
-        try { $wp = Get-Process -Id $_ -ErrorAction Stop
-              ($wp.MainWindowHandle -ne [IntPtr]::Zero) -and (Still-Own $watch $_ $wp.StartTime) } catch { $false } })
-    Write-Host "  Copies with a window of their own now: $($windowed.Count)"
-    if ($windowed.Count -gt 1 -and $reading.Verdict -ne 'FAIL') {
-        Done 'FAIL' "$($windowed.Count) copies of the player have a window each, instead of handing their files to one"
+    $windowed = [int](Windowed-Own $watch $ours)
+    Write-Host "  Copies with a window of their own now: $windowed"
+    if ($windowed -gt 1 -and $reading.Verdict -ne 'FAIL') {
+        Done 'FAIL' "$windowed copies of the player have a window each, instead of handing their files to one"
     }
     if ($reading.Verdict -eq 'PASS') { Done 'PASS' $reading.Detail }
     if ($reading.Verdict -eq 'FAIL') { Done 'FAIL' $reading.Detail }
@@ -962,27 +1088,20 @@ try {
 } finally {
     if ($watch) { try { $watch.Stop() } catch { } ; $started = @(Own-Now $watch) }
     # The copies this check started: asked to close (the window saves its
-    # size to this run's own settings), then ended after 10 s.
-    $left = @()
-    foreach ($id in $started) {
-        try {
-            $p = Get-Process -Id $id -ErrorAction Stop
-            if ($p.Path -and -not (Same-Path $p.Path $AppExe)) { continue }
-            # The very process the watch saw start, or a later copy on this
-            # run's own files; never another process that Windows gave the
-            # same id (like a player you opened since).
-            if (-not (Still-Own $watch $id $p.StartTime)) { continue }
-            $left += $p
-        } catch { }
-    }
-    foreach ($p in $left) { try { [void]$p.CloseMainWindow() } catch { } }
+    # size to this run's own settings), then ended after 10 s. Each is held
+    # open from the check that it is the check's own through its close, so
+    # the close never reaches another process that Windows gave the same id
+    # (like a player you opened since).
+    $closed = 0
     $killed = 0
-    foreach ($p in $left) {
+    if ($watch -and $started.Count) {
         try {
-            if (-not $p.WaitForExit(10000)) { $p.Kill(); $killed++ }
+            $r = Close-Own $watch $started $AppExe 10000
+            $closed = $r.Closed
+            $killed = $r.Killed
         } catch { }
     }
-    if ($left.Count -and $Result -and $Result[0] -eq 'PASS') {
+    if ($closed -and $Result -and $Result[0] -eq 'PASS') {
         # Closed by its window, the app saved its size: in this run's own
         # settings, never yours.
         $saved = @(Get-ChildItem -LiteralPath (Join-Path $WorkDir 'settings') -Recurse -File -ErrorAction SilentlyContinue |

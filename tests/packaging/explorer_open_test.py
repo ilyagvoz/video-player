@@ -26,6 +26,11 @@ still fails then. Before a copy's window counts and before it is closed
 the watch saw start, or a later copy of the check's that Windows gave the
 id of one that quit, whose command line, read again, names a file in the
 check's own folder; a player on another file never is, also on a reused id.
+Each copy is held open (its process handle) from before that check through
+its close (ProcessWatch.WindowedOwn and CloseOwn), so Windows can't give its
+id to the person's own player in between: run here on a stand-in for
+Windows' processes where a copy can quit before any step, and the person's
+player then opens; a text check holds the real process to its handle.
 It also checks that the script is plain ASCII and that its C# is C# 5
 (Windows PowerShell 5.1 compiles Add-Type with the .NET Framework's C# 5
 compiler), and, where PowerShell 7 is installed (GitHub's Linux runners
@@ -80,6 +85,7 @@ public static class Harness {
         if (args.Length > 0 && args[0] == "--same") return Same(args);
         if (args.Length > 0 && args[0] == "--still") return Still(args);
         if (args.Length > 0 && args[0] == "--names") return Names(args);
+        if (args.Length > 0 && args[0] == "--close") return Close(args);
         foreach (string file in args) {
             string[] all = System.IO.File.ReadAllLines(file);
             string[] names = all[0].Split('|');
@@ -198,6 +204,82 @@ public static class Harness {
         return 0;
     }
 
+    // Counting the windows of the check's own copies, and closing them, on a
+    // stand-in for Windows' processes (FakeOs) whose copies can quit between
+    // any two steps, leaving their id to the person's own player. A case
+    // file: line 1 the check's folders, "|" between; line 2 the app's path;
+    // line 3 "close" or "windowed"; line 4 the ids handed over, ","; then one
+    // line a process: "id<TAB>start ms as the watch noted it ('-': never
+    // seen; 'before': there before the watch)<TAB>start ms of the one running
+    // now<TAB>path ('-': unreadable)<TAB>command line ('-': none)<TAB>window
+    // 1/0<TAB>closes when asked 1/0<TAB>holding it is denied 1/0<TAB>name";
+    // "player<TAB>start ms<TAB>path<TAB>command line<TAB>window 1/0<TAB>closes
+    // when asked 1/0<TAB>name": the person's own player, which opens when a
+    // copy quits and gets its id if nobody holds it; "quit<TAB><step> <id>":
+    // the copy with that id quits just before that step on it (open, hold,
+    // start, path, cmdline, window, close, wait, kill, release).
+    // Out: "closed=N killed=N" or "windows=N"<TAB>"name:what it got" for
+    // each process, ";"<TAB>"holds=N" (holds not let go at the end).
+    static int Close(string[] args) {
+        for (int a = 1; a < args.Length; a++) {
+            string[] all = System.IO.File.ReadAllLines(args[a]);
+            string[] folders = all[0].Split('|');
+            string app = all[1];
+            string mode = all[2];
+            System.Collections.Generic.List<int> ids = new System.Collections.Generic.List<int>();
+            foreach (string s in all[3].Split(',')) if (s.Length > 0) ids.Add(int.Parse(s));
+            VideoPlayerCheck.ProcessWatch w = new VideoPlayerCheck.ProcessWatch("vp-check-test-no-such-process");
+            w.Stop();
+            System.DateTime t0 = new System.DateTime(2026, 12, 10, 12, 0, 0);
+            FakeOs os = new FakeOs();
+            System.Collections.Generic.List<FakeProc> procs = new System.Collections.Generic.List<FakeProc>();
+            for (int i = 4; i < all.Length; i++) {
+                if (all[i].Length == 0) continue;
+                string[] f = all[i].Split('\t');
+                if (f[0] == "quit") { os.QuitAt = f[1]; continue; }
+                FakeProc p = new FakeProc();
+                if (f[0] == "player") {
+                    p.Start = t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture));
+                    p.Path = f[2] == "-" ? null : f[2];
+                    p.CommandLine = f[3] == "-" ? null : f[3];
+                    p.Window = f[4] == "1"; p.ClosesWhenAsked = f[5] == "1"; p.Name = f[6];
+                    os.Next = p;
+                } else {
+                    int id = int.Parse(f[0]);
+                    if (f[1] == "before") w.Record(id, System.DateTime.MinValue, 1, null, null);
+                    else if (f[1] != "-") w.Record(id, t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture)), 1, null, null);
+                    p.Start = t0.AddMilliseconds(double.Parse(f[2], System.Globalization.CultureInfo.InvariantCulture));
+                    p.Path = f[3] == "-" ? null : f[3];
+                    p.CommandLine = f[4] == "-" ? null : f[4];
+                    p.Window = f[5] == "1"; p.ClosesWhenAsked = f[6] == "1"; p.Denied = f[7] == "1"; p.Name = f[8];
+                    os.Running[id] = p;
+                }
+                procs.Add(p);
+            }
+            w.CommandLineReader = delegate(int pid, System.DateTime start) {
+                os.Step("cmdline", pid);
+                FakeProc p = os.At(pid);
+                return p != null && !p.Exited && p.Start == start ? p.CommandLine : null;
+            };
+            w.CopyOpener = delegate(int pid) { return new FakeCopy(os, pid); };
+            string result;
+            if (mode == "windowed") {
+                result = "windows=" + w.WindowedOwn(ids.ToArray(), folders);
+            } else {
+                VideoPlayerCheck.CloseResult r = w.CloseOwn(ids.ToArray(), app, folders, 10000);
+                result = "closed=" + r.Closed + " killed=" + r.Killed;
+            }
+            System.Collections.Generic.List<string> got = new System.Collections.Generic.List<string>();
+            int holds = 0;
+            foreach (FakeProc p in procs) {
+                got.Add(p.Name + ":" + (p.Got.Count > 0 ? string.Join("+", p.Got.ToArray()) : "-"));
+                holds += p.Holds;
+            }
+            System.Console.WriteLine(result + "\t" + string.Join(";", got.ToArray()) + "\t" + "holds=" + holds);
+        }
+        return 0;
+    }
+
     // A folder's names to look for. A case file: one line, "as given<TAB>short
     // name<TAB>long name" ("-": none). Out: the names, "|" between.
     static int Names(string[] args) {
@@ -207,6 +289,93 @@ public static class Harness {
             System.Console.WriteLine(string.Join("|", VideoPlayerCheck.ProcessWatch.FolderNames(f[0], f[1], f[2])));
         }
         return 0;
+    }
+}
+
+// One process, as the stand-in for Windows sees it.
+public sealed class FakeProc {
+    public string Name;
+    public System.DateTime Start;
+    public string Path;
+    public string CommandLine;
+    public bool Window;
+    public bool ClosesWhenAsked;
+    public bool Denied;
+    public bool Exited;
+    public int Holds;
+    public System.Collections.Generic.List<string> Got = new System.Collections.Generic.List<string>();
+}
+
+// Which process runs with each id. A process that quits keeps its id while
+// someone holds it open (as Windows keeps a process object while a handle is
+// open); else the id is free at once, and the person's own player, opened
+// then, gets it.
+public sealed class FakeOs {
+    public System.Collections.Generic.Dictionary<int, FakeProc> Running = new System.Collections.Generic.Dictionary<int, FakeProc>();
+    public string QuitAt;
+    public FakeProc Next;
+    public void Step(string step, int id) {
+        if (QuitAt == null || QuitAt != step + " " + id) return;
+        QuitAt = null;
+        FakeProc p = At(id);
+        if (p == null) return;
+        p.Exited = true;
+        p.Window = false;
+        if (p.Holds > 0) return;
+        Running.Remove(id);
+        if (Next != null) { Running[id] = Next; Next = null; }
+    }
+    public FakeProc At(int id) { FakeProc p; return Running.TryGetValue(id, out p) ? p : null; }
+}
+
+// A process as the step gets it by its id. Until it is held, every call
+// finds the process by the id again, as .NET's Process does without a handle.
+public sealed class FakeCopy : VideoPlayerCheck.ICopy {
+    readonly FakeOs os;
+    readonly int id;
+    FakeProc held;
+    public FakeCopy(FakeOs os, int id) {
+        this.os = os;
+        this.id = id;
+        os.Step("open", id);
+        if (os.At(id) == null) throw new System.ArgumentException("no process with id " + id);
+    }
+    FakeProc Now(string step) {
+        os.Step(step, id);
+        FakeProc p = held != null ? held : os.At(id);
+        if (p == null) throw new System.InvalidOperationException("no process with id " + id);
+        return p;
+    }
+    public void Hold() {
+        FakeProc p = Now("hold");
+        if (p.Denied || p.Exited) throw new System.UnauthorizedAccessException("access denied");
+        held = p;
+        p.Holds++;
+    }
+    public System.DateTime Start { get { return Now("start").Start; } }
+    public string Path { get { return Now("path").Path; } }
+    public bool HasWindow { get { return Now("window").Window; } }
+    public void CloseWindow() {
+        FakeProc p = Now("close");
+        if (p.Exited || !p.Window) return;
+        p.Got.Add("asked to close");
+        if (p.ClosesWhenAsked) { p.Exited = true; p.Window = false; }
+    }
+    public bool WaitForExit(int ms) {
+        FakeProc p = Now("wait");
+        if (!p.Exited) p.Got.Add("waited on");
+        return p.Exited;
+    }
+    public void Kill() {
+        FakeProc p = Now("kill");
+        if (p.Exited) throw new System.InvalidOperationException("it has exited");
+        p.Got.Add("ended");
+        p.Exited = true;
+        p.Window = false;
+    }
+    public void Release() {
+        os.Step("release", id);
+        if (held != null) { held.Holds--; held = null; }
     }
 }
 }
@@ -594,6 +763,98 @@ def check_still(reader):
         expect("still the check's: " + name, g == want, "got %s" % g)
 
 
+def own_proc(id, name, watched="15", now="15", path=EXE, line=None, window=1, closes=1, denied=0):
+    """A process line for check_close: by default one of the check's copies, as the watch saw it start."""
+    if line is None:
+        line = '"%s" "%s\\Part 1.mp4"' % (EXE, SEL)
+    return (id, watched, now, path or "-", line or "-", window, closes, denied, name)
+
+
+THEIRS = ("player", "41000", EXE, HOLIDAY, 1, 0, "theirs")   # the person's own player: never closes when asked, so an end would show
+
+
+def close_cases():
+    """(name, mode, ids, process lines, want result, want got by name, quit step or None)."""
+    later_own = '"%s" "%s\\Part 2.mp4"' % (EXE, SEL)
+    return [
+        ("a copy of the check's that closes when asked is closed", "close", [100],
+         [own_proc(100, "own")], "closed=1 killed=0", {"own": "asked to close"}, None),
+        ("a copy that doesn't close when asked is ended after the wait", "close", [100],
+         [own_proc(100, "own", closes=0)], "closed=1 killed=1", {"own": "asked to close+waited on+ended"}, None),
+        ("the copy quits just after the check and the person opens a player: that player never gets its id, "
+         "and is neither asked to close nor ended", "close", [100],
+         [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "-", "theirs": "-"}, "close 100"),
+        ("the copy quits while it is waited on: the person's player opened then is not ended", "close", [100],
+         [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "asked to close", "theirs": "-"}, "wait 100"),
+        ("the copy quits just before it would be ended: the person's player opened then is not ended", "close", [100],
+         [own_proc(100, "own", closes=0), THEIRS], "closed=1 killed=0", {"own": "asked to close+waited on", "theirs": "-"},
+         "kill 100"),
+        ("the copy quits as its start time is read: the id stays held, and nothing else is touched", "close", [100],
+         [own_proc(100, "own"), THEIRS], "closed=1 killed=0", {"own": "-", "theirs": "-"}, "start 100"),
+        ("the copy quits as its command line is read: nothing else is touched", "close", [101],
+         [own_proc(101, "own later", now="900", line=later_own), THEIRS], "closed=0 killed=0",
+         {"own later": "-", "theirs": "-"}, "cmdline 101"),
+        ("the copy quits before it is held and the person's player gets its id: that one is held, found not the "
+         "check's, and let go untouched", "close", [100],
+         [own_proc(100, "own"), THEIRS], "closed=0 killed=0", {"own": "-", "theirs": "-"}, "hold 100"),
+        ("the copy quits before it is got and the person's player gets its id: left alone", "close", [100],
+         [own_proc(100, "own"), THEIRS], "closed=0 killed=0", {"own": "-", "theirs": "-"}, "open 100"),
+        ("a copy that can't be held (access denied) is left alone", "close", [100],
+         [own_proc(100, "own", denied=1)], "closed=0 killed=0", {"own": "-"}, None),
+        ("another program on the id is left alone", "close", [100],
+         [own_proc(100, "other", path="C:\\Tools\\Other.exe")], "closed=0 killed=0", {"other": "-"}, None),
+        ("a player on another file that already has a reused id is left alone", "close", [100],
+         [own_proc(100, "theirs", now="41000", line=HOLIDAY, closes=0)], "closed=0 killed=0", {"theirs": "-"}, None),
+        ("a later copy of the check's on a reused id is closed", "close", [100],
+         [own_proc(100, "own later", now="900", line=later_own)], "closed=1 killed=0", {"own later": "asked to close"}, None),
+        ("a copy whose path can't be read is still closed if it is the check's", "close", [100],
+         [own_proc(100, "own", path="-")], "closed=1 killed=0", {"own": "asked to close"}, None),
+        ("an id with no process now is skipped", "close", [100, 101],
+         [own_proc(101, "own")], "closed=1 killed=0", {"own": "asked to close"}, None),
+        ("two copies, one quits after the check and the person opens a player: only the other is closed", "close",
+         [100, 101], [own_proc(100, "own 1", closes=0), own_proc(101, "own 2", now="30", watched="30"), THEIRS],
+         "closed=2 killed=0", {"own 1": "-", "own 2": "asked to close", "theirs": "-"}, "close 100"),
+        ("a window of the check's own copy counts", "windowed", [100],
+         [own_proc(100, "own")], "windows=1", {"own": "-"}, None),
+        ("two windows of the check's copies count as two (a split selection still fails)", "windowed", [100, 101],
+         [own_proc(100, "own 1"), own_proc(101, "own 2", watched="30", now="30")], "windows=2", {}, None),
+        ("the copy quits as its window is looked at and the person opens a player: that window doesn't count",
+         "windowed", [100], [own_proc(100, "own"), THEIRS], "windows=0", {}, "window 100"),
+        ("the copy quits before it is held and the person's player gets its id: that window doesn't count",
+         "windowed", [100], [own_proc(100, "own"), THEIRS], "windows=0", {}, "hold 100"),
+        ("a player on another file on a reused id doesn't count", "windowed", [100],
+         [own_proc(100, "theirs", now="41000", line=HOLIDAY)], "windows=0", {}, None),
+        ("a copy that can't be held doesn't count", "windowed", [100],
+         [own_proc(100, "own", denied=1)], "windows=0", {}, None),
+    ]
+
+
+def check_close(reader):
+    """Counting windows and closing: each copy held open from the check through the close."""
+    cases = close_cases()
+    files = []
+    for i, (_, mode, ids, procs, _, _, quit) in enumerate(cases):
+        path = os.path.join(reader.work, "close-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("|".join(FOLDERS) + "\n" + EXE + "\n" + mode + "\n" + ",".join(str(x) for x in ids) + "\n")
+            for p in procs:
+                f.write("\t".join(str(x) for x in p) + "\n")
+            if quit:
+                f.write("quit\t%s\n" % quit)
+        files.append(path)
+    got = reader.run(["--close"] + files).splitlines()
+    if len(got) != len(cases):
+        expect("held copies: the harness answered every case", False, " / ".join(got))
+        return
+    for (name, _, _, _, result, want, _), line in zip(cases, got):
+        parts = line.split("\t")
+        ok = len(parts) == 3 and parts[0] == result and parts[2] == "holds=0"
+        if ok:
+            have = dict(x.split(":", 1) for x in parts[1].split(";") if x)
+            ok = all(have.get(k) == v for k, v in want.items())
+        expect("held copies: " + name, ok, "got %s" % line)
+
+
 def check_names(reader):
     """The check's folder by every name the shell may hand a file over by."""
     tmp_short = "C:\\Users\\FIRSTN~1\\AppData\\Local\\Temp\\vp-check-1\\explorer\\Selected files"
@@ -746,7 +1007,7 @@ def check_script_text(text):
            and own_now is not None and "Get-CimInstance Win32_Process" in own_now.group(1)
            and "$watch.NoteCommandLine(" in own_now.group(1) and "return @(Own-Ids $watch)" in own_now.group(1)
            and text.count("$ids = @(Own-Ids $watch)") == 1 and text.count("$started = @(Own-Now $watch)") == 1
-           and text.count("Own-Ids $watch") == 2 and "foreach ($id in $started)" in text)
+           and text.count("Own-Ids $watch") == 2 and "$r = Close-Own $watch $started $AppExe 10000" in text)
     names = ("$OwnFolders = @([VideoPlayerCheck.ProcessWatch]::FolderNames($sel,\n"
              "        [VideoPlayerCheck.ProcessWatch]::ShortPath($sel), [VideoPlayerCheck.ProcessWatch]::LongPath($sel)))")
     expect("the script knows its own folder, as given, by short and by long name, before it opens anything",
@@ -756,14 +1017,47 @@ def check_script_text(text):
            < text.index("$watch = New-Object VideoPlayerCheck.ProcessWatch"))
     # Before it counts a window or closes a copy, the process must still be the
     # check's (ProcessWatch.StillOwnNow, run above): the one the watch saw start,
-    # or a later copy on its own files that got a reused id. Windows reuses ids.
-    still = re.search(r"^function Still-Own\(\$watch, \$id, \$start\) \{\n(.*?)\n\}$", text, re.S | re.M)
-    expect("the script closes, and counts a window of, a copy only while it is still the check's",
-           still is not None
-           and still.group(1).strip() == "return $watch.StillOwnNow([int]$id, [datetime]$start, [string[]]$script:OwnFolders)"
-           and "$watch.SameStart(" not in text and text.count("Still-Own $watch") == 2
-           and "if (-not (Still-Own $watch $id $p.StartTime)) { continue }\n            $left += $p" in text
-           and "($wp.MainWindowHandle -ne [IntPtr]::Zero) -and (Still-Own $watch $_ $wp.StartTime)" in text)
+    # or a later copy on its own files that got a reused id. Windows reuses ids,
+    # so each copy is held open from before that check through its close
+    # (ProcessWatch.WindowedOwn and CloseOwn, run above on stand-ins): the
+    # script leaves both to them, and never closes or ends a process itself.
+    windowed = re.search(r"^function Windowed-Own\(\$watch, \$ids\) \{\n(.*?)\n\}$", text, re.S | re.M)
+    close = re.search(r"^function Close-Own\(\$watch, \$ids, \$appExe, \$waitMs\) \{\n(.*?)\n\}$", text, re.S | re.M)
+    ps = re.sub(r"^\$ExplorerOpenSource = @'\n.*?\n'@$", "", text, flags=re.S | re.M)
+    expect("the script counts windows and closes copies only through the held ones",
+           windowed is not None
+           and windowed.group(1).strip() == "return $watch.WindowedOwn([int[]]@($ids), [string[]]$script:OwnFolders)"
+           and close is not None
+           and close.group(1).strip() == ("return $watch.CloseOwn([int[]]@($ids), [string]$appExe, "
+                                          "[string[]]$script:OwnFolders, [int]$waitMs)")
+           and ps.count("Windowed-Own $watch") == 1 and "$windowed = [int](Windowed-Own $watch $ours)" in ps
+           and ps.count("Close-Own $watch") == 1
+           and "Still-Own" not in ps and "$watch.SameStart(" not in ps and "$watch.StillOwnNow(" not in ps,
+           "Windowed-Own: %r; Close-Own: %r" % (windowed and windowed.group(1), close and close.group(1)))
+    killers = [k for k in ("Get-Process", "CloseMainWindow", "WaitForExit", ".Kill(", "Stop-Process", "taskkill",
+                           "MainWindowHandle", "GetProcessById") if k in ps]
+    expect("the script's PowerShell part gets, closes or ends no process by its id itself", not killers, repr(killers))
+    # The real process: held by its handle, and every later call goes through it.
+    _, src = script_source()
+    pc = re.search(r"^public sealed class ProcessCopy : ICopy \{\n(.*?)\n\}$", src, re.S | re.M)
+    body = pc.group(1) if pc else ""
+    calls = re.findall(r"\bp\.(\w+)", body)
+    expect("a real copy is held by its process handle, and closed, waited on and ended through it",
+           pc is not None
+           and "    readonly Process p;\n" in body
+           and body.count("GetProcessById") == 1
+           and "public static ICopy Open(int id) { return new ProcessCopy(Process.GetProcessById(id)); }" in body
+           and re.search(r"public void Hold\(\) \{\n\s+IntPtr held = p\.Handle;", body) is not None
+           and "public void CloseWindow() { p.CloseMainWindow(); }" in body
+           and "public bool WaitForExit(int ms) { return p.WaitForExit(ms); }" in body
+           and "public void Kill() { p.Kill(); }" in body
+           and "public void Release() { p.Dispose(); }" in body
+           and "public DateTime Start { get { return p.StartTime; } }" in body
+           and sorted(set(calls)) == ["CloseMainWindow", "Dispose", "Handle", "Kill", "MainModule", "MainWindowHandle",
+                                      "StartTime", "WaitForExit"]
+           and not re.search(r"OpenProcess|\.Id\b|GetProcesses|Process\.Start|Refresh", body)
+           and "public Func<int, ICopy> CopyOpener = ProcessCopy.Open;" in src,
+           "ProcessCopy: %r" % body[:400])
 
 
 PWSH_GLUE = r"""
@@ -786,18 +1080,51 @@ $w.CommandLineReader = [Func[int, DateTime, string]]{ param($id, $start)
     if ($id -eq 100 -and $start -eq $later) { return '"C:\VP\VideoPlayer.exe" "C:\T\Selected files\Part 1.mp4"' }
     if ($id -eq 101 -and $start -eq $later) { return '"C:\VP\VideoPlayer.exe" "C:\Users\a\Videos\Holiday.mp4"' }
     return $null }
-'still=' + (@((Still-Own $w 100 $t0), (Still-Own $w 100 $later), (Still-Own $w 101 $later), (Still-Own $w 900 $later)) -join ',')
+'still=' + (@($w.StillOwnNow(100, $t0, [string[]]$OwnFolders), $w.StillOwnNow(100, $later, [string[]]$OwnFolders),
+                $w.StillOwnNow(101, $later, [string[]]$OwnFolders)) -join ',')
+# Counting windows and closing go through held copies: stand-ins that log each step.
+$w.CopyOpener = [Func[int, VideoPlayerCheck.ICopy]]{ param($id)
+    if ($id -eq 100) { return (New-Object GlueTest.Copy 100, $t0, $true) }
+    if ($id -eq 101) { return (New-Object GlueTest.Copy 101, $later, $true) }
+    throw 'no process with that id' }
+'windows=' + (Windowed-Own $w @(100, 101, 102))
+'wlog=' + ([GlueTest.Copy]::Log -join ',')
+[GlueTest.Copy]::Log.Clear()
+$r = Close-Own $w @(100, 101, 102) 'C:\VP\VideoPlayer.exe' 10
+'closed=' + $r.Closed + ',' + $r.Killed
+'clog=' + ([GlueTest.Copy]::Log -join ',')
+"""
+
+GLUE_COPY = r"""
+namespace GlueTest {
+public sealed class Copy : VideoPlayerCheck.ICopy {
+    public static System.Collections.Generic.List<string> Log = new System.Collections.Generic.List<string>();
+    readonly int id;
+    readonly System.DateTime start;
+    readonly bool window;
+    public Copy(int id, System.DateTime start, bool window) { this.id = id; this.start = start; this.window = window; Log.Add("got " + id); }
+    public void Hold() { Log.Add("hold " + id); }
+    public System.DateTime Start { get { Log.Add("start " + id); return start; } }
+    public string Path { get { return null; } }
+    public bool HasWindow { get { Log.Add("window " + id); return window; } }
+    public void CloseWindow() { Log.Add("close " + id); }
+    public bool WaitForExit(int ms) { Log.Add("wait " + id); return true; }
+    public void Kill() { Log.Add("kill " + id); }
+    public void Release() { Log.Add("release " + id); }
+}
+}
 """
 
 
 def check_pwsh_glue(work, text):
-    """The script's own PowerShell functions that pick the copies, run in PowerShell 7."""
+    """The script's own PowerShell functions that pick, count and close the copies, run in PowerShell 7."""
     pwsh = shutil.which("pwsh")
     if not pwsh:
-        print("note: no PowerShell 7 here: the script's Own-Ids, Own-Now and Still-Own were not run")
+        print("note: no PowerShell 7 here: the script's Own-Ids, Own-Now, Windowed-Own and Close-Own were not run")
         return
-    m = re.search(r"^(\$OwnFolders = @\(\)\nfunction Own-Ids.*?^function Own-Now.*?^function Still-Own.*?^\}\n)", text, re.S | re.M)
-    expect("the script's Own-Ids, Own-Now and Still-Own are there", m is not None)
+    m = re.search(r"^(\$OwnFolders = @\(\)\nfunction Own-Ids.*?^function Own-Now.*?^function Windowed-Own.*?^\}\n"
+                  r"function Close-Own.*?^\}\n)", text, re.S | re.M)
+    expect("the script's Own-Ids, Own-Now, Windowed-Own and Close-Own are there", m is not None)
     if not m:
         return
     funcs = os.path.join(work, "own-funcs.ps1")
@@ -808,14 +1135,19 @@ def check_pwsh_glue(work, text):
     with open(runner, "w", encoding="utf-8") as f:
         f.write(PWSH_GLUE)
     with open(src, "w", encoding="utf-8") as f:
-        f.write(script_source()[1])
+        f.write(script_source()[1] + "\n" + GLUE_COPY)
     r = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", runner, "-Src", src, "-Funcs", funcs],
                        capture_output=True, text=True, timeout=120)
-    out = r.stdout.split()
+    out = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+    want = ["ids=100,101", "now=100,101", "still=True,True,False",
+            "windows=1",
+            "wlog=got 100,hold 100,start 100,window 100,release 100,got 101,hold 101,start 101,release 101",
+            "closed=1,0",
+            "clog=got 100,hold 100,start 100,got 101,hold 101,start 101,release 101,close 100,wait 100,release 100"]
     expect("PowerShell: Own-Ids and Own-Now keep the check's copies and leave a player on another file; "
-           "Still-Own keeps a later copy of the check's on a reused id, and leaves a player on another file",
-           r.returncode == 0 and out == ["ids=100,101", "now=100,101", "still=True,True,False,False"],
-           (r.stdout + r.stderr).strip()[-600:])
+           "Windowed-Own and Close-Own hold each copy before its check, count and close the check's own through "
+           "that hold, and leave a player on another file on a reused id",
+           r.returncode == 0 and out == want, (r.stdout + r.stderr).strip()[-900:])
 
 
 def check_pwsh_parse(work):
@@ -857,6 +1189,7 @@ def main():
             check_same(reader)
             check_still(reader)
             check_names(reader)
+            check_close(reader)
             check_fixtures(reader)
             if args.app:
                 check_live(reader, args.app, work, args.record)
