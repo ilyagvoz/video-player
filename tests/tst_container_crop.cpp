@@ -83,6 +83,7 @@ public:
     }
     int reads = 0;
     qint64 furthest = 0;   // one past the last byte read
+    qint64 largest = 0;    // the most bytes one read took
 
 protected:
     qint64 readData(char *data, qint64 maxSize) override
@@ -90,6 +91,7 @@ protected:
         const qint64 got = QBuffer::readData(data, maxSize);
         ++reads;
         furthest = qMax(furthest, pos() + qMax<qint64>(got, 0));
+        largest = qMax(largest, got);
         return got;
     }
 
@@ -110,6 +112,83 @@ QByteArray mp4MoovFirst(const QByteArray &clapBody, int moovPadding, int media)
     return ftyp + box("moov", moovBody) + box("mdat", QByteArray(media, '\0'));
 }
 
+
+/// The MP4 of mp4() with a sound track of `soundTables` bytes of sample
+/// tables before its video track, as an hour-long file with its sound
+/// first has them; its movie box last (after `media` bytes) or first.
+QByteArray mp4SoundFirst(const QByteArray &clapBody, int soundTables, int media, bool moovFirst)
+{
+    const QByteArray last = mp4(640, 480, clapBody);
+    const QByteArray videoTrak = last.mid(20 + 108 + 8 + 108);   // after mvhd
+    const QByteArray hdlr = box("hdlr", be32(0) + be32(0) + QByteArray("soun", 4) + QByteArray(12, '\0'));
+    const QByteArray stbl = box("stbl", box("stsd", be32(0) + be32(0)) + box("stsz", QByteArray(soundTables, '\0')));
+    const QByteArray soundTrak = box("trak", box("tkhd", QByteArray(84, '\0'))
+                                                 + box("mdia", box("mdhd", QByteArray(24, '\0')) + hdlr
+                                                                   + box("minf", box("smhd", QByteArray(8, '\0')) + stbl)));
+    const QByteArray moov = box("moov", box("mvhd", QByteArray(100, '\0')) + soundTrak + videoTrak);
+    const QByteArray mdat = box("mdat", QByteArray(media, '\0'));
+    const QByteArray ftyp = last.left(20);
+    return moovFirst ? ftyp + moov + mdat : ftyp + mdat + moov;
+}
+
+QByteArray vintSize(quint64 size)
+{
+    QByteArray b(8, '\0');
+    b[0] = char(0x01);
+    for (int i = 1; i < 8; ++i)
+        b[i] = char(size >> (8 * (7 - i)));
+    return b;
+}
+
+QByteArray element(quint32 id, const QByteArray &body)
+{
+    QByteArray b;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        if ((id >> shift) || !b.isEmpty())
+            b += char(id >> shift);
+    }
+    return b + vintSize(quint64(body.size())) + body;
+}
+
+QByteArray uintElement(quint32 id, quint32 v)
+{
+    return element(id, be32(v));
+}
+
+/// A Matroska file: a seek head, a segment information element with a
+/// `title` bytes long title, a track list whose first track is subtitles
+/// with a `subtitleHeader` bytes long header, then `soundTracks` sound
+/// tracks, then a video track of 640x480 cut 60 lines top and bottom, then
+/// `tagsAfterTracks` (a tags element the seek head names), then a cluster
+/// of 200 KB. With `tagsInTracks` of 0 or more, the seek head names the
+/// tags that many bytes into the track list instead, as a damaged one may.
+QByteArray matroskaFile(int title, int subtitleHeader, bool tagsAfterTracks, int soundTracks = 0, int tagsInTracks = -1)
+{
+    const QByteArray ebml = element(0x1A45DFA3, element(0x4282, "matroska"));
+    const QByteArray info = element(0x1549A966, uintElement(0x2AD7B1, 1000000) + element(0x7BA9, QByteArray(title, 't')));
+    const QByteArray subtitles = element(0xAE, uintElement(0xD7, 1) + uintElement(0x83, 17) + element(0x86, "S_TEXT/ASS")
+                                                   + element(0x63A2, QByteArray(subtitleHeader, ';')));
+    const QByteArray video = element(0xAE, uintElement(0xD7, 2) + uintElement(0x83, 1) + element(0x86, "V_MPEG4/ISO/AVC")
+                                               + element(0xE0, uintElement(0xB0, 640) + uintElement(0xBA, 480)
+                                                                   + uintElement(0x54BB, 60) + uintElement(0x54AA, 60)));
+    QByteArray sound;
+    for (int i = 0; i < soundTracks; ++i) {
+        sound += element(0xAE, uintElement(0xD7, quint32(3 + i)) + uintElement(0x83, 2) + element(0x86, "A_AAC")
+                                   + element(0xE1, uintElement(0xB5, 48000) + uintElement(0x9F, 2)));
+    }
+    const QByteArray tracks = element(0x1654AE6B, subtitles + sound + video);
+    const QByteArray tags = tagsAfterTracks ? element(0x1254C367, QByteArray(100, '\0')) : QByteArray();
+    const QByteArray cluster = element(0x1F43B675, uintElement(0xE7, 0) + element(0xA3, QByteArray(200000, '\x55')));
+    // The seek head, its size fixed: where the info, tracks and tags start.
+    const auto seek = [](quint32 id, quint32 at) { return element(0x4DBB, element(0x53AB, be32(id)) + uintElement(0x53AC, at)); };
+    const int seekHeadSize = element(0x114D9B74, seek(0, 0) + seek(0, 0) + seek(0, 0)).size();
+    const quint32 infoAt = quint32(seekHeadSize), tracksAt = infoAt + quint32(info.size());
+    const quint32 tagsAt = tagsInTracks >= 0 ? tracksAt + quint32(tagsInTracks) : tracksAt + quint32(tracks.size());
+    const QByteArray seekHead = element(0x114D9B74, seek(0x1549A966, infoAt) + seek(0x1654AE6B, tracksAt)
+                                                        + (tagsAfterTracks || tagsInTracks >= 0 ? seek(0x1254C367, tagsAt)
+                                                                                                : seek(0xEC, 0)));
+    return ebml + element(0x18538067, seekHead + info + tracks + tags + cluster);
+}
 } // namespace
 
 class TestContainerCrop : public QObject
@@ -292,6 +371,66 @@ private slots:
             const Crop crop = matroska ? readMatroska(file) : readMp4(file);
             QCOMPARE(crop.isValid(), cropOf(data(name)).isValid());
             QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1: %2 reads").arg(name).arg(file.reads)));
+        }
+    }
+
+    // Rarer layouts: one or two reads more at most, and nothing of the
+    // media. An MP4 whose video track lies behind a large sound track (an
+    // hour-long file with its sound first): the movie box is read whole,
+    // up to 2 MiB, so the video track costs no read of its own; a larger
+    // one is read 64 KiB at a time, never in one huge read.
+    void rarerLayouts()
+    {
+        const QByteArray aperture = clap(640, 1, 360, 1, 0, 1, 0, 1);
+        for (const bool moovFirst : {false, true}) {
+            const QByteArray bytes = mp4SoundFirst(aperture, 800000, 3000000, moovFirst);
+            const qint64 moovEnd = moovFirst ? bytes.size() - 3000008 : bytes.size();
+            CountingFile file(bytes);
+            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= (moovFirst ? 2 : 3), qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
+            QVERIFY2(file.furthest <= moovEnd,
+                     qPrintable(QStringLiteral("read to %1, the movie box ends at %2").arg(file.furthest).arg(moovEnd)));
+        }
+        {
+            CountingFile file(mp4SoundFirst(aperture, 3000000, 100000, false));
+            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.largest <= 64 * 1024, qPrintable(QStringLiteral("a read of %1 bytes").arg(file.largest)));
+        }
+        // Matroska whose track list runs past the first 8 KiB, behind a
+        // large subtitle header: the rest of the track list, not the
+        // cluster after it.
+        {
+            const QByteArray bytes = matroskaFile(10, 26000, false);
+            const qint64 clusterAt = bytes.indexOf(QByteArray("\x1F\x43\xB6\x75", 4));
+            CountingFile file(bytes);
+            QCOMPARE(readMatroska(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
+            QVERIFY2(file.furthest <= clusterAt,
+                     qPrintable(QStringLiteral("read to %1, the cluster starts at %2").arg(file.furthest).arg(clusterAt)));
+        }
+        // Whose track list starts past the first 8 KiB, behind a long
+        // title: with an element named after it by the seek head, up to
+        // there; without, up to 64 KiB, as mpv reads it next.
+        for (const bool tags : {true, false}) {
+            const QByteArray bytes = matroskaFile(20000, 100, tags);
+            const qint64 clusterAt = bytes.indexOf(QByteArray("\x1F\x43\xB6\x75", 4));
+            CountingFile file(bytes);
+            QCOMPARE(readMatroska(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
+            if (tags) {
+                QVERIFY2(file.furthest <= clusterAt,
+                         qPrintable(QStringLiteral("read to %1, the cluster starts at %2").arg(file.furthest).arg(clusterAt)));
+            }
+            QVERIFY(file.largest <= 64 * 1024 + 12);
+        }
+        // A damaged seek head that names an element inside the track list,
+        // before 100 sound tracks and the video: the track list is still
+        // read to its end, in as few reads as without the seek head's
+        // bound, not one read for each of its elements.
+        for (const int into : {1, 40, 3000}) {
+            CountingFile file(matroskaFile(10, 100, false, 100, into));
+            QCOMPARE(readMatroska(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("named %1 bytes in: %2 reads").arg(into).arg(file.reads)));
         }
     }
 
