@@ -225,10 +225,11 @@ step() {
 # failed test's values). The summary prints them as "why:"
 # lines under the step's FAIL line, so the summary alone says what went
 # wrong. A line that the result itself already shows (the 4K step's) is left
-# out. Plain POSIX awk: macOS's awk is not GNU awk.
+# out. Plain POSIX awk: macOS's awk is not GNU awk. In the C locale, as its
+# test runs it (see test_notes).
 CAUSE_RULES="$ROOT/scripts/local/failure-causes.txt"
 step_cause() {
-    CAUSE_RESULT="$3" CAUSE_HOME="$HOME" awk -v rules="$CAUSE_RULES" -v rc="$2" -v max=3 \
+    CAUSE_RESULT="$3" CAUSE_HOME="$HOME" LC_ALL=C awk -v rules="$CAUSE_RULES" -v rc="$2" -v max=3 \
         -v esc="$(printf '\033')" "$CAUSE_AWK" "$1"
 }
 CAUSE_AWK='
@@ -344,13 +345,15 @@ set_last() { RESULTS[${#RESULTS[@]} - 1]="$1"; }
 # every test's whole output, a passed one's too; each block names its test
 # ("3/45 Test: tst_seek"). The ctest output is what ctest printed, for its
 # "The following tests did not run:" list. With --name, <output> is one test
-# program's own output. Each line is cut to 300 characters. Plain POSIX awk:
-# macOS's awk is not GNU awk.
+# program's own output. Each line is cut to 300 bytes. Plain POSIX awk:
+# macOS's awk is not GNU awk. In the C locale, as its test runs it: in
+# Terminal's UTF-8 one, macOS's awk can stop at a byte that isn't UTF-8 in
+# some test's output, and the lines would be missing without a word.
 test_notes() {
     local name=""
     [[ ${2:-} == --name ]] && { name="$3"; set -- "$1"; }
     [[ -f $1 ]] || return 0
-    awk -v name="$name" "$NOTES_AWK" "$@" 2>/dev/null
+    LC_ALL=C awk -v name="$name" "$NOTES_AWK" "$@" 2>/dev/null
 }
 NOTES_AWK='
 function cut(s) { return length(s) > 300 ? substr(s, 1, 297) "..." : s }
@@ -967,9 +970,12 @@ step "Build" build
 # image, the smoke test and the other checks from running.
 step "Tests (ctest)" run_tests check
 # Whatever it gave: each test that didn't run, and why, as "not tested:".
-# tst_window never runs here (run_tests leaves it out), so it is named too.
+# tst_window and the window-size test's runs at Linux's display scalings
+# never run here (run_tests' -E '^tst_window' leaves them out, and ctest
+# doesn't list what -E left out), so they are named too.
 if [[ ${RESULTS[${#RESULTS[@]} - 1]} != "NOT RUN" ]]; then
-    NOTES[${#STEPS[@]} - 1]="$(printf '%s\n' "not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)"
+    NOTES[${#STEPS[@]} - 1]="$(printf '%s\n' "not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)" \
+        "not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the test at this Mac's own scaling)"
         test_notes "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt")"
 fi
 

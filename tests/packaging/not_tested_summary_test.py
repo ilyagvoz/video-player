@@ -23,8 +23,8 @@ Then it reads the summary file and the screen's summary:
 - every skipped part is named under its own step, with its reason: QtTest's
   SKIP lines (data rows counted, a skip in initTestCase as the whole test),
   a Python test's "SKIP:" line, and a test that ctest skipped (with the
-  test's last line) or that was disabled; tst_window, which the Mac run
-  leaves out, is named too;
+  test's last line) or that was disabled; tst_window and the window-size
+  test's scaled runs, which the Mac run leaves out, are named too;
 - the "Measuring ..." and "Keys: ..." lines show as note: lines, once each;
 - nothing else in a test's output (a FAIL! line, ctest's own lines, a
   SKIP-looking line outside a test's output) makes a line;
@@ -269,6 +269,13 @@ def lines_under(text, step):
     return out
 
 
+# The window-size test's runs at Linux's display scalings, which -E '^tst_window'
+# also leaves out and ctest doesn't list.
+SCALED = ("not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set "
+          "Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the test "
+          "at this Mac's own scaling)")
+
+
 def check_full(label, r, text, detail, ctest_failed=False):
     expect("%s: the summary was written" % label, text.startswith("Video Player local build: "), detail)
     top = text.splitlines()[1] if text.count("\n") >= 1 else ""
@@ -277,6 +284,7 @@ def check_full(label, r, text, detail, ctest_failed=False):
     t = lines_under(text, "Tests (ctest)")
     want = [
         "not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)",
+        SCALED,
         "not tested: tst_seek: heldKeyShowsPicturesThenLandsExactly, singlePressIsExact, timeShowsTheTargetAtOnce ("
         + NOT_ACTIVE + ")",
         "not tested: tst_hdr_colour: naturalColourFromFileToFile (2 rows) (mpv keeps the first file's colours)",
@@ -342,7 +350,8 @@ def main():
                and not lines_under(text, "Tests (ctest)") and not lines_under(text, "Window-size test on the desktop")
                and "not tested" not in text, d)
 
-        # Nothing skipped anywhere but tst_window, which a Mac never runs:
+        # Nothing skipped anywhere but tst_window and the scaled window-size
+        # runs, which a Mac never runs:
         # the top line still says so.
         global LAST_TEST_LOG, CTEST_OUTPUT
         saved = LAST_TEST_LOG, CTEST_OUTPUT
@@ -352,7 +361,7 @@ def main():
         t = lines_under(text, "Tests (ctest)")
         expect("no skips: only tst_window and the notes", [x for x in t if x.startswith("not tested:")]
                == ["not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; "
-                   "Linux CI runs it)"], "\n".join(t))
+                   "Linux CI runs it)", SCALED], "\n".join(t))
         LAST_TEST_LOG, CTEST_OUTPUT = saved
 
         r, text, d = run(tmp, parts, compat="3.2")
