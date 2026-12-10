@@ -814,9 +814,14 @@ try {
     if ($byFile.Count) {
         [void]$Notes.Add("note: Explorer open: the shell started $($byFile.Count) of the copies from another process than this check's; they counted as the check's because their command line names a file of its own Selected files folder")
     }
-    $others = @($watch.Ids()).Count - $ids.Count
+    $notOurs = @($watch.Ids() | Where-Object { $ids -notcontains $_ })
+    $unknown = @($notOurs | Where-Object { -not $watch.CommandLineOf($_) }).Count
+    $others = $notOurs.Count - $unknown
     if ($others -gt 0) {
-        [void]$Notes.Add("note: Explorer open: $others other copy(ies) of Video Player started meanwhile, not on this check's files; they were neither counted nor closed")
+        [void]$Notes.Add("note: Explorer open: $others other Video Player process(es) started meanwhile, not on this check's files; they were neither counted nor closed")
+    }
+    if ($unknown -gt 0) {
+        [void]$Notes.Add("note: Explorer open: $unknown Video Player process(es) quit before their command line could be read; they were not counted")
     }
     $ours = @($ids | Where-Object { $p = $watch.PathOf($_); -not $p -or (Same-Path $p $AppExe) })
     $created = $null

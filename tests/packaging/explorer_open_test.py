@@ -582,6 +582,49 @@ def check_script_text(text):
            and text.index("$OwnFolders = @($sel)") < text.index("$watch = New-Object VideoPlayerCheck.ProcessWatch"))
 
 
+PWSH_GLUE = r"""
+param([string]$Src, [string]$Funcs)
+$ErrorActionPreference = 'Stop'
+Add-Type -IgnoreWarnings -TypeDefinition (Get-Content -Raw -LiteralPath $Src)
+. ([scriptblock]::Create((Get-Content -Raw -LiteralPath $Funcs)))
+$w = New-Object VideoPlayerCheck.ProcessWatch 'vp-check-test-no-such-process'
+$w.Stop()
+$t0 = New-Object DateTime 2026, 12, 10, 12, 0, 0
+$w.Record(100, $t0, 4242, $null, '"C:\VP\VideoPlayer.exe" "C:\T\Selected files\Part 20.mp4"')
+$w.Record(900, $t0.AddMilliseconds(5), 4242, $null, '"C:\VP\VideoPlayer.exe" "C:\Users\a\Videos\Holiday.mp4"')
+$w.Record(101, $t0.AddMilliseconds(10), $PID, $null, $null)
+$OwnFolders = @('C:\T\Selected files')
+'ids=' + ((Own-Ids $w) -join ',')
+'now=' + ((Own-Now $w) -join ',')
+"""
+
+
+def check_pwsh_glue(work, text):
+    """The script's own PowerShell functions that pick the copies, run in PowerShell 7."""
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        print("note: no PowerShell 7 here: the script's Own-Ids and Own-Now were not run")
+        return
+    m = re.search(r"^(\$OwnFolders = @\(\)\nfunction Own-Ids.*?^function Own-Now.*?^\}\n)", text, re.S | re.M)
+    expect("the script's Own-Ids and Own-Now are there", m is not None)
+    if not m:
+        return
+    funcs = os.path.join(work, "own-funcs.ps1")
+    runner = os.path.join(work, "own-glue.ps1")
+    src = os.path.join(work, "own-glue.cs")
+    with open(funcs, "w", encoding="utf-8") as f:
+        f.write(m.group(1))
+    with open(runner, "w", encoding="utf-8") as f:
+        f.write(PWSH_GLUE)
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(script_source()[1])
+    r = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", runner, "-Src", src, "-Funcs", funcs],
+                       capture_output=True, text=True, timeout=120)
+    out = r.stdout.split()
+    expect("PowerShell: Own-Ids and Own-Now keep the check's copies and leave a player on another file",
+           r.returncode == 0 and out == ["ids=100,101", "now=100,101"], (r.stdout + r.stderr).strip()[-600:])
+
+
 def check_pwsh_parse(work):
     pwsh = shutil.which("pwsh")
     if not pwsh:
@@ -622,6 +665,7 @@ def main():
             if args.app:
                 check_live(reader, args.app, work, args.record)
         check_pwsh_parse(work)
+        check_pwsh_glue(work, text)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if FAILURES:
