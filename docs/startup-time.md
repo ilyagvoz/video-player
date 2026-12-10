@@ -226,6 +226,12 @@ goes nowhere one can read), or to its log with
 
     vp.startup: 160.3 ms (1796923132863): video surface ready
 
+Several copies may write to one log at once (Explorer starts one copy per
+selected file): each line is added at the log's end as it is written, so
+every copy's lines are there, whole, though lines of different copies can
+interleave (`tests/tst_startup_trace.cpp`; under Wine, the open phase of
+`scripts/wine/check-wine.py`).
+
 `scripts/timing/open-times.py` starts the app as a double-click does, runs
 each case several times, and prints each step's median, fastest and slowest
 time since the program's start:

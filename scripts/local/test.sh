@@ -25,7 +25,7 @@ for arg in "$@"; do
     esac
 done
 
-lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_single_instance)
+lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_single_instance tst_startup_trace)
 
 if [[ ! -f $build/CMakeCache.txt ]]; then
     options=(-G Ninja -DCMAKE_BUILD_TYPE=Debug -DVP_UI_TESTS=ON)

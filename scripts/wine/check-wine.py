@@ -36,7 +36,10 @@ Phases (in this order; --phases picks some):
              Explorer runs it, does the same for a file with an odd name
              (accents, Japanese, emoji, # & %); then an emoji-named file plays
              in 40 fresh starts, with the machine's colour emoji font in place
-             (scripts/wine/qt-patches)
+             (scripts/wine/qt-patches); and five copies started at once, one
+             file each, as Explorer starts them for a selection, all keep
+             their lines in the one start-up timing log they share
+             (VP_STARTUP_LOG): five "Qt started" lines, every line whole
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
@@ -313,7 +316,8 @@ def phase_install(a):
 # mpv than Linux's.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
-              ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
+              ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_startup_trace", "offscreen"),
+              ("tst_keep_awake", "offscreen"),
               ("tst_black_bars", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
 NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars"}
@@ -1238,6 +1242,64 @@ def phase_open(a):
         except subprocess.TimeoutExpired:
             p.kill()
     check_emoji_starts(a, exe, outdir)
+    check_copies_share_log(a, exe, outdir)
+
+
+def check_copies_share_log(a, exe, outdir, copies=5):
+    """Explorer starts one copy of the app per selected file, all at once,
+    and each copy writes its start-up timing log (VP_STARTUP_LOG) into the
+    same file. With Qt's QFile Append mode, which on Windows moves to the
+    end once, at open, the copies wrote over each other's lines: five
+    copies left one "Qt started" line of five. Every copy's lines must be
+    there, whole (src/player/StartupTrace.cpp)."""
+    work = os.path.join(outdir, "shared-log")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    names = [f"Part {n}.mp4" for n in (1, 2, 3, 10, 20)][:copies]
+    for n in names:
+        shutil.copyfile(os.path.join(REPO, "tests", "data", "clip_160x90.mp4"), os.path.join(work, n))
+    trace = os.path.join(work, "timing.log")
+    env = app_env({"VP_INSTANCE_KEY": f"vp-wine-shared-log-{os.getpid()}", "VP_STARTUP_LOG": winpath(trace),
+                   "VP_SETTINGS_DIR": winpath(os.path.join(work, "settings"))})
+    opts = ["--mpv-option=ao=null"] + [f"--mpv-option={o}" for o in a.mpv_option]
+    procs = []
+    for i, n in enumerate(reversed(names)):   # last name first, as Explorer starts them
+        with open(os.path.join(work, f"copy-{i + 1}.log"), "w") as lf:
+            procs.append(subprocess.Popen(["wine", exe] + opts + [winpath(os.path.join(work, n))],
+                                          stdout=lf, stderr=subprocess.STDOUT, env=env))
+
+    def lines():
+        if not os.path.exists(trace):
+            return []
+        with open(trace, "rb") as f:
+            return f.read().decode("utf-8", "replace").split("\n")
+
+    # The copies that hand their file over end at once; the one that keeps
+    # the window plays a file. Wait for that, then a little for late lines.
+    end = time.monotonic() + 30
+    while time.monotonic() < end and not any("picture on screen" in l for l in lines()):
+        time.sleep(0.5)
+    time.sleep(2)
+    w = find_window(2)
+    for p in procs:
+        if p.poll() is None and w:
+            key(w, "ctrl+q")
+            break
+    for p in procs:
+        try:
+            p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    got = lines()
+    if got and got[-1] == "":
+        got.pop()
+    whole = re.compile(r"^vp\.startup: \d+\.\d ms \(\d+\): \S.*\r$")
+    broken = [l for l in got if not whole.match(l)]
+    started = sum(1 for l in got if l.rstrip("\r").endswith(": Qt started"))
+    log(started == copies and not broken,
+        f"{copies} copies started at once all keep their lines in the shared timing log",
+        f"{started} \"Qt started\" line(s) of {copies}, {len(got)} lines, {len(broken)} not whole"
+        + (f" (first: {broken[0][:80]!r})" if broken else ""))
 
 
 def check_emoji_starts(a, exe, outdir, starts=40):
