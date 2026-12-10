@@ -58,7 +58,12 @@ Phases (in this order; --phases picks some):
   restart    with automatic fitting off (as the window phase left it), the
              size from before quitting comes back on the next start;
              the app kept it in its own settings folder (VP_SETTINGS_DIR),
-             and changed nothing in the registry
+             and changed nothing in the registry. Then with it on, as the
+             app starts by default: with no file the window comes back at
+             its size and place; a video of another shape is fitted as it
+             starts (as Fit makes it, no black bars); the person moves the
+             fitted window, and the next start with that video brings it
+             back at that size and place, and leaves it there
   uninstall  the uninstaller removes the app and its registry entries
 
 usage: check-wine.py --setup SETUP.exe --build DIR --qt DIR --runtime-bin DIR
@@ -624,16 +629,35 @@ def title(w):
     return sh("xdotool", "getwindowname", w)
 
 
+# The window's title while a file plays: "<file name> — Video Player"
+# (MainWindow::updateTitle()); "Video Player" alone with nothing loaded.
+APP_NAME = "Video Player"
+
+
+def playing(w):
+    """The file name that the window's title says plays, whole ("" if none).
+    Compared whole, never by its beginning: color_160x90.mp4 is the
+    beginning of color_160x90_rotated90.mp4's name. The dash before the
+    app's name is cut by the space before it, not matched, so the check
+    doesn't hang on how an X tool spells a character outside ASCII."""
+    t = title(w)
+    if not t.endswith(" " + APP_NAME):
+        return ""
+    head = t[:-len(APP_NAME)].rstrip()   # "<file name> —"
+    return head.rsplit(" ", 1)[0] if " " in head else ""
+
+
 def goto(w, name):
-    """Plays the clip whose name is `name`, by the keys a user would press:
-    B (Previous) to the top of the list, then N (Next). The order of the
-    list doesn't matter: the app lists the biggest file first by default."""
+    """Plays the clip whose file name is exactly `name`, by the keys a user
+    would press: B (Previous) to the top of the list, then N (Next). The
+    order of the list doesn't matter: the app lists the biggest file first
+    by default."""
     for k in ["b"] * 8 + ["n"] * 8:
-        if name in title(w):
+        if playing(w) == name:
             return True
         key(w, k)
         time.sleep(0.9)
-    return name in title(w)
+    return playing(w) == name
 
 
 def settled(w, still=1.5, within=12.0):
@@ -794,7 +818,7 @@ def window_auto_fit(a, shots):
     log(True, "auto-fit: the app opened a window", f"{settled(w)}; {onscreen(w)[1]}")
     wx, wy, waw, wah = workarea()
     for c, v in COLOR_CLIPS:
-        changes = c.split(".")[0] not in title(w)
+        changes = playing(w) != c
         if changes:
             # The person's own size first: the automatic fit replaces it
             # when the file changes.
@@ -802,7 +826,7 @@ def window_auto_fit(a, shots):
             sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
             time.sleep(1.0)
             half = geom(w)
-        if not goto(w, c.split(".")[0]):
+        if not goto(w, c):
             log(False, f"auto-fit {c}: the app plays it", f"title {title(w)!r}")
             continue
         time.sleep(1.0)
@@ -857,7 +881,7 @@ def phase_window(a):
     user = geom(w)
     note(f"user's size: {user[2]}x{user[3]} at {user[0]},{user[1]} (half the free area)")
     for c, v in COLOR_CLIPS:
-        played = goto(w, c.split(".")[0])
+        played = goto(w, c)
         time.sleep(1.5)
         g = geom(w)
         log(played and g == user, f"{c}: window keeps the user's size after the file changed",
@@ -868,7 +892,7 @@ def phase_window(a):
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
         sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
         time.sleep(1.0)
-        goto(w, c.split(".")[0])
+        goto(w, c)
         key(w, "w")   # Fit (F is fullscreen since the first-use fixes)
         time.sleep(2.0)
         check_fitted(w, c, v, shots, "Fit")
@@ -908,6 +932,119 @@ def phase_restart(a):
     check_fill(w, "restart portrait", (720, 1280), shots)
     quit_app(w, p)
     check_settings_kept_apart(a)
+    restart_auto_fit(a, shots, final)
+
+
+def same_place(g, want, what):
+    """Logs whether the window `g` has the size and place `want`."""
+    log(g == tuple(want), what, f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; "
+        f"the person's {want[2]}x{want[3]} at {want[0]},{want[1]}")
+
+
+def restart_auto_fit(a, shots, kept):
+    """Restarts with "Fit Every Video Automatically" on, as the app starts
+    by default (docs/sizing.md, rules 1 and 3): the size and place from
+    before quitting come back (MainWindow restores them before any file
+    plays), then a video that starts is fitted as the Fit button fits it,
+    unless the window already has that size, which stays where the person
+    put it. `kept` is the size and place the person gave the window last
+    (the window phase's last), which the restart with it off kept."""
+    set_auto_fit(a, None)   # never chosen: on by default
+    # Nothing to play: nothing to fit, so the window is as it was.
+    p = start_app(a, [], "restart-autofit-empty-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart, auto-fit on, no file: the app opened a window")
+        p.kill()
+        return
+    g = settled(w)
+    same_place(g, kept, "restart, auto-fit on, no file: the window comes back at the size and place the person gave it")
+    ok, d = onscreen(w)
+    log(ok, "restart, auto-fit on, no file: window on screen", d)
+    rc = quit_app(w, p)
+    log(rc == 0, "restart, auto-fit on, no file: closing the window quits the app cleanly", f"exit {rc}")
+
+    # A video of another shape: fitted as it starts. A tall one: a window
+    # as wide as the screen can't come back exactly under Wine, whose
+    # frame the app reads as 0 px at the sides, so the window manager
+    # makes the new window 2 px narrower to fit its own 1 px borders, and
+    # the automatic Fit fits it again, in the middle.
+    c, v = "color_720x1280.mp4", (720, 1280)
+    p = start_app(a, [os.path.join(a.color_clips, c)], "restart-autofit-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart, auto-fit on: the app opened a window")
+        p.kill()
+        return
+    for _ in range(20):
+        if playing(w) == c:
+            break
+        time.sleep(0.5)
+    if playing(w) != c:
+        log(False, f"restart, auto-fit on: the app plays {c}", f"title {title(w)!r}")
+        quit_app(w, p)
+        return
+    time.sleep(1.0)
+    g = fitted = check_fitted(w, c, v, shots, "Restart auto-fit")
+    log((g[2], g[3]) != (kept[2], kept[3]),
+        f"restart, auto-fit on {c}: the window left the size it came back at, to fit the video",
+        f"{g[2]}x{g[3]}, came back at {kept[2]}x{kept[3]}")
+    check_fill(w, "restart_autofit_" + c, v, shots)
+    # The person moves the fitted window away from the middle, where Fit
+    # put it, to the edge of the free area it doesn't fill, title bar and
+    # all on screen (a title bar out of reach is a lost window, which the
+    # next start puts back in the middle): same size, own place.
+    wx, wy, waw, wah = workarea()
+    l, r, t, b = frame_extents(w)
+    across = wah - (g[3] + t + b) < waw - (g[2] + l + r)   # Fit filled the height: moved across
+    if across:
+        to = (wx + l, g[1])   # xdotool places the client area, inside the frame
+    else:
+        to = (g[0], wy + t)
+    sh("xdotool", "windowmove", "--sync", w, str(to[0]), str(to[1]))
+    time.sleep(1.5)
+    moved = settled(w)
+    ok, d = onscreen(w)
+    log(ok and (moved[2], moved[3]) == (g[2], g[3]) and abs(moved[1] - g[1]) + abs(moved[0] - g[0]) >= 20,
+        "restart, auto-fit on: the person moved the fitted window to a place of their own, on screen",
+        f"{moved[2]}x{moved[3]} at {moved[0]},{moved[1]}; fitted at {g[0]},{g[1]}; {d}")
+    rc = quit_app(w, p)
+    log(rc == 0, "restart, auto-fit on: closing the window quits the app cleanly", f"exit {rc}")
+
+    # The same video again: the window comes back fitted, so it stays.
+    p = start_app(a, [os.path.join(a.color_clips, c)], "restart-autofit-again-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart again, auto-fit on: the app opened a window")
+        p.kill()
+        return
+    for _ in range(20):
+        if playing(w) == c:
+            break
+        time.sleep(0.5)
+    played = playing(w) == c
+    log(played, f"restart again, auto-fit on: the app plays {c}", f"title {title(w)!r}")
+    time.sleep(1.0)
+    g = settled(w)
+    # Exactly along the side the person moved it; along the side Fit
+    # filled, within the window manager's nudge: the app reads Wine's frame
+    # as a 30 px title bar and no border, the real one has 20 and 5, so
+    # openbox moves a new window that fills the height up by its 5 px
+    # bottom border (by its side borders, one that fills the width).
+    lr, rr, tr, br = frame_extents(w)
+    nudge = br if across else lr + rr
+    i, j = (0, 1) if across else (1, 0)
+    log((g[2], g[3]) == (moved[2], moved[3]) and g[i] == moved[i] and abs(g[j] - moved[j]) <= nudge,
+        f"restart again, auto-fit on {c}: the fitted window comes back at its size and where the person put it, "
+        "and stays there",
+        f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; when it quit {moved[2]}x{moved[3]} at {moved[0]},{moved[1]} "
+        f"(Fit's place {fitted[0]},{fitted[1]}; {'x' if across else 'y'} exact, the other within {nudge} px)")
+    ok, d = onscreen(w)
+    log(ok, "restart again, auto-fit on: window on screen", d)
+    if played:
+        check_fill(w, "restart_autofit_again_" + c, v, shots)
+    rc = quit_app(w, p)
+    log(rc == 0, "restart again, auto-fit on: closing the window quits the app cleanly", f"exit {rc}")
 
 
 def phase_bars(a):
@@ -925,12 +1062,11 @@ def phase_bars(a):
             log(False, f"Fit {c}: the app opened a window")
             p.kill()
             continue
-        name = c.split(".")[0]
         for _ in range(20):
-            if name in title(w):
+            if playing(w) == c:
                 break
             time.sleep(0.5)
-        if name not in title(w):
+        if playing(w) != c:
             log(False, f"Fit {c}: the clip plays", title(w))
             quit_app(w, p)
             continue
