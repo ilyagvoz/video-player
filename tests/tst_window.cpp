@@ -624,7 +624,11 @@ private slots:
         QTRY_COMPARE(names(m_window->playlist()),
                      QStringList({"clip_30s.mp4", "clip_160x90.mp4", "tone.opus", "theme.opus"}));
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
-        QVERIFY(m_window->controls()->message().contains(QStringLiteral("2 files")));
+        // How many were added is said once the reading has ended. Its last
+        // files can show before that: they wait on a 100 ms timer of their
+        // own (FolderScan::onFound()), which on a busy computer may fire
+        // before the reading thread reports its end.
+        QTRY_VERIFY(m_window->controls()->message().contains(QStringLiteral("2 files")));
         QTest::qWait(300);
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
     }
