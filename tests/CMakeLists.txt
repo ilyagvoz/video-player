@@ -106,6 +106,7 @@ vp_add_test(tst_player HOOKS)   # MpvPlayer against real files, headless
 vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
+vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
 if(APPLE)
@@ -192,6 +193,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_decoding_verdict
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
     set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # A stuck FFmpeg call can't stall the format check's clip maker
+    # (tests/formats/generate_clips.py): it is killed at its time limit,
+    # named and tried once more (FFmpeg stood in; POSIX only).
+    add_test(NAME generate_clips_stuck_ffmpeg
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips_test.py")
+    set_tests_properties(generate_clips_stuck_ffmpeg PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's PC shows in the PC summary as
     # "not tested", under its step, never as a pass: scripts/local/test-notes.py
     # on ctest's logs (made up, and a real ctest run's), the same lines as the
