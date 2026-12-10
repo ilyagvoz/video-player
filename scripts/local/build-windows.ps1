@@ -628,9 +628,16 @@ function Format-CauseLine([string]$s) {
     }
     return $s
 }
+# A line longer than $limit is cut to fit with '...'. .NET counts a string in
+# UTF-16 units, and a letter outside the BMP (an emoji, say, in a file or
+# user name) takes two of them: the cut steps back one so that it never
+# leaves the first half of such a pair alone, a broken character on the
+# owner's screen (tests/packaging/failure_causes_test.py checks it).
 function Limit-CauseLine([string]$s, [int]$limit = 200) {
-    if ($s.Length -gt $limit) { return $s.Substring(0, $limit - 3) + '...' }
-    return $s
+    if ($s.Length -le $limit) { return $s }
+    $n = $limit - 3
+    if ($n -gt 0 -and [char]::IsHighSurrogate($s, $n - 1)) { $n-- }
+    return $s.Substring(0, $n) + '...'
 }
 
 # Get-StepCause <message> <lines> [max]: the step's message, then up to <max>
