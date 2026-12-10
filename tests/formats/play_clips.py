@@ -255,6 +255,12 @@ SCREEN_GRAB = False
 # picture up for good, and a playlist with a photo or a one-frame file in it
 # would stop there: the clip fails then, without waiting for --timeout.
 STILL_PICTURE_LIMIT = 20.0
+# Only while the picture is up: once the player is idle (the file has ended,
+# nothing is loaded) the app is just quitting. Then it has until --timeout,
+# as any clip does; killed there, it fails for not quitting, and a quit
+# later than SLOW_QUIT seconds after the end passes with a warning. (The app
+# quits within about a second of the end, also on a busy machine.)
+SLOW_QUIT = 5.0
 
 
 def wait_for_grab(ipc, path, timeout):
@@ -350,11 +356,22 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         hw_settled = False
         window_asked = None
         picture_at = None     # one-frame clip: when its picture was first seen
+        idle_at = None        # one-frame clip: when its player was first seen idle
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
             while True:
                 asked = time.monotonic()
-                if picture_at is not None and asked - picture_at - paused > STILL_PICTURE_LIMIT:
+                # One-frame clip, once its picture was checked: is the
+                # player idle, that is, has the file ended and nothing is
+                # loaded? Then the picture is gone and the app only has to
+                # quit, however long that takes: never blame the picture.
+                # Read anew on every round, so a file that is loaded again
+                # (a loop through the app's playlist) is still caught.
+                idle = picture_at is not None and ipc.get("idle-active") is True
+                if idle and idle_at is None:
+                    idle_at = asked
+                if picture_at is not None and not idle \
+                        and asked - picture_at - paused > STILL_PICTURE_LIMIT:
                     # The single picture has been up, playing, for longer
                     # than any mpv's default shows one: the app keeps it up
                     # and would never move on to the next file.
@@ -453,6 +470,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             proc.wait()
     r["exit_code"] = proc.returncode
     r["seconds"] = round(time.monotonic() - start, 2)
+    if idle_at is not None:
+        # From the end of the file (the player first seen idle) to the
+        # app's quit, or to now when it was killed.
+        r["quit_seconds"] = round((ended_at or time.monotonic()) - idle_at, 2)
     if ended_at is not None:
         # The most of the clip that can have played: playback runs in real
         # time (ao=null keeps time like a sound card), so from the first
@@ -482,6 +503,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     min_played = clip.get("min_played", min_played)
     if r.get("still_stuck"):
         pass   # said above; the app was stopped then
+    elif killed.is_set() and r.get("quit_seconds") is not None:
+        r["problems"].append(
+            f"the app played the file to its end but did not quit: still running "
+            f"{r['quit_seconds']:.0f} s after the file ended (killed at the {timeout:.0f} s limit)")
     elif killed.is_set():
         r["problems"].append(f"app did not finish within {timeout:.0f} s (killed)")
     elif r["exit_code"] != 0:
@@ -505,13 +530,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):
         r["problems"].append(f"playback ended with '{r['end_reason']}' {r.get('end_error', '')}".strip())
-    elif clip.get("one_frame") and (r.get("still_stuck")
+    elif clip.get("one_frame") and (r.get("still_stuck") or r.get("quit_seconds") is not None
                                     or (r["exit_code"] == 0 and not killed.is_set())):
         # A single frame has no playing time to measure (mpv's position stays
         # at 0), and the app can quit before mpv's end-of-file report reaches
         # this script. The app's exit code 0 says it played the file to its
-        # end without a failure; the picture is checked below. (A picture
-        # that never ended is a problem already.)
+        # end without a failure; so does its player going idle after the
+        # picture; the picture is checked below. (A picture that never ended,
+        # or an app that did not quit after it, is a problem already.)
         pass
     elif r["played"] >= limit:
         pass
@@ -645,6 +671,8 @@ def add_warnings(r):
         r["warnings"].append(f"window picture right only on try {len(tries)} (first: {tries[0]})")
     if r["seconds"] > r["duration"] * 5 + 5:
         r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
+    if r["passed"] and r.get("quit_seconds", 0) > SLOW_QUIT:
+        r["warnings"].append(f"slow to quit: {r['quit_seconds']:.0f} s after the file ended")
 
 
 def markdown(results, label, skipped, meta):

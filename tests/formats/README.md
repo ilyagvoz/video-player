@@ -56,7 +56,11 @@ same scripts run on the owner's own computers (see "Run it yourself").
    1 s (mpv 0.37, Linux) or 5 s (the newer mpv of the Windows and Mac
    builds), long enough to be checked, and then the app must move on. If the
    picture is still up after 20 s of playing time, the app would never get
-   past a still picture in a playlist, and the clip fails.
+   past a still picture in a playlist, and the clip fails. Once the picture
+   has ended (the app's player is idle, with no file loaded), the app is
+   only quitting: that is never blamed on the picture. An app that doesn't
+   quit within the clip's time limit fails for that, and one that quits more
+   than 5 s after the end passes with a "slow to quit" warning.
 
    Two **controls** must fail every time: an all-black video (it must be
    caught by the window check) and a text file named `.mp4` (the app must
