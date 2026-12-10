@@ -62,7 +62,8 @@ bool isSoftwareGlRenderer(const QByteArray &glRenderer);
 /// that are untagged too; tags the file has are kept. It also repeats the
 /// file's HDR data (min-luma, max-luma, max_cll, max_fall), which mpv drops
 /// when a filter changes the transfer: without it, tone mapping assumes the
-/// brightest possible master and shows the picture too dark. A file with any
+/// brightest possible master and shows the picture too dark. Values past
+/// 10000 nits, which mpv's filter refuses, are capped. A file with any
 /// transfer tag, or with no HDR data, is left alone, so a 10-bit SDR file
 /// without tags (common) is never darkened. `dolbyVision`: a Dolby Vision
 /// stream, whose own metadata decides its colours; left alone.

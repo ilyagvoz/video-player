@@ -1946,9 +1946,15 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
         return;
     // Dolby Vision decides its own colours: ask without waiting (mpv 0.38
     // and newer name its profile; older ones have no such property).
+    // mpv answers before it reports the next file's start, so a file asked
+    // for (Next) or a stop (Clear) after this question, and before the
+    // window reads the answer, leaves the generation as it is: the answer is
+    // then about a file mpv has already left, and is dropped (as failLoad()
+    // does with its own look).
+    const quint64 loads = m_nextLoadToken, stops = m_stops;
     readMpvProperty(QStringLiteral("current-tracks/video/dolby-vision-profile"), this,
-                    [this, generation, decoderParams](const QVariant &dolbyVision) {
-        if (generation != m_fileGeneration)
+                    [this, generation, loads, stops, decoderParams](const QVariant &dolbyVision) {
+        if (generation != m_fileGeneration || loads != m_nextLoadToken || stops != m_stops)
             return;
         const QString filter = playback::untaggedHdr10Filter(decoderParams, dolbyVision.isValid());
         if (filter.isEmpty())
@@ -1956,15 +1962,12 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
         emit logMessage(QStringLiteral("info"),
                         QStringLiteral("[player] colours: HDR10 data but no colour tags; shown as HDR10 (%1)")
                             .arg(filter));
-        // For this file only. Writing the file-local option first makes mpv
-        // keep the filter list as it is now (none) and put it back when the
-        // file ends; that write alone changes nothing on screen (the same
-        // value), and the "vf set" command then applies the filter at once.
-        const char *none = "";
-        mpv_set_property_async(m_mpv, kOtherReply, "file-local-options/vf", MPV_FORMAT_STRING, &none);
+        // For this file only: mpv applies the file-local option at once,
+        // puts the filter list back when the file ends, and refuses the
+        // write when no file is playing, so the filter never outlives it.
         const QByteArray value = filter.toUtf8();
-        const char *cmd[] = {"vf", "set", value.constData(), nullptr};
-        mpv_command_async(m_mpv, kOtherReply, cmd);
+        const char *v = value.constData();
+        mpv_set_property_async(m_mpv, kOtherReply, "file-local-options/vf", MPV_FORMAT_STRING, &v);
     });
 }
 

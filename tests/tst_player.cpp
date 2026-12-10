@@ -24,6 +24,7 @@
 #include <QMap>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTest>
 #include <QThread>
@@ -34,6 +35,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <thread>
@@ -256,6 +258,68 @@ bool hasUserData(MpvPlayer &player)
         if (!hasUserData(player))                                                                      \
             VP_SKIP("this mpv has no user-data property (it came with mpv 0.36)");                     \
     } while (false)
+
+// The names of mpv's video filters now in use, joined by commas: "" when
+// there are none.
+QString videoFilters(MpvPlayer &player)
+{
+    QStringList names;
+    for (const QVariant &f : player.getMpvProperty(QStringLiteral("vf")).toList())
+        names << f.toMap().value(QStringLiteral("name")).toString();
+    return names.join(QLatin1Char(','));
+}
+
+// The colours mpv shows the picture with: its transfer (gamma), "" until the
+// first picture.
+QString shownTransfer(MpvPlayer &player)
+{
+    return player.getMpvProperty(QStringLiteral("video-out-params/gamma")).toString();
+}
+
+// The colour tests: libmpv before 0.38 keeps the colours it first showed a
+// picture with when only the colours change, and its "format" filter has
+// none of the brightness options (max_cll, max_fall) that the app gives an
+// HDR10 file without colour tags (playback::untaggedHdr10Filter()), so there
+// the app's filter never shows. Ubuntu 24.04 (Linux CI) has 0.37; the
+// Windows and macOS builds have newer. Those tests skip there, and say why.
+bool showsColourChanges(MpvPlayer &player)
+{
+    const QString version = player.getMpvProperty(QStringLiteral("mpv-version")).toString();
+    const QRegularExpressionMatch v = QRegularExpression(QStringLiteral("(\\d+)\\.(\\d+)")).match(version);
+    return !(v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 38);
+}
+#define VP_NEEDS_COLOUR_CHANGES(player)                                                                \
+    do {                                                                                               \
+        if (!showsColourChanges(player))                                                               \
+            VP_SKIP("this mpv keeps the colours it first showed (colour changes came with mpv 0.38)"); \
+    } while (false)
+
+// Plays the HDR10 clip whose colour tags were lost, paused, with the answers
+// to the player's questions held back, until the player has read the
+// decoder's report and asked mpv whether it is Dolby Vision; then runs
+// `meanwhile` (the next file, a stop) and waits, without reading mpv's
+// reports, until mpv is past the clip (`pastIt`). Only then does the player
+// get mpv's answer, as on a busy computer where the window reads it after
+// a click: mpv answered before it started the next file, so the answer
+// comes first. (A test function: QVERIFY returns from it.)
+void untaggedHdrAnswerAfter(MpvPlayer &player, const std::function<void()> &meanwhile,
+                            const std::function<bool()> &pastIt)
+{
+    QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
+    player.holdReadAnswersForTests(true);
+    player.pause();
+    player.load(media("hdr_pq_untagged.mkv"));
+    QTRY_VERIFY_WITH_TIMEOUT(player.heldReadAnswersForTests() >= 1, kTimeoutMs);
+    QCOMPARE(videoFilters(player), QString());   // nothing set before the answer
+    meanwhile();
+    QElapsedTimer clock;
+    clock.start();
+    while (!pastIt() && clock.elapsed() < kTimeoutMs)
+        QThread::msleep(5);
+    QVERIFY(pastIt());
+    player.passReadAnswersForTests();
+    player.holdReadAnswersForTests(false);
+}
 
 // mpv shows no picture track (vid=no): mpv gives "no" back as false.
 bool pictureOff(MpvPlayer &player)
@@ -4498,6 +4562,71 @@ private slots:
         QVERIFY(QFile::copy(media("tone.mp3"), other));
         QVERIFY(!localstreams::isSoundOnlyRoq(other));
         QVERIFY(localstreams::routeFor(other).url.isEmpty());
+    }
+
+    /// An HDR10 file that lost its colour tags gets its colours back for
+    /// itself alone (MpvPlayer::checkUntaggedHdr()). The app asks mpv whether
+    /// it is Dolby Vision first; if Next comes before the window reads the
+    /// answer, the answer is no longer about the file playing: the next file
+    /// keeps its own colours.
+    void untaggedHdrColoursDontGoToTheNextFile()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        VP_NEEDS_COLOUR_CHANGES(player);
+        const QString sdr = media("hdr_sdr_control.mp4");
+        untaggedHdrAnswerAfter(
+            player, [&] { player.load(sdr); }, [&] { return holdmpv::untilPlaying(player, sdr, 100); });
+        if (QTest::currentTestFailed())
+            return;
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!shownTransfer(player).isEmpty(), kTimeoutMs);
+        QTest::qWait(300);   // a filter set late would show by now
+        QCOMPARE(videoFilters(player), QString());
+        QCOMPARE(shownTransfer(player), QStringLiteral("bt.1886"));
+    }
+
+    /// The same with a stop (Clear playlist) in place of Next: no filter is
+    /// left behind for every later file.
+    void untaggedHdrColoursDontOutliveAStop()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        VP_NEEDS_COLOUR_CHANGES(player);
+        untaggedHdrAnswerAfter(
+            player, [&] { player.stop(); },
+            [&] { return player.getMpvProperty(QStringLiteral("idle-active")).toBool(); });
+        if (QTest::currentTestFailed())
+            return;
+        QTest::qWait(300);
+        QCOMPARE(videoFilters(player), QString());
+        const QString sdr = media("hdr_sdr_control.mp4");
+        player.load(sdr);
+        QVERIFY(holdmpv::untilPlaying(player, sdr));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!shownTransfer(player).isEmpty(), kTimeoutMs);
+        QTest::qWait(300);
+        QCOMPARE(videoFilters(player), QString());
+        QCOMPARE(shownTransfer(player), QStringLiteral("bt.1886"));
+    }
+
+    /// Played to the end of the question, the untagged clip is shown as
+    /// HDR10, and the SDR file after it as SDR (the two tests above are only
+    /// worth something if this holds).
+    void untaggedHdrColoursForTheirFileAlone()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        VP_NEEDS_COLOUR_CHANGES(player);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
+        player.load(media("hdr_pq_untagged.mkv"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
+        QCOMPARE(videoFilters(player), QStringLiteral("format"));
+        const QString sdr = media("hdr_sdr_control.mp4");
+        player.load(sdr);
+        QVERIFY(holdmpv::untilPlaying(player, sdr));
+        QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("bt.1886"), kTimeoutMs);
+        QCOMPARE(videoFilters(player), QString());
     }
 
     void volumeAndMute()

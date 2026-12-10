@@ -236,6 +236,11 @@ private slots:
             << params("auto", "auto", "auto", 4000, 0) << false << all + QStringLiteral(":max-luma=4000");
         QTest::newRow("HDR10, tags lost, fractional values")
             << params("auto", "auto", "auto", 1000.5, 0) << false << all + QStringLiteral(":max-luma=1000.5");
+        // mpv's filter takes 0 to 10000 nits, and refuses the whole filter
+        // past that; files with bogus light levels (65535) exist.
+        QTest::newRow("HDR10, tags lost, light level past what mpv takes")
+            << params("auto", "auto", "auto", 1000, 65535) << false
+            << all + QStringLiteral(":max-luma=1000:max_cll=10000");
         QTest::newRow("transfer lost, primaries and matrix kept")
             << params("auto", "bt.2020", "bt.2020-ncl", 1000, 0) << false
             << QStringLiteral("format=gamma=pq:max-luma=1000");

@@ -97,7 +97,14 @@ are new in libmpv 0.38, the first version that shows the change at all;
 older libmpv refuses the filter, which changes nothing on screen.
 
 The filter is set when the decoder's first report arrives, so the first
-picture or two may show the guessed colours. With libmpv before 0.38 the
+picture or two may show the guessed colours. The app first asks mpv whether
+the file is Dolby Vision, and drops the answer if a file was asked for (Next)
+or playback stopped (Clear) since the question: mpv may already be past the
+file, and the filter would land on the next one. The filter is written as a
+file-local option, which mpv applies at once, takes away when the file ends,
+and refuses when no file is playing (`tst_player`'s
+`untaggedHdrColours...` tests). Brightness values past 10000 nits, which the
+filter refuses, are capped. With libmpv before 0.38 the
 change never reaches the screen (the same "colours only" limit as above),
 so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have
 newer libmpv. A file with no tags and no HDR metadata can't be told from

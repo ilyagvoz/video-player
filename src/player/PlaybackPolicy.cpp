@@ -1,5 +1,7 @@
 #include "PlaybackPolicy.h"
 
+#include <algorithm>
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -78,8 +80,10 @@ QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision)
     static const struct { const char *param, *option; } kHdrData[] = {
         {"min-luma", "min-luma"}, {"max-luma", "max-luma"},
         {"max-cll", "max_cll"}, {"max-fall", "max_fall"}};
+    // mpv takes 0 to 10000 nits and refuses the whole filter past that;
+    // some files carry bogus light levels (65535), so cap them.
     for (const auto &d : kHdrData) {
-        const double v = decoderParams.value(QLatin1String(d.param)).toDouble();
+        const double v = std::min(decoderParams.value(QLatin1String(d.param)).toDouble(), 10000.0);
         if (v > 0)
             filter += QLatin1Char(':') + QLatin1String(d.option) + QLatin1Char('=') + QString::number(v, 'g', 7);
     }
