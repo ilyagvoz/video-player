@@ -124,6 +124,10 @@ struct TestHolds
     // many are (this file's).
     bool holdRestarts = false;
     int heldRestarts = 0;
+    // holdPauseBackForTests(): whether putting pause back after a file
+    // opened ahead waits, and that step, while it does.
+    bool holdPauseBack = false;
+    std::function<void()> pauseBack;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -592,6 +596,21 @@ int MpvPlayer::heldReadAnswersForTests() const
     return it == g_testHolds.end() ? 0 : int(it->second.answers.size());
 }
 
+void MpvPlayer::holdPauseBackForTests(bool hold)
+{
+    TestHolds &holds = g_testHolds[this];
+    holds.holdPauseBack = hold;
+    if (hold || !holds.pauseBack)
+        return;
+    std::exchange(holds.pauseBack, {})();
+}
+
+bool MpvPlayer::pauseBackHeldForTests() const
+{
+    const auto it = g_testHolds.find(this);
+    return it != g_testHolds.end() && it->second.pauseBack;
+}
+
 void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
 {
     TestHolds &holds = g_testHolds[this];
@@ -796,11 +815,24 @@ bool MpvPlayer::preload(const QString &path)
 void MpvPlayer::endPreloadHold(bool keepFile)
 {
     // Pause as it was before preload(). Until mpv says it has done that,
-    // what it says of pause is left unread (onWakeup()): newer mpv (the
-    // Windows build's) can still report it paused when the window starts
-    // reading again, and the window would show it paused for a moment.
-    int paused = m_preload.wasPaused ? 1 : 0;
-    mpv_set_property_async(m_mpv, kPauseBackReply, "pause", MPV_FORMAT_FLAG, &paused);
+    // what it says of pause is left unread (onWakeup()): mpv keeps, for the
+    // window, the pause it last read, and reads it again only once its core
+    // gets to this step; still busy (opening the sound device, say), it
+    // reports the file paused when the window starts reading again, and the
+    // window would show it paused for a moment. Seen with the newest mpv
+    // about one run in two (tst_open_files
+    // fileOpenedAheadNeverLooksPausedWhileMpvCatchesUp forces it).
+    const int paused = m_preload.wasPaused ? 1 : 0;
+    const auto pauseBack = [this, paused] {
+        int value = paused;
+        mpv_set_property_async(m_mpv, kPauseBackReply, "pause", MPV_FORMAT_FLAG, &value);
+    };
+#ifdef VP_TEST_HOOKS
+    if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdPauseBack)
+        held->second.pauseBack = pauseBack;
+    else
+#endif
+        pauseBack();
     m_pauseComingBack = true;
     if (keepFile) {
         m_preload = Preload{};

@@ -5,6 +5,7 @@
 // Needs a display and OpenGL (opt-in: -DVP_UI_TESTS=ON; on Linux run it
 // under xvfb-run). Sound goes nowhere (ao=null).
 
+#include "HoldMpv.h"
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -13,6 +14,7 @@
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -129,6 +131,15 @@ class TestOpenFiles : public QObject
     void waitPlaying(const QString &path)
     {
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), path, 15000);
+    }
+
+    // The window's Mute (key M), as the person presses it.
+    QAction *muteAction() const
+    {
+        for (QAction *action : m_window->actions())
+            if (action->shortcuts().contains(QKeySequence(Qt::Key_M)))
+                return action;
+        return nullptr;
     }
 
 private slots:
@@ -834,6 +845,41 @@ private slots:
         QVERIFY(!player->isPaused());
     }
 
+    // The same, made to happen every time: mpv has not yet put pause back
+    // (still busy, as while it opens the sound device) when the window
+    // reads it again, so it still says paused, out of sight. mpv keeps,
+    // for the window, the last pause it read, and reads it again only once
+    // its core gets to it: with the newest mpv the window read "paused"
+    // about one run in two, never seen with Ubuntu's, as it hangs on how
+    // busy mpv is. Held here (holdPauseBackForTests()), it happens with
+    // any mpv. The window is never told the file is paused: not while mpv
+    // still says so, nor once it plays.
+    void fileOpenedAheadNeverLooksPausedWhileMpvCatchesUp()
+    {
+        QVERIFY(QFile::exists(file("z-blue.mp4")) || QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
+        MpvPlayer *player = m_window->player();
+        int pausedTold = 0;
+        QObject watch;
+        connect(player, &MpvPlayer::pausedChanged, &watch, [&](bool paused) { pausedTold += paused; });
+        const QString path = file("z-blue.mp4");
+        QVERIFY(player->preload(path));
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 5000);
+        player->holdPauseBackForTests(true);
+        player->load(path);
+        QVERIFY(player->pauseBackHeldForTests());
+        waitPlaying(path);    // the window reads mpv again...
+        QTest::qWait(200);    // ... all it has to say by now
+        QVERIFY2(player->getMpvProperty(QStringLiteral("pause")).toBool(),
+                 "mpv no longer says paused: the test shows nothing");
+        QCOMPARE(pausedTold, 0);
+        QVERIFY(!player->isPaused());
+        player->holdPauseBackForTests(false);
+        QTRY_VERIFY(!player->getMpvProperty(QStringLiteral("pause")).toBool());
+        QTRY_VERIFY(player->position() > 0.0);   // it plays
+        QCOMPARE(pausedTold, 0);
+        QVERIFY(!player->isPaused());
+    }
+
     // A double-clicked file that can't be played, opened ahead: its
     // failure is reported as any file's is (why, in the window; the list
     // goes on), not taken for one of a list replaced since.
@@ -892,6 +938,90 @@ private slots:
         waitPlaying(file("a-first.mp4"));
         QTRY_VERIFY(player->position() > 0.0);
         QVERIFY(!player->isPaused());
+    }
+
+    // M pressed while a double-clicked file waits for the rest of its
+    // batch: mpv mutes, and says so while the window reads the file opened
+    // ahead out of sight, so that report goes with the file's own when it
+    // is dropped (another file of the batch is first). mpv says a change
+    // only once: the window asks it afresh once that file is gone, and so
+    // shows muted, and M again brings the sound back. Here mpv waits before
+    // it starts the batch's first file, as a busy computer can, while the
+    // window reads all mpv said before; so the report is dropped every
+    // time.
+    void muteWhileAFileWaitsForItsBatchIsKept()
+    {
+        QVERIFY(QFile::exists(file("z-blue.mp4")) || QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
+        auto *external = new ExternalOpen(m_window.get(), 1500);
+        MpvPlayer *player = m_window->player();
+        QAction *mute = muteAction();
+        QVERIFY(mute);
+        const QString ahead = file("z-blue.mp4");
+        const QString first = file("a-first.mp4");
+        external->addAtStart({ahead}, 0);
+        QVERIFY(player->hasPreload());
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 1200);
+        QVERIFY2(external->hasPending(), "the first picture took longer than the test's wait");
+        mute->trigger();
+        QVERIFY(player->getMpvProperty(QStringLiteral("mute")).toBool());   // its report waits unread
+        QVERIFY(!player->isMuted());
+        {
+            holdmpv::BeforeNextFile hold(*player);
+            external->addFromOtherStart({first});
+            QTRY_VERIFY_WITH_TIMEOUT(!external->hasPending(), 5000);
+            QVERIFY(hold.reached());
+            QTest::qWait(200);   // the window reads what mpv said before
+        }
+        waitPlaying(first);
+        QTRY_COMPARE(player->videoSize(), QSize(160, 90));   // its first picture
+        QTRY_VERIFY2(player->isMuted(), "the window doesn't know mpv is muted");
+        QVERIFY(mute->isChecked());
+        mute->trigger();
+        QTRY_VERIFY(!player->getMpvProperty(QStringLiteral("mute")).toBool());
+        QTRY_VERIFY(!player->isMuted());
+        QVERIFY(!mute->isChecked());
+        delete external;
+    }
+
+    // A double-clicked file opened ahead, and a folder among the files
+    // selected with it: the folder is read in the background once the
+    // batch is opened, which on a network drive can take seconds. The file
+    // opened ahead is let go as the batch is opened, not kept until the
+    // folder's files come, so mpv's reports are read again at once, not
+    // held back for as long as the reading takes; and the list then plays
+    // from its first file.
+    void folderAmongFilesOpenedTogetherHoldsNothingBack()
+    {
+        QVERIFY(QFile::exists(file("z-blue.mp4")) || QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath(QStringLiteral("Show"));
+        QVERIFY(QDir().mkpath(folder));
+        for (const char *name : {"Ep 1.mp4", "Ep 2.mp4"})
+            QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), folder + QLatin1Char('/') + QLatin1String(name)));
+        auto *external = new ExternalOpen(m_window.get(), 1000);
+        MpvPlayer *player = m_window->player();
+        const QString ahead = file("z-blue.mp4");
+        bool stillReading = false;
+        bool heldWhileReading = true;
+        OnReadingStarted whileReading(m_window.get(), [&] {
+            stillReading = m_window->isReadingFolders() && m_window->playlist()->isEmpty();
+            heldWhileReading = player->hasPreload();
+        });
+        external->addAtStart({ahead}, 0);
+        QVERIFY(player->hasPreload());
+        external->addFromOtherStart({folder});
+        QTRY_VERIFY_WITH_TIMEOUT(whileReading.done, 5000);
+        QVERIFY2(stillReading, "the step ran after the folder's first files came");
+        QVERIFY2(!heldWhileReading, "mpv's reports are held back while the folder is read");
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 5000);
+        const QString firstOfList = m_window->playlist()->files().first();
+        waitPlaying(firstOfList);
+        QTRY_VERIFY(player->position() > 0.0);   // it plays
+        QVERIFY(!player->hasPreload());
+        QVERIFY(!player->isPaused());
+        delete external;
     }
 
     // A later start brings the window back from the Dock or taskbar.

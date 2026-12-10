@@ -390,7 +390,14 @@ if(VP_UI_TESTS)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names tst_access
                  tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
-        target_link_libraries(${name} PRIVATE vp_ui Qt6::Test ${VP_CRASH_REPORT})
+        # tst_open_files holds back a step of mpv's to force a race of a
+        # busy computer (MpvPlayer's test-only hooks, src/CMakeLists.txt).
+        if(name STREQUAL "tst_open_files")
+            set(ui vp_ui_test_hooks)
+        else()
+            set(ui vp_ui)
+        endif()
+        target_link_libraries(${name} PRIVATE ${ui} Qt6::Test ${VP_CRASH_REPORT})
         # The app's stylesheet and icons, so the window looks as it does in the app.
         set_target_properties(${name} PROPERTIES AUTORCC ON)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")

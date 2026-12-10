@@ -145,5 +145,6 @@ ctest --test-dir build --output-on-failure
 library, which has no widgets, so tests link it without a display. The
 widgets build into `vp_ui`, which the app and the window test link.
 Test builds also make `vp_core_test_hooks`, the same library with
-`MpvPlayer`'s test-only hooks compiled in, for the tests that need them;
-the app never links it (`src/CMakeLists.txt`).
+`MpvPlayer`'s test-only hooks compiled in, for the tests that need them,
+and `vp_ui_test_hooks`, the widgets on top of it, for a window test that
+needs them; the app never links either (`src/CMakeLists.txt`).
