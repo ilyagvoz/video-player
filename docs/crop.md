@@ -57,6 +57,10 @@ never past the end of the part being walked:
   read whole, so a video track behind a large sound track (an hour-long file
   with its sound stored first) costs no read of its own; a larger one is
   read 64 KiB at a time, so a giant movie box never becomes one huge read.
+  mpv then reads the movie box again: a client that keeps what it read
+  (Windows, macOS 13 and later, by default) serves it from memory, but on
+  a share with no such cache an hour-long MP4 with its movie box last
+  opens about 0.15-0.3 s slower (measured on Samba at 20 ms, 100 Mbit/s).
 - **Matroska.** Inside the track list, a read stops at its end: a track
   list that runs past the first 8 KiB (behind a large subtitle header) is
   read to its end and no further. Between the
@@ -140,7 +144,8 @@ Matroska now.
   it), none past an MP4's movie box but the file's first 8 KiB; and, for
   rarer layouts (a video track behind 800 KB of sound tables, a track list
   past the first 8 KiB), two or three reads with nothing of the media, and
-  no read over 64 KiB in a movie box over 2 MiB.
+  no read over 64 KiB in a movie box over 2 MiB; a damaged seek head that
+  names a place inside the track list still gets it read in two.
 - `tst_player` (`displaySizeOfTurnedAndNonSquareVideo`): headless libmpv
   reports each clip at the size of its part, with frames as high as it; a
   clean aperture turned 90 degrees is cut, then turned (352x640).

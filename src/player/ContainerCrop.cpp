@@ -447,7 +447,11 @@ Crop matroska(Reader &file)
         if (e->id == kTracks) {
             if (e->size == kUnknownSize)
                 return {};
-            file.setRegion(qMin(e->end(end), upTo));   // its track entries, and no further
+            // Its track entries, and no further. Not bounded by the seek
+            // head's next element too: a damaged one that names a place
+            // inside the track list would leave each element a read of its
+            // own.
+            file.setRegion(e->end(end));
             return matroskaTracks(file, e->body, e->end(end), budget);
         }
         if (e->id == kSeekHead && e->size != kUnknownSize && !tracksAt) {

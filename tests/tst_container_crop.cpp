@@ -157,10 +157,12 @@ QByteArray uintElement(quint32 id, quint32 v)
 
 /// A Matroska file: a seek head, a segment information element with a
 /// `title` bytes long title, a track list whose first track is subtitles
-/// with a `subtitleHeader` bytes long header, then a video track of
-/// 640x480 cut 60 lines top and bottom, then `tagsAfterTracks` (a tags
-/// element the seek head names), then a cluster of 200 KB.
-QByteArray matroskaFile(int title, int subtitleHeader, bool tagsAfterTracks)
+/// with a `subtitleHeader` bytes long header, then `soundTracks` sound
+/// tracks, then a video track of 640x480 cut 60 lines top and bottom, then
+/// `tagsAfterTracks` (a tags element the seek head names), then a cluster
+/// of 200 KB. With `tagsInTracks` of 0 or more, the seek head names the
+/// tags that many bytes into the track list instead, as a damaged one may.
+QByteArray matroskaFile(int title, int subtitleHeader, bool tagsAfterTracks, int soundTracks = 0, int tagsInTracks = -1)
 {
     const QByteArray ebml = element(0x1A45DFA3, element(0x4282, "matroska"));
     const QByteArray info = element(0x1549A966, uintElement(0x2AD7B1, 1000000) + element(0x7BA9, QByteArray(title, 't')));
@@ -169,16 +171,22 @@ QByteArray matroskaFile(int title, int subtitleHeader, bool tagsAfterTracks)
     const QByteArray video = element(0xAE, uintElement(0xD7, 2) + uintElement(0x83, 1) + element(0x86, "V_MPEG4/ISO/AVC")
                                                + element(0xE0, uintElement(0xB0, 640) + uintElement(0xBA, 480)
                                                                    + uintElement(0x54BB, 60) + uintElement(0x54AA, 60)));
-    const QByteArray tracks = element(0x1654AE6B, subtitles + video);
+    QByteArray sound;
+    for (int i = 0; i < soundTracks; ++i) {
+        sound += element(0xAE, uintElement(0xD7, quint32(3 + i)) + uintElement(0x83, 2) + element(0x86, "A_AAC")
+                                   + element(0xE1, uintElement(0xB5, 48000) + uintElement(0x9F, 2)));
+    }
+    const QByteArray tracks = element(0x1654AE6B, subtitles + sound + video);
     const QByteArray tags = tagsAfterTracks ? element(0x1254C367, QByteArray(100, '\0')) : QByteArray();
     const QByteArray cluster = element(0x1F43B675, uintElement(0xE7, 0) + element(0xA3, QByteArray(200000, '\x55')));
     // The seek head, its size fixed: where the info, tracks and tags start.
     const auto seek = [](quint32 id, quint32 at) { return element(0x4DBB, element(0x53AB, be32(id)) + uintElement(0x53AC, at)); };
     const int seekHeadSize = element(0x114D9B74, seek(0, 0) + seek(0, 0) + seek(0, 0)).size();
     const quint32 infoAt = quint32(seekHeadSize), tracksAt = infoAt + quint32(info.size());
-    const quint32 tagsAt = tracksAt + quint32(tracks.size());
+    const quint32 tagsAt = tagsInTracks >= 0 ? tracksAt + quint32(tagsInTracks) : tracksAt + quint32(tracks.size());
     const QByteArray seekHead = element(0x114D9B74, seek(0x1549A966, infoAt) + seek(0x1654AE6B, tracksAt)
-                                                        + (tagsAfterTracks ? seek(0x1254C367, tagsAt) : seek(0xEC, 0)));
+                                                        + (tagsAfterTracks || tagsInTracks >= 0 ? seek(0x1254C367, tagsAt)
+                                                                                                : seek(0xEC, 0)));
     return ebml + element(0x18538067, seekHead + info + tracks + tags + cluster);
 }
 } // namespace
@@ -414,6 +422,15 @@ private slots:
                          qPrintable(QStringLiteral("read to %1, the cluster starts at %2").arg(file.furthest).arg(clusterAt)));
             }
             QVERIFY(file.largest <= 64 * 1024 + 12);
+        }
+        // A damaged seek head that names an element inside the track list,
+        // before 100 sound tracks and the video: the track list is still
+        // read to its end, in as few reads as without the seek head's
+        // bound, not one read for each of its elements.
+        for (const int into : {1, 40, 3000}) {
+            CountingFile file(matroskaFile(10, 100, false, 100, into));
+            QCOMPARE(readMatroska(file).rect, QRect(0, 60, 640, 360));
+            QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("named %1 bytes in: %2 reads").arg(into).arg(file.reads)));
         }
     }
 
