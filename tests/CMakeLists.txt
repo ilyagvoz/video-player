@@ -200,6 +200,21 @@ if(Python3_Interpreter_FOUND)
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_not_tested_summary_test.py"
                      "${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}")
     set_tests_properties(local_build_not_tested_pc PROPERTIES TIMEOUT 60)
+    # The Mac check's Finder-way open (packaging/macos/finder-open-test.sh:
+    # open -a, an open-documents Apple Event): the script under bash, also
+    # as bash 3.2, with stand-ins for macOS's open and the app. It plays,
+    # says "not tested" (never FAIL) when open can't start the app with the
+    # run's own settings folder, fails when the file doesn't arrive or play,
+    # and leaves no copy of the app running; and the real app's probe start
+    # (--notices-path) names that folder and writes no setting. About 18 s,
+    # mostly the cases' own time limits, with little CPU: started early.
+    # Not on Windows: the stand-ins are shell scripts.
+    if(NOT WIN32)
+        add_test(NAME mac_finder_open
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/finder_open_test.py"
+                         --app $<TARGET_FILE:VideoPlayer>)
+        set_tests_properties(mac_finder_open PROPERTIES TIMEOUT 90 COST 100)
+    endif()
     # The display launcher (tests/tools/with-xvfb.sh), with a stand-in Xvfb
     # that fails: it prints Xvfb's own error output, tries the start once
     # more, and stops a hung Xvfb. About 5 s, mostly waiting.

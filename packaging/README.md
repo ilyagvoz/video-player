@@ -182,7 +182,14 @@ PC and a real Mac:
   the app out, check its signature, its libraries (all inside the app or
   macOS) and its notices file (as on Windows), play sample files with it,
   natively (listing every library dyld loads, all of which must be inside
-  the app or macOS) and (its Intel half) under Rosetta.
+  the app or macOS) and (its Intel half) under Rosetta. Then
+  ([`macos/finder-open-test.sh`](macos/finder-open-test.sh)) open the first
+  sample in that app the way Finder does: `open -n -W -a <app> <file>`, so
+  LaunchServices hands the file over as an open-documents Apple Event, not
+  on the command line, with the run's own settings folder (`--env`) and its
+  log caught by `--stdout`/`--stderr`. It fails unless the file arrives and
+  plays to the end; when that Mac's `open` can't start the app with the
+  run's own settings folder, it opens no file and says "not tested".
 
 ## Which macOS versions it runs on
 
