@@ -491,7 +491,7 @@ private:
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
     bool m_goneCheckWaits = false;
-    bool m_loadPending = false;   // a file was asked for and hasn't started yet
+    bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;
 

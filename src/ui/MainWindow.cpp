@@ -314,10 +314,11 @@ MainWindow::MainWindow(QWidget *parent)
             m_idleTimer->start();
             return;
         }
-        // Not idle with a file before the one asked for (onEndOfFile()):
-        // the one asked for is still to start.
-        if (!m_player->isStarting())
-            m_loadPending = false;
+        // Not idle is not loaded: mpv leaves its idle state as soon as it
+        // starts on a file, and opening it can take a second and more (a
+        // slow network drive), while its currentFile() is still the last
+        // file that loaded. The file asked for is on its way until it loads
+        // or ends (onFileLoaded(), onEndOfFile()).
         m_idleTimer->stop();
         m_pictureTimer->start();
         m_controls->setPaused(m_player->isPaused());
@@ -1705,6 +1706,7 @@ void MainWindow::playCurrent()
     m_pictureTimer->start();   // the new file's picture is a moment away
     m_player->load(path);
     m_player->play();
+    updatePictureState();   // a sound file's card goes with it
     updateNavigation();
     updateNowPlaying();
 }
@@ -2025,6 +2027,11 @@ void MainWindow::updatePictureState()
         // isn't idle, and the file before has no picture if its own hadn't
         // come yet. That isn't a file of sound alone: its name, as one,
         // would stand until the next file plays, or the list stops.
+        // Once mpv is on its way (not idle), a card from before goes: the
+        // name of a file of sound alone that has stopped, or a stopped
+        // list's "Can't play". Black, as while any file starts.
+        if (!m_player->isIdle())
+            m_empty->hide();
     } else if (picture || m_pictureTimer->isActive()) {
         m_empty->hide();
     } else {
