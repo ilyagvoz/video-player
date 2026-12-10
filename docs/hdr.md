@@ -70,9 +70,57 @@ Without frame measuring, BT.2390 puts 1000 cd/m2 at the screen's white and
 there; clipped, it is exactly 0.
 
 Each clip plays as the first file of a new window, and the clips once more
-one after another in one window. libmpv before 0.38 (Linux CI) keeps the
+one after another in one window (with an HDR10 clip that lost its tags
+between SDR ones: the next file gets its own colours back). libmpv before 0.38 (Linux CI) keeps the
 first file's colours when only the colours change from one file to the
 next (mpv fixed that in 0.38), so that part skips there.
+
+## HDR10 that lost its colour tags
+
+Some converters and muxers drop a file's colour tags (transfer, primaries,
+matrix) but keep the HDR10 metadata in the stream (mastering display,
+content light level). mpv then guesses an SDR picture and shows it grey and
+washed out (the "HDR read as SDR" row above). That metadata only goes with
+HDR10, so when the decoder reports it and no transfer tag
+(`video-dec-params`: `gamma` "auto" with `max-luma` or `max-cll`), the app
+shows the file as HDR10: PQ, and BT.2020 for the primaries and matrix that
+are untagged too (`playback::untaggedHdr10Filter()`, applied by
+`MpvPlayer::checkUntaggedHdr()` as a `format` video filter for that file
+alone). Tags the file has are kept; a file with no HDR metadata, such as a
+10-bit SDR encode without tags, is left alone; so is Dolby Vision.
+The filter also repeats the file's HDR metadata (`min-luma`, `max-luma`,
+`max_cll`, `max_fall`): mpv drops it when a filter changes the transfer, and
+without it the Windows build's tone mapping assumed the brightest possible
+master and showed the clip too dark (white at L* 68 against 86 for the
+tagged file, colour difference 12.2, under Wine). `max_cll` and `max_fall`
+are new in libmpv 0.38, the first version that shows the change at all;
+older libmpv refuses the filter, which changes nothing on screen.
+
+The filter is set when the decoder's first report arrives, so the first
+picture or two may show the guessed colours. The app first asks mpv whether
+the file is Dolby Vision, and drops the answer if a file was asked for (Next)
+or playback stopped (Clear) since the question: mpv may already be past the
+file, and the filter would land on the next one. The filter is written as a
+file-local option, which mpv applies at once, takes away when the file ends,
+and refuses when no file is playing (`tst_player`'s
+`untaggedHdrColours...` tests). It goes after the filters the file already
+has: a container's crop (crop.md) sets its own cutting filter for the file
+before it opens, and the colours must not replace it. mpv's `format` filter
+works the picture's shape out again from the frame it gets and the crop
+mark on it, which goes wrong after a container's crop (a 320x140 cut came
+out 448x140) and with a crop left as mpv's own mark (411x140 for 320x140).
+So in those cases the filter also states the shape (`dw`, `dh`:
+`playback::untaggedHdr10Shape()`), in the pixel shape mpv shows
+(`video-params`, which holds the container's pixel shape, such as an MP4
+`pasp` box or a Matroska display size; the decoder's report has only the
+stream's). Everything the decision needs is asked of mpv at once, so the
+answers describe one moment of one file. A trim of burnt-in bars works on
+screen (`video-crop`), after all filters, and needs nothing. Brightness values past 10000 nits, which the
+filter refuses, are capped. With libmpv before 0.38 the
+change never reaches the screen (the same "colours only" limit as above),
+so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have
+newer libmpv. A file with no tags and no HDR metadata can't be told from
+SDR, and stays as mpv guesses.
 
 Not covered here: hardware decoders (CI machines have none) and Dolby
 Vision metadata in the stream (the clip carries only its configuration

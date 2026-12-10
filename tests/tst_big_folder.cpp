@@ -1678,6 +1678,168 @@ private slots:
         QVERIFY2(shown == expected, qPrintable(screens));
     }
 
+    void aFileSlowToStartAfterAStopDoesNotShowTheOneBeforeOnScreen_data()
+    {
+        QTest::addColumn<QString>("way");   // how the person starts the slow file
+        QTest::addColumn<bool>("sound");    // the slow file is of sound alone
+        QTest::newRow("a row picked") << QStringLiteral("row") << false;
+        QTest::newRow("Play pressed") << QStringLiteral("play") << false;
+        QTest::newRow("Open Files") << QStringLiteral("open") << false;
+        QTest::newRow("dropped on the list") << QStringLiteral("drop") << false;
+        QTest::newRow("folder opened") << QStringLiteral("folder") << false;
+        QTest::newRow("Clear, then Open Files") << QStringLiteral("clear") << false;
+        QTest::newRow("Next, from a sound file") << QStringLiteral("next") << false;
+        QTest::newRow("a row picked, a slow sound file") << QStringLiteral("row") << true;
+        QTest::newRow("Next, to a slow sound file") << QStringLiteral("next") << true;
+    }
+    void aFileSlowToStartAfterAStopDoesNotShowTheOneBeforeOnScreen()
+    {
+        // The list stopped: its last file, damaged, couldn't be played,
+        // after a file of sound alone (A) had played. The person starts a
+        // file on a network drive that takes a second and more to answer (a
+        // NAS waking its disks): a row picked, Play, Open Files, a drop, a
+        // folder opened, or the list cleared first. While mpv opens it,
+        // longer than the window waits for a new file's picture (0.6 s),
+        // the screen must not give A's name as if A played as sound alone
+        // (the card an audio file gets). mpv leaves its idle state as soon
+        // as it starts on the file, before the file has loaded, and the name
+        // it last loaded is still A's. The same while Next goes from A,
+        // playing as sound, to the slow file: A's card goes, as A has. A
+        // slow file of sound alone gets its own card once it plays.
+        REQUIRE_SLOW_DRIVE();
+        QFETCH(QString, way);
+        QFETCH(bool, sound);
+        const QString a = kData + QStringLiteral("/chirp_30s.mp4");   // picture and sound
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString slow = share.path() + (sound ? QStringLiteral("/Show/Show S01E02.opus") : QStringLiteral("/Show/Show S01E02.mp4"));
+        QVERIFY(makeFile(slow, kData + (sound ? QStringLiteral("/tone.opus") : QStringLiteral("/clip_160x90.mp4"))));
+        const QString dropped = share.path() + QStringLiteral("/More/Show S01E03.mp4");
+        QVERIFY(makeFile(dropped, kData + QStringLiteral("/clip_160x90.mp4")));
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString bad = local.path() + QStringLiteral("/bad.mp4");
+        {
+            QFile file(bad);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        MpvPlayer *player = m_window->player();
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        const QString aCard = QStringLiteral("chirp_30s.mp4");
+        const bool next = way == QLatin1String("next");
+        if (next) {
+            // A plays as sound alone, and shows as such.
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+            m_window->openFiles({a, slow});
+            QVERIFY(untilLoaded(*player, a));
+            QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == aCard, 5000);
+        } else {
+            // The slow file plays from a drive that answers at once yet,
+            // then A as sound alone, then the damaged file, the last.
+            m_window->openFiles({slow, a, bad});
+            QVERIFY(untilLoaded(*player, slow));
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+            m_window->playRow(1);
+            QVERIFY(untilLoaded(*player, a));
+            m_window->playRow(2);
+            QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == QStringLiteral("Can't play bad.mp4"),
+                                     10000);
+            QVERIFY(player->isIdle());
+            QCOMPARE(player->currentFile(), a);   // mpv's last loaded file
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+            if (way == QLatin1String("clear")) {
+                m_window->clearPlaylist();
+                QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == QStringLiteral("Drop videos or a folder here"),
+                                         5000);
+            }
+        }
+        // What the screen says, each time it changes, from the start on: a
+        // title, or nothing (the video area, black while a file starts).
+        // And the window's title, each time it changes.
+        QStringList shown;
+        QStringList titles;
+        const auto look = [&] {
+            const QString now = empty->isVisible() ? title->text() : QStringLiteral("(no card)");
+            if (shown.isEmpty() || shown.last() != now)
+                shown.append(now);
+            if (titles.isEmpty() || titles.last() != m_window->windowTitle())
+                titles.append(m_window->windowTitle());
+        };
+        QTimer watch;
+        watch.setInterval(5);
+        connect(&watch, &QTimer::timeout, this, look);
+        slowdrive::Scope drive;
+        // The drive hangs from the moment the slow file is the list's
+        // current one, just before mpv is asked for it: the window's own
+        // looks at the file, to add it, answer at once.
+        const QString starting = way == QLatin1String("drop") ? dropped : slow;
+        bool held = false;
+        const QMetaObject::Connection hold = connect(m_window->playlist(), &Playlist::currentIndexChanged, this, [&] {
+            if (held || m_window->playlist()->current() != starting)
+                return;
+            held = true;
+            slowdrive::hold(share.path(), kHeldLookMs);
+        });
+        look();
+        watch.start();
+        if (way == QLatin1String("row")) {
+            m_window->playRow(0);
+        } else if (way == QLatin1String("play")) {
+            m_window->togglePlayPause();   // the list from its first file
+        } else if (way == QLatin1String("open") || way == QLatin1String("clear")) {
+            m_window->openFiles({slow});
+        } else if (way == QLatin1String("drop")) {
+            m_window->addFiles({dropped});   // nothing plays: it starts
+        } else if (way == QLatin1String("folder")) {
+            m_window->openFiles({share.path() + QStringLiteral("/Show")});
+        } else {
+            m_window->playNext();
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(held, 10000);
+        disconnect(hold);
+        QVERIFY(slowdrive::waitUntilHeld());
+        // mpv opens the file: A's card, if it showed, went as the file was
+        // asked for, not only once the window stops waiting for a picture.
+        look();
+        QVERIFY2(shown.last() != aCard, qPrintable(shown.join(QStringLiteral(" -> "))));
+        // Past the window's wait for a picture, with mpv still opening the
+        // file.
+        QTest::qWait(1200);
+        look();
+        const bool opening = !player->isIdle();
+        const QString meanwhile = shown.last();
+        slowdrive::letGo();
+        QVERIFY(untilLoaded(*player, starting));
+        if (!sound)
+            QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        QTest::qWait(700);   // past the wait for a picture again
+        look();
+        watch.stop();
+        slowdrive::reset();
+        const QString screens = shown.join(QStringLiteral(" -> "));
+        const QString titlesSeen = titles.join(QStringLiteral(" -> "));
+        qInfo("%s: %s | %s", qPrintable(way), qPrintable(screens), qPrintable(titlesSeen));
+        QVERIFY2(!shown.mid(1).contains(aCard), qPrintable(screens));
+        const QString own = sound ? QFileInfo(starting).fileName() : QStringLiteral("(no card)");
+        QVERIFY2(shown.last() == own, qPrintable(screens));
+        // While it opens: black, as while any file starts (A's card, from
+        // before Next, gone too).
+        QVERIFY2(meanwhile == QStringLiteral("(no card)"), qPrintable(screens));
+        // The title names A only while A is what played last (Next from
+        // it); after a stop it said "Video Player", and never A again.
+        const QString aTitle = QStringLiteral("chirp_30s.mp4 — Video Player");
+        QVERIFY2(!(next ? titles.mid(1) : titles).contains(aTitle), qPrintable(titlesSeen));
+        QVERIFY2(titles.last() == QFileInfo(starting).fileName() + QStringLiteral(" — Video Player"), qPrintable(titlesSeen));
+        // The race this is for: mpv was out of its idle state, opening the
+        // file, past the wait for a picture.
+        QVERIFY(opening);
+    }
+
     void aLateFailureIsNotReportedOverANewList()
     {
         // A plays; the next file, on a network drive that is slow to
