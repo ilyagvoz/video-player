@@ -5,6 +5,8 @@
 #include "ui/SeekSlider.h"
 #include "ui/UiTiming.h"
 
+#include <QCursor>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -25,6 +27,12 @@ constexpr int kGapAfterTime = 8;
 // hiding its least needed controls for that moment (the volume slider, then
 // the time), so a message reads in a narrow window too.
 constexpr int kMessageRoom = 260;
+// The volume pop-up of a narrow window: its height (less in a window too low
+// for it), and how long it stays after the pointer has left it, so a path
+// from the button that strays a little doesn't close it.
+constexpr int kPopupHeight = 132;
+constexpr int kPopupMinHeight = 56;
+constexpr int kPopupCloseMs = 400;
 
 QString shortcutText(const QString &key)
 {
@@ -121,6 +129,47 @@ ControlBar::ControlBar(QWidget *parent)
     connect(m_volume, &QSlider::valueChanged, this, [this](int value) {
         emit volumeRequested(value);
     });
+
+    // The volume pop-up, for a window too narrow for the slider: the same
+    // slider, upright, above the volume button. A sibling of the bar, so it
+    // can rise above it over the video (a child would be cut off at the
+    // bar's top edge).
+    auto *popup = new QFrame(parentWidget() ? parentWidget() : this);
+    m_volumePopup = popup;
+    popup->setObjectName(QStringLiteral("VolumePopup"));
+    popup->setAttribute(Qt::WA_StyledBackground);
+    popup->hide();
+    m_popupVolume = new JumpSlider(Qt::Vertical, popup);
+    m_popupVolume->setObjectName(QStringLiteral("VolumePopupSlider"));
+    m_popupVolume->setFocusPolicy(Qt::NoFocus);
+    m_popupVolume->setRange(0, 100);
+    m_popupVolume->setSingleStep(5);
+    m_popupVolume->setPageStep(10);
+    m_popupVolume->setMinimumHeight(kPopupMinHeight - 20);
+    auto *popupLayout = new QVBoxLayout(popup);
+    popupLayout->setContentsMargins(4, 10, 4, 10);
+    popupLayout->addWidget(m_popupVolume, 1, Qt::AlignHCenter);
+    connect(m_popupVolume, &QSlider::valueChanged, this, [this](int value) {
+        emit volumeRequested(value);
+    });
+    m_popupCloseTimer = new QTimer(this);
+    m_popupCloseTimer->setSingleShot(true);
+    m_popupCloseTimer->setInterval(kPopupCloseMs);
+    // Checked again and again while it is open, not only on a Leave event:
+    // one may never come (on macOS while another app is in front).
+    connect(m_popupCloseTimer, &QTimer::timeout, this, [this] {
+        if (m_popupVolume->isSliderDown())
+            m_popupCloseTimer->start();   // being dragged: never closed under the pointer
+        else if (!m_volume->isVisibleTo(this) && pointerOnVolume())
+            m_popupCloseTimer->start();   // still in use
+        else
+            hideVolumePopup();
+    });
+    popup->installEventFilter(this);
+    m_mute->installEventFilter(this);   // opens the pop-up when pointed at
+    // Let go of the handle outside the pop-up: it closes once the pointer
+    // is away.
+    connect(m_popupVolume, &QSlider::sliderReleased, m_popupCloseTimer, qOverload<>(&QTimer::start));
 
     m_time->setObjectName(QStringLiteral("TimeLabel"));
     m_time->setTextFormat(Qt::PlainText);
@@ -238,11 +287,13 @@ void ControlBar::setSeekable(bool seekable, bool clockRuns)
 void ControlBar::setVolume(double volume)
 {
     m_volumeLevel = volume;
-    if (!m_volume->isSliderDown()) {
-        const QSignalBlocker block(m_volume);
-        m_volume->setValue(int(std::lround(volume)));
+    for (JumpSlider *slider : {m_volume, m_popupVolume}) {
+        if (!slider->isSliderDown()) {
+            const QSignalBlocker block(slider);
+            slider->setValue(int(std::lround(volume)));
+        }
+        slider->setToolTip(tr("Volume: %1 %").arg(std::lround(volume)));
     }
-    m_volume->setToolTip(tr("Volume: %1 %").arg(std::lround(volume)));
     updateVolumeIcon();
 }
 
@@ -473,7 +524,62 @@ bool ControlBar::eventFilter(QObject *watched, QEvent *event)
 {
     if ((watched == m_nowPlaying || watched == m_message) && event->type() == QEvent::Resize)
         updateInfo();
+    if (watched == m_mute || watched == m_volumePopup) {
+        switch (event->type()) {
+        case QEvent::Enter:
+            if (watched == m_mute && !m_volume->isVisibleTo(this))
+                showVolumePopup();
+            break;
+        case QEvent::Leave:
+            if (m_volumePopup->isVisible())
+                m_popupCloseTimer->start();
+            break;
+        default:
+            break;
+        }
+    }
     return QWidget::eventFilter(watched, event);
+}
+
+void ControlBar::showVolumePopup()
+{
+    if (!isVisible() || m_volume->isVisibleTo(this))
+        return;
+    placeVolumePopup();
+    m_volumePopup->show();
+    m_volumePopup->raise();
+    m_popupCloseTimer->start();
+}
+
+void ControlBar::placeVolumePopup()
+{
+    QWidget *area = m_volumePopup->parentWidget();
+    // Centred over the volume button, its bottom on the button's top, inside
+    // the window; lower in a window too low for all of it.
+    const QPoint buttonTop = m_mute->mapTo(area, QPoint(m_mute->width() / 2, 0));
+    const int width = std::max(m_mute->width(), m_volumePopup->minimumSizeHint().width());
+    const int height = std::clamp(buttonTop.y(), std::min(kPopupMinHeight, kPopupHeight), kPopupHeight);
+    const int x = std::clamp(buttonTop.x() - width / 2, 0, std::max(0, area->width() - width));
+    const int y = std::max(0, buttonTop.y() - height);
+    m_volumePopup->setGeometry(x, y, width, height);
+}
+
+void ControlBar::hideVolumePopup()
+{
+    m_popupCloseTimer->stop();
+    m_volumePopup->hide();
+}
+
+bool ControlBar::isVolumePopupShown() const
+{
+    return m_volumePopup->isVisible();
+}
+
+bool ControlBar::pointerOnVolume() const
+{
+    const QPoint global = QCursor::pos();
+    return m_volumePopup->rect().contains(m_volumePopup->mapFromGlobal(global))
+           || m_mute->rect().contains(m_mute->mapFromGlobal(global));
 }
 
 QString ControlBar::message() const
@@ -488,7 +594,7 @@ QString ControlBar::shownMessage() const
 
 bool ControlBar::isInteracting() const
 {
-    return m_seek->isSliderDown() || m_volume->isSliderDown();
+    return m_seek->isSliderDown() || m_volume->isSliderDown() || m_volumePopup->isVisible();
 }
 
 void ControlBar::mousePressEvent(QMouseEvent *event)
@@ -507,12 +613,25 @@ void ControlBar::resizeEvent(QResizeEvent *event)
     fitControlsToWidth();
 }
 
+void ControlBar::moveEvent(QMoveEvent *event)
+{
+    QWidget::moveEvent(event);
+    if (m_volumePopup->isVisible())
+        placeVolumePopup();
+}
+
+void ControlBar::hideEvent(QHideEvent *event)
+{
+    hideVolumePopup();   // the controls faded out, or went with fullscreen
+    QWidget::hideEvent(event);
+}
+
 int ControlBar::essentialWidth() const
 {
     // What the button row needs with every optional control hidden (and so
     // the gaps beside them closed): the never-hidden buttons and the row's
     // spacing between them (counted generously, so never too small).
-    const QList<const QWidget *> optional = {m_volume, m_time, m_fit, m_mute, m_playlist, m_fullscreen};
+    const QList<const QWidget *> optional = {m_volume, m_time, m_fit, m_playlist, m_fullscreen};
     int row = 0;
     int items = 0;
     for (int i = 0; i < m_buttons->count(); ++i) {
@@ -522,7 +641,7 @@ int ControlBar::essentialWidth() const
         row += item->minimumSize().width();
         ++items;
     }
-    row += std::max(0, items - 1) * std::max(0, m_buttons->spacing());
+    row += std::max(0, items - 1) * std::max(0, m_buttons->spacing()) + kGapAfterNext;
     const QMargins m = layout()->contentsMargins();
     return std::max(row, m_seek->minimumSizeHint().width()) + m.left() + m.right();
 }
@@ -532,10 +651,10 @@ void ControlBar::fitControlsToWidth()
     // Most needed first; the first one that doesn't fit is hidden with all
     // after it, so the order of what goes is always the same. A message
     // showing counts as wanting m_messageRoom more.
-    const QList<QWidget *> optional = {m_fullscreen, m_playlist, m_mute, m_fit, m_time, m_volume};
+    // The volume button is not among them: it always shows, and opens the
+    // volume pop-up when the slider is hidden.
+    const QList<QWidget *> optional = {m_fullscreen, m_playlist, m_fit, m_time, m_volume};
     const auto updateGaps = [this] {
-        m_gapAfterNext->changeSize(m_mute->isVisibleTo(this) || m_volume->isVisibleTo(this) ? kGapAfterNext : 0, 0,
-                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
         m_gapAfterVolume->changeSize(m_time->isVisibleTo(this) ? kGapAfterVolume : 0, 0,
                                      QSizePolicy::Fixed, QSizePolicy::Minimum);
         m_gapAfterTime->changeSize(m_time->isVisibleTo(this) ? kGapAfterTime : 0, 0,
@@ -572,6 +691,13 @@ void ControlBar::fitControlsToWidth()
         }
     }
     updateGaps();
+    // The slider is back (a message ended, or the window widened): no
+    // pop-up beside it, unless its slider is being dragged; it closes when
+    // let go. Still hidden: the pop-up follows the button.
+    if (m_volume->isVisibleTo(this) && !m_popupVolume->isSliderDown())
+        hideVolumePopup();
+    else if (m_volumePopup->isVisible())
+        placeVolumePopup();
 }
 
 QString ControlBar::formatTime(double seconds)

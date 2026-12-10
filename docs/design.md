@@ -71,7 +71,7 @@ system title bar, which keeps the Fit rule simple.
 | Previous | `PreviousButton` | `previous` | Previous (P) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
-| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute |
+| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute. Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
 | Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; a click jumps to the clicked level (like the seek bar); mouse wheel over it or over the video changes it by 5 % |
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
@@ -86,12 +86,20 @@ All buttons are `QToolButton`s with `Qt::NoFocus`, so Space and the arrow keys
 always reach the window's shortcuts.
 
 In a narrow window the least needed controls go first: the volume slider,
-then the time, Fit, mute, the playlist button and fullscreen (each has a
-key). The volume slider also goes as soon as it would leave the label by the
+then the time, Fit, the playlist button and fullscreen (each has a key, and
+the right-click menu has them). The volume slider also goes as soon as it would leave the label by the
 clock too little room to read ("2 of 8", or six letters of a single file's
 name): what plays matters more, and the Up and Down keys and the mute button
-stand in for it. The label shows readable text or nothing: never a lone "…",
-and the place in the list whole or not at all. **Play, previous and next
+stand in for it. The volume button itself always stays: without the slider
+beside it, pointing at it opens the **volume pop-up** (`VolumePopup`), the
+same slider upright above the button, inside the window (shorter in a window
+too low for all of it), where a click, a drag or the wheel sets the volume.
+It closes a moment after the pointer has left it and the button, at once
+when the window is wide enough for the slider again, and with the controls;
+the controls don't fade while it is open. So after Fit on a phone video,
+whose window is too narrow for the slider, the volume is still one move of
+the mouse away. The label shows readable text or nothing: never a lone "…",
+and the place in the list whole or not at all. **Play, previous, next and the volume button
 always stay**; the window is never narrower
 than they need, and when the playlist panel would leave them too little room
 the bar keeps the full width and the panel stops above it.
