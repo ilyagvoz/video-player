@@ -76,12 +76,22 @@ class TestStartupTrace : public QObject
             p->start(QCoreApplication::applicationFilePath(), {});
             procs.push_back(std::move(p));
         }
-        // Every copy has its log open before the first line is written.
+        // Every copy has its log open before the first line is written: if
+        // one never says so, the run proves nothing, so it fails (no lines).
         QElapsedTimer waited;
         waited.start();
         for (int k = 0; k < copies; ++k) {
-            while (!QFile::exists(dir + QStringLiteral("/ready-copy%1").arg(k + 1)) && waited.elapsed() < 60000)
+            const QString ready = dir + QStringLiteral("/ready-copy%1").arg(k + 1);
+            while (!QFile::exists(ready) && waited.elapsed() < 60000)
                 QThread::msleep(5);
+            if (!QFile::exists(ready)) {
+                qWarning("copy %d didn't open the log within 60 s", k + 1);
+                for (auto &p : procs) {
+                    p->kill();
+                    p->waitForFinished();
+                }
+                return {};
+            }
         }
         QFile go(dir + QStringLiteral("/go"));
         if (!go.open(QIODevice::WriteOnly))
