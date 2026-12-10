@@ -380,7 +380,10 @@ private slots:
         const QRect available = m_window->screen()->availableGeometry();
         if (available.width() >= 1000 && available.height() >= 700)
             QCOMPARE(m_window->size(), WindowSizer::kDefaultSize);
-        QVERIFY2(available.contains(visiblePart(m_window.get())), "the new window is on screen");
+        QVERIFY2(available.contains(visiblePart(m_window.get())),
+                 qPrintable(QStringLiteral("the new window is on screen: it shows at %1 (client area %2), free area %3")
+                                .arg(describe(visiblePart(m_window.get())), describe(m_window->geometry()),
+                                     describe(available))));
     }
 
     // As the app starts (MainWindow::useAppDefaults()): each video is fitted

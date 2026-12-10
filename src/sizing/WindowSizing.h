@@ -275,6 +275,41 @@ constexpr int kFitSearchRangeFractional = 48;
 /// (125 %, 150 %, 175 %, 225 %...).
 int fitSearchRange(qreal dpr);
 
+// ---------------------------------------------------------------------------
+// Physical pixels behind Qt's logical ones
+// ---------------------------------------------------------------------------
+//
+// At a fractional scaling Qt rounds what the system reports in physical
+// pixels to the nearest logical pixel (QHighDpi::fromNative): a screen's
+// size, its available area's size, and that area's offset from the
+// screen's corner, each on its own. A 1600 x 1000 screen at 150 % is
+// 1066.67 x 666.67 logical, and Qt says 1067 x 667; a window that size is
+// 1601 x 1001 physical, a pixel past the screen on each side. The window's
+// own place and size go back the other way, each rounded on its own too
+// (QHighDpi::toNativeWindowGeometry()). At a whole scaling nothing is
+// rounded: screens and taskbars there are whole logical pixels (a Mac's
+// points; Windows at 200 %, whose taskbar is 96 px).
+
+/// The fewest physical pixels that Qt reports as `logical` logical ones at
+/// `dpr`: from (logical - 0.5) x dpr up, and none below 0. At a whole
+/// ratio, logical x dpr.
+int fewestPhysical(int logical, qreal dpr);
+
+/// The most physical pixels that Qt reports as `logical` logical ones at
+/// `dpr`: up to just under (logical + 0.5) x dpr. At a whole ratio,
+/// logical x dpr.
+int mostPhysical(int logical, qreal dpr);
+
+/// How many physical pixels of the window, whose client area is `geometry`
+/// and whose frame that shows is `shownFrame` (logical; visibleFrame()),
+/// may lie past each edge of `screen`'s available area: 0 on a side where
+/// it stays inside however Qt rounded the area's numbers (the area as far
+/// in as they allow). The client area's physical pixels are Qt's own
+/// rounding of `geometry`. Of the frame, which the window system draws in
+/// physical pixels of its own, the fewest it can have count: a frame side
+/// of 1 logical pixel at 150 % is at least 1 physical pixel, not 1.5.
+QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen);
+
 /// The window geometry for the Fit button.
 ///
 /// The video area gets the largest size, within the available area of the
@@ -282,6 +317,11 @@ int fitSearchRange(qreal dpr);
 /// mpv's picture fills it to the last physical pixel (see fitSearchRange() for
 /// the rare exception). One side of the window then reaches across the
 /// available area, and the window is centred along the other.
+///
+/// The window is kept inside that area in physical pixels too
+/// (physicalOverhang()): where Qt's rounding of the area would make it a
+/// pixel larger than the screen shows, that side is a logical pixel
+/// shorter, or the window a logical pixel further in.
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens);
 
 } // namespace sizing

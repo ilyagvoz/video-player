@@ -69,6 +69,12 @@ struct RestoredPlacement
 /// start, or saved without them). Windows' is about 31 px, macOS's 28 pt.
 constexpr int kAssumedTitleBarHeight = 40;
 
+/// Side and bottom border assumed when the frame margins are not known, for
+/// a window restorePlacement() has to shrink or move: Windows reports 8 px
+/// (a 1 px line and an invisible resize area), openbox's bottom grip is
+/// 6 physical px, macOS has none.
+constexpr int kAssumedBorder = 8;
+
 /// `saved` as it is at the screens' scaling now. If the screen it was saved
 /// on (by name) now has another device pixel ratio, the window keeps its
 /// physical size and its physical place on that screen: logical sizes,
@@ -91,7 +97,9 @@ WindowPlacement followedScreen(const WindowPlacement &saved, const Screens &scre
 
 /// Rule 3: where the window goes at start-up. Only the client area and title
 /// bar count as the window here (visiblePart()), so side and bottom borders
-/// may reach past a screen's edge, as for a window Windows snapped.
+/// may reach past a screen's edge, as for a window Windows snapped. Where the
+/// frame is not known (first start), a window that is shrunk or moved keeps
+/// room for borders too (kAssumedBorder), so it is wholly on the screen.
 ///
 /// - A placement lying wholly on the screens' available areas (one screen,
 ///   or several side by side) comes back exactly as saved.
