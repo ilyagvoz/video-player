@@ -73,7 +73,8 @@ def one_run(app, wine, target, settings, timeout):
                 if not m:
                     continue
                 step = m.group(3)
-                name = step.split(": ")[0]   # without its details (a path, a count)
+                # Without its details (a path, a count); mpv's steps keep their name.
+                name = step if step.startswith("mpv: ") else step.split(": ")[0]
                 if name not in seen:   # the first of each (a folder sends files in batches)
                     seen.add(name)
                     steps.append((name, int(m.group(2)) - started, float(m.group(1))))
