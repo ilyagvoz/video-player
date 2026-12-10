@@ -210,7 +210,7 @@ struct AreaSearch
 //
 // One side (the "limiting" side) is limited by `max`; the other follows from
 // the aspect ratio. The limiting side is made as long as possible, walking
-// down from its maximum by at most kFitSearchRange. At each length, mpv fills
+// down from its maximum by at most fitSearchRange(dpr). At each length, mpv fills
 // a small range of other-side sizes (it stretches the picture by up to one
 // physical pixel); of those, the one closest to the video's true shape wins,
 // the larger on a tie.
@@ -234,7 +234,7 @@ AreaSearch largestFilledArea(const QSize &video, int sourceHeight, const QSize &
     const int otherMax = heightBound ? max.width() : max.height();
     // With size steps only every other size or so is made: look as far in
     // steps as without them in pixels.
-    const int boundMin = std::max(1, boundMax - kFitSearchRange * step);
+    const int boundMin = std::max(1, boundMax - fitSearchRange(dpr) * step);
     // How far (logical px) from the ideal other side mpv may still fill:
     // up to one physical pixel of the limiting side, times the aspect ratio,
     // plus rounding to physical pixels. Generous; the check below is exact.
@@ -305,6 +305,13 @@ qint64 floorHalf(qint64 v)
 }
 
 } // namespace
+
+int fitSearchRange(qreal dpr)
+{
+    // Qt reports the scaling as set (1.75 exactly at 175 %), so a whole
+    // ratio compares equal to its rounding.
+    return qFuzzyCompare(dpr, qreal(qRound(dpr))) ? kFitSearchRange : kFitSearchRangeFractional;
+}
 
 QMargins visibleFrame(const QMargins &frameMargins, const QMargins &hiddenFrame)
 {

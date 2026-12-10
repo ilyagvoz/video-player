@@ -553,7 +553,7 @@ private slots:
 #endif
         const int slackW = available.width() - visible.width();
         const int slackH = available.height() - visible.height();
-        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange,
+        QVERIFY2(std::min(slackW, slackH) <= sizing::fitSearchRange(m_window->devicePixelRatio()),
                  qPrintable(QStringLiteral("not as large as the screen allows: %1 px spare across, %2 down")
                                 .arg(slackW).arg(slackH)));
 
