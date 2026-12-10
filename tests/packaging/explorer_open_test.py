@@ -73,6 +73,8 @@ namespace VideoPlayerCheckTest {
 public static class Harness {
     public static int Main(string[] args) {
         if (args.Length > 0 && args[0] == "--own") return Own(args);
+        if (args.Length > 0 && args[0] == "--same") return Same(args);
+        if (args.Length > 0 && args[0] == "--names") return Names(args);
         foreach (string file in args) {
             string[] all = System.IO.File.ReadAllLines(file);
             string[] names = all[0].Split('|');
@@ -129,6 +131,39 @@ public static class Harness {
                 ms[k] = offsets[k].ToString("0", System.Globalization.CultureInfo.InvariantCulture);
             }
             System.Console.WriteLine(string.Join(",", ids) + "\t" + string.Join(",", ms) + "\t" + verdict + "\t" + detail);
+        }
+        return 0;
+    }
+
+    // Whether the process running now with an id is the one the watch saw
+    // start. A case file: one line a process, "id<TAB>start ms as the watch
+    // noted it ('-': never seen; 'before': there before the watch)<TAB>start
+    // ms of the one running now". Out: one line a case, "yes" or "no" each, ",".
+    static int Same(string[] args) {
+        for (int a = 1; a < args.Length; a++) {
+            VideoPlayerCheck.ProcessWatch w = new VideoPlayerCheck.ProcessWatch("vp-check-test-no-such-process");
+            w.Stop();
+            System.DateTime t0 = new System.DateTime(2026, 12, 10, 12, 0, 0);
+            System.Collections.Generic.List<string> got = new System.Collections.Generic.List<string>();
+            foreach (string line in System.IO.File.ReadAllLines(args[a])) {
+                string[] f = line.Split('\t');
+                int id = int.Parse(f[0]);
+                if (f[1] == "before") w.Record(id, System.DateTime.MinValue, 1, null, null);
+                else if (f[1] != "-") w.Record(id, t0.AddMilliseconds(double.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture)), 1, null, null);
+                got.Add(w.SameStart(id, t0.AddMilliseconds(double.Parse(f[2], System.Globalization.CultureInfo.InvariantCulture))) ? "yes" : "no");
+            }
+            System.Console.WriteLine(string.Join(",", got.ToArray()));
+        }
+        return 0;
+    }
+
+    // A folder's names to look for. A case file: one line, "as given<TAB>short
+    // name<TAB>long name" ("-": none). Out: the names, "|" between.
+    static int Names(string[] args) {
+        for (int a = 1; a < args.Length; a++) {
+            string[] f = System.IO.File.ReadAllLines(args[a])[0].Split('\t');
+            for (int i = 0; i < f.Length; i++) if (f[i] == "-") f[i] = null;
+            System.Console.WriteLine(string.Join("|", VideoPlayerCheck.ProcessWatch.FolderNames(f[0], f[1], f[2])));
         }
         return 0;
     }
@@ -455,6 +490,61 @@ def check_own(reader):
         expect("copies: " + name, ok, "kept %r at %r; %s: %s" % (gids, goffsets, v, detail))
 
 
+def check_same(reader):
+    """Before closing, a copy must be the very process the watch saw start."""
+    cases = [
+        ("the copy that still runs is closed", [(100, "15", "15")], "yes"),
+        ("a player that got the id of a copy that quit is left alone", [(101, "15", "41000")], "no"),
+        ("a player that got that id a moment later is left alone too", [(102, "15", "17")], "no"),
+        ("an id the watch never saw start is left alone", [(103, "-", "15")], "no"),
+        ("a player that was there before the check is left alone", [(104, "before", "15")], "no"),
+    ]
+    files = []
+    for i, (_, procs, _) in enumerate(cases):
+        path = os.path.join(reader.work, "same-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            for p in procs:
+                f.write("\t".join(str(x) for x in p) + "\n")
+        files.append(path)
+    got = reader.run(["--same"] + files).split()
+    if len(got) != len(cases):
+        expect("same process: the harness answered every case", False, " ".join(got))
+        return
+    for (name, _, want), g in zip(cases, got):
+        expect("same process: " + name, g == want, "got %s" % g)
+
+
+def check_names(reader):
+    """The check's folder by every name the shell may hand a file over by."""
+    tmp_short = "C:\\Users\\FIRSTN~1\\AppData\\Local\\Temp\\vp-check-1\\explorer\\Selected files"
+    all_short = "C:\\Users\\FIRSTN~1\\AppData\\Local\\Temp\\vp-check-1\\explorer\\SELECT~1"
+    long_name = "C:\\Users\\First Name\\AppData\\Local\\Temp\\vp-check-1\\explorer\\Selected files"
+    cases = [
+        ("a temp folder given by its short name: the long name counts too",
+         (tmp_short, all_short, long_name), [tmp_short, all_short, long_name]),
+        ("a long folder: as given and short, once each", (long_name, all_short, long_name), [long_name, all_short]),
+        ("no short names on the drive: one name", (long_name, long_name, long_name + "\\"), [long_name]),
+        ("names Windows could not give are left out", (long_name, "-", "-"), [long_name]),
+    ]
+    files = []
+    for i, (_, names, _) in enumerate(cases):
+        path = os.path.join(reader.work, "names-%d-%s.txt" % (i, uuid.uuid4().hex[:6]))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("\t".join(names) + "\n")
+        files.append(path)
+    got = reader.run(["--names"] + files).splitlines()
+    if len(got) != len(cases):
+        expect("folder names: the harness answered every case", False, " / ".join(got))
+        return
+    for (name, (given, _, longn), want), g in zip(cases, got):
+        expect("folder names: " + name, g.split("|") == want, "got %s" % g)
+    # And what that buys: a copy the shell started elsewhere, on the long name.
+    copy = '"%s" "%s\\Part 1.mp4"' % (EXE, long_name)
+    out = reader.own([(ME, [tmp_short, all_short, long_name], [(120, 0, SHELL, copy), (900, 5, SHELL, HOLIDAY)], None, [])])
+    expect("folder names: a copy on the long name of a folder given short counts; a player on another file does not",
+           out[0][0] == [120], "kept %r" % (out[0][0],))
+
+
 # ---- recorded and live logs of the real app ----------------------------------------------
 
 def fixture_cases():
@@ -577,11 +667,19 @@ def check_script_text(text):
            and "$watch.NoteCommandLine(" in own_now.group(1) and "return @(Own-Ids $watch)" in own_now.group(1)
            and text.count("$ids = @(Own-Ids $watch)") == 1 and text.count("$started = @(Own-Now $watch)") == 1
            and text.count("Own-Ids $watch") == 2 and "foreach ($id in $started)" in text)
-    expect("the script knows its own folder, by long and short name, before it opens anything",
-           re.search(r"\$sel = Join-Path \$WorkDir 'Selected files'\n(?:.*\n){2}\s*\$OwnFolders = @\(\$sel\)\n"
-                     r"\s*\$short = \[VideoPlayerCheck\.ProcessWatch\]::ShortPath\(\$sel\)\n"
-                     r"\s*if \(\$short -and \$short -ne \$sel\) \{ \$OwnFolders \+= \$short \}", text) is not None
-           and text.index("$OwnFolders = @($sel)") < text.index("$watch = New-Object VideoPlayerCheck.ProcessWatch"))
+    names = ("$OwnFolders = @([VideoPlayerCheck.ProcessWatch]::FolderNames($sel,\n"
+             "        [VideoPlayerCheck.ProcessWatch]::ShortPath($sel), [VideoPlayerCheck.ProcessWatch]::LongPath($sel)))")
+    expect("the script knows its own folder, as given, by short and by long name, before it opens anything",
+           re.search(r"\$sel = Join-Path \$WorkDir 'Selected files'\n(?:.*\n){3}", text) is not None
+           and text.count(names) == 1 and text.count("$OwnFolders =") == 2
+           and text.index("$sel = Join-Path $WorkDir 'Selected files'") < text.index(names)
+           < text.index("$watch = New-Object VideoPlayerCheck.ProcessWatch"))
+    # Before it counts a window or closes a copy, the process must be the one
+    # the watch saw start (ProcessWatch.SameStart, run above): Windows reuses ids.
+    expect("the script closes, and counts a window of, a copy only while its start time still matches",
+           text.count("$watch.SameStart(") == 2
+           and "if (-not $watch.SameStart($id, $p.StartTime)) { continue }\n            $left += $p" in text
+           and "($wp.MainWindowHandle -ne [IntPtr]::Zero) -and $watch.SameStart($_, $wp.StartTime)" in text)
 
 
 PWSH_GLUE = r"""
@@ -663,6 +761,8 @@ def main():
             print("reader compiled with %s" % reader.mode[0])
             check_made_up(reader)
             check_own(reader)
+            check_same(reader)
+            check_names(reader)
             check_fixtures(reader)
             if args.app:
                 check_live(reader, args.app, work, args.record)
