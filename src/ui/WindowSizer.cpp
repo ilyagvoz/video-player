@@ -123,21 +123,29 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     m_window->installEventFilter(this);
     m_videoArea->installEventFilter(this);
     m_minimumWanted = m_window->minimumSize();
-    applySteppedMinimum();
+    alignSizeSteps(m_window->size());
 }
 
-void WindowSizer::applySteppedMinimum()
+void WindowSizer::alignSizeSteps(const QSize &client)
 {
-    // On X11 at 150 % or 175 % every window size the window manager makes
-    // is a whole number of steps from the minimum size, or from Qt's base
-    // size: make both count alike, so Fit's sizes are made exactly
-    // (sizing::steppedMinimum()). Elsewhere this leaves the minimum as is.
-    if (!sizing::usesLogicalPixelSteps(QGuiApplication::platformName()) || m_minimumWanted.isEmpty())
+    // On X11 at 150 % or 175 % the window manager makes only sizes a whole
+    // number of steps (2 physical pixels) from the window's base size, or
+    // from its minimum size (openbox, with Qt's own base size): any other is
+    // cut by a pixel, and a fitted picture gets a bar. Both are set so the
+    // steps go through `client` (sizing::stepOrigin()). Set before the
+    // window is asked for that size: the window manager reads the new steps
+    // first. Elsewhere this changes nothing.
+    if (!sizing::usesLogicalPixelSteps(QGuiApplication::platformName()) || client.isEmpty())
         return;
-    const QSize stepped = sizing::steppedMinimum(
-        m_minimumWanted, m_window->devicePixelRatioF(), sizing::sizeStepFor(true, m_window->devicePixelRatioF()));
-    if (m_window->minimumSize() != stepped)
-        m_window->setMinimumSize(stepped);
+    const qreal dpr = m_window->devicePixelRatioF();
+    const sizing::StepOrigin origin =
+        sizing::stepOrigin(client, m_minimumWanted, dpr, sizing::sizeStepFor(true, dpr));
+    if (!origin.base.isValid())
+        return;   // a whole scaling: every size is a whole step
+    if (m_window->baseSize() != origin.base)
+        m_window->setBaseSize(origin.base);
+    if (!m_minimumWanted.isEmpty() && m_window->minimumSize() != origin.minimum)
+        m_window->setMinimumSize(origin.minimum);
 }
 
 void WindowSizer::watchScreen(QScreen *screen)
@@ -190,6 +198,7 @@ void WindowSizer::keepOnScreen()
         m_restoredGeometry = placed.geometry;
         m_restoredMaximized = false;
     }
+    alignSizeSteps(placed.geometry.size());
     m_window->setGeometry(placed.geometry);   // a lost window's new place is saved (rule 3)
 }
 
@@ -209,6 +218,9 @@ void WindowSizer::restore()
         m_margins = saved.frameMargins;   // until the real frame can be measured
     const sizing::RestoredPlacement placed = sizing::restorePlacement(
         saved, sizing::currentScreens(), kDefaultSize, m_window->minimumSize());
+    // A fitted size comes back as it was, also where it lies on other steps
+    // than the default ones (alignSizeSteps()).
+    alignSizeSteps(placed.geometry.isValid() ? placed.geometry.size() : kDefaultSize);
     if (placed.geometry.isValid())
         m_window->setGeometry(placed.geometry);
     else
@@ -620,7 +632,11 @@ QMargins WindowSizer::chrome() const
 
 QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
 {
-    QSize min = m_window->minimumSize().expandedTo(kMinimumVideoArea.grownBy(chrome()));
+    // The window's own minimum, not the one moved onto the window manager's
+    // steps for the size it has now (alignSizeSteps()): those are moved to
+    // the size Fit picks.
+    const QSize own = m_minimumWanted.isEmpty() ? m_window->minimumSize() : m_minimumWanted;
+    QSize min = own.expandedTo(kMinimumVideoArea.grownBy(chrome()));
 #ifdef Q_OS_WIN
     // Windows makes no window smaller than its minimum tracking size (about
     // the width of the title bar's buttons); asked for less, it would widen
@@ -676,7 +692,11 @@ sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight)
     request.hiddenFrame = hiddenFrame();
     request.chrome = chrome();
     request.minimumSize = minimumClientSize(request.frameMargins);
-    request.logicalPixelSteps = sizing::usesLogicalPixelSteps(QGuiApplication::platformName());
+    // On X11 the window manager's steps are moved to the size picked
+    // (alignSizeSteps()), so any size is made exactly, as on Windows and
+    // macOS: Fit needn't keep to the default steps, which at 175 % left some
+    // shapes no bar-free size near the screen's edge.
+    request.logicalPixelSteps = false;
     return request;
 }
 
@@ -697,6 +717,7 @@ void WindowSizer::applyFit(bool afterStateChange)
     const sizing::FitRequest request = fitRequest(m_fitVideo, m_fitSourceHeight);
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
     m_lastFit = fit;
+    m_lastRequest = request;
     if (!fit.valid) {
         qInfo("Fit: nothing to do for a %dx%d video on this screen", m_fitVideo.width(), m_fitVideo.height());
         return;
@@ -710,6 +731,7 @@ void WindowSizer::applyFit(bool afterStateChange)
           fit.exact ? "no bars" : "with a thin bar or, for a very thin video, bars at the sides", shown.left(),
           shown.top(), shown.right(), shown.bottom());
     m_checkFramebuffer = true;
+    alignSizeSteps(fit.geometry.size());
     m_window->setGeometry(fit.geometry);
     // A Fit to a picture less its bars: the next file of the same frames
     // shows untrimmed, and the automatic Fit leaves this window where the
@@ -772,7 +794,7 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
             onWindowStateChanged(event);
             break;
         case QEvent::ScreenChangeInternal:
-            applySteppedMinimum();   // another scaling, other steps
+            alignSizeSteps(m_window->size());   // another scaling, other steps
             break;
         case QEvent::Close:
             save();

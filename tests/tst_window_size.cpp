@@ -549,8 +549,7 @@ private slots:
 #endif
         const int slackW = available.width() - visible.width();
         const int slackH = available.height() - visible.height();
-        // With size steps (X11 at 150 % and 175 %) Fit looks twice as far.
-        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange * sizeStep(),
+        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange,
                  qPrintable(QStringLiteral("not as large as the screen allows: %1 px spare across, %2 down")
                                 .arg(slackW).arg(slackH)));
 
@@ -559,6 +558,14 @@ private slots:
         QCOMPARE(fb, fit.framebuffer);
         QVERIFY(fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fb, m_window->player()->videoSourceHeight()));
+        // ... and as large as on Windows and macOS, which make any size: on
+        // X11 at 150 % and 175 % the window manager's resize steps are moved
+        // to the size Fit picks, so they cost it nothing. (Fit once kept to
+        // the default steps: a smaller window at 150 %, and at 175 % on a
+        // 1920 x 1080 screen no bar-free 2.39:1 size within reach at all.)
+        sizing::FitRequest anySize = m_window->sizer()->lastFitRequest();
+        anySize.logicalPixelSteps = false;
+        QCOMPARE(fit.videoArea, sizing::fitWindowToVideo(anySize, sizing::currentScreens()).videoArea);
         qInfo("Fit %s: window %dx%d, video area %dx%d physical", qPrintable(file), m_window->width(),
               m_window->height(), fb.width(), fb.height());
 

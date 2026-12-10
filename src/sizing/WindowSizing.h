@@ -153,6 +153,9 @@ struct FitRequest
     /// window manager for resize steps of one logical pixel and the window
     /// manager cuts any other size down, a bar again (2 at 150 % and 175 %).
     /// Fit then picks only such sizes. False on Windows and macOS: any size.
+    /// WindowSizer passes false on X11 too: it moves the steps so they go
+    /// through the size Fit picks (stepOrigin()), so any size is made there
+    /// as well. True is for a window system whose steps can't be moved.
     bool logicalPixelSteps = false;
 };
 
@@ -207,6 +210,31 @@ int sizeStepFor(bool logicalPixelSteps, qreal dpr);
 /// that is a whole number of steps both count the same, and Fit's sizes
 /// (logicalPixelSteps) are made exactly.
 QSize steppedMinimum(const QSize &minimum, qreal dpr, int step);
+
+/// The smallest size at least `size` that lies on the same steps as `like`:
+/// on each side its physical size leaves the same remainder by `step` as
+/// `like`'s does. steppedMinimum() is this for a `like` of 0 x 0. Sides that
+/// find none within 64 logical pixels (just below a whole ratio) are left
+/// as they are.
+QSize alignedSize(const QSize &size, const QSize &like, qreal dpr, int step);
+
+/// Where an X11 window manager's resize steps start, so that they go through
+/// the client size `client` (FitRequest::logicalPixelSteps). The window
+/// manager makes only sizes a whole number of steps (`step` physical pixels)
+/// from the window's base size, or, if it takes the base size for unset as
+/// openbox does with Qt's own (minus one step), from its minimum size. Fit's
+/// sizes that are an odd number of physical pixels at 150 % or 175 % lie on
+/// neither by default, and were cut by a pixel: a bar again. So WindowSizer
+/// sets both: the base size to `base`, the smallest positive one on the
+/// steps through `client`, and the minimum size to `minimum`, the smallest
+/// size at least `wantedMinimum` on them (never above `client`, if `client`
+/// is at least `wantedMinimum`).
+struct StepOrigin
+{
+    QSize base;
+    QSize minimum;
+};
+StepOrigin stepOrigin(const QSize &client, const QSize &wantedMinimum, qreal dpr, int step);
 
 /// How much the Fit window may give up to avoid a 1-pixel bar: the side that
 /// limits it (height for a video relatively wider than the free area, else

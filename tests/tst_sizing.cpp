@@ -156,6 +156,7 @@ private slots:
     void fitInLogicalPixelSteps();
     void fitInLogicalPixelStepsRandom();
     void steppedMinimumSize();
+    void stepsMovedToTheFitSize();
 
     // ---- Rules 3 and 4: remembered placement ---------------------------------
     void restoreUnchangedWhenOnScreen();
@@ -1396,6 +1397,108 @@ void TestSizing::fitInLogicalPixelStepsRandom()
     qInfo("%d of %d fits bar-free in whole steps; %d would be cut without them", exact, cases, cutWithoutSteps);
     QVERIFY(exact >= cases * 95 / 100);
     QVERIFY(cutWithoutSteps >= cases / 2);
+}
+
+namespace {
+
+// The client width or height (physical pixels) an X11 window manager makes
+// when asked for `asked`, with resize steps of `inc` from `base`, or, if
+// `base` is below 0 (Qt's own, minus one step), from `min`, as openbox
+// does (client_try_configure(): kept to the minimum, then cut down to a
+// whole step). Mutter and KWin count from the base size too.
+int madeByWindowManager(int asked, int base, int min, int inc)
+{
+    const int from = base >= 0 ? base : min;
+    const int size = std::max(asked, min) - from;
+    return from + size / inc * inc;
+}
+
+} // namespace
+
+void TestSizing::stepsMovedToTheFitSize()
+{
+    // X11 at 150 %, 175 %, 225 % and 250 %: Fit picks any size, as on
+    // Windows and macOS (logicalPixelSteps false), and the steps are moved
+    // to it (stepOrigin()). Over random screens and common shapes the
+    // window manager then makes every Fit size as asked, whichever of the
+    // base and minimum size it counts from, and so the picture has no bar.
+    // With the default steps (Qt's base size of minus one step, a minimum
+    // of whole steps: steppedMinimum()) many were cut by a pixel.
+    QRandomGenerator g(1750);
+    const QSize videos[] = {{1920, 1080}, {1920, 804}, {1440, 1080}, {720, 1280}, {1998, 1080},
+                            {2560, 1080}, {853, 480}, {1024, 576}, {720, 540}};
+    const QSize wantedMinimum(200, 150);   // MainWindow's
+    int fits = 0, cases = 0, cutWithDefaultSteps = 0;
+    for (const qreal dpr : {1.5, 1.75, 2.25, 2.5}) {
+        const int step = sizeStepFor(true, dpr);
+        QVERIFY(step >= 2);
+        for (int i = 0; i < 150; ++i) {
+            const QSize physical(g.bounded(1000, 3841), g.bounded(700, 2161));
+            const QRect geometry(0, 0, qRound(physical.width() / dpr), qRound(physical.height() / dpr));
+            const Screens screens{{QStringLiteral("S"), geometry, geometry.adjusted(0, 0, 0, -g.bounded(0, 50)), dpr, true}};
+            for (const QSize &video : videos) {
+                FitRequest r;
+                r.video = video;
+                r.frameGeometry = QRect(100, 100, 500, 400);
+                r.frameMargins = QMargins(1, 12, 1, 3);
+                r.minimumSize = wantedMinimum;
+                const FitResult fit = fitWindowToVideo(r, screens);
+                QVERIFY(fit.valid);
+                ++fits;
+                if (!fit.exact)
+                    continue;   // the rare shape with no bar-free size near the edge, as on Windows
+                ++cases;
+                const QSize client = fit.geometry.size();
+                const QSize asked = framebufferSize(client, dpr);
+                const StepOrigin origin = stepOrigin(client, wantedMinimum, dpr, step);
+                QVERIFY(origin.base.width() >= 1 && origin.base.height() >= 1);
+                QVERIFY(origin.minimum.width() >= wantedMinimum.width() && origin.minimum.height() >= wantedMinimum.height());
+                QVERIFY(origin.minimum.width() <= client.width() && origin.minimum.height() <= client.height());
+                const QSize base = framebufferSize(origin.base, dpr);
+                const QSize min = framebufferSize(origin.minimum, dpr);
+                for (const bool fromBase : {true, false}) {
+                    const QSize made(madeByWindowManager(asked.width(), fromBase ? base.width() : -step, min.width(), step),
+                                     madeByWindowManager(asked.height(), fromBase ? base.height() : -step, min.height(), step));
+                    QVERIFY2(made == asked,
+                             qPrintable(QStringLiteral("%1x%2 at %3, counting from the %4: asked %5x%6, made %7x%8")
+                                            .arg(video.width()).arg(video.height()).arg(dpr)
+                                            .arg(fromBase ? "base size" : "minimum")
+                                            .arg(asked.width()).arg(asked.height()).arg(made.width()).arg(made.height())));
+                }
+                const QSize oldMin = framebufferSize(steppedMinimum(wantedMinimum, dpr, step), dpr);
+                cutWithDefaultSteps += madeByWindowManager(asked.width(), -step, oldMin.width(), step) != asked.width()
+                    || madeByWindowManager(asked.height(), -step, oldMin.height(), step) != asked.height();
+            }
+        }
+    }
+    qInfo("%d of %d Fit sizes bar-free and made as asked; %d would have been cut with the default steps", cases,
+          fits, cutWithDefaultSteps);
+    QVERIFY(cases >= fits * 98 / 100);
+    QVERIFY(cutWithDefaultSteps >= cases / 2);
+
+    // One case by hand: 2.39:1 on 1920 x 1080 at 175 % (1097 x 617 logical),
+    // openbox's frame. The full-width size is 1915 x 802 physical, an odd
+    // width; the default steps had none bar-free within 32 px.
+    FitRequest r;
+    r.video = QSize(1920, 804);
+    r.frameGeometry = QRect(100, 100, 500, 400);
+    r.frameMargins = QMargins(1, 11, 1, 3);
+    r.minimumSize = wantedMinimum;
+    const Screens laptop{x11At(1.75)};
+    const FitResult fit = fitWindowToVideo(r, laptop);
+    QVERIFY(fit.exact);
+    QCOMPARE(fit.framebuffer, QSize(1915, 802));
+    r.logicalPixelSteps = true;
+    QVERIFY(!fitWindowToVideo(r, laptop).exact);
+    const StepOrigin origin = stepOrigin(fit.geometry.size(), wantedMinimum, 1.75, 2);
+    QCOMPARE(framebufferSize(origin.base, 1.75).width() % 2, 1);
+    QCOMPARE(framebufferSize(origin.base, 1.75).height() % 2, 0);
+    QCOMPARE(framebufferSize(origin.minimum, 1.75).width() % 2, 1);
+
+    // A whole scaling, or no steps: nothing to move.
+    QVERIFY(!stepOrigin(QSize(500, 300), wantedMinimum, 2.0, 1).base.isValid());
+    QCOMPARE(stepOrigin(QSize(500, 300), wantedMinimum, 2.0, 1).minimum, wantedMinimum);
+    QCOMPARE(alignedSize(QSize(200, 150), QSize(0, 0), 1.5, 2), steppedMinimum(QSize(200, 150), 1.5, 2));
 }
 
 void TestSizing::steppedMinimumSize()
