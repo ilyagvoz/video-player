@@ -89,9 +89,9 @@ Linux is built for quick checks; Windows and macOS are the targets.
 
 ## Tests
 
-On Windows, `scripts\local\test.ps1` builds and runs a lite set (seconds), or
-everything with `-Full` (about 4 minutes). [CLAUDE.md](CLAUDE.md) says when to
-use which.
+`scripts/local/test.ps1` (Windows) and `scripts/local/test.sh` (Linux, macOS)
+build and run a lite set in seconds, or everything with `-Full` or `--full`.
+[CLAUDE.md](CLAUDE.md) says when to use which.
 
 `ctest` runs four Qt Test programs. They need no display:
 

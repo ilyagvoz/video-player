@@ -1,18 +1,25 @@
 # Testing
 
-On the owner's Windows PC, use `scripts\local\test.ps1`. It builds, runs the
-tests, retries a failure once on its own, and leaves out the failures that
-plain `main` has on that PC too (`tests/known-failures-windows.txt`).
+For every session in this repository: on the owner's PC, on a Mac, in the cloud.
 
-| Run | Command | Time | When |
+| Run | Windows | Linux, cloud, Mac | When |
 |---|---|---|---|
-| Lite | `scripts\local\test.ps1` | about 10 s | After each edit, and before each local commit |
-| Lite + the area | `scripts\local\test.ps1 -Only tst_window:playsBiggestFirst,...` | under 1 min | When a feature or fix seems done, and before installing it for the owner to try |
-| Full | `scripts\local\test.ps1 -Full` | 4-5 min | Once, before pushing to `main` or opening a PR; after merging `main` into a branch |
+| Lite, seconds | `scripts/local/test.ps1` | `scripts/local/test.sh` | After each edit, and before each local commit |
+| Lite + the area, about 1 min | `scripts/local/test.ps1 -Only tst_window:keyboard,...` | `scripts/local/test.sh tst_window:keyboard ...` | When a feature or fix seems done, and before installing it for the owner to try |
+| Full, 3-5 min | `scripts/local/test.ps1 -Full` | `scripts/local/test.sh --full` | Once, before pushing to `main` or opening a PR; after merging `main` into a branch |
+
+- **Windows:** the script retries a failure once on its own, and leaves out the
+  failures that plain `main` has on the owner's PC too
+  (`tests/known-failures-windows.txt`).
+- **Linux and cloud:** install what is missing first: the packages in
+  `APT_PACKAGES` in `.github/workflows/ci.yml` (Ubuntu 24.04; `cmake` too). No
+  failure is known there, so each one counts. If they can't be installed, say
+  that nothing was tested; don't use GitHub's CI to find out instead.
+- A branch without these scripts is older than them: merge `main` first.
 
 Times are without the build. Docs-only changes need no run.
 
-What to name in `-Only`:
+What to name for the area:
 
 | Changed | Tests |
 |---|---|
@@ -26,11 +33,16 @@ What to name in `-Only`:
 - Run the full set once, at the end: not after every fix. After fixing what it
   found, run lite with `-Only` those functions.
 - A new failure is yours until shown otherwise. Only if it looks unrelated,
-  build plain `main` in another worktree and run that one function there; if
-  it fails there too, add it to `tests/known-failures-windows.txt`.
-- Warn the owner before a run that opens windows (anything but plain lite):
-  mouse and keyboard must be left alone.
-- GitHub's CI is no substitute: test here first (its minutes are limited).
+  build plain `main` in another worktree and run that one function there; on
+  Windows, if it fails there too, add it to `tests/known-failures-windows.txt`.
+- On the owner's own computer, warn before a run that opens windows (anything
+  but plain lite): mouse and keyboard must be left alone.
+
+# GitHub Actions
+
+The owner's minutes are limited. Linux runners only, never macOS or Windows;
+a workflow run stays within 4 minutes in all (`timeout-minutes` on every job).
+Before a push or PR, read which workflows it starts.
 
 # Installing on the owner's PC
 
