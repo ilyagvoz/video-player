@@ -116,6 +116,22 @@ bool movedInsideByHiddenFrame(const QRect &asked, const QRect &restored, const Q
         && ok(dy, asked.top() - available.top(), available.bottom() - asked.bottom());
 }
 
+/// Under Wine, as movedInsideByHiddenFrame() says, but for a window as wide
+/// as the free area: moving it can't get its side borders, unseen by the
+/// app, inside, so the window manager makes the new window narrower by
+/// them instead (openbox: 1 px each side). True if `restored` is `asked`
+/// made narrower so: `asked` came within kSlack of both side edges of the
+/// free area, and both its sides moved in by the same 1 to kSlack. Its top
+/// and bottom stay put.
+bool shrunkAcrossByHiddenFrame(const QRect &asked, const QRect &restored, const QRect &available)
+{
+    constexpr int kSlack = 3;   // side borders are thin: openbox's are 1 px
+    const int in = restored.left() - asked.left();
+    return in >= 1 && in <= kSlack && asked.right() - restored.right() == in
+        && restored.top() == asked.top() && restored.bottom() == asked.bottom()
+        && asked.left() - available.left() <= kSlack && available.right() - asked.right() <= kSlack;
+}
+
 bool isBlack(QRgb c)
 {
     return qRed(c) < 40 && qGreen(c) < 40 && qBlue(c) < 40;
@@ -1953,7 +1969,9 @@ private slots:
         cleanupWindow();
 
         STEP(openWindow());
-        STEP(checkRestoredAfterFit(fit, m_window->geometry()));
+        // Across the whole screen's width (a small screen), its frame can't
+        // fit under Wine (shrunkAcrossByHiddenFrame()).
+        STEP(checkRestoredAfterFit(fit, m_window->geometry(), true));
     }
 
 private:
@@ -2141,8 +2159,10 @@ private:
     }
 
     /// After a restart, the window at `restored` came back as `fit` left it
-    /// (rule 4).
-    void checkRestoredAfterFit(const sizing::FitResult &fit, const QRect &restored)
+    /// (rule 4). `wineShrink`: under Wine, a window that Linux's window
+    /// manager made narrower by the side borders Windows programs can't see,
+    /// to get them inside the free area, passes too (shrunkAcrossByHiddenFrame()).
+    void checkRestoredAfterFit(const sizing::FitResult &fit, const QRect &restored, bool wineShrink = false)
     {
         if (fit.frameMargins.isNull()) {
             // No window manager (a bare virtual display): the window had no
@@ -2162,6 +2182,11 @@ private:
             // it doesn't add up.
             qInfo("Under Wine: Linux's window manager moved the new window from %d,%d to %d,%d, inside the free area",
                   fit.geometry.x(), fit.geometry.y(), restored.x(), restored.y());
+        } else if (wineShrink && runsUnderWine()
+                   && shrunkAcrossByHiddenFrame(fit.geometry, restored, m_window->screen()->availableGeometry())) {
+            qInfo("Under Wine: Linux's window manager made the new window %s, not %s, to fit its side borders"
+                  " in the free area",
+                  qPrintable(describe(restored)), qPrintable(describe(fit.geometry)));
         } else {
             QCOMPARE(restored, fit.geometry);
         }
