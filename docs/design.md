@@ -313,6 +313,8 @@ disabled. The window size does not change.
 | Ctrl+Shift+O (Cmd+Shift+O) | Open folder |
 | Ctrl+Z (Cmd+Z) | Undo clearing the playlist (for 8 s) |
 | Ctrl+Q (Cmd+Q) | Quit |
+| Cmd+W (macOS) | Close the window, as its close button does (File > Close Window) |
+| Cmd+M (macOS) | Minimize to the Dock, not in full screen (Window > Minimize) |
 
 Left/Right seeks are exact (mpv's `exact` seek), so 5 s is 5 s even on files
 with keyframes far apart.
