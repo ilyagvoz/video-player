@@ -387,8 +387,11 @@ def check_live(reader, app, work, record):
     v, detail, _, _ = got[0]
     expect("live: five copies started together are one list in name order", v == "PASS", "%s: %s" % (v, detail))
     v, detail, _, _ = got[1]
+    # The spacing it names: four gaps of about 450 ms (the machine's timing wobbles a little).
+    gaps = re.search(r"copies within \d+ ms \((\d+), (\d+), (\d+), (\d+) ms apart\)", detail)
+    near = gaps is not None and all(380 <= int(g) <= 550 for g in gaps.groups())
     expect("live: five copies 450 ms apart are not one list, and the step says how far apart",
-           v == "FAIL" and "not one list" in detail and "450" in detail, "%s: %s" % (v, detail))
+           v == "FAIL" and "not one list" in detail and near, "%s: %s" % (v, detail))
 
 
 def check_script_text(text):
