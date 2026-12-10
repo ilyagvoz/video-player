@@ -38,8 +38,10 @@
   and the result is NOT TESTED. Only the check's own copies are counted
   and closed at the end (asked first, then ended after 10 s): those the
   shell started from this check's own process, and those whose command
-  line names a file in this run's own Selected files folder. A player
-  you open meanwhile, on any other file, is neither counted nor closed.
+  line names a file in this run's own Selected files folder (by its
+  short or long name). A player you open meanwhile, on any other file, is
+  neither counted nor closed, also if Windows gives it the id of a copy
+  that has quit: before closing, a copy's start time must still match.
 
   Never hangs: the shell call has 20 s, the files 45 s, the close 10 s.
   Plain ASCII, for Windows PowerShell 5.1 (the C# part is C# 5).
@@ -454,6 +456,44 @@ public sealed class ProcessWatch {
         return false;
     }
 
+    // Whether the process now running with this id is the one the watch saw
+    // start (start: when Windows created the one running now). Windows hands
+    // a freed id to a new process, so a copy that quit may have left its id
+    // to a player someone opened later: that one is never the check's.
+    public bool SameStart(int id, DateTime start) {
+        lock (seen) {
+            DateTime s;
+            if (!seen.TryGetValue(id, out s)) return false;   // never seen: not the check's
+            return Math.Abs((start - s).TotalMilliseconds) < 1.0;
+        }
+    }
+
+    // A folder's names to look for in a command line: as given, its short
+    // (8.3) and its long name, each once. The temp folder can be given by
+    // its short name (C:\Users\FIRSTN~1\...), and the shell hands a file
+    // over by its long name.
+    public static string[] FolderNames(string path, string shortName, string longName) {
+        List<string> names = new List<string>();
+        foreach (string n in new string[] { path, shortName, longName }) {
+            if (string.IsNullOrEmpty(n)) continue;
+            bool known = false;
+            foreach (string k in names) if (string.Equals(k.TrimEnd('\\'), n.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) known = true;
+            if (!known) names.Add(n);
+        }
+        return names.ToArray();
+    }
+
+    // Windows' long name of a path, or null.
+    public static string LongPath(string path) {
+        try {
+            StringBuilder sb = new StringBuilder(1024);
+            int n = GetLongPathNameW(path, sb, sb.Capacity);
+            return n > 0 && n < sb.Capacity ? sb.ToString() : null;
+        } catch { return null; }
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetLongPathNameW(string shortPath, StringBuilder longPath, int size);
+
     // Windows' short (8.3) name of a path, or null.
     public static string ShortPath(string path) {
         try {
@@ -716,10 +756,10 @@ try {
     # biggest-first order leaves name order), made out of name order.
     $sel = Join-Path $WorkDir 'Selected files'
     [void][System.IO.Directory]::CreateDirectory($sel)
-    # A copy is the check's if it names a file in here (by either name).
-    $OwnFolders = @($sel)
-    $short = [VideoPlayerCheck.ProcessWatch]::ShortPath($sel)
-    if ($short -and $short -ne $sel) { $OwnFolders += $short }
+    # A copy is the check's if it names a file in here (by any of its names:
+    # as given, short or long; the temp folder may be given by its short name).
+    $OwnFolders = @([VideoPlayerCheck.ProcessWatch]::FolderNames($sel,
+        [VideoPlayerCheck.ProcessWatch]::ShortPath($sel), [VideoPlayerCheck.ProcessWatch]::LongPath($sel)))
     foreach ($name in 'Part 3.mp4', 'Part 10.mp4', 'Part 1.mp4', 'Part 20.mp4', 'Part 2.mp4') {
         [System.IO.File]::Copy($Clip, (Join-Path $sel $name), $true)
     }
@@ -837,7 +877,8 @@ try {
     # The log can lose a copy's lines (copies writing at once overwrite each
     # other's on Windows), so the windows on screen are counted too.
     $windowed = @($ours | Where-Object {
-        try { (Get-Process -Id $_ -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero } catch { $false } })
+        try { $wp = Get-Process -Id $_ -ErrorAction Stop
+              ($wp.MainWindowHandle -ne [IntPtr]::Zero) -and $watch.SameStart($_, $wp.StartTime) } catch { $false } })
     Write-Host "  Copies with a window of their own now: $($windowed.Count)"
     if ($windowed.Count -gt 1 -and $reading.Verdict -ne 'FAIL') {
         Done 'FAIL' "$($windowed.Count) copies of the player have a window each, instead of handing their files to one"
@@ -858,6 +899,9 @@ try {
         try {
             $p = Get-Process -Id $id -ErrorAction Stop
             if ($p.Path -and -not (Same-Path $p.Path $AppExe)) { continue }
+            # The very process the watch saw start, not a later one that
+            # Windows gave the same id (like a player you opened since).
+            if (-not $watch.SameStart($id, $p.StartTime)) { continue }
             $left += $p
         } catch { }
     }
