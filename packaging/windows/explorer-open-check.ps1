@@ -184,6 +184,11 @@ public static class ExplorerOpen {
         StringBuilder sb = new StringBuilder((int)size);
         // ASSOCF_NOTRUNCATE (0x20) | ASSOCF_INIT_IGNOREUNKNOWN (0x400)
         int hr = AssocQueryStringW(0x20 | 0x400, what, extension, "open", sb, ref size);
+        if (hr != 0 && size > 1024 && size < 70000) {
+            // Too long for the first buffer (E_POINTER): size now says how long.
+            sb = new StringBuilder((int)size);
+            hr = AssocQueryStringW(0x20 | 0x400, what, extension, "open", sb, ref size);
+        }
         return hr == 0 ? sb.ToString() : "";
     }
 

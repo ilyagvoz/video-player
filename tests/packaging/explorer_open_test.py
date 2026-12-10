@@ -124,6 +124,7 @@ class Reader:
         with open(self.harness, "w", encoding="utf-8") as f:
             f.write(HARNESS)
         self.mode = None
+        self.compile_failed = False
         self.pwsh = shutil.which("pwsh")
         if shutil.which("mcs") and shutil.which("mono"):
             exe = os.path.join(work, "reader.exe")
@@ -133,6 +134,8 @@ class Reader:
                    (r.stdout + r.stderr).strip()[-600:])
             if r.returncode == 0:
                 self.mode = ("mono", exe)
+            else:
+                self.compile_failed = True
         elif self.pwsh:
             runner = os.path.join(work, "run.ps1")
             with open(runner, "w", encoding="utf-8") as f:
@@ -150,6 +153,8 @@ class Reader:
                 for line in lines:
                     f.write(line if line.endswith("\n") else line + "\n")
             files.append(path)
+        if self.mode is None:
+            raise SystemExit("FAIL: no reader to run the cases with")
         if self.mode[0] == "mono":
             cmd = ["mono", self.mode[1]] + files
         else:
@@ -366,8 +371,10 @@ def live_run(app, spacing_ms, work, record=None, tag="", expect_line=""):
             p.wait(10)
         except subprocess.TimeoutExpired:
             p.kill()
-    with open(trace, encoding="utf-8") as f:
-        lines = f.read().split("\n")
+    lines = []
+    if os.path.exists(trace):   # none if no copy ever started: the reader then says so
+        with open(trace, encoding="utf-8") as f:
+            lines = f.read().split("\n")
     if record:
         os.makedirs(record, exist_ok=True)
         with open(os.path.join(record, "linux-%dms%s.log" % (spacing_ms, tag)), "w", encoding="utf-8") as f:
@@ -433,7 +440,9 @@ def main():
         check_script_text(text)
         reader = Reader(work)
         if reader.mode is None:
-            if os.environ.get("CI") == "true":
+            if reader.compile_failed:
+                pass   # already a failed case: the script's C# doesn't compile
+            elif os.environ.get("CI") == "true":
                 expect("a C# compiler (Mono's mcs, or PowerShell 7) is there", False, "none on this CI machine")
             else:
                 print("SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh)")
