@@ -709,36 +709,30 @@ def phase_restart(a):
 
 
 def phase_bars(a):
-    """Fit on films with bars stored in the picture, in a start of their own
-    (both clips from one folder, the first playing at once), after the
-    restart phase, so the size that the window phase saved stays its own."""
+    """Fit on films with bars stored in the picture: a start of the app for
+    each clip, so it plays at once (no stepping through a playlist whose
+    order and Previous key are the app's own), after the restart phase, so
+    the size that the window phase saved stays its own."""
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
-    p = start_app(a, [os.path.join(TEST_DATA, c) for c, _ in BAR_CLIPS], "bars-app.log")
-    w = find_window(30)
-    if not w:
-        log(False, "bars: the app opened a window")
-        p.kill()
-        return
-    time.sleep(1.5)
-    wx, wy, waw, wah = workarea()
     for c, shape in BAR_CLIPS:
-        # The playlist's order is the app's own (the larger file first, ...):
-        # step to the clip, giving each file a few seconds to start.
+        p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
+        w = find_window(30)
+        if not w:
+            log(False, f"Fit {c}: the app opened a window")
+            p.kill()
+            continue
         name = c.split(".")[0]
-        for k in ["", "n", "p", "p", "n"]:
-            if k:
-                key(w, k)
-            for _ in range(10):
-                if name in title(w):
-                    break
-                time.sleep(0.5)
+        for _ in range(20):
             if name in title(w):
                 break
+            time.sleep(0.5)
         if name not in title(w):
             log(False, f"Fit {c}: the clip plays", title(w))
+            quit_app(w, p)
             continue
         time.sleep(2.0)   # the automatic Fit as it starts (on by default) is done
+        wx, wy, waw, wah = workarea()
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
         sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
         time.sleep(1.0)
@@ -760,8 +754,8 @@ def phase_bars(a):
         log(sum(e) == 0 and abs(got - shape) / shape < 0.02, f"Fit {c}: bars in the picture trimmed, no black edge",
             f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
             f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
-    rc = quit_app(w, p)
-    log(rc == 0, "bars: closing the window quits the app cleanly", f"exit {rc}")
+        rc = quit_app(w, p)
+        log(rc == 0, f"Fit {c}: closing the window quits the app cleanly", f"exit {rc}")
 
 
 # The app under test keeps its settings in VP_SETTINGS_DIR (set in main), so
