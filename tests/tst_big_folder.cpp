@@ -1759,11 +1759,15 @@ private slots:
         }
         // What the screen says, each time it changes, from the start on: a
         // title, or nothing (the video area, black while a file starts).
+        // And the window's title, each time it changes.
         QStringList shown;
+        QStringList titles;
         const auto look = [&] {
             const QString now = empty->isVisible() ? title->text() : QStringLiteral("(no card)");
             if (shown.isEmpty() || shown.last() != now)
                 shown.append(now);
+            if (titles.isEmpty() || titles.last() != m_window->windowTitle())
+                titles.append(m_window->windowTitle());
         };
         QTimer watch;
         watch.setInterval(5);
@@ -1818,13 +1822,19 @@ private slots:
         watch.stop();
         slowdrive::reset();
         const QString screens = shown.join(QStringLiteral(" -> "));
-        qInfo("%s: %s", qPrintable(way), qPrintable(screens));
+        const QString titlesSeen = titles.join(QStringLiteral(" -> "));
+        qInfo("%s: %s | %s", qPrintable(way), qPrintable(screens), qPrintable(titlesSeen));
         QVERIFY2(!shown.mid(1).contains(aCard), qPrintable(screens));
         const QString own = sound ? QFileInfo(starting).fileName() : QStringLiteral("(no card)");
         QVERIFY2(shown.last() == own, qPrintable(screens));
         // While it opens: black, as while any file starts (A's card, from
         // before Next, gone too).
         QVERIFY2(meanwhile == QStringLiteral("(no card)"), qPrintable(screens));
+        // The title names A only while A is what played last (Next from
+        // it); after a stop it said "Video Player", and never A again.
+        const QString aTitle = QStringLiteral("chirp_30s.mp4 — Video Player");
+        QVERIFY2(!(next ? titles.mid(1) : titles).contains(aTitle), qPrintable(titlesSeen));
+        QVERIFY2(titles.last() == QFileInfo(starting).fileName() + QStringLiteral(" — Video Player"), qPrintable(titlesSeen));
         // The race this is for: mpv was out of its idle state, opening the
         // file, past the wait for a picture.
         QVERIFY(opening);

@@ -1957,8 +1957,11 @@ void MainWindow::settleIfIdle()
 
 void MainWindow::updateTitle()
 {
-    if (m_player->isIdle() && m_loadPending)
-        return;   // the next file is starting: keep the title until it does
+    // The next file is starting: keep the title until it does. mpv need
+    // not be idle meanwhile, and its currentFile() is still the last file
+    // that loaded, even one stopped before the list did.
+    if (m_loadPending)
+        return;
     const QString file = m_player->isIdle() ? QString() : m_player->currentFile();
     setWindowTitle(file.isEmpty() ? tr("Video Player")
                                   : tr("%1 — Video Player").arg(QFileInfo(file).fileName()));
