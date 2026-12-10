@@ -1899,7 +1899,7 @@ private:
         QVERIFY2(clean, qPrintable(QStringLiteral("after Fit for %1x%2: ").arg(video.width()).arg(video.height())
                                    + describe(bars)));
         if (qEnvironmentVariableIntValue("VP_SCREEN_PIXELS"))
-            checkScreenHasNoBars(fb);
+            checkScreenHasNoBars(fb, seamPixels);
     }
 
     /// Opens `file` and waits until its picture shows.
@@ -1946,7 +1946,8 @@ private:
 
     /// The window's client area as the screen shows it, in physical pixels,
     /// once the controls have faded: no black row or column at any edge.
-    void checkScreenHasNoBars(const QSize &framebuffer)
+    /// `seam`: as blackEdges(), in screen pixels.
+    void checkScreenHasNoBars(const QSize &framebuffer, int seam = 0)
     {
         // The pointer off the window, so the controls fade.
         const QRect frame = m_window->frameGeometry();
@@ -1966,7 +1967,7 @@ private:
         EdgeBars bars;
         const bool clean = QTest::qWaitFor([&] {
             img = m_window->screen()->grabWindow(m_window->winId()).toImage().convertToFormat(QImage::Format_RGB32);
-            bars = blackEdges(img);
+            bars = blackEdges(img, seam);
             return img.size() == framebuffer && bars.total() == 0;
         }, 3000);
         if (!clean)
