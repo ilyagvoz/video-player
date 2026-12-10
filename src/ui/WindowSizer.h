@@ -156,6 +156,12 @@ public:
     /// What that Fit was computed from. For tests.
     const sizing::FitRequest &lastFitRequest() const { return m_lastRequest; }
 
+    /// The window's own minimum size (MainWindow's), not the one moved onto
+    /// an X11 window manager's resize steps for the size it has now: Fit,
+    /// the restore at start-up and a move back onto the screens keep to
+    /// this one.
+    QSize ownMinimum() const;
+
     /// The window as the user sees it, frame included, without the frame's
     /// invisible part (sizing::visiblePart()). After a Fit it lies on the
     /// screen's available area.
@@ -192,7 +198,6 @@ private:
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
-    QSize ownMinimum() const;
     QSize minimumClientSize(const QMargins &frameMargins) const;
     bool isNormal() const;
     bool isSizeFromBeforeFit() const;

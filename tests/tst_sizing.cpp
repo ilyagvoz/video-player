@@ -150,6 +150,8 @@ private slots:
     void fitNothingToDo();
     void fitTallPixels();
     void fitCommonShapesStayClose();
+    void fitCommonShapesBarFreeAtFractionalScaling_data();
+    void fitCommonShapesBarFreeAtFractionalScaling();
     void fitRandomCasesAreBarFree();
     void fitIsTheLargestBarFreeSize();
     void fitInLogicalPixelSteps_data();
@@ -657,7 +659,7 @@ void TestSizing::fitKeepsTheWholeFrameOnScreen()
             // across the free area.
             const int spareW = avail.width() - shown.width();
             const int spareH = avail.height() - shown.height();
-            QVERIFY2(spareW >= 0 && spareH >= 0 && std::min(spareW, spareH) <= kFitSearchRange, qPrintable(ctx));
+            QVERIFY2(spareW >= 0 && spareH >= 0 && std::min(spareW, spareH) <= fitSearchRange(1.0), qPrintable(ctx));
         }
     }
     // The owner's clip with a drawn 1 px frame: 1917 wide inside it, the
@@ -707,7 +709,7 @@ void TestSizing::fitTallPixels()
 
 void TestSizing::fitCommonShapesStayClose()
 {
-    // The limits stated for kFitSearchRange: for ordinary shapes, a
+    // The limits stated for fitSearchRange(): for ordinary shapes, a
     // bar-free size within 2 px of the free area's edge at 100 %, within
     // 8 px at 125 % and 150 %, on 2,000 random screens.
     const QSize shapes[] = {{1920, 1080}, {1280, 720}, {1440, 1080}, {640, 480}, {1998, 1080},
@@ -731,11 +733,85 @@ void TestSizing::fitCommonShapesStayClose()
     }
 }
 
+void TestSizing::fitCommonShapesBarFreeAtFractionalScaling_data()
+{
+    // Free areas (the video area's room on screen) where no bar-free size
+    // lay within 16 px, the search range at every scaling before, so the
+    // picture got a 1 px bar. Windows makes any window size; these are what
+    // a Windows window with its frame would get on a screen that size.
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<QSize>("free");
+    QTest::addColumn<qreal>("dpr");
+    QTest::addColumn<int>("shortfall");
+    QTest::newRow("2.39:1 at 175 %, 972 wide") << QSize(1920, 804) << QSize(972, 507) << 1.75 << 17;
+    QTest::newRow("21:9 at 175 %, 909 wide") << QSize(2560, 1080) << QSize(909, 483) << 1.75 << 18;
+    QTest::newRow("21:9 at 175 %, 1048 wide") << QSize(2048, 858) << QSize(1048, 539) << 1.75 << 17;
+    QTest::newRow("9:16 at 225 %, 1816 high") << QSize(1080, 1920) << QSize(1121, 1816) << 2.25 << 17;
+}
+
+void TestSizing::fitCommonShapesBarFreeAtFractionalScaling()
+{
+    // At 125-250 % the Fit button leaves no bar for any common video shape,
+    // on any screen: the named cases above, then random screens with a
+    // Windows frame and taskbar. The window stays as large as a bar-free
+    // one can be: the search takes the first bar-free length from the edge
+    // (fitIsTheLargestBarFreeSize proves that on small areas).
+    QFETCH(QSize, video);
+    QFETCH(QSize, free);
+    QFETCH(qreal, dpr);
+    QFETCH(int, shortfall);
+    {
+        // The free area plus the visible frame (1 px borders, 31 px title).
+        const QRect available(0, 0, free.width() + 2, free.height() + 32);
+        const Screens screens{{QStringLiteral("S"), available, available, dpr, true}};
+        const FitResult r = fit(screens, video, kWindowsFrame);
+        QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+        QVERIFY2(r.exact, qPrintable(QStringLiteral("%1x%2: bar").arg(r.videoArea.width()).arg(r.videoArea.height())));
+        const bool heightBound = double(free.width()) / free.height() >= double(video.width()) / video.height();
+        QCOMPARE(heightBound ? free.height() - r.videoArea.height() : free.width() - r.videoArea.width(), shortfall);
+    }
+
+    if (QByteArray(QTest::currentDataTag()) != "2.39:1 at 175 %, 972 wide")
+        return;
+    const QSize shapes[] = {{1920, 1080}, {1280, 720}, {3840, 2160}, {1440, 1080}, {640, 480}, {1998, 1080},
+                            {2048, 1080}, {2560, 1080}, {1920, 804}, {2048, 858}, {1920, 800}, {1920, 872},
+                            {1080, 1920}, {1080, 1350}, {1080, 1440}, {853, 480}, {1024, 576}, {720, 576}};
+    const qreal ratios[] = {1.25, 1.5, 1.75, 2.0, 2.25, 2.5};
+    QRandomGenerator g(175);
+    const int cases = 12000;
+    int worst[std::size(ratios)] = {};
+    for (int i = 0; i < cases; ++i) {
+        const int ri = i % int(std::size(ratios));
+        const qreal ratio = ratios[ri];
+        const QSize v = shapes[g.bounded(int(std::size(shapes)))];
+        // Physical monitors from 1280x720 to 7680x4320, as Qt sees them.
+        const QSize physical(g.bounded(1280, 7681), g.bounded(720, 4321));
+        const QRect geometry(0, 0, qRound(physical.width() / ratio), qRound(physical.height() / ratio));
+        const QRect available = geometry.adjusted(0, 0, 0, -g.bounded(0, 64));
+        const Screens screens{{QStringLiteral("S"), geometry, available, ratio, true}};
+        const FitResult r = fit(screens, v, kWindowsFrame);
+        const QString ctx = QStringLiteral("video %1x%2 available %3x%4 at %5 -> %6x%7")
+                                .arg(v.width()).arg(v.height()).arg(available.width()).arg(available.height())
+                                .arg(ratio).arg(r.videoArea.width()).arg(r.videoArea.height());
+        QVERIFY2(fitProblems(r, screens, v, kWindowsFrame, QMargins()).isEmpty(), qPrintable(ctx));
+        QVERIFY2(r.exact, qPrintable(ctx + QStringLiteral(": bar")));
+        const QSize room = available.size().shrunkBy(visibleFrame(kWindowsFrame, kWindowsHidden));
+        const bool heightBound = double(room.width()) / room.height() >= double(v.width()) / v.height();
+        const int left = heightBound ? room.height() - r.videoArea.height() : room.width() - r.videoArea.width();
+        QVERIFY2(left >= 0 && left <= fitSearchRange(ratio), qPrintable(ctx));
+        worst[ri] = std::max(worst[ri], left);
+    }
+    QString summary;
+    for (int ri = 0; ri < int(std::size(ratios)); ++ri)
+        summary += QStringLiteral(" %1 %: %2 px").arg(qRound(ratios[ri] * 100)).arg(worst[ri]);
+    qInfo("%d random fits bar-free; the most any gave up:%s", cases, qPrintable(summary));
+}
+
 void TestSizing::fitRandomCasesAreBarFree()
 {
     // Many random screens (scaling 100 % to 300 %), frames, chrome and
     // videos from 1:20 to 20:1. Every result lies on its screen and reaches
-    // the available area's edge within kFitSearchRange on its limiting side.
+    // the available area's edge within fitSearchRange() on its limiting side.
     // Nearly all are bar-free; the rest have a bar under one logical pixel.
     QRandomGenerator g(2026);
     const int cases = 3000;
@@ -772,7 +848,7 @@ void TestSizing::fitRandomCasesAreBarFree()
         const bool heightBound = double(maxArea.width()) / maxArea.height() >= double(video.width()) / video.height();
         const int shortfall = heightBound ? maxArea.height() - r.videoArea.height()
                                           : maxArea.width() - r.videoArea.width();
-        QVERIFY2(shortfall >= 0 && shortfall <= kFitSearchRange, qPrintable(ctx));
+        QVERIFY2(shortfall >= 0 && shortfall <= fitSearchRange(dpr), qPrintable(ctx));
         if (r.exact) {
             ++exact;
             continue;
@@ -785,7 +861,7 @@ void TestSizing::fitRandomCasesAreBarFree()
         QVERIFY2(bar >= 1 && bar <= std::ceil(dpr), qPrintable(ctx + QStringLiteral(" bar ") + QString::number(bar)));
     }
     // With shapes as extreme as 1:20 and 20:1 in the mix; for ordinary
-    // videos the share is higher (see kFitSearchRange).
+    // videos the share is higher (see fitSearchRange()).
     qInfo("%d of %d random fits are bar-free", exact, cases);
     QVERIFY(exact >= cases * 95 / 100);
 }
@@ -797,7 +873,7 @@ void TestSizing::fitIsTheLargestBarFreeSize()
     // then the other side as close to the video's shape as possible (the
     // larger on a tie). A bar-free Fit must be exactly that size; a Fit with
     // a bar is allowed only when no bar-free size lies within
-    // kFitSearchRange of the limiting side's maximum.
+    // fitSearchRange() of the limiting side's maximum.
     QRandomGenerator g(7);
     int exact = 0;
     for (int i = 0; i < 150; ++i) {
@@ -837,7 +913,7 @@ void TestSizing::fitIsTheLargestBarFreeSize()
                                 .arg(r.videoArea.width()).arg(r.videoArea.height())
                                 .arg(best.width()).arg(best.height());
         QVERIFY2(r.valid, qPrintable(ctx));
-        if (bestLimit >= limitMax - kFitSearchRange) {
+        if (bestLimit >= limitMax - fitSearchRange(dpr)) {
             QVERIFY2(r.exact, qPrintable(ctx));
             QCOMPARE(r.videoArea, best);
             ++exact;
@@ -1479,7 +1555,8 @@ void TestSizing::stepsMovedToTheFitSize()
 
     // One case by hand: 2.39:1 on 1920 x 1080 at 175 % (1097 x 617 logical),
     // openbox's frame. The full-width size is 1915 x 802 physical, an odd
-    // width; the default steps had none bar-free within 32 px.
+    // width; on the default steps the nearest bar-free size is 38 px in
+    // (with a 16 px search at fractional scaling there was none: a bar).
     FitRequest r;
     r.video = QSize(1920, 804);
     r.frameGeometry = QRect(100, 100, 500, 400);
@@ -1490,7 +1567,9 @@ void TestSizing::stepsMovedToTheFitSize()
     QVERIFY(fit.exact);
     QCOMPARE(fit.framebuffer, QSize(1915, 802));
     r.logicalPixelSteps = true;
-    QVERIFY(!fitWindowToVideo(r, laptop).exact);
+    const FitResult stepped = fitWindowToVideo(r, laptop);
+    QVERIFY(stepped.exact);
+    QCOMPARE(stepped.framebuffer, QSize(1848, 774));
     const StepOrigin origin = stepOrigin(fit.geometry.size(), wantedMinimum, 1.75, 2);
     QCOMPARE(framebufferSize(origin.base, 1.75).width() % 2, 1);
     QCOMPARE(framebufferSize(origin.base, 1.75).height() % 2, 0);
