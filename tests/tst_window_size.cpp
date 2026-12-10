@@ -1051,7 +1051,14 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
-        QCOMPARE(m_window->geometry(), fit.geometry);
+        // On a busy machine the window manager's own news of the old size
+        // (openbox, leaving full screen or maximised) can reach Qt after the
+        // Fit asked for its size, and for a moment the window reads as the
+        // old size; the Fit's own size follows. Waited for here, but only
+        // while the program's own check (kVerifyDelayMs) still waits, so
+        // what is tested below is that check.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, WindowSizer::kVerifyDelayMs - 100);
+        QCOMPARE(fitted.count(), 1);
 
         m_window->setGeometry(normalBefore);   // as the system would, late
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), normalBefore.size(), WindowSizer::kVerifyDelayMs);
@@ -1646,7 +1653,13 @@ private slots:
         m_window->fitWindowToVideo();
         QVERIFY(m_window->sizer()->fitWaitsForTrim());
         QVERIFY(slowdrive::waitUntilHeld());
-        const QSize mine = sizing::steppedMinimum(QSize(700, 450), m_window->devicePixelRatioF(), sizeStep());
+        // A size on the window manager's steps (X11 at 150 % and 175 %),
+        // which go through the window's first size (WindowSizer's base
+        // size), so it is made as asked. At 175 % on a 1600 x 1000 or
+        // 1920 x 1080 screen that first size is an odd number of physical
+        // pixels wide: steps counted from 0 gave a size cut by a pixel.
+        const QSize mine =
+            sizing::alignedSize(QSize(700, 450), m_window->baseSize(), m_window->devicePixelRatioF(), sizeStep());
         m_window->resize(mine);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
         slowdrive::letGo();
