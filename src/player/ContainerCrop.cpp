@@ -22,22 +22,35 @@ constexpr qint64 kMaxStsdBytes = 1 << 20;   // a sample description read whole
 // ms on a slow one; the walk to a track list looks at 20-50 headers).
 constexpr qint64 kFirstRead = 8 * 1024;     // from the file's start
 constexpr qint64 kReadAhead = 64 * 1024;    // at least, for any later read
+constexpr qint64 kWholeMoov = 2 << 20;      // a movie box read whole, at most
 constexpr qint64 kMaxHeld = 4 << 20;        // kept in memory at most
 
 // The file's bytes for the readers below, read ahead and kept in memory.
 // The first read takes the file's first 8 KiB: the whole header region of
 // most files (FFmpeg's, and mkvmerge's after its 4 KB of reserved space).
-// Past it, a read for bytes not held takes 64 KiB from there, but never
-// past the region's end: an MP4's movie box ("moov") once it is found, a
-// Matroska file's segment. Until a region is set, a read past the first
-// 8 KiB takes only what is asked for (a box's header), or, within the
-// file's last 64 KiB, the rest of the file: where a movie box comes last,
-// that is the movie box. So an MP4 or Matroska file's headers take one or
-// two reads (three for an MP4 whose movie box lies past the first 8 KiB
-// and is not the file's end), and an MP4's reader asks the drive for
-// nothing of the media past the first 8 KiB: on a share that goes silent
-// part-way, it waits no sooner than mpv, which reads the movie box whole
-// as it opens the file.
+// Past it, a read for bytes not held takes what follows them too, up to
+// the end of the region the reader walks (setRegion), and 64 KiB at most
+// unless the region says more:
+// - MP4: until the movie box ("moov") is found, a read takes only what is
+//   asked for (a box's header), or, within the file's last 64 KiB, the
+//   rest of the file: where a movie box comes last, that is the movie
+//   box. Once found, the movie box is the region, and one of up to 2 MiB is
+//   read whole, so a video track behind a large sound track costs no read
+//   of its own; a larger one is read 64 KiB at a time.
+// - Matroska: inside the track list, a read goes no further than its end.
+//   Between the segment's elements, no further than the element that the
+//   seek head names next after the track list (the track list ends there
+//   at the latest), or the segment's end.
+// So an MP4 or Matroska file's headers take one or two reads; three where
+// the movie box starts past the first 8 KiB, but not in the file's last
+// 64 KiB; more only where a movie box over 2 MiB holds its video track
+// past its first 64 KiB. Nothing of an MP4's media past the first 8 KiB
+// is read, nor of a Matroska file's but where its track list starts past
+// the first 8 KiB and the seek head names nothing between it and the
+// first cluster (mkvmerge's files with a long title), or comes after a
+// cluster: there, up to 64 KiB of the cluster, which mpv reads next. On a
+// share that goes silent part-way, the reader so waits no sooner than mpv,
+// which reads the movie box or the track list whole as it opens the file.
 class Reader
 {
 public:
@@ -45,8 +58,13 @@ public:
 
     qint64 size() const { return m_size; }
 
-    /// Later reads read ahead no further than `end`.
-    void setRegion(qint64 end) { m_region = qBound<qint64>(0, end, m_size); }
+    /// Later reads read ahead no further than `end`, and `ahead` bytes at
+    /// most.
+    void setRegion(qint64 end, qint64 ahead = kReadAhead)
+    {
+        m_region = qBound<qint64>(0, end, m_size);
+        m_ahead = ahead;
+    }
 
     /// Up to `len` bytes at `at`, none at or past `limit` (the end of what
     /// holds them): fewer where the file ends or a read fails.
@@ -75,7 +93,7 @@ private:
         if (from == 0 && m_held.isEmpty())
             ahead = kFirstRead;
         else if (m_region >= 0)
-            ahead = qMin(kReadAhead, m_region - from);
+            ahead = qMin(m_ahead, m_region - from);
         else if (m_size - from <= kReadAhead)
             ahead = m_size - from;   // the file's tail
         const qint64 to = qMin(m_size, qMax(needEnd, from + ahead));
@@ -100,6 +118,7 @@ private:
     QIODevice &m_file;
     const qint64 m_size;
     qint64 m_region = -1;  // where read-ahead ends; -1: not known yet
+    qint64 m_ahead = kReadAhead;   // how far it goes at most
     QByteArray m_held;     // the file's bytes from m_heldAt on
     qint64 m_heldAt = 0;
 };
@@ -368,7 +387,10 @@ Crop mp4(Reader &file)
     const std::optional<Box> moov = findChild(file, 0, size, "moov", budget);
     if (!moov)
         return {};
-    file.setRegion(moov->end);
+    // A movie box of up to 2 MiB is read whole: mpv reads all of it as it
+    // opens the file, and the video track may lie behind a large sound
+    // track's tables.
+    file.setRegion(moov->end, moov->end - moov->start <= kWholeMoov ? kWholeMoov : kReadAhead);
     for (qint64 at = moov->body; budget-- > 0;) {
         const std::optional<Box> trak = findChild(file, at, moov->end, "trak", budget);
         if (!trak)
@@ -411,19 +433,26 @@ Crop matroska(Reader &file)
     if (!segment || segment->id != kSegment)
         return {};
     const qint64 end = segment->end(size);
-    file.setRegion(end);
     std::optional<qint64> tracksAt;   // as the seek head gives it
+    qint64 afterTracks = end;         // the next element it names after that
     for (qint64 at = segment->body; budget-- > 0;) {
+        // Between the segment's elements, read ahead no further than the
+        // element that the seek head names next after the track list: the
+        // track list ends there at the latest, and the media comes later.
+        const qint64 upTo = tracksAt && at <= *tracksAt ? afterTracks : end;
+        file.setRegion(upTo);
         const std::optional<Element> e = elementAt(file, at, end);
         if (!e)
             break;
         if (e->id == kTracks) {
             if (e->size == kUnknownSize)
                 return {};
+            file.setRegion(qMin(e->end(end), upTo));   // its track entries, and no further
             return matroskaTracks(file, e->body, e->end(end), budget);
         }
         if (e->id == kSeekHead && e->size != kUnknownSize && !tracksAt) {
             // Seek entries: an element's ID and where it starts in the segment.
+            QList<qint64> named;
             for (qint64 in = e->body; in < e->end(end) && budget-- > 0;) {
                 const std::optional<Element> seek = elementAt(file, in, e->end(end));
                 if (!seek || seek->size == kUnknownSize)
@@ -443,8 +472,15 @@ Crop matroska(Reader &file)
                         position = readUnsigned(file, *f);
                     s = f->end(in);
                 }
-                if (id == kTracks && position && *position < quint64(end - segment->body))
-                    tracksAt = segment->body + qint64(*position);
+                if (position && *position < quint64(end - segment->body)) {
+                    named.append(segment->body + qint64(*position));
+                    if (id == kTracks)
+                        tracksAt = named.last();
+                }
+            }
+            for (const qint64 p : std::as_const(named)) {
+                if (tracksAt && p > *tracksAt)
+                    afterTracks = qMin(afterTracks, p);
             }
         }
         if (e->id == kCluster || e->size == kUnknownSize) {
