@@ -171,6 +171,7 @@ private slots:
     {
         qApp->removeEventFilter(m_external);
         m_window.reset();
+        m_external = nullptr;   // was the window's child
     }
 
     // Files given at launch become the playlist in the order given, and the

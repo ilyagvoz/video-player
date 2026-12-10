@@ -38,6 +38,7 @@
 #include <QListView>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPointer>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
@@ -1001,6 +1002,51 @@ private slots:
         QVERIFY(m_window->isVisible());
         item("&File", "Close Window")->trigger();
         QTRY_VERIFY(!m_window->isVisible());
+    }
+
+    // Close Window and Minimize act on the window in front, as on any Mac.
+    // On a Mac the About box doesn't block the player (Qt shows it
+    // modeless there): with it in front, Cmd+W closes the box and leaves
+    // the player playing, and Cmd+M minimizes neither (the box has no
+    // minimize button, and the player isn't the window in front).
+    void macWindowKeysActOnTheWindowInFront()
+    {
+        QMenuBar bar;
+        m_window->fillMenuBar(&bar);
+        QAction *closeWindow = nullptr;
+        QAction *minimize = nullptr;
+        for (QAction *m : bar.actions()) {
+            for (QAction *a : m->menu()->actions()) {
+                if (a->text() == QLatin1String("Close Window"))
+                    closeWindow = a;
+                else if (a->text() == QLatin1String("Minimize"))
+                    minimize = a;
+            }
+        }
+        QVERIFY(closeWindow && minimize);
+        // As qmessagebox.cpp builds the About box on a Mac: modeless, with
+        // a title and a close button only.
+        auto *box = new QMessageBox(QMessageBox::Information, QStringLiteral("About Video Player"), QStringLiteral("x"),
+                                    QMessageBox::NoButton, m_window.get(),
+                                    Qt::WindowTitleHint | Qt::WindowSystemMenuHint);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        const QPointer<QMessageBox> guard(box);
+        box->show();
+        QVERIFY(QTest::qWaitForWindowExposed(box));
+        box->activateWindow();
+        box->windowHandle()->requestActivate();
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget *>(box));
+
+        minimize->trigger();
+        QTest::qWait(300);
+        QVERIFY2(!m_window->isMinimized(), "Cmd+M in the About box minimized the player");
+        QVERIFY(guard && !guard->isMinimized());
+
+        closeWindow->trigger();
+        QTRY_VERIFY(!guard);
+        QTest::qWait(300);
+        QVERIFY2(m_window->isVisible(), "Cmd+W in the About box closed the player");
     }
 
     void nowPlayingShowsPlaceInList()

@@ -191,6 +191,9 @@ protected:
 private:
     void createActions();
     QMenu *buildContextMenu();
+    /// The window that has the keyboard (the player, or a box of its own
+    /// such as About); the player when none has.
+    QWidget *windowInFront();
     void layoutOverlays();
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
