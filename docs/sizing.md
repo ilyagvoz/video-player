@@ -501,7 +501,11 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     and only for those sizes: the normal size from before the Fit, the
     full-screen or maximised size, or a frame filling the free screen area
     (2 px of slack for rounding). A move, or a resize to any other size,
-    even within those 0.4 s, is the user's and is kept.
+    even within those 0.4 s, is the user's and is kept. Also once if the
+    window kept the fitted size but its frame has changed since the Fit
+    measured it: an X11 window manager (openbox) draws no side or bottom
+    border on a maximised window and may give them back only after the
+    Fit, which then left the window 1-3 px past the screen's edges.
   - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
     the window in steps of one logical pixel, which are 2 physical pixels
     there, and the window manager cuts any other size down by a pixel: a bar
