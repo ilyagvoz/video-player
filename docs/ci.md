@@ -25,12 +25,27 @@ and runs there: CI's package list installs `pulseaudio` and
 `pulseaudio-utils`, which it needs. Without them it reports itself
 skipped.
 
-Both run on pushes to `main`, on pull requests, and by hand (Actions tab →
-the workflow → **Run workflow**). A change that touches only documentation
-(`*.md` at the top, `docs/`, any `README.md`) starts neither. A newer push
-cancels the older run on the same branch.
+Both run on pushes to `main` and by hand (Actions tab → the workflow →
+**Run workflow**). On a pull request CI always runs; the format check only
+when the pull request changes what decides how a file of some format plays:
+`src/player/`, `src/main.cpp`, `src/ui/MainWindow.*`, `src/third_party/`,
+the CMake files, `tests/formats/`, `formats.yml` or
+`scripts/ci/apt-install.sh` (the list is in `formats.yml`). A change
+elsewhere that stops files playing at all fails CI's own whole-app tests
+(`app_quit_clean`, `app_hevc_decodes`). Half of the 30 pull requests before
+10 December 2026 would have skipped it, about 2.5 runner minutes each. A
+change that touches only documentation (`*.md` at the top, `docs/`, any
+`README.md`) starts neither. A newer push cancels the older run on the same
+branch.
 
 ## How long a run takes
+
+On 10 December 2026, with many more tests than below, the CI job took
+2 min 4 s-3 min 47 s (11 runs: apt 32-50 s, build 9-66 s with 60-88 %
+compiler-cache hits, tests 70-92 s, the longest being `tst_window_size_1of2`
+at about 75 s) and the format check 2 min 24 s-2 min 48 s. A full Debug
+build takes about 39 MB of compiler cache, so its 200 MB limit holds about
+five builds: the misses are files that changed, not a cache too small.
 
 Measured on GitHub on 6 December 2026 (pull request 23, before the newest
 tests from `main` were merged into it), job time from start to end. Before
