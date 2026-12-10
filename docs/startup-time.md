@@ -187,6 +187,26 @@ is shown to find that file's picture when it does play),
 `launchedFileIsAskedForAtOnce` reads the real app's timing log. Each was
 seen to fail with its part of the change taken out.
 
+Three safeguards that only matter when mpv or the disk is slow have tests
+of their own that make that happen every time; each fails, 10 runs in 10,
+with its safeguard taken out:
+
+- `fileOpenedAheadNeverLooksPausedWhileMpvCatchesUp`: pause is left
+  unread until mpv says it is back as it was. mpv keeps, for the window,
+  the last pause its core read, so a core still busy (opening the sound
+  device) says "paused" when the window starts reading again: about one
+  run in two with the newest mpv, never seen with Ubuntu's 0.37, though
+  its code works the same way. A test-only hook holds that step back
+  (`MpvPlayer::holdPauseBackForTests()`).
+- `muteWhileAFileWaitsForItsBatchIsKept`: mpv says a change only once, so
+  whatever it said while a file was opened ahead goes with that file when
+  it is dropped. The window asks mpv afresh for everything it watches once
+  that file is gone, or a Mute pressed during the wait would never show.
+- `folderAmongFilesOpenedTogetherHoldsNothingBack`: a folder in the batch
+  is read in the background, seconds on a network drive. The file opened
+  ahead is let go as the batch opens (`ExternalOpen::flush()`), so mpv's
+  reports aren't held back for as long as the reading takes.
+
 ## What could still be faster
 
 - **The wait itself** (0.1 s after the window, or until 0.3 s after the
