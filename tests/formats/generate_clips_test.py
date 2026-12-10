@@ -17,12 +17,13 @@ scripts, so this runs without FFmpeg:
 - one that hangs on every clip: the run stops after --max-stuck stuck calls
   and fails, the clips not tried listed as skipped.
 - one whose child leaves its process group and holds the output pipe open:
-  the run still ends within seconds, naming the clip, without a traceback.
+  the run still ends within seconds, naming the clip, without a traceback
+  (and the test checks that the child really escaped the kill).
 - one that exits 0 with part of the file written while its child still
   holds the pipe: both tries count as stuck, and the clip is not made.
 
 The stand-ins are POSIX shell scripts, so on Windows this checks nothing and
-says so.
+says so in a "SKIP: " line, which the PC's summary shows as not tested.
 
 Usage: generate_clips_test.py     (exit 0 when every case holds)
 """
@@ -59,10 +60,14 @@ if [ "$MODE" = exits0 ]; then
     exit 0
 fi
 if [ "$MODE" = escape ]; then
-    # A child that leaves the process group, so the kill misses it, and
-    # holds the output pipe open; the stand-in itself hangs too.
-    setsid sleep 600 &
-    echo "$!" > "$MARK"
+    # A child that leaves the process group (a session of its own, by
+    # Python's os.setsid: macOS has no setsid command), so the kill misses
+    # it, and holds the output pipe open; it writes its pid to MARK once it
+    # has left. The stand-in itself hangs too.
+    "$PY" -c 'import os, sys, time
+os.setsid()
+open(sys.argv[1], "w").write(str(os.getpid()))
+time.sleep(600)' "$MARK" &
     sleep 600
 fi
 if [ "$MODE" = hang ] || { [ "$MODE" = once ] && [ ! -e "$MARK" ]; }; then
@@ -107,7 +112,7 @@ def run_tool(work, mode, *extra):
     for f in (pids, mark):
         if os.path.exists(f):
             os.remove(f)
-    env = dict(os.environ, MODE=mode, PIDS=pids, MARK=mark)
+    env = dict(os.environ, MODE=mode, PIDS=pids, MARK=mark, PY=sys.executable)
     start = time.monotonic()
     try:
         p = subprocess.run([sys.executable, "-I", TOOL, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
@@ -132,7 +137,9 @@ def run_tool(work, mode, *extra):
 
 def main():
     if os.name != "posix":
-        print("skip: the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system")
+        # "SKIP: " as the local builds' summaries read it (scripts/local/test-notes.py,
+        # build-macos.sh's NOTES_AWK): this test then shows as not tested, never as passed.
+        print("SKIP: the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system")
         return 0
     work = tempfile.mkdtemp(prefix="vp-genclips-")
     try:
@@ -199,12 +206,22 @@ def main():
         rc, log, took, man, started, left = run_tool(work, "escape", "--only", "mp4_h264_aac",
                                                      "--call-limit", "1", "--max-stuck", "1")
         mark = os.path.join(work, "mark-escape")
+        escaped = None
         if os.path.exists(mark):
             with open(mark) as f:
                 try:
-                    os.kill(int(f.read().strip()), 9)
-                except (ValueError, OSError):
+                    escaped = int(f.read().strip())
+                except ValueError:
                     pass
+        # The case is real only if the child did leave the group: it outlived the kill.
+        outlived = escaped is not None and alive(escaped)
+        if escaped is not None:
+            try:
+                os.kill(escaped, 9)
+            except OSError:
+                pass
+        expect("pipe held open by an escaped child: the child really left the process group "
+               "(it outlived the kill)", outlived, "pid %s" % escaped)
         expect("pipe held open by an escaped child: the run fails within seconds, naming the clip",
                rc == 1 and took < 15 and "FFmpeg call for mp4_h264_aac still running after 1 s" in log
                and "Traceback" not in log, "exit %s, %.1f s\n%s" % (rc, took, log))

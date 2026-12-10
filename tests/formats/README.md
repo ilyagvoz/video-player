@@ -16,8 +16,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
    time limit (`--call-limit`, 30 s; the slowest clip takes about 2 s on CI
    and at most 8.4 s on a heavily loaded machine): a stuck call is killed, named, and tried once more, and a
    clip still not made fails the run the same way. After 3 stuck calls
-   (`--max-stuck`) it stops and fails, so a hung FFmpeg costs 90 s at most,
-   never the job's whole time.
+   (`--max-stuck`) it stops and fails, so a hung FFmpeg costs about
+   105 s at most (3 × 30 s, plus 5 s each when something it started holds
+   its output open), never the job's whole time.
 2. **Play them in the real app.** `play_clips.py` starts the built
    `VideoPlayer` once per file, as a user would open a file, with
    `--exit-on-end` (the app quits at the end, exit code 1 if it couldn't
