@@ -9,7 +9,9 @@
 #include <mutex>
 
 #ifdef Q_OS_WIN
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFileInfo>
 #include <qt_windows.h>
 #endif
 
@@ -30,8 +32,12 @@ std::mutex g_fileLock;
 // "Qt started" line of five). A handle with FILE_APPEND_DATA and no
 // FILE_WRITE_DATA has Windows put every write at the file's end as it is
 // at that moment (as O_APPEND does on Linux and macOS, where QFile uses
-// it), and each line goes out in one WriteFile call, so it lands whole.
+// it), and each line goes out in one WriteFile call. Under Wine, lines that
+// copies wrote at the same moment still mixed (tests/tst_startup_trace.cpp),
+// so a mutex named after the log, shared by every copy, also lets one line
+// go at a time.
 HANDLE g_handle = INVALID_HANDLE_VALUE;
+HANDLE g_writeTurn = nullptr;   // the named mutex; null if it couldn't be made
 #else
 std::unique_ptr<QFile> g_file;   // VP_STARTUP_LOG, if set (O_APPEND)
 #endif
@@ -59,10 +65,18 @@ void begin()
                                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return;
+    // The same log, however its path is written: the same name.
+    const QByteArray id = QCryptographicHash::hash(
+        QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath()).toLower().toUtf8(), QCryptographicHash::Sha1).toHex();
+    const QString name = QStringLiteral("Local\\vp-startup-log-") + QString::fromLatin1(id);
+    const HANDLE turn = CreateMutexW(nullptr, FALSE, reinterpret_cast<const wchar_t *>(name.utf16()));
     const std::lock_guard<std::mutex> lock(g_fileLock);
     if (g_handle != INVALID_HANDLE_VALUE)
         CloseHandle(g_handle);
+    if (g_writeTurn)
+        CloseHandle(g_writeTurn);
     g_handle = handle;
+    g_writeTurn = turn;
 #else
     auto file = std::make_unique<QFile>(path);
     if (!file->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
@@ -95,8 +109,14 @@ void mark(const char *step, const QString &detail)
         if (g_handle != INVALID_HANDLE_VALUE) {
             // Windows line ends, as QFile's Text mode wrote them before.
             const QByteArray out = "vp.startup: " + line + "\r\n";
+            // Wait a little for the turn at most: a copy that died holding
+            // it (WAIT_ABANDONED hands it on) or a stuck one never stops
+            // this one's start.
+            const DWORD waited = g_writeTurn ? WaitForSingleObject(g_writeTurn, 1000) : WAIT_FAILED;
             DWORD written = 0;
             WriteFile(g_handle, out.constData(), DWORD(out.size()), &written, nullptr);
+            if (waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED)
+                ReleaseMutex(g_writeTurn);
         }
 #else
         if (g_file) {
