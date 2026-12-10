@@ -38,11 +38,11 @@ start to end. GitHub's runner for this repository has 4 cores
 
 | Step | CI, before | CI, snapshot made | CI, snapshot unpacked | Formats, before | Formats, snapshot made | Formats, snapshot unpacked |
 |---|---|---|---|---|---|---|
-| Restore the snapshot | - | - | 2 s | - | - | 9 s |
-| Install the packages | 33-57 s | 64 s (apt 54 s, snapshot 10 s) | 2 s | 43-55 s | 46 s (apt 38 s, snapshot 8 s) | 1 s |
-| Build (formats: also make the clips) | 20-59 s | 24 s | 62 s | 16-36 s | 13 s | 29 s |
-| Tests (CI) / play every clip (formats) | 90-119 s | 97 s | 113 s | 70-84 s | 70 s | 70 s |
-| **Whole job** | **2 min 37 s-3 min 56 s** | **3 min 43 s** | **3 min 11 s** | **2 min 26 s-3 min 4 s** | **2 min 23 s** | **2 min 7 s** |
+| Restore the snapshot | - | - | 2 s | - | - | 1-9 s |
+| Install the packages | 33-57 s | 64-73 s (apt 54-63 s, snapshot 10 s) | 2 s | 43-55 s | 46 s (apt 38 s, snapshot 8 s) | 1-2 s |
+| Build (formats: also make the clips) | 20-59 s | 24 s | 62 s | 16-36 s | 13 s | 17-29 s |
+| Tests (CI) / play every clip (formats) | 90-119 s | 97-98 s | 113 s | 70-84 s | 70 s | 70-77 s |
+| **Whole job** | **2 min 37 s-3 min 56 s** | **3 min 40 s-3 min 43 s** | **3 min 11 s** | **2 min 26 s-3 min 4 s** | **2 min 23 s** | **1 min 47 s-2 min 7 s** |
 
 "Before" is `main` and the pull requests of 10 December (#203-#205, and
 `main` after #205, whose CI job took 3 min 56 s). The build takes longer when
