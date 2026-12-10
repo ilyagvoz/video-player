@@ -89,6 +89,10 @@ Linux is built for quick checks; Windows and macOS are the targets.
 
 ## Tests
 
+`scripts/local/test.ps1` (Windows) and `scripts/local/test.sh` (Linux, macOS)
+build and run a lite set in seconds, or everything with `-Full` or `--full`.
+[CLAUDE.md](CLAUDE.md) says when to use which.
+
 `ctest` runs four Qt Test programs. They need no display:
 
 - `tst_player` drives the real libmpv headless (no window, no sound) on small

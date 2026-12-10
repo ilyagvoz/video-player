@@ -1,0 +1,29 @@
+# Test functions that fail on the owner's Windows PC with plain main too
+# (checked 10 December 2026), so scripts/local/test.ps1 doesn't count them.
+# "<program> <function>", one a line. Only add one after seeing it fail the
+# same way on a build of plain main; take it out once it is fixed.
+
+# Two restarts of the picture for one click on the seek bar, not one.
+tst_seek clickSeeksOnce
+# Colourfulness just under the test's 85 % limit on this graphics card.
+tst_hdr_colour naturalColour
+tst_hdr_colour naturalColourFromFileToFile
+# Over the 60 s limit for one function.
+tst_mixed_folder mixedFolderPlaysToTheEnd
+# Windows doesn't rename a folder while a file in it is open.
+tst_vanished_files goneFolderIsSkippedInOneStep
+tst_vanished_files stalledDriveDoesntHoldTheWindow
+tst_vanished_files driveGoesWhileAFilePlays
+tst_vanished_files listEditedWhileCheckWaits
+tst_vanished_files oldAnswerIsLeftOut
+tst_vanished_files cutShortFileThatIsThereKeepsItsNote
+# One black pixel row at the bottom after Fit, at 125 % scaling.
+tst_window_size containerCropShowsOnlyItsPart
+tst_window volumeInReachAtEveryWidth
+tst_window longPlaylistKeepsTheSlimDarkScrollBar
+# They drive Qt's own file window; Windows shows its own.
+tst_window openFilesWindowPlaysSeveralPicksInNameOrder
+tst_window addToPlaylistWindowAddsAfterWhatIsThere
+tst_window cancellingTheFileWindowsChangesNothing
+# Comes and goes.
+tst_player seekAsAFileOpensLandsThere

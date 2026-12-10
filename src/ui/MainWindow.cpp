@@ -704,9 +704,8 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
         return;
     const bool empty = m_playlist->count() == 0 && m_pending.empty() && !isReadingFolders();
     const int current = m_playlist->currentIndex();
-    if (m_fillFromFolder && !m_exitOnEnd && paths.size() == 1) {
-        // One file that is in the list already (its folder came with the
-        // first): play it there rather than list it twice.
+    bool elsewhere = false;   // in another folder than what plays
+    if (m_fillFromFolder && !m_exitOnEnd && !empty) {
         const QUrl url(paths.first());
         const QString path = QDir::cleanPath(
             QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : paths.first()));
@@ -715,14 +714,21 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
 #else
         constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
 #endif
-        for (int row = 0; row < m_playlist->count(); ++row) {
+        // One file that is in the list already (its folder came with the
+        // first): play it there rather than list it twice.
+        for (int row = 0; paths.size() == 1 && row < m_playlist->count(); ++row) {
             if (m_playlist->fileAt(row).compare(path, cs) == 0) {
                 playRow(row);
                 return;
             }
         }
+        // A video of another folder, or a folder: a new list. By the names
+        // alone, as the drive may be slow to answer.
+        const auto folderOf = [](const QString &file) { return file.left(file.lastIndexOf(QLatin1Char('/'))); };
+        elsewhere = !media::hasMediaExtension(path) || current < 0
+                    || folderOf(QDir::cleanPath(m_playlist->fileAt(current))).compare(folderOf(path), cs) != 0;
     }
-    if (empty)
+    if (empty || elsewhere)
         addPaths(paths, true, -1, false, order);
     else if (current >= 0)
         addPaths(paths, false, current + 1, true, order);
@@ -820,8 +826,8 @@ void MainWindow::classify(AddRequest &request)
         return;
     const quint64 look = ++m_lastLook;
     FolderScan::LookOptions options;
-    options.folder = m_fillFromFolder && !m_exitOnEnd && request.paths.size() == 1 && !isReadingFolders()
-                     && (request.replace || m_playlist->isEmpty());
+    options.folder = m_fillFromFolder && !m_exitOnEnd && request.paths.size() == 1
+                     && (request.replace || (m_playlist->isEmpty() && !isReadingFolders()));
     options.biggestFirst = sortsBySize();
     const std::optional<FolderScan::Look> answer =
         FolderScan::look(request.paths, request.order, options, kLookWaitMs, this,
@@ -2012,8 +2018,13 @@ void MainWindow::updatePictureState()
     } else if (nothingLoaded()) {
         m_empty->showWelcome();
         m_empty->show();
-    } else if (m_player->isIdle()) {
-        // A file is starting: keep what is shown until it does.
+    } else if (m_player->isIdle() || m_loadPending) {
+        // A file is starting: keep what is shown until it does. mpv need
+        // not be idle meanwhile: Next stops the file before, and while the
+        // next one opens (a second and more on a slow network drive) mpv
+        // isn't idle, and the file before has no picture if its own hadn't
+        // come yet. That isn't a file of sound alone: its name, as one,
+        // would stand until the next file plays, or the list stops.
     } else if (picture || m_pictureTimer->isActive()) {
         m_empty->hide();
     } else {

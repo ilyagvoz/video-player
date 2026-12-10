@@ -1585,6 +1585,99 @@ private slots:
         QCOMPARE(title->text(), QStringLiteral("Can't play Show S01E02.mp4"));
     }
 
+    void aFileSlowToStartDoesNotShowTheOneBeforeOnScreen_data()
+    {
+        QTest::addColumn<bool>("damaged");
+        QTest::newRow("plays") << false;
+        QTest::newRow("damaged, last") << true;
+    }
+    void aFileSlowToStartDoesNotShowTheOneBeforeOnScreen()
+    {
+        // A starts, and Next is pressed before its picture is shown (at
+        // once, or on a busy computer); the next file, the last, is on a
+        // network drive that takes a second and more to answer (a NAS
+        // waking its disks). While mpv opens it, longer than the window
+        // waits for a new file's picture (0.6 s), the screen must not give
+        // A's name as if A played on as sound alone (the card an audio file
+        // gets): it stays as it was, as while any file starts, until the
+        // file plays, or, damaged, until the list stops and says it can't
+        // be played. That card stood until a moment after the failure was
+        // known, so a look at the screen then read A's name.
+        QFETCH(bool, damaged);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/chirp_30s.mp4");   // picture and sound
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString last = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(last, kData + QStringLiteral("/clip_160x90.mp4")));
+        if (damaged) {
+            QFile file(last);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        MpvPlayer *player = m_window->player();
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        // What the screen says, each time it changes, from Next on: a
+        // title, or nothing (the video area, black while a file starts).
+        QStringList shown;
+        const auto look = [&] {
+            const QString now = empty->isVisible() ? title->text() : QStringLiteral("(no card)");
+            if (shown.isEmpty() || shown.last() != now)
+                shown.append(now);
+        };
+        QTimer watch;
+        watch.setInterval(5);
+        connect(&watch, &QTimer::timeout, this, look);
+        slowdrive::Scope drive;
+        bool pressed = false;
+        bool hadPicture = false;
+        // Next, the moment A has loaded, with its picture not shown yet. On
+        // a busy computer mpv may not have set up its picture by the time
+        // it hears of Next, and then never does: A's video is switched off
+        // here for that, and on again for the next file.
+        player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+        const QMetaObject::Connection next = connect(player, &MpvPlayer::fileLoaded, this, [&](const QString &path) {
+            if (pressed || !holdmpv::sameFile(path, a))
+                return;
+            pressed = true;
+            hadPicture = player->videoSize().isValid();
+            slowdrive::hold(share.path(), kHeldLookMs);
+            m_window->playNext();
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+            look();
+            watch.start();
+        });
+        m_window->openFiles({a, last});
+        QTRY_VERIFY_WITH_TIMEOUT(pressed, 10000);
+        disconnect(next);
+        QVERIFY(!hadPicture);
+        QVERIFY(slowdrive::waitUntilHeld());
+        // Past the window's wait for a picture, with mpv still opening the
+        // file.
+        QTest::qWait(1200);
+        QVERIFY(!player->isIdle());
+        slowdrive::letGo();
+        if (damaged) {
+            QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == QStringLiteral("Can't play Show S01E02.mp4"),
+                                     10000);
+        } else {
+            QVERIFY(untilLoaded(*player, last));
+            QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+            QTest::qWait(700);   // past the wait for a picture again
+        }
+        look();
+        watch.stop();
+        slowdrive::reset();
+        const QString screens = shown.join(QStringLiteral(" -> "));
+        QVERIFY2(!shown.contains(QStringLiteral("chirp_30s.mp4")), qPrintable(screens));
+        const QStringList expected = damaged ? QStringList({QStringLiteral("(no card)"), QStringLiteral("Can't play Show S01E02.mp4")})
+                                             : QStringList({QStringLiteral("(no card)")});
+        QVERIFY2(shown == expected, qPrintable(screens));
+    }
+
     void aLateFailureIsNotReportedOverANewList()
     {
         // A plays; the next file, on a network drive that is slow to
