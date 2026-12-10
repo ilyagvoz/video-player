@@ -458,9 +458,11 @@ if(VP_UI_TESTS)
     endif()
 
     # The window-size rules at display scaling: 125 % and 150 % (common on
-    # Windows laptops), 175 %, and 200 % (a Retina Mac). A few cases each:
-    # Fit leaves no bar, checked on the screen's own pixels (also for phone
-    # video turned by its metadata, and at 150 %, where the window manager
+    # Windows laptops), 175 %, and 200 % (a Retina Mac), on a 1920 x 1080
+    # screen, the panel of most laptops set to 150 % or 175 %. A few cases
+    # each: Fit leaves no bar on 2.39:1, 16:9, 4:3 and portrait video, as
+    # large as on Windows and macOS, checked on the screen's own pixels (also
+    # for phone video turned by its metadata, and at 150 %, where the window manager
     # sizes windows in 2 px steps, for a list of turned, plain and
     # non-square-pixel video: about 11 s more); the fitted size
     # comes back after a restart; and a restart at another scaling keeps the
@@ -479,7 +481,10 @@ if(VP_UI_TESTS)
         set(test "tst_window_size_at_${scale}x")
         set(extra "")
         if(scale STREQUAL "1.5")
-            set(extra playlistOfTurnedAndPlainVideo)
+            set(extra playlistOfTurnedAndPlainVideo fitAtTheMinimumSizeIsRememberedAcrossRestarts)
+        endif()
+        if(scale STREQUAL "1.75")
+            set(extra fitAtTheMinimumSizeIsRememberedAcrossRestarts)
         endif()
         # At 200 % a fitted phone video's window is the narrowest Fit makes
         # (about 270 px here): the volume pop-up still opens inside it. And
@@ -493,11 +498,12 @@ if(VP_UI_TESTS)
         add_test(NAME ${test}
                  COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
                          $<TARGET_FILE:tst_window_size>
-                         "fitGivesABarFreeWindow:2.39:1 film" "fitGivesABarFreeWindow:portrait phone video"
+                         "fitGivesABarFreeWindow:2.39:1 film" "fitGivesABarFreeWindow:4K 16:9, larger than the screen"
+                         "fitGivesABarFreeWindow:DVD with tall pixels" "fitGivesABarFreeWindow:portrait phone video"
                          "fitGivesABarFreeWindow:phone video, turned 270 degrees" ${extra}
                          fitIsRememberedAcrossRestarts restoreAtAnotherScalingKeepsPhysicalSize)
         set_tests_properties(${test} PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox"
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
             TIMEOUT 120 COST 50)
     endforeach()
     # The 150 % one is the longest (about 20 s, mostly waiting): started

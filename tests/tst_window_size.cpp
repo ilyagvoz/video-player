@@ -553,8 +553,7 @@ private slots:
 #endif
         const int slackW = available.width() - visible.width();
         const int slackH = available.height() - visible.height();
-        // With size steps (X11 at 150 % and 175 %) Fit looks twice as far.
-        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange * sizeStep(),
+        QVERIFY2(std::min(slackW, slackH) <= sizing::kFitSearchRange,
                  qPrintable(QStringLiteral("not as large as the screen allows: %1 px spare across, %2 down")
                                 .arg(slackW).arg(slackH)));
 
@@ -563,6 +562,14 @@ private slots:
         QCOMPARE(fb, fit.framebuffer);
         QVERIFY(fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fb, m_window->player()->videoSourceHeight()));
+        // ... and as large as on Windows and macOS, which make any size: on
+        // X11 at 150 % and 175 % the window manager's resize steps are moved
+        // to the size Fit picks, so they cost it nothing. (Fit once kept to
+        // the default steps: a smaller window at 150 %, and at 175 % on a
+        // 1920 x 1080 screen no bar-free 2.39:1 size within reach at all.)
+        sizing::FitRequest anySize = m_window->sizer()->lastFitRequest();
+        anySize.logicalPixelSteps = false;
+        QCOMPARE(fit.videoArea, sizing::fitWindowToVideo(anySize, sizing::currentScreens()).videoArea);
         qInfo("Fit %s: window %dx%d, video area %dx%d physical", qPrintable(file), m_window->width(),
               m_window->height(), fb.width(), fb.height());
 
@@ -1915,6 +1922,34 @@ private slots:
         QCOMPARE(m_window->geometry(), restored);
     }
 
+    // A Fit at the window's minimum size (a very wide strip: its height is
+    // the minimum) comes back as it was after a restart. On X11 at 150 % and
+    // 175 % that height, 150, is an odd number of physical pixels, which the
+    // window manager makes only on steps moved to it: the restart must not
+    // round it up to the minimum moved for the steps of the window's first
+    // size (152 at 150 %).
+    void fitAtTheMinimumSizeIsRememberedAcrossRestarts()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_3200x40.mp4", {3200, 40}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid);
+        QCOMPARE(fit.geometry.height(), m_window->sizer()->lastFitRequest().minimumSize.height());
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        qInfo("Fit at the minimum height: %dx%d, %dx%d physical", fit.geometry.width(), fit.geometry.height(),
+              qRound(fit.geometry.width() * m_window->devicePixelRatioF()),
+              qRound(fit.geometry.height() * m_window->devicePixelRatioF()));
+        m_window->sizer()->flush();
+        cleanupWindow();
+
+        STEP(openWindow());
+        STEP(checkRestoredAfterFit(fit, m_window->geometry()));
+    }
+
 private:
     /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
     /// test function too.
@@ -2277,15 +2312,23 @@ private:
     /// `seam`: as blackEdges(), in screen pixels.
     void checkScreenHasNoBars(const QSize &framebuffer, int seam = 0)
     {
-        // The pointer off the window, so the controls fade.
+        // The pointer off the window, so the controls fade. A window that
+        // covers the whole screen (16:9 on a 16:9 screen with no window
+        // manager's frame) has no place off it: there the pointer rests
+        // still over the picture, away from the controls, as a viewer's
+        // does, and they fade all the same.
         const QRect frame = m_window->frameGeometry();
         const QRect screen = m_window->screen()->geometry();
+        bool off = false;
         for (const QPoint &corner : {screen.bottomRight(), screen.topLeft(), screen.bottomLeft(), screen.topRight()}) {
             if (!frame.contains(corner)) {
                 QCursor::setPos(m_window->screen(), corner);
+                off = true;
                 break;
             }
         }
+        if (!off)
+            QCursor::setPos(m_window->screen(), m_window->mapToGlobal(QPoint(m_window->width() / 2, m_window->height() / 4)));
         const bool faded = QTest::qWaitFor([&] { return !m_window->controlsShown(); }, 6000);
         if (!faded)
             stop();

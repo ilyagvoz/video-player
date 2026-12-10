@@ -412,6 +412,17 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     return out;
 }
 
+bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect &now, const QMargins &nowFrame)
+{
+    if (nowFrame.isNull() || nowFrame == fitFrame || now.size() != fitted.size())
+        return false;
+    // The frame's top-left corner stays, or the client area does (X11's
+    // gravity): the client moves by at most the left and top border's change.
+    const QPoint moved = now.topLeft() - fitted.topLeft();
+    return std::abs(moved.x()) <= 1 + std::abs(nowFrame.left() - fitFrame.left())
+        && std::abs(moved.y()) <= 1 + std::abs(nowFrame.top() - fitFrame.top());
+}
+
 bool usesLogicalPixelSteps(const QString &platformName)
 {
     return platformName == QLatin1String("xcb");
@@ -424,22 +435,51 @@ int sizeStepFor(bool logicalPixelSteps, qreal dpr)
 
 QSize steppedMinimum(const QSize &minimum, qreal dpr, int step)
 {
+    return alignedSize(minimum, QSize(0, 0), dpr, step);
+}
+
+namespace {
+
+// The remainder by `step` of a side's physical size.
+int stepRemainder(int logical, qreal dpr, int step)
+{
+    const int physical = qRound(logical * dpr);
+    return ((physical % step) + step) % step;
+}
+
+} // namespace
+
+QSize alignedSize(const QSize &size, const QSize &like, qreal dpr, int step)
+{
     constexpr int kMaxStepSearch = 64;
-    if (step <= 1 || !(dpr > 0) || minimum.isEmpty())
-        return minimum;
-    const auto side = [dpr, step](int logical) {
+    if (step <= 1 || !(dpr > 0) || size.isEmpty())
+        return size;
+    const auto side = [dpr, step](int logical, int remainder) {
         // At 150 % or 175 % the next logical pixel or two has one. Just
         // below a whole ratio (190 %: 1.9, 3.8, 5.7...) a run of sizes all
-        // miss the step, up to about 1 / (step - dpr) of them: look that far,
-        // but give up past kMaxStepSearch (beyond 198 %), where the window
-        // manager's step may then cost Fit a pixel (WindowSizer warns).
+        // miss the remainder, up to about 1 / (step - dpr) of them: look that
+        // far, but give up past kMaxStepSearch (beyond 198 %), where the
+        // window manager's step may then cost Fit a pixel (WindowSizer warns).
         for (int v = logical; v <= logical + kMaxStepSearch; ++v) {
-            if (qRound(v * dpr) % step == 0)
+            if (stepRemainder(v, dpr, step) == remainder)
                 return v;
         }
         return logical;
     };
-    return QSize(side(minimum.width()), side(minimum.height()));
+    return QSize(side(size.width(), stepRemainder(like.width(), dpr, step)),
+                 side(size.height(), stepRemainder(like.height(), dpr, step)));
+}
+
+StepOrigin stepOrigin(const QSize &client, const QSize &wantedMinimum, qreal dpr, int step)
+{
+    StepOrigin out{QSize(), wantedMinimum};
+    if (step <= 1 || !(dpr > 0) || client.isEmpty())
+        return out;
+    // A base of 0 x 0 would read as none set: start at one logical pixel.
+    out.base = alignedSize(QSize(1, 1), client, dpr, step);
+    if (!wantedMinimum.isEmpty())
+        out.minimum = alignedSize(wantedMinimum, client, dpr, step);
+    return out;
 }
 
 } // namespace sizing

@@ -153,6 +153,8 @@ public:
     /// The last Fit computed, applied or not (FitResult::valid). For tests
     /// and bug reports.
     const sizing::FitResult &lastFit() const { return m_lastFit; }
+    /// What that Fit was computed from. For tests.
+    const sizing::FitRequest &lastFitRequest() const { return m_lastRequest; }
 
     /// The window as the user sees it, frame included, without the frame's
     /// invisible part (sizing::visiblePart()). After a Fit it lies on the
@@ -186,10 +188,11 @@ private:
     void checkFramebuffer();
     void watchScreen(QScreen *screen);
     void keepOnScreen();
-    void applySteppedMinimum();
+    void alignSizeSteps(const QSize &client);
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
+    QSize ownMinimum() const;
     QSize minimumClientSize(const QMargins &frameMargins) const;
     bool isNormal() const;
     bool isSizeFromBeforeFit() const;
@@ -249,4 +252,5 @@ private:
     QSize m_trimmedFitFrames;
     QRect m_trimmedFitGeometry;
     sizing::FitResult m_lastFit;
+    sizing::FitRequest m_lastRequest;
 };
