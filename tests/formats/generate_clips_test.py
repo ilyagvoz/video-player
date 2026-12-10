@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Tests that a stuck FFmpeg call can't stall tests/formats/generate_clips.py
+(run by ctest).
+
+Once, on a CI machine, one FFmpeg call that makes a clip hung, and the format
+check sat there until its 5-minute cap cut it off, before any clip played
+and without naming the clip. The generator now gives each call a time limit
+(--call-limit), kills a stuck call with every process it started, names the
+clip, and tries it once more; a clip still not made fails the run, and after
+--max-stuck stuck calls it stops trying. FFmpeg is stood in by small shell
+scripts, so this runs without FFmpeg:
+
+- one that hangs every time: the run fails within seconds, names the clip
+  and what happened, lists it as skipped, and leaves no process behind;
+- one that hangs on its first try only: the retry makes the clip, and the
+  run passes;
+- one that hangs on every clip: the run stops after --max-stuck stuck calls
+  and fails, the clips not tried listed as skipped.
+
+The stand-ins are POSIX shell scripts, so on Windows this checks nothing and
+says so.
+
+Usage: generate_clips_test.py     (exit 0 when every case holds)
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(HERE, "generate_clips.py")
+
+FAILURES = []
+
+# A stand-in FFmpeg. It answers -version at once. For a clip it writes its
+# own pid and its child's to PIDS, then either hangs (a child that sleeps and
+# holds the output pipe open, as a stuck FFmpeg would) or writes the output
+# file (the last argument) and exits 0. MODE: "hang" always hangs; "once"
+# hangs only on its first clip call (a marker file says it has hung).
+STAND_IN = r"""#!/bin/sh
+case "$*" in *-version*) echo "ffmpeg version stand-in"; exit 0;; esac
+for last; do :; done
+if [ "$MODE" = hang ] || { [ "$MODE" = once ] && [ ! -e "$MARK" ]; }; then
+    : > "$MARK"
+    echo "$$" >> "$PIDS"
+    sleep 600 &
+    echo "$!" >> "$PIDS"
+    wait
+fi
+printf 'clip' > "$last"
+exit 0
+"""
+
+
+def expect(name, ok, detail=""):
+    print("%-4s %s" % ("ok" if ok else "FAIL", name))
+    if not ok:
+        FAILURES.append(name)
+        print("     | " + str(detail).replace("\n", "\n     | "))
+
+
+def alive(pid):
+    """True while the process runs (a zombie, already dead, is not)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+def run_tool(work, mode, *extra):
+    out = os.path.join(work, "clips-" + mode)
+    shutil.rmtree(out, ignore_errors=True)
+    pids = os.path.join(work, "pids-" + mode)
+    mark = os.path.join(work, "mark-" + mode)
+    for f in (pids, mark):
+        if os.path.exists(f):
+            os.remove(f)
+    env = dict(os.environ, MODE=mode, PIDS=pids, MARK=mark)
+    start = time.monotonic()
+    try:
+        p = subprocess.run([sys.executable, "-I", TOOL, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
+                            "--min-clips", "1", *extra],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=60)
+        rc, log = p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired as e:
+        rc, log = "timeout", "still running after 60 s\n%s" % (e.output or "")
+    took = time.monotonic() - start
+    manifest = {}
+    if os.path.exists(os.path.join(out, "manifest.json")):
+        with open(os.path.join(out, "manifest.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    started = []
+    if os.path.exists(pids):
+        with open(pids) as f:
+            started = [int(x) for x in f.read().split()]
+    time.sleep(0.3)   # let killed processes be reaped
+    left = [pid for pid in started if alive(pid)]
+    return rc, log, took, manifest, started, left
+
+
+def main():
+    if os.name != "posix":
+        print("skip: the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system")
+        return 0
+    work = tempfile.mkdtemp(prefix="vp-genclips-")
+    try:
+        ff = os.path.join(work, "ffmpeg")
+        with open(ff, "w") as f:
+            f.write(STAND_IN)
+        os.chmod(ff, os.stat(ff).st_mode | stat.S_IXUSR)
+
+        # Hangs every time: one clip, 1 s limit, two tries.
+        rc, log, took, man, started, left = run_tool(work, "hang", "--only", "mp4_h264_aac", "--call-limit", "1")
+        expect("stuck every time: the run fails (exit code 1)", rc == 1, "exit %s\n%s" % (rc, log))
+        expect("stuck every time: it ends within seconds (two 1 s tries), not at a job's cap",
+               took < 10, "%.1f s\n%s" % (took, log))
+        expect("stuck every time: the message names the clip, the limit and both tries",
+               "FFmpeg call for mp4_h264_aac still running after 1 s (try 1 of 2), killed" in log
+               and "FFmpeg call for mp4_h264_aac still running after 1 s (try 2 of 2), killed" in log, log)
+        skipped = {s["name"]: s["reason"] for s in man.get("skipped", [])}
+        expect("stuck every time: the clip is listed as skipped, with why, and not as made",
+               "still running after 1 s" in skipped.get("mp4_h264_aac", "")
+               and not any(c["name"] == "mp4_h264_aac" for c in man.get("clips", [])),
+               json.dumps(man, indent=1))
+        expect("stuck every time: the final error names the clip",
+               "error: could not make mp4_h264_aac" in log, log)
+        expect("stuck every time: the stand-in and its child were killed (nothing left running)",
+               len(started) == 4 and not left, "started %s, still running %s" % (started, left))
+
+        # Hangs on its first try only: the retry makes the clip.
+        rc, log, took, man, started, left = run_tool(work, "once", "--only", "mp4_h264_aac", "--call-limit", "1")
+        expect("stuck once: the retry makes the clip and the run passes",
+               rc == 0 and any(c["name"] == "mp4_h264_aac" for c in man.get("clips", []))
+               and not man.get("skipped"), "exit %s\n%s" % (rc, log))
+        expect("stuck once: the log says it was stuck, and made on the second try",
+               "mp4_h264_aac still running after 1 s (try 1 of 2)" in log
+               and "mp4_h264_aac: made on the second try" in log
+               and "stuck FFmpeg calls, killed at the limit: mp4_h264_aac" in log, log)
+        expect("stuck once: nothing left running", not left, "still running %s" % left)
+
+        # Hangs on every clip: stop after 3 stuck calls.
+        five = "mp4_h264_aac,mov_h264_aac,mkv_h264_flac,flv_h264_aac,ts_h264_aac"
+        rc, log, took, man, started, left = run_tool(work, "hang", "--only", five, "--call-limit", "1",
+                                                     "--max-stuck", "3")
+        skipped = {s["name"]: s["reason"] for s in man.get("skipped", [])}
+        expect("stuck on every clip: the run fails after 3 stuck calls, in seconds",
+               rc == 1 and took < 10 and "error: stopped after 3 stuck FFmpeg calls" in log,
+               "exit %s, %.1f s\n%s" % (rc, took, log))
+        expect("stuck on every clip: the clips not tried are skipped as not tried",
+               sorted(skipped) == sorted(five.split(","))
+               and all(skipped[n].startswith("not tried") for n in ("flv_h264_aac", "ts_h264_aac")),
+               json.dumps(skipped, indent=1))
+        expect("stuck on every clip: nothing left running", not left, "still running %s" % left)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if FAILURES:
+        print("%d check(s) failed" % len(FAILURES))
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

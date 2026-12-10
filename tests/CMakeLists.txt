@@ -192,6 +192,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_decoding_verdict
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
     set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # A stuck FFmpeg call can't stall the format check's clip maker
+    # (tests/formats/generate_clips.py): it is killed at its time limit,
+    # named and tried once more (FFmpeg stood in; POSIX only).
+    add_test(NAME generate_clips_stuck_ffmpeg
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips_test.py")
+    set_tests_properties(generate_clips_stuck_ffmpeg PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's PC shows in the PC summary as
     # "not tested", under its step, never as a pass: scripts/local/test-notes.py
     # on ctest's logs (made up, and a real ctest run's), the same lines as the
