@@ -485,6 +485,36 @@ private slots:
         QVERIFY(m_window->screen()->availableGeometry().contains(visiblePart(m_window.get())));
     }
 
+    /// Empty if the real pointer can point at `global` in this window, else
+    /// why not, for the pop-up's skip on a Mac. The pop-up opens when the
+    /// pointer comes onto the volume button and closes when it is away
+    /// (ControlBar reads QCursor::pos()), so only the real pointer tests it.
+    /// On a Mac two things can stop it, neither of them the app's fault:
+    /// - Qt's Cocoa support passes pointer moves on only while macOS has made
+    ///   the program the active app (qnsview_mouse.mm: "if (!NSApp.active)
+    ///   return;"); started from Terminal, macOS 14 and later leave Terminal
+    ///   active (the keys' way round that is KeysActive.h; the pointer has
+    ///   none).
+    /// - QCursor::setPos posts a system event, which macOS drops unless
+    ///   Terminal may control this computer (the guide says Don't Allow is
+    ///   fine); the pointer then stays where it was.
+    /// A person's own pointer has neither problem: their click makes the app
+    /// active. So on a Mac this skips, saying why; elsewhere it goes on.
+    static QByteArray whyThePointerCantPoint(const QPoint &global)
+    {
+        const auto there = [&] { return (QCursor::pos() - global).manhattanLength() <= 2; };
+        const bool moved = QTest::qWaitFor(there, 1000);
+        QByteArray why;
+        if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+            why = "the system left the window inactive (on a Mac: Terminal stayed in front), and Qt passes pointer "
+                  "moves only to the active app";
+        else if (!moved)
+            why = "the pointer can't be moved here (on a Mac: Terminal may not control this computer)";
+        if (!why.isEmpty())
+            why += "; Fit's checks passed, the volume pop-up was not tested by pointer";
+        return why;
+    }
+
     // The everyday walks: after Fit on a phone video the window is too
     // narrow for the volume slider (about 540 px here, 573 px on a 1080p
     // screen), so the volume could only be changed by keys, the wheel or
@@ -524,6 +554,13 @@ private slots:
         auto *popup = m_window->findChild<QWidget *>(QStringLiteral("VolumePopup"));
         auto *upright = m_window->findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
         QVERIFY2(popup && upright, "no volume pop-up");
+        // On a Mac the rest can only be done where the real pointer reaches
+        // the window; elsewhere it always does here.
+        const QByteArray noPointer = whyThePointerCantPoint(button->mapToGlobal(button->rect().center()));
+#ifdef Q_OS_MACOS
+        if (!noPointer.isEmpty())
+            VP_SKIP(noPointer.constData());
+#endif
         QTRY_VERIFY2_WITH_TIMEOUT(popup->isVisible(), "pointing at the volume button opened nothing", 3000);
         const QRect inWindow(popup->mapTo(m_window.get(), QPoint(0, 0)), popup->size());
         QVERIFY2(m_window->rect().contains(inWindow), "the pop-up is cut off by the window's edge");
