@@ -8,6 +8,7 @@
 #include "HoldMpv.h"
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
+#include "player/MpvPlayerTestHooks.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
 #include "ui/EmptyState.h"
@@ -851,7 +852,7 @@ private slots:
     // for the window, the last pause it read, and reads it again only once
     // its core gets to it: with the newest mpv the window read "paused"
     // about one run in two, never seen with Ubuntu's, as it hangs on how
-    // busy mpv is. Held here (holdPauseBackForTests()), it happens with
+    // busy mpv is. Held here (mpvtesthooks::holdPauseBack()), it happens with
     // any mpv. The window is never told the file is paused: not while mpv
     // still says so, nor once it plays.
     void fileOpenedAheadNeverLooksPausedWhileMpvCatchesUp()
@@ -864,16 +865,16 @@ private slots:
         const QString path = file("z-blue.mp4");
         QVERIFY(player->preload(path));
         QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 5000);
-        player->holdPauseBackForTests(true);
+        mpvtesthooks::holdPauseBack(*player, true);
         player->load(path);
-        QVERIFY(player->pauseBackHeldForTests());
+        QVERIFY(mpvtesthooks::pauseBackHeld(*player));
         waitPlaying(path);    // the window reads mpv again...
         QTest::qWait(200);    // ... all it has to say by now
         QVERIFY2(player->getMpvProperty(QStringLiteral("pause")).toBool(),
                  "mpv no longer says paused: the test shows nothing");
         QCOMPARE(pausedTold, 0);
         QVERIFY(!player->isPaused());
-        player->holdPauseBackForTests(false);
+        mpvtesthooks::holdPauseBack(*player, false);
         QTRY_VERIFY(!player->getMpvProperty(QStringLiteral("pause")).toBool());
         QTRY_VERIFY(player->position() > 0.0);   // it plays
         QCOMPARE(pausedTold, 0);

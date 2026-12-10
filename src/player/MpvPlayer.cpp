@@ -1,4 +1,5 @@
 #include "MpvPlayer.h"
+#include "MpvPlayerTestHooks.h"
 
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
@@ -124,7 +125,7 @@ struct TestHolds
     // many are (this file's).
     bool holdRestarts = false;
     int heldRestarts = 0;
-    // holdPauseBackForTests(): whether putting pause back after a file
+    // mpvtesthooks::holdPauseBack(): whether putting pause back after a file
     // opened ahead waits, and that step, while it does.
     bool holdPauseBack = false;
     std::function<void()> pauseBack;
@@ -596,18 +597,18 @@ int MpvPlayer::heldReadAnswersForTests() const
     return it == g_testHolds.end() ? 0 : int(it->second.answers.size());
 }
 
-void MpvPlayer::holdPauseBackForTests(bool hold)
+void mpvtesthooks::holdPauseBack(MpvPlayer &player, bool hold)
 {
-    TestHolds &holds = g_testHolds[this];
+    TestHolds &holds = g_testHolds[&player];
     holds.holdPauseBack = hold;
     if (hold || !holds.pauseBack)
         return;
     std::exchange(holds.pauseBack, {})();
 }
 
-bool MpvPlayer::pauseBackHeldForTests() const
+bool mpvtesthooks::pauseBackHeld(const MpvPlayer &player)
 {
-    const auto it = g_testHolds.find(this);
+    const auto it = g_testHolds.find(&player);
     return it != g_testHolds.end() && it->second.pauseBack;
 }
 

@@ -214,21 +214,13 @@ public:
     /// are passed on, in order, when the hold ends; those of a file that
     /// has ended are dropped as the next one starts.
     void holdPlaybackRestartsForTests(bool hold);
-    /// Tests: while held, putting pause back as it was, once a file opened
-    /// ahead (preload()) is taken over or dropped, waits here, not yet
-    /// asked of mpv, until the hold ends: as on a computer where mpv is
-    /// still busy (opening the sound device) when the window reads its
-    /// reports again, and still says the file is paused, out of sight.
-    /// pauseBackHeldForTests() says whether it waits.
-    void holdPauseBackForTests(bool hold);
-    bool pauseBackHeldForTests() const;
     /// Tests: each look at a file that has loaded, on disk (whether it is
     /// still there, and its size: checkLength()), or that failed (why:
     /// failLoad()), waits `ms` first, as on a network drive that is slow to
     /// answer, so a test can tell whether the window waits for that look.
     /// 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
-    /// Test builds only: the seven functions above (holdReadAnswersForTests()
+    /// Test builds only: the five functions above (holdReadAnswersForTests()
     /// to setFileLookDelayForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has

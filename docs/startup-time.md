@@ -197,7 +197,7 @@ with its safeguard taken out:
   device) says "paused" when the window starts reading again: about one
   run in two with the newest mpv, never seen with Ubuntu's 0.37, though
   its code works the same way. A test-only hook holds that step back
-  (`MpvPlayer::holdPauseBackForTests()`).
+  (`mpvtesthooks::holdPauseBack()`, `src/player/MpvPlayerTestHooks.h`).
 - `muteWhileAFileWaitsForItsBatchIsKept`: mpv says a change only once, so
   whatever it said while a file was opened ahead goes with that file when
   it is dropped. The window asks mpv afresh for everything it watches once
