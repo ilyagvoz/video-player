@@ -266,7 +266,8 @@ where the file is then. A gone file plays again once it is back.
 
 ## 5. Empty state
 
-When nothing is loaded the whole window is a drop target:
+When nothing is loaded the whole window is a drop target. With the list
+empty it shows (a list that stopped on a file it couldn't play: see 7a):
 
 - the app icon, 64 px, slightly dimmed;
 - **"Drop videos or a folder here"** (`EmptyHintTitle`);
@@ -310,6 +311,16 @@ When the last file ends, the player stays on its **last frame, paused**
 (mpv's `keep-open` for the last file only); the seek bar still works, and
 Play starts that file again. A seek past the end does the same. Files added
 then play at once.
+
+When the last file **can't be played**, the list stays, and so does what
+happened: in place of the start screen the window says "Can't play
+Song.mp3", the reason ("The sound device could not be opened") and "Space
+plays the playlist from the start". If no file of the list could be played:
+"Can't play any file in the playlist", with the last one's name and reason.
+A file alone says "Space tries it again" and keeps the two Open buttons. With
+no file current (the last row deleted while it played) it says "3 files in
+the playlist". Previous, Play, a pick in the list and a drop work as after a
+finished list. The start screen shows only once the list is empty.
 
 ## 8. App icon
 

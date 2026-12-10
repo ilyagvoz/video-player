@@ -95,6 +95,14 @@ void EmptyState::showNowPlaying(const QString &title, const QString &detail)
     m_openFolder->hide();
 }
 
+void EmptyState::showStoppedList(const QString &title, const QString &detail, bool openButtons)
+{
+    m_title->setText(title);
+    m_text->setText(detail);
+    m_openFiles->setVisible(openButtons);
+    m_openFolder->setVisible(openButtons);
+}
+
 void EmptyState::setDragHighlight(bool on)
 {
     if (m_dragHighlight == on)
