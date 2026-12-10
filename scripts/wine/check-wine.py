@@ -128,7 +128,11 @@ def run(args, timeout=120, env=None, log_to=None):
 
 # Every X tool these checks start gets a time limit: one that never returns
 # (ImageMagick's import once sat still for 75 minutes on a black clip, until
-# it was ended by hand) must cost one check, not the run.
+# it was ended by hand) must cost one check, not the run. It does cost that
+# check: a tool that was ended is a FAIL, so the run fails. Most of these
+# tools act (a key press, a move, a resize, a close), and a check after one
+# that never happened can pass without testing anything: auto-fit "gives the
+# same size as Fit" when the Fit key never arrived.
 SH_TIMEOUT = 30.0
 
 
@@ -151,12 +155,16 @@ def bounded(args, timeout):
 
 
 def sh(*a):
-    """A short X or font tool's output; "" if it didn't return in SH_TIMEOUT s
-    (ended, and said in the log)."""
+    """A short X or font tool's output; "" if it didn't return in SH_TIMEOUT s:
+    then it is ended, and logged as a failed check, so the run fails. The
+    phase goes on, as the run would on a slow window manager; a check after
+    it may pass or fail, but can't be trusted."""
     try:
         return bounded(a, SH_TIMEOUT)[1].strip()
     except subprocess.TimeoutExpired:
-        note(f"{' '.join(a)}: did not return within {SH_TIMEOUT:.0f} s; ended it")
+        log(False, f"{' '.join(a)} returned",
+            f"did not return within {SH_TIMEOUT:.0f} s; ended it. What it was to do may not have "
+            f"happened, so the checks after it in this phase prove nothing")
         return ""
 
 
