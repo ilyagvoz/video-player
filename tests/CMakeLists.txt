@@ -183,6 +183,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME pc_kit_line_cut
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/kit_line_cut_test.py")
     set_tests_properties(pc_kit_line_cut PROPERTIES TIMEOUT 60)
+    # The PC check's Explorer step (packaging/windows/explorer-open-check.ps1:
+    # five selected files opened with Windows' own Open) decides from the
+    # app's timing log: its own C#, compiled here (as C# 5, by Mono's mcs or
+    # PowerShell 7), on made-up logs and on logs recorded from the real app
+    # (tests/packaging/data/explorer-open). Skipped (77) with no compiler,
+    # except on CI. About 5 s, most of it the compile.
+    add_test(NAME pc_kit_explorer_open
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/explorer_open_test.py")
+    set_tests_properties(pc_kit_explorer_open PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     # A test that didn't run on the owner's Mac shows in the Mac summary as
     # "not tested", under its step, never as a pass: the script's own code,
     # under bash (also as bash 3.2) and each awk found, on ctest's own log.
