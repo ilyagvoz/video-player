@@ -2018,8 +2018,13 @@ void MainWindow::updatePictureState()
     } else if (nothingLoaded()) {
         m_empty->showWelcome();
         m_empty->show();
-    } else if (m_player->isIdle()) {
-        // A file is starting: keep what is shown until it does.
+    } else if (m_player->isIdle() || m_loadPending) {
+        // A file is starting: keep what is shown until it does. mpv need
+        // not be idle meanwhile: Next stops the file before, and while the
+        // next one opens (a second and more on a slow network drive) mpv
+        // isn't idle, and the file before has no picture if its own hadn't
+        // come yet. That isn't a file of sound alone: its name, as one,
+        // would stand until the next file plays, or the list stops.
     } else if (picture || m_pictureTimer->isActive()) {
         m_empty->hide();
     } else {
