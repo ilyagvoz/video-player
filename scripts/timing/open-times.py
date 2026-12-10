@@ -4,8 +4,8 @@ double-click starts it, to the file's first picture on screen, step by step
 (docs/startup-time.md).
 
 Starts the app once per run with the file (or folder) as its argument, reads
-its "vp.startup" log (src/player/StartupTrace.h), and ends it once the
-picture is on screen. Prints, for each step, the median time since the start
+its timing log (VP_STARTUP_LOG, src/player/StartupTrace.h), and ends it once
+the picture is on screen. Prints, for each step, the median time since the start
 (the moment this script started the program) over the runs, and the fastest
 and slowest.
 
@@ -46,36 +46,40 @@ def drop_caches():
 
 def one_run(app, wine, target, settings, timeout):
     env = dict(os.environ)
-    env["QT_LOGGING_RULES"] = "vp.startup.info=true"
-    env["QT_FORCE_STDERR_LOGGING"] = "1"
+    log_path = os.path.join(settings, "startup-%s.log" % uuid.uuid4().hex[:8])
+    env["VP_STARTUP_LOG"] = log_path
     env["VP_SETTINGS_DIR"] = settings
     env["VP_INSTANCE_KEY"] = "vp-timing-" + uuid.uuid4().hex[:12]
     if wine:
         env["WINEDEBUG"] = "-all"
-        env["WINEDLLOVERRIDES"] = env.get("WINEDLLOVERRIDES", "winemenubuilder.exe=d")
         env["VP_SETTINGS_DIR"] = "Z:" + settings
+        env["VP_STARTUP_LOG"] = "Z:" + log_path
     cmd = (["wine", app] if wine else [app]) + [target]
     started = time.time() * 1000
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            errors="replace")
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     steps = []   # (step, ms since start, ms since main)
     seen = set()
     deadline = time.time() + timeout
-    log = []
+    done = False
     try:
-        for line in proc.stdout:
-            log.append(line)
-            m = LINE.search(line.rstrip("\r\n"))
-            if m:
+        while not done and time.time() < deadline and proc.poll() is None:
+            time.sleep(0.02)
+            if not os.path.exists(log_path):
+                continue
+            with open(log_path, errors="replace") as f:
+                lines = f.read().splitlines()
+            for line in lines:
+                m = LINE.search(line)
+                if not m:
+                    continue
                 step = m.group(3)
-                name = step.split(": /")[0].split(": Z:")[0]
+                name = step.split(": ")[0]   # without its details (a path, a count)
                 if name not in seen:   # the first of each (a folder sends files in batches)
                     seen.add(name)
                     steps.append((name, int(m.group(2)) - started, float(m.group(1))))
                 if step == DONE:
+                    done = True
                     break
-            if time.time() > deadline:
-                break
     finally:
         proc.terminate()
         try:
@@ -83,8 +87,10 @@ def one_run(app, wine, target, settings, timeout):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-    if not steps or steps[-1][0] != DONE:
-        sys.stderr.write("no picture within %d s; the log:\n%s" % (timeout, "".join(log[-40:])))
+        if wine:
+            subprocess.run(["wineserver", "-k"], env=env)   # what terminate() left of the app
+    if not done:
+        sys.stderr.write("no picture within %d s; the log:\n%s\n" % (timeout, "\n".join(s for s, _, _ in steps)))
         return None
     return steps
 
