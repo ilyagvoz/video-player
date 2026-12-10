@@ -113,6 +113,27 @@ QToolTip {
     border: 1px solid rgba(255, 138, 61, 0.55);
 }
 
+/* Keyboard focus. Only Tab focuses a control (ui/Accessibility.h), so the
+   ring never shows after a click. The padding gives the ring's width back,
+   so nothing moves. */
+#ControlBar QToolButton:focus {
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 4px;
+}
+
+#ControlBar QToolButton#PlayPauseButton:focus {
+    padding: 5px;
+}
+
+#ControlBar QToolButton#FitButton:focus {
+    padding: 4px 7px 4px 4px;
+}
+
+#ControlBar QToolButton#UndoButton:focus {
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 3px 9px;
+}
+
 /* ---- Seek bar --------------------------------------------------------- */
 
 QSlider#SeekSlider {
@@ -145,6 +166,15 @@ QSlider#SeekSlider::handle:horizontal:pressed {
     height: 14px;
     margin: -5px 0;
     border-radius: 7px;
+}
+
+/* Keyboard focus (Tab alone gives it): an orange ring on the handle, the
+   same size. (The state after the part: ":focus::handle" before it would
+   frame the whole slider, focused or not.) */
+QSlider#SeekSlider::handle:horizontal:focus {
+    width: 8px;
+    height: 8px;
+    border: 2px solid #FF8A3D;
 }
 
 QSlider#SeekSlider:disabled::sub-page:horizontal {
@@ -190,6 +220,12 @@ QSlider#VolumeSlider::handle:horizontal {
     margin: -4px 0;
     border-radius: 5px;
     background: #FFFFFF;
+}
+
+QSlider#VolumeSlider::handle:horizontal:focus {
+    width: 6px;
+    height: 6px;
+    border: 2px solid #FF8A3D;
 }
 
 /* The volume pop-up of a narrow window: the slider upright above the volume
@@ -257,6 +293,11 @@ QSlider#VolumePopupSlider::handle:vertical {
     background: rgba(255, 255, 255, 0.10);
 }
 
+#PlaylistPanel QToolButton:focus {         /* Tab alone focuses them */
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 2px;
+}
+
 QListView#PlaylistView {
     color: #C9CDD4;                 /* set here, not on ::item, so the model's
                                        ForegroundRole can colour the playing row */
@@ -316,6 +357,11 @@ QPushButton#EmptyOpenButton {
 QPushButton#EmptyOpenButton:hover {
     background: #272B35;
     border-color: rgba(255, 138, 61, 0.60);
+}
+
+QPushButton#EmptyOpenButton:focus {       /* Tab alone focuses them */
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    padding: 6px 15px;
 }
 
 /* ---- Menus (right-click menu; the macOS menu bar is native) ------------ */

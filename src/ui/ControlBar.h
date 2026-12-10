@@ -76,9 +76,15 @@ public:
     static constexpr int kMessageMs = 6000;
     static constexpr int kUndoMs = 8000;
 
-    /// True while the user drags the seek or volume slider, or the volume
-    /// pop-up is open (it closes itself once the pointer has left it).
+    /// True while the user drags the seek or volume slider, the volume
+    /// pop-up is open (it closes itself once the pointer has left it), or
+    /// one of the bar's controls has the keyboard focus.
     bool isInteracting() const;
+    /// True while one of the bar's controls has the focus (only Tab gives
+    /// it one): the bar stays shown meanwhile.
+    bool hasKeyboardFocus() const;
+    /// The bar's controls in the order Tab walks them.
+    QList<QWidget *> tabOrder() const;
 
     /// Whether the volume pop-up is open now.
     bool isVolumePopupShown() const;

@@ -324,6 +324,18 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
         return displayName(path);
+    case Qt::AccessibleTextRole:
+        // What a screen reader says of the row: the playing file and one
+        // that can't be played are told apart by colour and a mark alone.
+        if (isFailed)
+            return tr("%1, can't be played").arg(displayName(path));
+        if (isCurrent)
+            return tr("%1, playing").arg(displayName(path));
+        return displayName(path);
+    case Qt::AccessibleDescriptionRole:
+        if (isFailed)
+            return tr("Can't play: %1").arg(failed.value());
+        return {};
     case Qt::ToolTipRole:
         if (isFailed)
             return tr("%1\nCan't play: %2").arg(QDir::toNativeSeparators(path), failed.value());

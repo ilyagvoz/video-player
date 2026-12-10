@@ -1,11 +1,13 @@
 #include "PlaylistPanel.h"
 
 #include "playlist/Playlist.h"
+#include "ui/Accessibility.h"
 #include "ui/Icons.h"
 
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -119,8 +121,14 @@ PlaylistView::PlaylistView(QWidget *parent)
     setTextElideMode(Qt::ElideMiddle);
     setUniformItemSizes(true);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setFocusPolicy(Qt::ClickFocus);
+    // Tab reaches it too (it was a click alone), so the keyboard can pick a
+    // file, remove it and move it.
+    setFocusPolicy(Qt::StrongFocus);
     setIconSize(QSize(16, 16));
+    setAccessibleName(tr("Playlist"));
+    setAccessibleDescription(tr("Return plays the file, Delete removes it, %1 and %2 move it")
+                                 .arg(QKeySequence(Qt::ALT | Qt::Key_Up).toString(QKeySequence::NativeText),
+                                      QKeySequence(Qt::ALT | Qt::Key_Down).toString(QKeySequence::NativeText)));
     connect(this, &QListView::doubleClicked, this, [this](const QModelIndex &index) {
         if (index.isValid())
             emit playRequested(index.row());
@@ -161,8 +169,55 @@ bool PlaylistView::event(QEvent *event)
     return QListView::event(event);
 }
 
+void PlaylistView::focusInEvent(QFocusEvent *event)
+{
+    QListView::focusInEvent(event);
+    // Reached by Tab with nothing chosen: choose the playing file (else the
+    // first), so the row the keys act on shows, as a click shows it. The
+    // list draws no focus frame of its own.
+    const bool byKeyboard = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason;
+    if (!byKeyboard || !model() || model()->rowCount() == 0 || !selectedRows().isEmpty())
+        return;
+    QModelIndex row;
+    if (auto *playlist = qobject_cast<Playlist *>(model()); playlist && playlist->currentIndex() >= 0)
+        row = model()->index(playlist->currentIndex(), 0);
+    if (!row.isValid())
+        row = model()->index(0, 0);
+    selectionModel()->setCurrentIndex(row, QItemSelectionModel::ClearAndSelect);
+    scrollTo(row);
+}
+
+void PlaylistView::moveSelected(int by)
+{
+    auto *playlist = qobject_cast<Playlist *>(model());
+    const QList<int> rows = selectedRows();
+    if (!playlist || rows.isEmpty())
+        return;
+    // One row up: before the row above the first; one down: before the row
+    // two below the last. The rows stay chosen where they land.
+    const int destination = by < 0 ? rows.first() - 1 : rows.last() + 2;
+    if (destination < 0 || destination > playlist->count())
+        return;
+    const int first = playlist->move(rows, destination);
+    if (first < 0)
+        return;
+    const QModelIndex top = playlist->index(first);
+    const QModelIndex bottom = playlist->index(first + int(rows.size()) - 1);
+    selectionModel()->select(QItemSelection(top, bottom), QItemSelectionModel::ClearAndSelect);
+    selectionModel()->setCurrentIndex(by < 0 ? top : bottom, QItemSelectionModel::NoUpdate);
+    scrollTo(by < 0 ? top : bottom);
+}
+
 void PlaylistView::keyPressEvent(QKeyEvent *event)
 {
+    // Alt+Up and Alt+Down (Option on a Mac) move the chosen rows, as a drag
+    // does with the mouse. No window key uses them.
+    if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)
+        && (event->modifiers() & ~Qt::KeypadModifier) == Qt::AltModifier) {
+        moveSelected(event->key() == Qt::Key_Up ? -1 : 1);
+        event->accept();
+        return;
+    }
     switch (event->key()) {
     case Qt::Key_Delete:
     case Qt::Key_Backspace: {
@@ -307,7 +362,7 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
         button->setIconSize(QSize(18, 18));
         button->setToolTip(tip);
         button->setAutoRaise(true);
-        button->setFocusPolicy(Qt::NoFocus);
+        access::makeKeyboardButton(button);
         return button;
     };
     QToolButton *add = makeButton(QStringLiteral("PlaylistAddButton"), QStringLiteral("add"),
@@ -317,6 +372,12 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     QToolButton *close = makeButton(QStringLiteral("PlaylistCloseButton"), QStringLiteral("close"),
                                     QStyle::SP_TitleBarCloseButton,
                                     tr("Hide the playlist (%1)").arg(QKeySequence(QStringLiteral("L")).toString(QKeySequence::NativeText)));
+    add->setAccessibleName(tr("Add files"));
+    clear->setAccessibleName(tr("Clear playlist"));
+    close->setAccessibleName(tr("Hide playlist"));
+    m_add = add;
+    m_clear = clear;
+    m_close = close;
     connect(add, &QToolButton::clicked, this, &PlaylistPanel::addRequested);
     connect(clear, &QToolButton::clicked, this, &PlaylistPanel::clearRequested);
     connect(close, &QToolButton::clicked, this, &PlaylistPanel::closeRequested);
@@ -361,6 +422,11 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     layout->addWidget(m_hint);
 
     updateCount();
+}
+
+QList<QWidget *> PlaylistPanel::tabOrder() const
+{
+    return {m_view, m_add, m_clear, m_close};
 }
 
 void PlaylistPanel::revealCurrent()

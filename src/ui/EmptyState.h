@@ -15,6 +15,9 @@ class EmptyState : public QWidget
 public:
     explicit EmptyState(QWidget *parent = nullptr);
 
+    /// The Open buttons in the order Tab walks them.
+    QList<QWidget *> tabOrder() const;
+
     /// Nothing loaded: the drop hint and the two Open buttons.
     void showWelcome();
     /// An audio file (or video that can't be shown) is playing: its name.

@@ -346,12 +346,15 @@ endif()
 #   tst_hdr_colour   phone HDR video (HLG, HDR10, Dolby Vision 8.4) shows
 #                    natural colour on an ordinary screen, measured in the
 #                    window's pixels (tests/data/make_hdr_clips.py)
+#   tst_access       every control by keyboard alone and as a screen reader
+#                    reads it (Qt's accessibility interface): names, values,
+#                    Tab order, Space and Return, the focus ring (about 8 s)
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
-    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names tst_access
                  tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
         target_link_libraries(${name} PRIVATE vp_ui Qt6::Test ${VP_CRASH_REPORT})
@@ -488,6 +491,14 @@ if(VP_UI_TESTS)
         set_tests_properties(tst_seek_keys_without_system PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
             TIMEOUT 300)
+
+        # tst_access (Tab, Space and Return on the focused control, the
+        # list's keys) the same way: the owner's Mac runs it so. About 8 s.
+        add_test(NAME tst_access_keys_without_system
+                 COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_access>)
+        set_tests_properties(tst_access_keys_without_system PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
+            TIMEOUT 300 COST 50)
     endif()
 
     # tst_screens plays the window manager's part (maximised, then normal
