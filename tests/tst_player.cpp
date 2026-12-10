@@ -4603,7 +4603,12 @@ private slots:
         VP_NEEDS_COLOUR_CHANGES(player);
         untaggedHdrAnswerAfter(
             player, [&] { player.stop(); },
-            [&] { return player.getMpvProperty(QStringLiteral("idle-active")).toBool(); });
+            // mpv says idle as it takes the stop, before it has closed the
+            // file: wait until no file is left as well.
+            [&] {
+                return player.getMpvProperty(QStringLiteral("idle-active")).toBool()
+                       && !player.getMpvProperty(QStringLiteral("path")).isValid();
+            });
         if (QTest::currentTestFailed())
             return;
         QTest::qWait(300);
@@ -4635,6 +4640,28 @@ private slots:
         QVERIFY(holdmpv::untilPlaying(player, sdr));
         QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("bt.1886"), kTimeoutMs);
         QCOMPARE(videoFilters(player), QString());
+    }
+
+    /// An untagged HDR10 file whose container also names a crop (MKV
+    /// PixelCrop, ContainerCrop.h) keeps both: the part shown, at its size,
+    /// and its HDR10 colours. The crop's filter comes first, so the colour
+    /// filter sees the cut frame.
+    void untaggedHdrColoursKeepTheContainerCrop()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        VP_NEEDS_COLOUR_CHANGES(player);
+        player.pause();
+        player.load(media("hdr_pq_untagged_pixelcrop.mkv"));   // 320x180, 20 lines off top and bottom
+        QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
+        QTest::qWait(300);   // a late size report would be in by now
+        QCOMPARE(videoFilters(player), QStringLiteral("lavfi-crop,format"));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/w")).toInt(), 320);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/h")).toInt(), 140);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/dw")).toInt(), 320);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt(), 140);
+        QCOMPARE(player.videoSize(), QSize(320, 140));
+        QCOMPARE(player.videoSourceHeight(), 140);
     }
 
     void volumeAndMute()

@@ -103,7 +103,15 @@ or playback stopped (Clear) since the question: mpv may already be past the
 file, and the filter would land on the next one. The filter is written as a
 file-local option, which mpv applies at once, takes away when the file ends,
 and refuses when no file is playing (`tst_player`'s
-`untaggedHdrColours...` tests). Brightness values past 10000 nits, which the
+`untaggedHdrColours...` tests). It goes after the filters the file already
+has: a container's crop (crop.md) sets its own cutting filter for the file
+before it opens, and the colours must not replace it. mpv's `format` filter
+works the picture's shape out again from the crop mark each frame carries,
+and after the cut that mark no longer fits (a 320x140 cut came out 448x140),
+so after a crop the filter also states the shape shown (`dw`, `dh`, from
+`video-crop` and the pixels' shape: `playback::keepCroppedShapeOptions()`).
+A trim of burnt-in bars works on screen (`video-crop`), after all filters,
+and needs nothing. Brightness values past 10000 nits, which the
 filter refuses, are capped. With libmpv before 0.38 the
 change never reaches the screen (the same "colours only" limit as above),
 so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have

@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QUrl>
 
@@ -112,6 +113,50 @@ QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision)
             filter += QLatin1Char(':') + QLatin1String(d.option) + QLatin1Char('=') + QString::number(v, 'g', 7);
     }
     return filter;
+}
+
+QVariantMap mpvFilterEntry(const QString &filter)
+{
+    const qsizetype eq = filter.indexOf(QLatin1Char('='));
+    const QString name = eq < 0 ? filter : filter.left(eq);
+    if (name.isEmpty())
+        return {};
+    QVariantMap params;
+    if (eq >= 0) {
+        for (const QString &pair : filter.mid(eq + 1).split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+            const qsizetype at = pair.indexOf(QLatin1Char('='));
+            if (at > 0)
+                params.insert(pair.left(at), pair.mid(at + 1));
+        }
+    }
+    return {{QStringLiteral("name"), name}, {QStringLiteral("params"), params}};
+}
+
+QString keepCroppedShapeOptions(const QVariantMap &decoderParams, const QString &videoCrop)
+{
+    static const QRegularExpression kCrop(QStringLiteral("^(\\d+)x(\\d+)(?:[+-]\\d+[+-]\\d+)?$"));
+    const QRegularExpressionMatch m = kCrop.match(videoCrop.trimmed());
+    if (!m.hasMatch())
+        return {};
+    const qint64 cutW = m.captured(1).toLongLong(), cutH = m.captured(2).toLongLong();
+    const auto number = [&](const char *key, qint64 otherwise) {
+        const QVariant v = decoderParams.value(QLatin1String(key));
+        return v.isValid() ? v.toLongLong() : otherwise;
+    };
+    const qint64 w = number("w", 0), h = number("h", 0);
+    const qint64 dw = number("dw", w), dh = number("dh", h);
+    const qint64 cropW = number("crop-w", w), cropH = number("crop-h", h);
+    if (cutW <= 0 || cutH <= 0 || dw <= 0 || dh <= 0 || cropW <= 0 || cropH <= 0)
+        return {};
+    // The pixels' shape (width over height): the decoder's display size
+    // over the part its own mark shows.
+    const double pixel = double(dw) * double(cropH) / (double(dh) * double(cropW));
+    qint64 outW = cutW, outH = cutH;
+    if (pixel >= 1.0)
+        outW = qMax<qint64>(1, qRound64(double(cutW) * pixel));
+    else
+        outH = qMax<qint64>(1, qRound64(double(cutH) / pixel));
+    return QStringLiteral(":dw=%1:dh=%2").arg(outW).arg(outH);
 }
 
 bool isSoftwareGlRenderer(const QByteArray &glRenderer)

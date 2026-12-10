@@ -247,5 +247,6 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
 | hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
 | hdr_pq_untagged.mkv | hdr_pq's picture and HDR10 metadata with every colour tag lost, in the stream and the MKV |
+| hdr_pq_untagged_pixelcrop.mkv | hdr_pq_untagged.mkv with a Matroska PixelCrop of 20 rows top and bottom (`mkvmerge -o hdr_pq_untagged_pixelcrop.mkv --cropping 0:0,20,0,20 hdr_pq_untagged.mkv`): shows 320x140, as HDR10 (tst_player) |
 | hdr_sdr10_untagged.mkv | the SDR picture as 10-bit HEVC with no colour tags and no HDR metadata (BT.601 matrix, as mpv assumes for its size) |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |

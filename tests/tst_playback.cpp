@@ -287,6 +287,75 @@ private slots:
         QCOMPARE(untaggedHdr10Filter(params, dolbyVision), filter);
     }
 
+    // The colour filter as one more entry of a file's filter list.
+    void mpvFilterEntry_data()
+    {
+        QTest::addColumn<QString>("filter");
+        QTest::addColumn<QVariantMap>("entry");
+        const auto entry = [](const char *name, const QVariantMap &params) {
+            return QVariantMap{{QStringLiteral("name"), QLatin1String(name)}, {QStringLiteral("params"), params}};
+        };
+        QTest::newRow("colours with HDR data and a shape")
+            << QStringLiteral("format=gamma=pq:primaries=bt.2020:max-luma=1000:max_cll=400:dw=320:dh=140")
+            << entry("format", {{QStringLiteral("gamma"), QStringLiteral("pq")},
+                                {QStringLiteral("primaries"), QStringLiteral("bt.2020")},
+                                {QStringLiteral("max-luma"), QStringLiteral("1000")},
+                                {QStringLiteral("max_cll"), QStringLiteral("400")},
+                                {QStringLiteral("dw"), QStringLiteral("320")},
+                                {QStringLiteral("dh"), QStringLiteral("140")}});
+        QTest::newRow("a name alone") << QStringLiteral("format") << entry("format", {});
+        QTest::newRow("nothing") << QString() << QVariantMap();
+    }
+    void mpvFilterEntry()
+    {
+        QFETCH(QString, filter);
+        QFETCH(QVariantMap, entry);
+        QCOMPARE(playback::mpvFilterEntry(filter), entry);
+    }
+
+    // The shape the colour filter must keep after a container's crop: the
+    // part shown, in the decoder's pixel shape.
+    void keepCroppedShape_data()
+    {
+        QTest::addColumn<QVariantMap>("params");
+        QTest::addColumn<QString>("videoCrop");
+        QTest::addColumn<QString>("options");
+        const auto params = [](int w, int h, int dw, int dh, int cropW, int cropH) {
+            QVariantMap m{{QStringLiteral("w"), w}, {QStringLiteral("h"), h},
+                          {QStringLiteral("dw"), dw}, {QStringLiteral("dh"), dh}};
+            if (cropW > 0) {
+                m.insert(QStringLiteral("crop-w"), cropW);
+                m.insert(QStringLiteral("crop-h"), cropH);
+            }
+            return m;
+        };
+        // mpv's own Matroska mark (20 rows off top and bottom) on a square
+        // pixel 320x180 file: the reviewed case, 411 or 448 wide before.
+        QTest::newRow("Matroska crop, square pixels")
+            << params(320, 180, 320, 140, 320, 140) << QStringLiteral("320x140+0+0")
+            << QStringLiteral(":dw=320:dh=140");
+        QTest::newRow("wide pixels (16:9 PAL DVD, bars cut)")
+            << params(720, 576, 1024, 432, 720, 432) << QStringLiteral("720x432+0+0")
+            << QStringLiteral(":dw=1024:dh=432");
+        QTest::newRow("tall pixels (4:3 NTSC DVD, sides cut)")
+            << params(720, 480, 626, 480, 704, 480) << QStringLiteral("704x480+0+0")
+            << QStringLiteral(":dw=704:dh=540");
+        QTest::newRow("an MP4 crop: no mark on the frames")
+            << params(1920, 1080, 1920, 1080, 0, 0) << QStringLiteral("1920x800+0+0")
+            << QStringLiteral(":dw=1920:dh=800");
+        QTest::newRow("no crop shown") << params(320, 180, 320, 140, 320, 140) << QString() << QString();
+        QTest::newRow("an offset alone") << params(320, 180, 320, 140, 320, 140) << QStringLiteral("+0+0")
+                                         << QString();
+        QTest::newRow("nothing from the decoder") << QVariantMap() << QStringLiteral("320x140+0+0") << QString();
+    }
+    void keepCroppedShape()
+    {
+        QFETCH(QVariantMap, params);
+        QFETCH(QString, videoCrop);
+        QFETCH(QString, options);
+        QCOMPARE(playback::keepCroppedShapeOptions(params, videoCrop), options);
+    }
+
     // The ProRes log from GitHub's macOS machine, shortened.
     void detectorCountsFailureBeforeFirstFrame()
     {

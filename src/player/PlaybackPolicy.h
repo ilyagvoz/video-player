@@ -77,6 +77,24 @@ bool isSoftwareGlRenderer(const QByteArray &glRenderer);
 /// stream, whose own metadata decides its colours; left alone.
 QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision);
 
+/// `filter` ("name=key=value:key=value", as untaggedHdr10Filter() gives it)
+/// as one entry of mpv's video filter list in node form ({name, params}),
+/// to add to the filters a file already has; empty for an empty `filter`.
+/// Values must hold no ':' or '=' (names and numbers).
+QVariantMap mpvFilterEntry(const QString &filter);
+
+/// The `format` filter options (":dw=W:dh=H") that keep the shape of a
+/// picture cut by a crop earlier in the filter chain, or empty when there is
+/// nothing to keep. mpv's format filter works the picture's shape out again
+/// from the crop mark on each frame; after a container's crop
+/// (ContainerCrop.h: its filter cuts the frame, and mpv's own Matroska
+/// mark, which `video-crop` clears only on screen, still rides on it) that
+/// mark no longer fits the cut frame, and the picture came out squashed
+/// (448x140 for 320x140). `videoCrop` is mpv's `video-crop` ("WxH+X+Y", the
+/// part of the cut frame shown); `decoderParams` gives the pixels' shape
+/// (`video-dec-params`: dw, dh, crop-w, crop-h).
+QString keepCroppedShapeOptions(const QVariantMap &decoderParams, const QString &videoCrop);
+
 /// Watches one file's start: did the hardware decoder fail before showing a
 /// single frame, so mpv switched to software? Feed it mpv's events in order.
 class HwdecFailureDetector
