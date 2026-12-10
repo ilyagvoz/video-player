@@ -963,7 +963,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 1200);
         QVERIFY2(external->hasPending(), "the first picture took longer than the test's wait");
         mute->trigger();
-        QVERIFY(player->getMpvProperty(QStringLiteral("mute")).toBool());   // its report waits unread
+        // mpv mutes (asked without waiting); its report of it waits unread.
+        QTRY_VERIFY(player->getMpvProperty(QStringLiteral("mute")).toBool());
+        QVERIFY(player->hasPreload());
         QVERIFY(!player->isMuted());
         {
             holdmpv::BeforeNextFile hold(*player);
