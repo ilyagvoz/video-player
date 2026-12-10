@@ -527,6 +527,32 @@ if(VP_UI_TESTS)
     # among the first, so it doesn't end long after the others.
     set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
 
+    # The same rules on a small laptop's screen, 1600 x 1000, where Qt's
+    # logical numbers are rounded: at 150 % it shows 1066.67 x 666.67 as
+    # 1067 x 667, and a window that size is a physical pixel past the
+    # screen. With no window manager, so the client area itself reaches
+    # the screen's edges: Fit keeps the picture on the screen's own pixels
+    # (phone video and the tall-pixel DVD span its height, tiny 16:9 its
+    # width). At 175 % under openbox the first start's window, shrunk to
+    # that screen, keeps its frame on it too. About 7 s and 2 s, beside the
+    # others. Only on a display of their own, whose size they set.
+    if(VP_TEST_OWN_DISPLAY)
+        add_test(NAME tst_window_size_small_1.5x
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" 1.5
+                         $<TARGET_FILE:tst_window_size>
+                         "fitGivesABarFreeWindow:portrait phone video" "fitGivesABarFreeWindow:DVD with tall pixels"
+                         "fitGivesABarFreeWindow:tiny 16:9, enlarged")
+        set_tests_properties(tst_window_size_small_1.5x PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=;VP_XVFB_SCREEN=1600x1000x24"
+            TIMEOUT 120 COST 50)
+        add_test(NAME tst_window_size_small_1.75x
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" 1.75
+                         $<TARGET_FILE:tst_window_size> firstStartGetsTheDefaultSize)
+        set_tests_properties(tst_window_size_small_1.75x PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1600x1000x24"
+            TIMEOUT 120 COST 50)
+    endif()
+
     # tst_mixed_folder checks that the window keeps its size through every
     # file, so it runs under openbox, if installed, as a desktop would
     # (VP_XVFB_WM): a window manager is what could move or resize it.

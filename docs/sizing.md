@@ -101,6 +101,17 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   shape wins.
 - **Where:** centred in the screen's available area (or, optionally, centred
   on where the window is now and moved only enough to stay on screen).
+- **On the screen's real pixels:** at a fractional scaling Qt rounds the
+  screen's numbers to whole logical pixels, and may round them up: a
+  1600 x 1000 screen at 150 % is 1066.67 x 666.67 logical, which Qt reports
+  as 1067 x 667, and a window that size is 1601 x 1001 physical pixels, one
+  past the screen (2560 x 1600 at 150 % and a 2880 x 1800 laptop's free area
+  at 175 % round up the same way). Fit checks the window in physical pixels
+  too (`physicalOverhang()`): the client area as Qt rounds it for the window
+  system, against the free area as far in as Qt's numbers for it allow.
+  Where it would reach past, a side that spans the free area is a logical
+  pixel shorter, or the window moves a logical pixel in. At whole scalings
+  (100 %, 200 %, a Mac's points) nothing is rounded and nothing changes.
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
   The button is greyed out while an audio file without cover art plays. With
@@ -416,7 +427,12 @@ scaling and top-left corner, and whether it was maximised. At start-up,
    needed to be fully visible; otherwise it is centred there.
 5. First launch, or unreadable settings: the default size, centred on the
    primary screen. The frame is not known before the window is first shown,
-   so a 40 px title bar is assumed.
+   so a 40 px title bar and 8 px side and bottom borders are assumed: on a
+   screen too small for the default (1920 x 1080 at 175 %, 1366 x 768 at
+   125 %) the window shrinks with room for them, so the frame the window
+   system draws (a Linux window manager's bottom grip, Windows' 1 px line)
+   is on the screen too. With a remembered frame, only its title bar counts
+   in steps 3 and 4, as in step 1.
 
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.

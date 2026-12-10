@@ -241,8 +241,9 @@ private slots:
         STEP(checkOnScreen(kLeft));
         const QSize got = m_window->size();
         QVERIFY2(got.height() < saved.height() && got.width() < saved.width(), qPrintable(describe(m_window->geometry())));
-        // As tall as the screen allows below the title bar a start-up assumes.
-        QCOMPARE(got.height(), kLeftGeometry.height() - sizing::kAssumedTitleBarHeight);
+        // As tall as the screen allows below the title bar a start-up assumes,
+        // and above the bottom border it assumes (the frame isn't known).
+        QCOMPARE(got.height(), kLeftGeometry.height() - sizing::kAssumedTitleBarHeight - sizing::kAssumedBorder);
         QVERIFY(qAbs(double(got.width()) / got.height() - double(saved.width()) / saved.height()) < 0.01);
     }
 
@@ -420,8 +421,9 @@ private slots:
         QVERIFY2(qAbs(double(got.width()) / got.height() - double(saved.width()) / saved.height()) < 0.01,
                  qPrintable(describe(m_window->geometry())));
         // As large as that screen allows (start-up's rule: the height limits
-        // here, below the title bar it assumes without a window manager).
-        QCOMPARE(got.height(), kSmallGeometry.height() - sizing::kAssumedTitleBarHeight);
+        // here, between the title bar and the bottom border it assumes
+        // without a window manager).
+        QCOMPARE(got.height(), kSmallGeometry.height() - sizing::kAssumedTitleBarHeight - sizing::kAssumedBorder);
         // Mostly where it was: moved only as far as needed.
         QCOMPARE(m_window->x(), saved.x());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
