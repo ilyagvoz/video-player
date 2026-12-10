@@ -145,8 +145,10 @@ Linux) keep the system's colours, so they read in light and dark mode.
   they are dropped. Folders are added recursively, media files only, in
   natural order ("2" before "10"). Loose files of one drop go in that order
   too, whichever file the drag started from.
-- Footer hint: "Drop files or folders here to add · Drag to reorder · Delete
-  removes". Empty list: "Drop files or folders here".
+- Footer hint, two lines: "Drop files or folders here to add" over "Drag to
+  reorder · Delete removes". Empty list: "Drop files or folders here". A "·"
+  is glued to the word before it (a no-break space), so a narrow panel never
+  starts a line with it.
 
 ### Dropping on the video
 
@@ -269,7 +271,7 @@ When nothing is loaded the whole window is a drop target:
 - the app icon, 64 px, slightly dimmed;
 - **"Drop videos or a folder here"** (`EmptyHintTitle`);
 - "Ctrl+O to open files · Ctrl+Shift+O for a folder" (`EmptyHintText`,
-  Cmd on macOS);
+  Cmd on macOS; the "·" never starts a line);
 - two buttons, **Open files…** and **Open folder…** (`EmptyOpenButton`);
 - while something is dragged over the window, a dashed outline appears.
 

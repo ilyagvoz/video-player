@@ -339,6 +339,9 @@ private:
     void settleIfIdle();
     /// The last file has ended and waits on its last frame.
     bool listFinished() const;
+    /// The file shown is the last, ended or paused at its very end: Play
+    /// starts it again.
+    bool heldAtEnd() const;
     /// Files opened are still to come: a folder (or many files) being read,
     /// or files kept until the video surface is ready.
     bool filesStillComing() const { return isReadingFolders() || !m_pending.empty(); }

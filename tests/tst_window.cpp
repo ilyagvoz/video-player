@@ -338,6 +338,16 @@ QPoint dropBefore(PlaylistView *view, int row)
     return QPoint(rect.center().x(), rect.top() + 2);
 }
 
+/// Presses and lets go of a key with no letter, like the keyboard's media
+/// keys, the way a key press reaches Qt, shortcuts first. (QTest::keyClick()
+/// takes only keys with a letter.) Nothing else runs in between: no event
+/// from mpv is handled during the call.
+void pressKey(QWidget *window, Qt::Key code)
+{
+    QTest::sendKeyEvent(QTest::Press, window, code, QString(), Qt::NoModifier);
+    QTest::sendKeyEvent(QTest::Release, window, code, QString(), Qt::NoModifier);
+}
+
 } // namespace
 
 class TestWindow : public QObject
@@ -1031,12 +1041,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
         player->pause();
         QTRY_VERIFY(player->isPaused());
-        // QTest::keyClick() takes only keys with a letter; these have none.
-        // The same way into Qt as a key press, shortcuts first.
-        const auto key = [this](Qt::Key code) {
-            QTest::sendKeyEvent(QTest::Press, m_window.get(), code, QString(), Qt::NoModifier);
-            QTest::sendKeyEvent(QTest::Release, m_window.get(), code, QString(), Qt::NoModifier);
-        };
+        const auto key = [this](Qt::Key code) { pressKey(m_window.get(), code); };
 
         key(Qt::Key_MediaTogglePlayPause);
         QTRY_VERIFY(!player->isPaused());
@@ -1061,6 +1066,49 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
         key(Qt::Key_MediaPrevious);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"), 10000);
+    }
+
+    void mediaPlayAndPausePressedTwiceAtOnce()
+    {
+        // A double tap, or a key pressed again while the PC is busy: the
+        // second press comes before mpv has said that the first one paused
+        // (or played). Pause twice is still paused, Play twice still playing.
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25 && !player->isPaused(), 10000);
+        const auto twice = [this](Qt::Key code) {
+            pressKey(m_window.get(), code);
+            pressKey(m_window.get(), code);   // before mpv's answer to the first
+        };
+
+        twice(Qt::Key_MediaPause);
+        QTRY_VERIFY(player->isPaused());
+        QTest::qWait(400);   // a second press that switched it back shows by now
+        QVERIFY(player->isPaused());
+
+        twice(Qt::Key_MediaPlay);
+        QTRY_VERIFY(!player->isPaused());
+        QTest::qWait(400);
+        QVERIFY(!player->isPaused());
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
+    }
+
+    void mediaPlayStartsAStoppedList()
+    {
+        // Files in the list, none loaded: the Play key starts the list, as
+        // Space does, rather than doing nothing.
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        QTest::qWait(200);
+        QVERIFY(player->isIdle());
+        QCOMPARE(m_window->playlist()->count(), 2);
+
+        pressKey(m_window.get(), Qt::Key_MediaPlay);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
     }
 
     void hintsNeverStartALineWithADot()
