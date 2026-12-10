@@ -1229,14 +1229,20 @@ private slots:
                 STEP(checkPictureDrawnAt(
                     sizing::mpvPictureRect(clip.video, fb, m_window->player()->videoSourceHeight()), fb));
 
-            STEP(fitAndCheckNoBars(clip.video));
+            // Fits that fill the screen's height end at its bottom edge, where
+            // openbox's frame, unseen under Wine, gets the window moved up.
+            STEP(fitAndCheckNoBars(clip.video, 0, true));
             QVERIFY2((m_window->height() > m_window->width()) == clip.portrait,
                      qPrintable(QStringLiteral("%1: Fit made a %2x%3 window for a %4x%5 picture")
                                     .arg(QLatin1String(clip.file)).arg(m_window->width()).arg(m_window->height())
                                     .arg(clip.video.width()).arg(clip.video.height())));
             kept = m_window->geometry();
-            // Rule 4: the fitted window is the remembered one.
-            QCOMPARE(sizing::loadPlacement(QSettings()).geometry, kept);
+            // Rule 4: the fitted window is the remembered one (under Wine,
+            // where the window manager moved it, once the move is saved).
+            if (kept == m_window->sizer()->lastFit().geometry)
+                QCOMPARE(sizing::loadPlacement(QSettings()).geometry, kept);
+            else
+                QTRY_COMPARE_WITH_TIMEOUT(sizing::loadPlacement(QSettings()).geometry, kept, 5000);
         }
     }
 
@@ -2230,7 +2236,10 @@ private:
     /// `seam`: the picture is made of quarters, whose colour seams meet each
     /// edge in its middle; so many of the video's pixels either side of it
     /// are left out of the pixel check (blackEdges()).
-    void fitAndCheckNoBars(const QSize &video, int seam = 0)
+    /// `wineFrame`: under Wine, a window that Linux's window manager moved
+    /// inside the free area by the frame Windows programs can't see passes
+    /// too (movedInsideByHiddenFrame()); everywhere else it must be exact.
+    void fitAndCheckNoBars(const QSize &video, int seam = 0, bool wineFrame = false)
     {
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
@@ -2238,7 +2247,25 @@ private:
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        if (wineFrame && runsUnderWine()) {
+            const QRect available = m_window->screen()->availableGeometry();
+            const auto placed = [&] {
+                const QRect now = m_window->geometry();
+                return now == fit.geometry || movedInsideByHiddenFrame(fit.geometry, now, available);
+            };
+            const auto why = [&] {
+                return QStringLiteral("Fit asked for %1 and the window is at %2 (free area %3)")
+                    .arg(describe(fit.geometry), describe(m_window->geometry()), describe(available));
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(placed(), qPrintable(why()), 5000);
+            QTest::qWait(100);   // the window manager's move may come just after
+            QVERIFY2(placed(), qPrintable(why()));
+            if (m_window->geometry() != fit.geometry)
+                qInfo("Under Wine: Linux's window manager moved the fitted window from %d,%d to %d,%d, inside the free area",
+                      fit.geometry.x(), fit.geometry.y(), m_window->x(), m_window->y());
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        }
         const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
         QCOMPARE(fb, fit.framebuffer);
         checkNoBarsDrawn(video, fb, seam);
