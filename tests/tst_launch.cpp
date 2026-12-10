@@ -275,12 +275,15 @@ private slots:
         const int wait = m.captured(2).toInt();
         constexpr int kBatchMs = 300;
         constexpr int kSettleMs = 100;
-        const double latest = std::max<double>(kBatchMs, at + kSettleMs) + 5;
+        // The mark comes just after the wait is set, and a coarse timer may
+        // say a few ms more than it was given: 20 ms over is allowed (the
+        // old wait, 0.3 s after the window, was 0.1 s and more over).
+        const double latest = std::max<double>(kBatchMs, at + kSettleMs) + 20;
         QVERIFY2(at + wait <= latest,
                  qPrintable(QStringLiteral("asked for %1 ms after the start (at %2 ms, then a wait of %3 ms); "
                                            "the latest: %4 ms")
                                 .arg(at + wait).arg(at).arg(wait).arg(latest)));
-        QVERIFY2(wait >= kSettleMs - 5, qPrintable(QString::number(wait)));
+        QVERIFY2(wait >= kSettleMs - 10, qPrintable(QString::number(wait)));
         QCOMPARE(played(log), QStringList{data("clip_160x90.mp4")});
     }
 

@@ -230,8 +230,13 @@ private slots:
         // Another start's files: the whole moment again.
         m_external->addFromOtherStart({file("a-first.mp4")});
         QVERIFY2(m_external->remainingMs() > 250, qPrintable(QString::number(m_external->remainingMs())));
+        // Files that count from the start (Finder's at launch) don't cut
+        // that wait short.
+        m_external->addAtStart({file("b-second.mp4")}, sinceStart);
+        QVERIFY2(m_external->remainingMs() > 200, qPrintable(QString::number(m_external->remainingMs())));
         waitPlaying(file("a-first.mp4"));
-        QCOMPARE(m_window->playlist()->files(), (QStringList{file("a-first.mp4"), file("c-third.mp4")}));
+        QCOMPARE(m_window->playlist()->files(),
+                 (QStringList{file("a-first.mp4"), file("b-second.mp4"), file("c-third.mp4")}));
     }
 
     // macOS: Finder's files at launch come as QFileOpenEvents once the
