@@ -89,6 +89,9 @@ constexpr quint64 kOpenedAsReplyTag = quint64(1) << 56;
 constexpr quint64 kVideoParamsReplyTag = MpvPlayer::kVideoSizeReadTag;
 // A read by readMpvProperty() carries this bit and a number of its own.
 constexpr quint64 kReadReplyTag = quint64(1) << 55;
+// The reply to putting pause back as it was after a file opened ahead
+// (preload()): until it comes, mpv may still say paused.
+constexpr quint64 kPauseBackReply = quint64(1) << 54;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -440,18 +443,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_bitrateTimer->setInterval(1000);
     connect(m_bitrateTimer, &QTimer::timeout, this, &MpvPlayer::estimateLengthFromBitrate);
 
-    mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropDuration, "duration", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, PropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, PropVolume, "volume", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
-    mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropVideoCrop, "video-crop", MPV_FORMAT_STRING);
-    mpv_observe_property(m_mpv, PropVideoDecParams, "video-dec-params", MPV_FORMAT_NODE);
-    if (mode == Mode::Render)
-        mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
+    observeProperties();
 
     // VP_MPV_LOG=v (or debug, info, ...) shows more of mpv's log.
     const QByteArray logLevel = qgetenv("VP_MPV_LOG");
@@ -714,8 +706,234 @@ void MpvPlayer::onHwdecCurrent(const QString &hwdec)
     m_hwdecCodecsChanged = true;
 }
 
+void MpvPlayer::observeProperties()
+{
+    mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropDuration, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, PropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, PropVolume, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
+    mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoCrop, "video-crop", MPV_FORMAT_STRING);
+    mpv_observe_property(m_mpv, PropVideoDecParams, "video-dec-params", MPV_FORMAT_NODE);
+    if (m_mode == Mode::Render)
+        mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
+}
+
+void MpvPlayer::unobserveProperties()
+{
+    for (quint64 id = PropPause; id <= PropVideoDecParams; ++id)
+        mpv_unobserve_property(m_mpv, id);
+}
+
+QString MpvPlayer::targetForMpv(const QString &path) const
+{
+    // A MIDI file is notes, not sound: mpv gets the sound of those notes from
+    // the app's synthesizer (MidiStream.h). Everything reported about it
+    // still names `path`.
+#ifdef Q_OS_WIN
+    constexpr bool kWindows = true;
+#else
+    constexpr bool kWindows = false;
+#endif
+    // An ADPCM WAV whose header misstates its bytes per second goes through
+    // a stream that puts that figure right, or its seeks land late, and a
+    // RealMedia video whose 14.4 sound is all stamped 0:00 through one that
+    // stamps it right, or a skip silences it for good: that is decided as
+    // mpv opens it, on a thread of its own, since reading the header here
+    // could hold the window (LocalStreams.h, localstreams::OnLoad).
+    const bool local = !path.contains(QLatin1String("://"));
+    return local && midi::isMidiFileName(path) ? midi::streamUrl(path) : pathForMpv(path, kWindows);
+}
+
+// --- opening ahead (preload()) ---------------------------------------------
+//
+// A double-clicked file waits a moment before it is played, in case
+// Explorer hands over other files selected with it (ExternalOpen): those
+// would make a list whose first file, by name, may be another. Meanwhile
+// mpv opens the file and decodes its first picture, paused, and the window
+// reads none of mpv's events, so it sees nothing of it. If the file is the
+// one played after all, load() takes it over: its events are read then, as
+// if mpv had been asked just now, and its picture is ready or nearly so.
+// If another file is played, this one is stopped and its events dropped as
+// they are read, so nothing of it ever shows or sounds: no picture, sound,
+// name, size or window fit of the wrong file. mpv reports properties as
+// changes from what it last reported: those of the dropped file, never
+// seen, are asked for again once it has ended (observed afresh), so the
+// window's view of mpv matches mpv's own.
+
+bool MpvPlayer::preload(const QString &path)
+{
+    if (m_mode != Mode::Render || m_preload.state != PreloadState::None || m_eventsHeld || !m_idle || m_starting
+        || !m_pendingLoads.isEmpty() || path.isEmpty())
+        return false;
+    if (m_hwdecCodecsChanged)
+        applyHwdecCodecs();
+    // Nothing here waits for mpv: a call that does would hold the window
+    // while mpv is busy (opening the sound device can take 0.2 s), and mpv
+    // carries out what it is asked in order. So the file starts paused: no
+    // sound before it is shown.
+    const quint64 token = m_nextLoadToken++;
+    startuptrace::mark("file asked of mpv ahead, out of sight", path);
+    m_eventsHeld = true;   // before anything is asked: nothing of it is read
+    setMpvProperty(QStringLiteral("pause"), true);
+    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), targetForMpv(path), QStringLiteral("replace")});
+    if (mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node()) < 0) {
+        m_preload.wasPaused = m_paused;
+        endPreloadHold(true);
+        return false;
+    }
+    m_preload = Preload{};
+    m_preload.state = PreloadState::Held;
+    m_preload.token = token;
+    m_preload.path = path;
+    m_preload.wasPaused = m_paused;   // as mpv last said
+    return true;
+}
+
+void MpvPlayer::endPreloadHold(bool keepFile)
+{
+    // Pause as it was before preload(). Until mpv says it has done that,
+    // what it says of pause is left unread (onWakeup()): newer mpv (the
+    // Windows build's) can still report it paused when the window starts
+    // reading again, and the window would show it paused for a moment.
+    int paused = m_preload.wasPaused ? 1 : 0;
+    mpv_set_property_async(m_mpv, kPauseBackReply, "pause", MPV_FORMAT_FLAG, &paused);
+    m_pauseComingBack = true;
+    if (keepFile) {
+        m_preload = Preload{};
+    } else {
+        m_preload.state = PreloadState::Dropped;
+        startuptrace::mark("file asked ahead is dropped unseen", m_preload.path);
+    }
+    releaseEvents();
+}
+
+void MpvPlayer::dropPreload()
+{
+    if (m_preload.state != PreloadState::Held)
+        return;
+    // Nothing else is asked for: mpv stops it (and its own list).
+    mpvCommand({QStringLiteral("stop")});
+    endPreloadHold(false);
+}
+
+void MpvPlayer::releaseEvents()
+{
+    m_eventsHeld = false;
+    // Later, from the event loop, as mpv's own wakeups come: never inside
+    // load() or the window's handling that called it.
+    QMetaObject::invokeMethod(this, &MpvPlayer::onWakeup, Qt::QueuedConnection);
+}
+
+bool MpvPlayer::swallowDroppedPreload(const mpv_event &event)
+{
+    if (m_preload.state != PreloadState::Dropped)
+        return false;
+    switch (event.event_id) {
+    case MPV_EVENT_COMMAND_REPLY:
+        if (event.reply_userdata != (m_preload.token | kLoadReplyTag))
+            return false;
+        if (event.error < 0) {
+            m_preload = Preload{};   // never opened: nothing of it will come
+        } else {
+            const auto *reply = static_cast<const mpv_event_command *>(event.data);
+            const QVariant id = nodeToVariant(&reply->result).toMap().value(QStringLiteral("playlist_entry_id"));
+            m_preload.entry = id.isValid() ? id.toLongLong() : 0;
+        }
+        return true;
+    case MPV_EVENT_START_FILE: {
+        if (m_preload.after)
+            return false;   // the next file: its own events pass
+        const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        if (m_preload.entry >= 0 && (m_preload.entry == 0 || sf->playlist_entry_id == m_preload.entry)) {
+            m_preload.inside = true;
+            return true;
+        }
+        // Another file starts: mpv never started the dropped one (it was
+        // replaced first), so nothing more of it comes.
+        m_preload = Preload{};
+        return false;
+    }
+    case MPV_EVENT_END_FILE: {
+        if (m_preload.after) {
+            endDroppedPreload();   // the next file ended before its picture
+            return false;
+        }
+        if (!m_preload.inside)
+            return false;
+        const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
+        if (m_preload.entry != 0 && ef->playlist_entry_id != m_preload.entry)
+            return false;
+        m_preload.inside = false;
+        // mpv's video output keeps its picture, and says it keeps its size,
+        // until the next file has set it up for its own: the dropped file's,
+        // never to be seen. So its properties stay unread until the next
+        // file's first picture (or sound) is ready, or it ends.
+        if (m_preload.followed)
+            m_preload.after = true;
+        else
+            endDroppedPreload();
+        return true;
+    }
+    case MPV_EVENT_PLAYBACK_RESTART:
+        if (m_preload.after) {
+            endDroppedPreload();
+            return false;
+        }
+        return m_preload.inside;
+    case MPV_EVENT_PROPERTY_CHANGE:
+        return m_preload.inside || m_preload.after;
+    case MPV_EVENT_GET_PROPERTY_REPLY:
+    case MPV_EVENT_SET_PROPERTY_REPLY:
+    case MPV_EVENT_CLIENT_MESSAGE:
+    case MPV_EVENT_SHUTDOWN:
+    case MPV_EVENT_QUEUE_OVERFLOW:
+        return false;   // answers to the window's own asks, and mpv's own news
+    default:
+        // While it is mpv's file: its loading, picture, sound, size, length,
+        // place and log, none of which is the window's.
+        return m_preload.inside;
+    }
+}
+
+void MpvPlayer::endDroppedPreload()
+{
+    m_preload = Preload{};
+    // Its properties were read and dropped; mpv reports changes only from
+    // those: have it report every one afresh, as it is now.
+    unobserveProperties();
+    observeProperties();
+}
+
 void MpvPlayer::load(const QString &path)
 {
+    if (m_preload.state == PreloadState::Held) {
+        if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
+            // Taken over as it is: as below, without asking mpv again.
+            if (m_hwdecCodecsChanged)
+                applyHwdecCodecs();
+            setPictureTrim(QRect());
+            m_pictureTrimCheck->stop();
+            const quint64 token = m_preload.token;
+            ++m_nextLoadToken;   // loadSerial(): a new load, as for any
+            m_pendingLoads.insert(token, path);
+            m_lastRequested = path;
+            m_lastLoadToken = token;
+            m_lastLoadEntry = -1;
+            m_starting = true;
+            m_videoSizeSettled = false;
+            m_startedSinceLoad = false;
+            startuptrace::mark("file asked of mpv (opened ahead)", path);
+            endPreloadHold(true);
+            return;
+        }
+        endPreloadHold(false);   // replaced by the file asked for below
+    }
+    if (m_preload.state == PreloadState::Dropped)
+        m_preload.followed = true;
     if (m_hwdecCodecsChanged)
         applyHwdecCodecs();
     // The Fit button's trim was the last file's: the next one starts as
@@ -732,23 +950,7 @@ void MpvPlayer::load(const QString &path)
     m_starting = true;
     m_videoSizeSettled = false;   // the size known is the last file's
     m_startedSinceLoad = false;
-    // A MIDI file is notes, not sound: mpv gets the sound of those notes from
-    // the app's synthesizer (MidiStream.h). Everything reported about it
-    // still names `path`.
-#ifdef Q_OS_WIN
-    constexpr bool kWindows = true;
-#else
-    constexpr bool kWindows = false;
-#endif
-    // An ADPCM WAV whose header misstates its bytes per second goes through
-    // a stream that puts that figure right, or its seeks land late, and a
-    // RealMedia video whose 14.4 sound is all stamped 0:00 through one that
-    // stamps it right, or a skip silences it for good: that is decided as
-    // mpv opens it, on a thread of its own, since reading the header here
-    // could hold the window (LocalStreams.h, localstreams::OnLoad).
-    const bool local = !path.contains(QLatin1String("://"));
-    const QString target = local && midi::isMidiFileName(path) ? midi::streamUrl(path)
-                                                                : pathForMpv(path, kWindows);
+    const QString target = targetForMpv(path);
     startuptrace::mark("file asked of mpv", path);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
@@ -904,6 +1106,8 @@ void MpvPlayer::forgetEarlierFailures()
 
 void MpvPlayer::stop()
 {
+    if (m_preload.state == PreloadState::Held)
+        endPreloadHold(false);   // stopped with the rest below
     setPictureTrim(QRect());
     m_pictureTrimCheck->stop();
     m_starting = false;   // nothing asked for starts now
@@ -1508,10 +1712,21 @@ void MpvPlayer::setHoldAtEnd(bool hold)
 
 void MpvPlayer::onWakeup()
 {
-    while (m_mpv) {
+    while (m_mpv && !m_eventsHeld) {   // held: a file opened ahead (preload())
         const mpv_event *event = mpv_wait_event(m_mpv, 0);
         if (event->event_id == MPV_EVENT_NONE)
             break;
+        if (m_pauseComingBack && event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == PropPause)
+            continue;   // as it was while a file was opened ahead (endPreloadHold())
+        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseBackReply) {
+            // Pause is back as it was: have mpv say what it is now.
+            m_pauseComingBack = false;
+            mpv_unobserve_property(m_mpv, PropPause);
+            mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
+            continue;
+        }
+        if (swallowDroppedPreload(*event))
+            continue;
         handleEvent(*event);
     }
 }

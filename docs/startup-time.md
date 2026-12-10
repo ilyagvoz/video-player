@@ -15,6 +15,13 @@ the app's start (below). A dropped folder of 2,000 files has its first file
 asked for 0.04 s after the drop. Nothing else before the first picture is
 slow for no reason.
 
+**Since (same day):** the file is also opened, and its first picture
+decoded, while that wait runs, out of sight; it shows the moment the wait
+ends, about 0.09 s sooner again warm (0.39 s) and 0.13 s sooner cold
+(0.64 s). Several files selected together still play as one list in name
+order, and nothing of another file shows or sounds first ("Opening the file
+while the wait runs", below).
+
 ## The numbers
 
 Medians, in milliseconds from the start of the program to the first picture
@@ -113,13 +120,78 @@ wait counts from the window again, if a start's file cuts another start's
 wait short, or if Finder's files stop counting from the start. `tst_launch`
 passed 20 times in a row on 2 cores beside two CPU hogs.
 
+## Opening the file while the wait runs
+
+The wait for other selected files (0.1 s once the window is up, more on a
+fast start) was still spent doing nothing for a file double-clicked alone:
+only after it did mpv open the file and decode its first picture (about
+0.1 s more). Three ways were weighed:
+
+- **Play the file at once, and rebuild the list if other files arrive.**
+  With several files selected, the one Explorer started first (often not
+  the first by name) would show for a moment, with its sound and the
+  window's Fit to its shape, before the list's first file: a visible
+  restart, worse than the wait. Not done.
+- **Skip the wait when only one file was opened.** Nothing says so:
+  Explorer starts the app once per selected file with that file alone, and
+  Finder sends one event per file. Not possible.
+- **Open the file at once, out of sight, and show it when the wait ends.**
+  Done. The start's own file, alone, is asked of mpv as the window comes up
+  (`MpvPlayer::preload()`, from `ExternalOpen::addAtStart()`), paused, while
+  the player reads none of mpv's reports, so the window sees nothing of it:
+  black, no name, no size, no sound. When the wait ends and the list's
+  first file is that one, the player takes over what mpv has (its reports
+  are read then, as if just asked), and the picture is ready. If other
+  files came and another is first, mpv stops the file and every report of
+  it is dropped as it is read, its picture is never drawn, and what mpv
+  says of its size until the next file's picture is ready is left unread;
+  then mpv reports every property afresh. If the batch plays nothing at
+  once (its files are still being read), the file is dropped the same way.
+
+Nothing in it waits for mpv on the window's thread: a first version set
+mpv's pause synchronously, and waited 0.2 s whenever mpv was busy opening
+the sound device. And drawing black over a picture mpv had just drawn
+needed the widget's own framebuffer bound again (`MpvVideoWidget::paintGL`):
+mpv leaves its own bound. And newer mpv (the Windows build's) can still say
+the file is paused when the player starts reading again, after it was asked
+to play: what it says of pause is left unread until it confirms (about one
+run in two showed the window a paused file for a moment without that).
+
+Linux, Release build, the same machine and setup as above (PulseAudio
+running), median ms from the start to the picture on screen:
+
+| Opened | Warm, 15 runs: before → after | Cold, 7 runs: before → after |
+|---|---|---|
+| Small clip (10 s, 640×360) | 471 → 385 | 774 → 637 |
+| 1080p H.264 clip (20 s, 6 Mbit/s) | 498 → 403 | 766 → 641 |
+
+The picture is now on screen 5-10 ms (warm) after the wait ends, where it
+took 0.11-0.14 s. The wait itself ends 20-35 ms later than before when warm
+(the window's thread shares the machine with mpv's decoding meanwhile; the
+planned wait is the same). Not measured on Windows, under Wine or on a Mac.
+On a real PC, where the window usually takes more than 0.2 s to come up,
+the wait is the 0.1 s after the window, and mpv's opening and first picture
+(often under 0.1 s with a graphics card's decoder) now fit inside it: the
+picture should show as the wait ends (estimated, not measured).
+
+The guards, in `tst_open_files`: `launchFileOpensAheadWhileItsBatchWaits`
+(mpv has the first picture while the batch still waits, the window is
+black and knows nothing of it, and the same mpv entry plays, not opened
+again), `filesOpenedTogetherNeverShowTheFileOpenedAhead` (a file opened
+ahead and then not first: every frame drawn is checked for its colour, and
+every report the window gets for its name, size, start and end; the check
+is shown to find that file's picture when it does play),
+`fileOpenedAheadNeverLooksPaused` and
+`fileOpenedAheadAndDroppedLeavesNoTrace`; in `tst_launch`,
+`launchedFileIsAskedForAtOnce` reads the real app's timing log. Each was
+seen to fail with its part of the change taken out.
+
 ## What could still be faster
 
-- **The 0.1-0.2 s that remain of the batch wait.** Only playing the file
-  at once, and rebuilding the list if other selected files arrive, removes
-  it. Then selecting several files in Explorer would show the first one
-  clicked for a moment, with its sound, before the list's first. Not done:
-  it trades a correct first file for a faster one.
+- **The wait itself** (0.1 s after the window, or until 0.3 s after the
+  start): the picture is ready during it, but shows only when it ends, as
+  other selected files may still come. A shorter one risks those files
+  arriving after the list is made, and playing out of name order.
 - **Starting OpenGL and mpv's renderer** (about 75 ms here, as the window
   is shown). They need the window.
 

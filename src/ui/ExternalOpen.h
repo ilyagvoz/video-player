@@ -34,6 +34,13 @@ class MainWindow;
 /// (docs/startup-time.md). Files from another start still wait the whole
 /// moment after the last of them, as other selected files may follow.
 ///
+/// The wait costs a double-clicked file almost nothing: its start's own
+/// file, alone, is asked of mpv at once (MainWindow::openAheadFromOutside(),
+/// MpvPlayer::preload()), out of sight and paused, and its first picture is
+/// decoded while the batch waits. If the batch is that file, it plays as
+/// mpv has it; if other selected files came, the list's first plays, and
+/// nothing of the file opened ahead ever shows or sounds.
+///
 /// Into an empty window the batch becomes the playlist. Into a window that
 /// already has one it plays at once, as "Play now" does: right after the
 /// current file, the rest of the list staying.

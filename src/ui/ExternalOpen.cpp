@@ -34,6 +34,10 @@ void ExternalOpen::addAtStart(const QStringList &files, qint64 sinceStartMs)
     if (files.isEmpty())
         return;
     m_messages.append(files);
+    // One file, the first of the batch (a double-click): most likely the
+    // one played. mpv opens it now, out of sight, while the batch waits.
+    if (!m_opened && m_messages.size() == 1 && files.size() == 1)
+        m_window->openAheadFromOutside(files.first());
     const qint64 left = std::clamp<qint64>(m_batchMs - sinceStartMs, kSettleMs, m_batchMs);
     waitAtLeast(int(left));
     startuptrace::mark("files from outside wait for the rest of their batch",
@@ -88,6 +92,8 @@ void ExternalOpen::flush()
             files += message;
         m_window->openFromOutside(files, FolderScan::Order::AsDrop);
     }
+    // Played by now if it was the batch's first file; else gone unseen.
+    m_window->endOpenAhead();
     // After: by now the first file is asked for, or the window says why
     // nothing plays, or (a folder being read, a video surface not ready) it
     // keeps black until one of the two; so the invitation to open files

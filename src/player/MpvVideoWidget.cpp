@@ -140,6 +140,12 @@ void MpvVideoWidget::paintGL()
         // Nothing loaded, or no video (an audio file): black, so the last
         // picture does not linger.
         QOpenGLFunctions *f = context()->functions();
+        // On this widget's own framebuffer, whole: mpv's drawing above may
+        // leave another bound, or a scissor on (a picture it drew of a file
+        // opened ahead, MpvPlayer::preload(), is cleared away here).
+        f->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
+        f->glDisable(GL_SCISSOR_TEST);
+        f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         f->glClearColor(0.f, 0.f, 0.f, 1.f);
         f->glClear(GL_COLOR_BUFFER_BIT);
     }

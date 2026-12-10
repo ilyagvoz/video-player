@@ -25,6 +25,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <cstdlib>
 #include <functional>
 #include <memory>
 
@@ -663,6 +664,213 @@ private slots:
         waitPlaying(file("d-fourth.mp4"));
         QCOMPARE(m_window->playlist()->files(),
                  (QStringList{file("a-first.mp4"), file("d-fourth.mp4"), file("c-third.mp4"), file("b-second.mp4")}));
+    }
+
+    // A double-clicked file (the start's own, alone): mpv is asked for it
+    // at once, out of sight, while its batch still waits for other files
+    // selected with it, and has its first picture ready by the time the
+    // batch is opened. Until then the window shows nothing of it (black,
+    // no name, no size, no sound: paused). When the batch turns out to be
+    // that file alone, it plays as it was opened, not opened again
+    // (docs/startup-time.md).
+    void launchFileOpensAheadWhileItsBatchWaits()
+    {
+        // A long wait, so the first picture is surely decoded before it ends.
+        auto *external = new ExternalOpen(m_window.get(), 3000);
+        MpvPlayer *player = m_window->player();
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        const QString path = file("c-third.mp4");
+        // The window is never told it was paused (it was, out of sight).
+        int pausedTold = 0;
+        QObject watch;
+        connect(player, &MpvPlayer::pausedChanged, &watch, [&](bool paused) { pausedTold += paused; });
+        external->addAtStart({path}, 0);
+        QVERIFY(external->hasPending());
+        QVERIFY2(player->hasPreload(), "mpv must be asked for the file while its batch waits");
+        // mpv's own word (read from it, not from the window's view): the
+        // file is open and its first picture decoded and handed over, while
+        // the batch still waits.
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 2500);
+        QVERIFY(player->getMpvProperty(QStringLiteral("pause")).toBool());   // no sound yet
+        const qint64 entry = player->getMpvProperty(QStringLiteral("playlist/0/id")).toLongLong();
+        QVERIFY(entry > 0);
+        QVERIFY2(external->hasPending(), "the first picture took longer than the test's wait");
+        // Nothing of it in the window yet.
+        QVERIFY(player->isIdle());
+        QVERIFY(player->currentFile().isEmpty());
+        QVERIFY(!player->videoSize().isValid());
+        QVERIFY(m_window->playlist()->isEmpty());
+        const QImage held = video->grabFramebuffer();
+        QVERIFY(!held.isNull());
+        held.save(QStringLiteral("/tmp/claude-0/held.png"));
+        int lit = 0;
+        for (int y = 0; y < held.height(); y += 4)
+            for (int x = 0; x < held.width(); x += 4)
+                lit += qGray(held.pixel(x, y)) > 16;
+        QVERIFY2(lit == 0, qPrintable(QStringLiteral("%1 lit pixels before the batch is opened").arg(lit)));
+
+        waitPlaying(path);
+        QVERIFY(!player->hasPreload());
+        // Taken over as it was: the same entry of mpv's list, not opened again.
+        QCOMPARE(player->getMpvProperty(QStringLiteral("playlist/0/id")).toLongLong(), entry);
+        QTRY_VERIFY(!player->getMpvProperty(QStringLiteral("pause")).toBool());
+        QVERIFY(!player->isPaused());
+        QTRY_COMPARE(player->videoSize(), QSize(160, 90));
+        QCOMPARE(m_window->playlist()->files(), QStringList{path});
+        QTest::qWait(200);
+        QCOMPARE(pausedTold, 0);
+        delete external;
+    }
+
+    // Several files selected and opened together, the double-clicked one
+    // not first by name: mpv had it open ahead (above), but the list's first
+    // file plays, and nothing of the other ever shows. Checked on every
+    // frame the window draws, and on everything the window is told: no
+    // picture of it (all blue here), no name, no size (2.39:1 here), no
+    // start, end or failure; and afterwards the window's view of mpv is
+    // mpv's own (playing, the right size, length and place).
+    void filesOpenedTogetherNeverShowTheFileOpenedAhead()
+    {
+        QVERIFY(QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
+        auto *external = new ExternalOpen(m_window.get(), 1500);
+        MpvPlayer *player = m_window->player();
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        const QString ahead = file("z-blue.mp4");
+        const QString first = file("a-first.mp4");
+
+        QStringList told;   // what the window was told, of any file
+        QObject watch;
+        const auto of = [&](const QString &what, const QString &p) {
+            if (p != first)
+                told << what + p;
+        };
+        connect(player, &MpvPlayer::fileLoaded, &watch, [&](const QString &p) { of(QStringLiteral("loaded "), p); });
+        connect(player, &MpvPlayer::endOfFile, &watch,
+                [&](MpvPlayer::EndReason, const QString &p) { of(QStringLiteral("ended "), p); });
+        connect(player, &MpvPlayer::loadFailed, &watch,
+                [&](const QString &p, const QString &) { of(QStringLiteral("failed "), p); });
+        connect(player, &MpvPlayer::videoSizeChanged, &watch, [&](const QSize &size) {
+            if (size.isValid() && size != QSize(160, 90))
+                told << QStringLiteral("size %1x%2").arg(size.width()).arg(size.height());
+        });
+        connect(m_window.get(), &QWidget::windowTitleChanged, &watch, [&](const QString &title) {
+            if (title.contains(QStringLiteral("z-blue")))
+                told << QStringLiteral("title ") + title;
+        });
+        // Every frame drawn: none mostly the blue of the file opened ahead
+        // (checked at the end to find that file's own picture).
+        const auto isBlue = [](const QImage &image) {
+            int blue = 0;
+            int all = 0;
+            for (int y = 0; y < image.height(); y += 4) {
+                for (int x = 0; x < image.width(); x += 4) {
+                    const QRgb c = image.pixel(x, y);
+                    blue += std::abs(qRed(c) - 38) < 40 && std::abs(qGreen(c) - 137) < 40 && std::abs(qBlue(c) - 219) < 40;
+                    ++all;
+                }
+            }
+            return all > 0 && blue * 5 > all;
+        };
+        int frames = 0;
+        int blueFrames = 0;
+        connect(video, &QOpenGLWidget::frameSwapped, &watch, [&] {
+            QMetaObject::invokeMethod(&watch, [&] {
+                ++frames;
+                blueFrames += isBlue(video->grabFramebuffer());
+            }, Qt::QueuedConnection);
+        });
+
+        external->addAtStart({ahead}, 0);
+        QVERIFY(player->hasPreload());
+        // Its picture decoded and handed over, out of sight...
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 1200);
+        QVERIFY2(external->hasPending(), "the first picture took longer than the test's wait");
+        // ... when the other selected file comes.
+        external->addFromOtherStart({first});
+        waitPlaying(first);
+        QTRY_COMPARE(player->videoSize(), QSize(160, 90));
+        QTest::qWait(300);   // a few frames of it
+        QVERIFY2(told.isEmpty(), qPrintable(told.join(QStringLiteral("; "))));
+        QVERIFY2(frames > 0, "no frame was drawn");
+        QCOMPARE(blueFrames, 0);
+        QCOMPARE(m_window->playlist()->files(), (QStringList{first, ahead}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QVERIFY(!player->hasPreload());
+        QVERIFY(!player->isIdle());
+        QVERIFY(!player->isPaused());
+        QVERIFY(!player->getMpvProperty(QStringLiteral("pause")).toBool());
+        QTRY_COMPARE(player->duration(), 30.0);
+        QTRY_VERIFY(player->position() > 0.0);   // it plays
+        delete external;
+        // The check above finds that file's picture when it does show.
+        QObject::disconnect(video, nullptr, &watch, nullptr);
+        m_window->openFiles({ahead});
+        waitPlaying(ahead);
+        QTRY_VERIFY_WITH_TIMEOUT(isBlue(video->grabFramebuffer()), 5000);
+    }
+
+    // The file opened ahead and taken over while mpv is busy (here with a
+    // picture to save, as with a sound device slow to open): mpv still
+    // says it is paused, out of sight, when the window starts reading it
+    // again. The window is never told so.
+    void fileOpenedAheadNeverLooksPaused()
+    {
+        QVERIFY(QFile::exists(file("z-blue.mp4")) || QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
+        MpvPlayer *player = m_window->player();
+        int pausedTold = 0;
+        QObject watch;
+        connect(player, &MpvPlayer::pausedChanged, &watch, [&](bool paused) { pausedTold += paused; });
+        const QString path = file("z-blue.mp4");
+        QVERIFY(player->preload(path));
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 5000);
+        QTemporaryDir shots;
+        for (int i = 0; i < 3; ++i)
+            player->mpvCommand({QStringLiteral("screenshot-to-file"), shots.filePath(QStringLiteral("%1.png").arg(i)),
+                                QStringLiteral("video")});
+        player->load(path);
+        player->play();
+        waitPlaying(path);
+        QTRY_VERIFY(player->position() > 0.0);
+        QCOMPARE(pausedTold, 0);
+        QVERIFY(!player->isPaused());
+    }
+
+    // A file opened ahead and then not played at all (its batch's files
+    // were still being read, say) leaves no trace: the window is told
+    // nothing of it, mpv is idle and not paused, and the next file opened
+    // plays as usual.
+    void fileOpenedAheadAndDroppedLeavesNoTrace()
+    {
+        MpvPlayer *player = m_window->player();
+        QStringList told;
+        QObject watch;
+        connect(player, &MpvPlayer::fileLoaded, &watch, [&](const QString &p) { told << QStringLiteral("loaded ") + p; });
+        connect(player, &MpvPlayer::endOfFile, &watch,
+                [&](MpvPlayer::EndReason, const QString &p) { told << QStringLiteral("ended ") + p; });
+        connect(player, &MpvPlayer::loadFailed, &watch,
+                [&](const QString &p, const QString &) { told << QStringLiteral("failed ") + p; });
+        connect(player, &MpvPlayer::idleChanged, &watch, [&](bool idle) { told << QStringLiteral("idle %1").arg(idle); });
+        connect(player, &MpvPlayer::videoSizeChanged, &watch, [&](const QSize &size) {
+            told << QStringLiteral("size %1x%2").arg(size.width()).arg(size.height());
+        });
+        connect(player, &MpvPlayer::pausedChanged, &watch, [&](bool p) { told << QStringLiteral("paused %1").arg(p); });
+
+        QVERIFY(player->preload(file("c-third.mp4")));
+        QVERIFY(!player->preload(file("b-second.mp4")));   // one at a time
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 5000);
+        player->dropPreload();
+        QVERIFY(!player->hasPreload());
+        QTRY_VERIFY(player->getMpvProperty(QStringLiteral("idle-active")).toBool());
+        QTest::qWait(300);   // every event of mpv's read by now
+        QVERIFY2(told.isEmpty(), qPrintable(told.join(QStringLiteral("; "))));
+        QVERIFY(player->isIdle());
+        QVERIFY(player->currentFile().isEmpty());
+        QVERIFY(!player->getMpvProperty(QStringLiteral("pause")).toBool());
+
+        m_window->openFiles({file("a-first.mp4")});
+        waitPlaying(file("a-first.mp4"));
+        QTRY_VERIFY(player->position() > 0.0);
+        QVERIFY(!player->isPaused());
     }
 
     // A later start brings the window back from the Dock or taskbar.

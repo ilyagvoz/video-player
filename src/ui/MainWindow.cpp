@@ -752,6 +752,23 @@ void MainWindow::setFilesOnTheWay(bool onTheWay)
     updatePictureState();
 }
 
+bool MainWindow::openAheadFromOutside(const QString &path)
+{
+    // Where its own open would ask for it at once: an empty window whose
+    // video surface is up, nothing else on its way, and by its name a file
+    // to play (not a folder, a playlist or a stream; no look at the disk,
+    // which may be slow).
+    if (!m_video->isReady() || m_video->hasFailed() || m_playlist->count() != 0 || !m_pending.empty()
+        || isReadingFolders() || path.contains(QLatin1String("://")) || !media::hasMediaExtension(path))
+        return false;
+    return m_player->preload(path);
+}
+
+void MainWindow::endOpenAhead()
+{
+    m_player->dropPreload();
+}
+
 void MainWindow::endOutsideWaitIfDone()
 {
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
