@@ -1111,6 +1111,40 @@ private slots:
         QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
     }
 
+    void mediaPlayAtTheEndOfTheListStartsTheLastFileAgain()
+    {
+        // The last file of the list held at its end (played out, or paused
+        // and sent past its end): the Play key starts it again from the
+        // start, as Space does, rather than doing nothing there.
+        MpvPlayer *player = m_window->player();
+        setSpeed(player, 4);   // to the end sooner; normal speed for the presses
+        m_window->openFiles({data("clip_160x90.mp4"), data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 1 && player->duration() > 25
+                                     && !player->isIdle(), 20000);
+        player->seek(28.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->isPaused(), 10000);
+        setSpeed(player, 1);
+        const auto startedAgain = [player] {
+            return !player->isPaused() && !player->isAtEnd() && player->position() < 1.5;
+        };
+        pressKey(m_window.get(), Qt::Key_MediaPlay);
+        QTRY_VERIFY_WITH_TIMEOUT(startedAgain(), 5000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+
+        // Paused a moment before its end and sent past it: mpv stops on the
+        // last frame without calling it the end. Play starts it again there
+        // too.
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        player->seek(40);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > player->duration() - 0.25, 5000);
+        QTest::qWait(200);
+        QVERIFY(player->isPaused());
+        pressKey(m_window.get(), Qt::Key_MediaPlay);
+        QTRY_VERIFY_WITH_TIMEOUT(startedAgain(), 5000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
     void hintsNeverStartALineWithADot()
     {
         // The everyday walk: the playlist's hint wrapped as "Drop files or
@@ -1185,6 +1219,122 @@ private slots:
             QTest::qWait(400);
             m_window->grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/unplayable-marked.png");
         }
+    }
+
+    void failedLastFileKeepsTheListOnScreen()
+    {
+        // The everyday walk: the last file of a list of seven couldn't be
+        // played, and the window went back to "Drop videos or a folder
+        // here" as if the list were gone. Now it says which file and why,
+        // and what Space does, for as long as the list has files.
+        const auto brokenFile = [this](const char *name) {
+            const QString path = m_dir.path() + QLatin1Char('/') + QLatin1String(name);
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(QByteArray(4096, '\x5a')) != 4096)
+                return QString();
+            return path;
+        };
+        const QString lastBroken = brokenFile("last broken.mp4");
+        const QString otherBroken = brokenFile("other broken.mp4");
+        QVERIFY(!lastBroken.isEmpty() && !otherBroken.isEmpty());
+        MpvPlayer *player = m_window->player();
+        auto *empty = m_window->findChild<EmptyState *>(QStringLiteral("EmptyState"));
+        auto *title = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        auto *text = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        QVERIFY(empty && title && text);
+        const auto openButtonsShown = [empty] {
+            const auto buttons = empty->findChildren<QPushButton *>(QStringLiteral("EmptyOpenButton"));
+            return buttons.size() == 2 && buttons.at(0)->isVisible() && buttons.at(1)->isVisible();
+        };
+        const QString again = QStringLiteral("Space plays the playlist from the start");
+        const QString why = QStringLiteral("It is not a video or audio file, or it is damaged or incomplete");
+        // Says so, and still says so once mpv's last news is in.
+        const auto checkStopped = [&](const QString &heading, const QString &lines) {
+            QTRY_VERIFY_WITH_TIMEOUT(player->isIdle() && empty->isVisible() && title->text() == heading, 10000);
+            QTest::qWait(400);
+            QVERIFY2(empty->isVisible(), qPrintable(heading));
+            QCOMPARE(title->text(), heading);
+            QCOMPARE(text->text(), lines);
+        };
+        // A failed check in the lambda ends the test here, not only the lambda.
+#define showsStopped(heading, lines) \
+    do { \
+        checkStopped(heading, lines); \
+        if (QTest::currentTestFailed()) \
+            return; \
+    } while (false)
+
+        setSpeed(player, 4);
+        m_window->openFiles({data("clip_160x90.mp4"), lastBroken});
+        showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
+        QVERIFY(!openButtonsShown());
+        QCOMPARE(m_window->playlist()->count(), 2);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QVERIFY(!m_window->findChild<QWidget *>(QStringLiteral("NextButton"))->isEnabled());
+
+        // Space plays the list from the start, and it ends the same way.
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QTest::keyClick(m_window.get(), Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), QStringLiteral("clip_160x90.mp4"));
+        showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
+
+        // Previous plays the file before it.
+        QTest::keyClick(m_window.get(), Qt::Key_P);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
+
+        // Cleared, it is the start screen; Undo brings the list back, and
+        // with it what happened.
+        emit m_window->playlistPanel()->clearRequested();
+        QTRY_COMPARE_WITH_TIMEOUT(title->text(), QStringLiteral("Drop videos or a folder here"), 5000);
+        QVERIFY(openButtonsShown());
+        m_window->undoClear();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 5000);
+        showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
+
+        // The failed row deleted: the list is still there.
+        m_window->playlist()->remove({1});
+        showsStopped(QStringLiteral("1 file in the playlist"), QStringLiteral("Space tries it again"));
+        QVERIFY(openButtonsShown());
+        // And once the last row goes, the start screen.
+        m_window->playlist()->remove({0});
+        QTRY_COMPARE_WITH_TIMEOUT(title->text(), QStringLiteral("Drop videos or a folder here"), 5000);
+        QVERIFY(empty->isVisible());
+
+        // Every file failed.
+        m_window->openFiles({otherBroken, lastBroken});
+        showsStopped(QStringLiteral("Can't play any file in the playlist"),
+                     QStringLiteral("last broken.mp4: it is not a video or audio file, or it is damaged or incomplete\n")
+                         + again);
+
+        // A file alone that fails: the Open buttons stay, as Open is the
+        // likely next step.
+        m_window->openFiles({lastBroken});
+        showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QStringLiteral("\nSpace tries it again"));
+        QVERIFY(openButtonsShown());
+
+        // A drop after a failed last file plays at once.
+        loaded.clear();
+        m_window->openFiles({data("clip_160x90.mp4"), lastBroken});
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);   // not the screen of the list before
+        showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
+        drop(m_window.get(), {data("rotated_90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("rotated_90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        if (m_hasVideo)
+            QTRY_VERIFY_WITH_TIMEOUT(!empty->isVisible(), 5000);
+
+        if (qEnvironmentVariableIsSet("VP_SHOT_DIR")) {
+            loaded.clear();
+            m_window->openFiles({data("clip_160x90.mp4"), lastBroken});
+            QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+            showsStopped(QStringLiteral("Can't play last broken.mp4"), why + QLatin1Char('\n') + again);
+            m_window->grab().save(qEnvironmentVariable("VP_SHOT_DIR") + "/failed-last-file.png");
+        }
+#undef showsStopped
     }
 
     void newFileShowsItsNameInFullscreen()

@@ -327,6 +327,9 @@ private:
     void updateTitle();
     void updateNavigation();
     void updatePictureState();
+    /// Nothing plays but the list still has files (its last file couldn't
+    /// be played, say): what happened, in place of the start screen.
+    void showStoppedList();
     void hideControlsIfIdle();
     void fadeControls(bool show);
     bool controlsMustStay() const;
@@ -365,6 +368,7 @@ private:
     QTimer *m_clickTimer;       // tells a single click from a double click
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
     QTimer *m_idleTimer;        // grace period before "stopped" shows
+    QTimer *m_listChangedTimer = nullptr;  // the list changed: once, what shows with nothing loaded
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
     QTimer *m_seekSettleTimer = nullptr;   // a burst of seek keys ended: land exactly
     QElapsedTimer m_seekKeyClock;          // since the last seek key

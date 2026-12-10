@@ -259,6 +259,22 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNavigation);
     connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNowPlaying);
     connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNowPlaying);
+    // With nothing loaded, the screen says what the list holds: the start
+    // screen once it is empty, else the file that couldn't be played. A list
+    // cleared, or brought back by Undo, while mpv is idle already changes
+    // that with no word from mpv. Once per burst of changes, and after the
+    // call that made them, so a file asked for in the same call is on its
+    // way by then and nothing flashes up while it starts. (A row picked,
+    // Next or Play starts a file; Undo's choice of row comes in the same
+    // call as its files.)
+    m_listChangedTimer = new QTimer(this);
+    m_listChangedTimer->setSingleShot(true);
+    m_listChangedTimer->setInterval(0);
+    connect(m_listChangedTimer, &QTimer::timeout, this, [this] {
+        if (nothingLoaded())
+            updatePictureState();
+    });
+    connect(m_playlist, &Playlist::filesChanged, m_listChangedTimer, qOverload<>(&QTimer::start));
 
     // --- empty screen -----------------------------------------------------
     connect(m_empty, &EmptyState::openFilesClicked, this, &MainWindow::showOpenDialog);
@@ -1815,6 +1831,11 @@ void MainWindow::updatePictureState()
         // black, as while a file starts, rather than a moment of "Drop
         // videos here" right after a double-click.
         m_empty->hide();
+    } else if (nothingLoaded() && !m_playlist->isEmpty()) {
+        // The list stopped with files in it (its last file couldn't be
+        // played): the start screen would look as if the list were gone.
+        showStoppedList();
+        m_empty->show();
     } else if (nothingLoaded()) {
         m_empty->showWelcome();
         m_empty->show();
@@ -1831,6 +1852,38 @@ void MainWindow::updatePictureState()
         showControls();   // with no picture the controls stay up
     }
     layoutOverlays();
+}
+
+void MainWindow::showStoppedList()
+{
+    const int count = m_playlist->count();
+    const QString path = m_playlist->current();
+    const QString why = path.isEmpty() ? QString() : m_playlist->failureOf(path);
+    // Space (and Play) starts the list from its first file (togglePlayPause()).
+    const QString again = count > 1 ? tr("Space plays the playlist from the start") : tr("Space tries it again");
+    // One file alone: Open is the likely next step, as on the start screen.
+    const bool openButtons = count == 1;
+    if (why.isEmpty()) {
+        // No file is current (the playing last row was deleted), or it
+        // stopped without a word of why.
+        m_empty->showStoppedList(count == 1 ? tr("1 file in the playlist") : tr("%L1 files in the playlist").arg(count),
+                                 again, openButtons);
+        return;
+    }
+    const QString name = QFileInfo(path).fileName().isEmpty() ? path : QFileInfo(path).fileName();
+    bool allFailed = count > 1;
+    for (int row = 0; allFailed && row < count; ++row)
+        allFailed = !m_playlist->failureOf(m_playlist->fileAt(row)).isEmpty();
+    if (allFailed) {
+        m_empty->showStoppedList(tr("Can't play any file in the playlist"),
+                                 tr("%1: %2").arg(name, why) + QLatin1Char('\n') + again, openButtons);
+        return;
+    }
+    // The reason reads as a sentence of its own here: "The file is no
+    // longer there".
+    QString sentence = why;
+    sentence[0] = sentence.at(0).toUpper();
+    m_empty->showStoppedList(tr("Can't play %1").arg(name), sentence + QLatin1Char('\n') + again, openButtons);
 }
 
 // ---------------------------------------------------------------------------

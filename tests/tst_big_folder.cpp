@@ -35,6 +35,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QElapsedTimer>
+#include <QLabel>
 #include <QMimeData>
 #include <QScopeGuard>
 #include <QSet>
@@ -1535,19 +1536,20 @@ private slots:
         checkNetworkStall(stall);
     }
 
-    void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen_data()
+    void theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen_data()
     {
         QTest::addColumn<bool>("gone");
         QTest::newRow("gone") << true;
         QTest::newRow("damaged") << false;
     }
-    void theLastFileFailingOnASlowNetworkDriveEndsOnTheStartScreen()
+    void theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen()
     {
         // A plays; the last file of the list, on a network drive that is
         // slow to answer, is gone or damaged. Next: it fails, and mpv is
         // idle long before the drive has said why. Once it has, the list is
-        // over: the window shows its start screen ("Drop videos here"), as
-        // on a local disk, not a black picture with the last file's name.
+        // over: the window says which file couldn't be played and why, with
+        // the list still there, as on a local disk, not a black picture with
+        // the last file's name.
         QFETCH(bool, gone);
         REQUIRE_SLOW_DRIVE();
         const QString a = kData + QStringLiteral("/clip_30s.mp4");
@@ -1578,6 +1580,9 @@ private slots:
         QVERIFY(m_window->player()->isIdle());
         QCOMPARE(m_window->windowTitle(), QStringLiteral("Video Player"));
         QVERIFY(!m_window->playlist()->failureOf(last).isEmpty());
+        auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        QCOMPARE(title->text(), QStringLiteral("Can't play Show S01E02.mp4"));
     }
 
     void aLateFailureIsNotReportedOverANewList()
