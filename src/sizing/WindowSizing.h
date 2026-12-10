@@ -248,21 +248,38 @@ StepOrigin stepOrigin(const QSize &client, const QSize &wantedMinimum, qreal dpr
 
 /// How much the Fit window may give up to avoid a 1-pixel bar: the side that
 /// limits it (height for a video relatively wider than the free area, else
-/// width) may end up to this many logical pixels short of the available
-/// area's edge. For common shapes (4:3, 16:9, 1.85:1, 21:9, 2.39:1, 9:16)
-/// a bar-free size lies within 2 px at 100 % scaling and within 8 px at
-/// 125-150 % (tested), and nearly always within this range at any scaling.
-/// For arbitrary shapes from 1:20 to 20:1, 0.1 % have none this close at
-/// 100 %, up to about 6 % at 200-300 %, where only every other physical size
-/// exists: those get the full size and the thinnest bar mpv allows there (at
+/// width) may end up this many logical pixels short of the available area's
+/// edge (fitSearchRange()). The search starts at the edge and takes the first
+/// bar-free length, so a wider range costs nothing where a closer size has
+/// no bar.
+///
+/// Common shapes (16:9, 4:3, 3:2, 5:4, 1.85:1, 1.9:1, 2.2:1, 21:9, 2.39:1,
+/// 9:16, 4:5, 3:4, 853 x 480, 1024 x 576), at every limiting length from
+/// 150 to 2400 px (4800 across): a bar-free size within 2 px at 100 %, 7 at
+/// 125-150 %, 10 at 200 %, 14-16 at 250 %, 300 % and 400 %, 22 at 275 %,
+/// 29 at 175 %, 31 at 225 % and 35 at 350 % (tested at 125-250 %). So whole
+/// ratios up to 400 % need no more than 16, and some fractional ones need
+/// more: hence the wider range there. At 450 % and 500 % about 1 in 10,000
+/// still has none in range.
+///
+/// Arbitrary shapes from 1:20 to 20:1: none in range for 0.2 % at 100 %,
+/// 0.2-1.1 % at 125-275 %, about 2 % at 350-450 %, and 4-6.5 % at 200 %
+/// and above, whole ratios, where only every other physical size or fewer
+/// exists. Those get the full size and the thinnest bar mpv allows there (at
 /// most 3 physical pixels in all), and FitResult::exact is false.
 constexpr int kFitSearchRange = 16;
+constexpr int kFitSearchRangeFractional = 48;
+
+/// The search range for a screen's device pixel ratio: kFitSearchRange at a
+/// whole ratio (100 %, 200 %, 300 %), kFitSearchRangeFractional at any other
+/// (125 %, 150 %, 175 %, 225 %...).
+int fitSearchRange(qreal dpr);
 
 /// The window geometry for the Fit button.
 ///
 /// The video area gets the largest size, within the available area of the
 /// screen the window is mostly on (minus the visible frame and chrome), for which
-/// mpv's picture fills it to the last physical pixel (see kFitSearchRange for
+/// mpv's picture fills it to the last physical pixel (see fitSearchRange() for
 /// the rare exception). One side of the window then reaches across the
 /// available area, and the window is centred along the other.
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens);
