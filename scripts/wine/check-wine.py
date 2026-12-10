@@ -987,14 +987,22 @@ def restart_auto_fit(a, shots, kept):
         f"{g[2]}x{g[3]}, came back at {kept[2]}x{kept[3]}")
     check_fill(w, "restart_autofit_" + c, v, shots)
     # The person moves the fitted window away from the middle, where Fit
-    # put it, to the top left of the free area: same size, own place.
-    wx, wy, _, _ = workarea()
-    sh("xdotool", "windowmove", "--sync", w, str(wx), str(wy))
+    # put it, to the edge of the free area it doesn't fill, title bar and
+    # all on screen (a title bar out of reach is a lost window, which the
+    # next start puts back in the middle): same size, own place.
+    wx, wy, waw, wah = workarea()
+    l, r, t, b = frame_extents(w)
+    if wah - (g[3] + t + b) >= waw - (g[2] + l + r):
+        to = (g[0], wy + t)   # xdotool places the client area, inside the frame
+    else:
+        to = (wx + l, g[1])
+    sh("xdotool", "windowmove", "--sync", w, str(to[0]), str(to[1]))
     time.sleep(1.5)
     moved = settled(w)
-    log((moved[2], moved[3]) == (g[2], g[3]) and abs(moved[1] - g[1]) + abs(moved[0] - g[0]) >= 20,
-        "restart, auto-fit on: the person moved the fitted window to a place of their own",
-        f"{moved[2]}x{moved[3]} at {moved[0]},{moved[1]}; fitted at {g[0]},{g[1]}")
+    ok, d = onscreen(w)
+    log(ok and (moved[2], moved[3]) == (g[2], g[3]) and abs(moved[1] - g[1]) + abs(moved[0] - g[0]) >= 20,
+        "restart, auto-fit on: the person moved the fitted window to a place of their own, on screen",
+        f"{moved[2]}x{moved[3]} at {moved[0]},{moved[1]}; fitted at {g[0]},{g[1]}; {d}")
     rc = quit_app(w, p)
     log(rc == 0, "restart, auto-fit on: closing the window quits the app cleanly", f"exit {rc}")
 
