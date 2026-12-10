@@ -356,10 +356,11 @@ def damage(path, how):
         raise ValueError(how)
 
 
-# Each FFmpeg call gets a time limit. The slowest clip (4K HEVC 10-bit) took
-# at most 4.8 s in 4,500 calls with three generators at once on 4 cores (CI
-# makes the clips while the app builds), so a call still running at 30 s is
-# stuck, not slow. Once, on a CI machine, one call hung and kept the check
+# Each FFmpeg call gets a time limit. The slowest clip (4K HEVC 10-bit) takes
+# 2.2 s on CI while the app builds beside it, and took at most 8.4 s in 5,900
+# local calls on loaded machines (three generators at once on 4 cores; two on
+# 2 cores beside two busy loops), so a call still running at 30 s is stuck,
+# not slow. Once, on a CI machine, one call hung and kept the check
 # busy until its 5-minute cap cut it off, before any clip played and with no
 # word of which clip it was. Now a stuck call is killed with any process it started,
 # named, and tried once more; a clip that is still not made is listed under
@@ -394,11 +395,19 @@ def run_once(cmd, limit):
     except OSError:
         pass
     try:
-        out, _ = proc.communicate(timeout=10)
-    except subprocess.TimeoutExpired:   # the pipe is still held open: give up on its output
+        out, _ = proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        # Something that left the process group still holds the pipe open:
+        # give up on the output (FFmpeg itself is dead, or dies now).
         proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        proc.stdout.close()
         out = "(no output: the pipe stayed open after the kill)"
-    return subprocess.CompletedProcess(cmd, proc.returncode, out or ""), True
+    rc = proc.returncode if proc.returncode is not None else -9
+    return subprocess.CompletedProcess(cmd, rc, out or ""), True
 
 
 class Runner:

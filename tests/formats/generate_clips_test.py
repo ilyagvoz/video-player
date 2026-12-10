@@ -16,6 +16,8 @@ scripts, so this runs without FFmpeg:
   run passes;
 - one that hangs on every clip: the run stops after --max-stuck stuck calls
   and fails, the clips not tried listed as skipped.
+- one whose child leaves its process group and holds the output pipe open:
+  the run still ends within seconds, naming the clip, without a traceback.
 
 The stand-ins are POSIX shell scripts, so on Windows this checks nothing and
 says so.
@@ -45,6 +47,13 @@ FAILURES = []
 STAND_IN = r"""#!/bin/sh
 case "$*" in *-version*) echo "ffmpeg version stand-in"; exit 0;; esac
 for last; do :; done
+if [ "$MODE" = escape ]; then
+    # A child that leaves the process group, so the kill misses it, and
+    # holds the output pipe open; the stand-in itself hangs too.
+    setsid sleep 600 &
+    echo "$!" > "$MARK"
+    sleep 600
+fi
 if [ "$MODE" = hang ] || { [ "$MODE" = once ] && [ ! -e "$MARK" ]; }; then
     : > "$MARK"
     echo "$$" >> "$PIDS"
@@ -163,6 +172,20 @@ def main():
                and all(skipped[n].startswith("not tried") for n in ("flv_h264_aac", "ts_h264_aac")),
                json.dumps(skipped, indent=1))
         expect("stuck on every clip: nothing left running", not left, "still running %s" % left)
+
+        # A child that escapes the kill and keeps the pipe open: one try.
+        rc, log, took, man, started, left = run_tool(work, "escape", "--only", "mp4_h264_aac",
+                                                     "--call-limit", "1", "--max-stuck", "1")
+        mark = os.path.join(work, "mark-escape")
+        if os.path.exists(mark):
+            with open(mark) as f:
+                try:
+                    os.kill(int(f.read().strip()), 9)
+                except (ValueError, OSError):
+                    pass
+        expect("pipe held open by an escaped child: the run fails within seconds, naming the clip",
+               rc == 1 and took < 15 and "FFmpeg call for mp4_h264_aac still running after 1 s" in log
+               and "Traceback" not in log, "exit %s, %.1f s\n%s" % (rc, took, log))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if FAILURES:

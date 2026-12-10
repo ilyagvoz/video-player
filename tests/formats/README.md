@@ -13,8 +13,8 @@ same scripts run on the owner's own computers (see "Run it yourself").
    every system, so a difference between systems is the player's, not the
    samples'. CI makes them on the same machine that plays them. If FFmpeg can't make one of them, the run fails, unless that
    clip is named in `--allow-skip` (none is today). Each FFmpeg call has a
-   time limit (`--call-limit`, 30 s; the slowest clip takes about 5 s on a
-   busy machine): a stuck call is killed, named, and tried once more, and a
+   time limit (`--call-limit`, 30 s; the slowest clip takes about 2 s on CI
+   and at most 8.4 s on a heavily loaded machine): a stuck call is killed, named, and tried once more, and a
    clip still not made fails the run the same way. After 3 stuck calls
    (`--max-stuck`) it stops and fails, so a hung FFmpeg costs 90 s at most,
    never the job's whole time.
