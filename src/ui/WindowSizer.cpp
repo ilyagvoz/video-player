@@ -71,10 +71,16 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
             // or bottom border on a maximised window, and gives them back
             // only after the window is normal, sometimes after the Fit. The
             // window, frame included, then reaches past the screen's edges:
-            // fit once more with the frame it has now.
+            // fit once more with the frame it has now. Unless the person
+            // moved it meanwhile: a move is theirs, as below.
             const QMargins now = measuredMargins();
             if (now.isNull() || now == m_lastFit.frameMargins)
                 return;
+            if (!sizing::refitForNewFrame(m_lastFit.geometry, m_lastFit.frameMargins, m_window->geometry(), now)) {
+                qInfo("Fit: the window was moved to %d,%d right after; keeping that place", m_window->x(),
+                      m_window->y());
+                return;
+            }
             m_fitRetried = true;
             qInfo("Fit: the window's frame changed from %d,%d,%d,%d to %d,%d,%d,%d afterwards; fitting again",
                   m_lastFit.frameMargins.left(), m_lastFit.frameMargins.top(), m_lastFit.frameMargins.right(),

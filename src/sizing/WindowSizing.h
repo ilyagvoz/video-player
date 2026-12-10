@@ -191,6 +191,16 @@ struct FitResult
     qreal devicePixelRatio = 1.0;
 };
 
+/// The check after a Fit from full screen or maximised (WindowSizer): the
+/// window kept the fitted size `fitted`, but its frame is `nowFrame`, not
+/// the `fitFrame` the Fit used (an X11 window manager gives back the borders
+/// it leaves off a maximised window only after the window is normal), so
+/// the window, frame included, may reach past the screen. True to fit once
+/// more, unless the window was moved meanwhile, to `now`: a move is the
+/// user's. The window manager's own shift for the new frame is at most the
+/// left and top border's change, and a pixel of its own.
+bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect &now, const QMargins &nowFrame);
+
 /// FitRequest::logicalPixelSteps for a platform (QGuiApplication::
 /// platformName()): true for X11 ("xcb"). Qt sets an X11 window's resize
 /// increment to one logical pixel in physical ones, qRound(dpr), with a base

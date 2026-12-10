@@ -157,6 +157,7 @@ private slots:
     void fitInLogicalPixelStepsRandom();
     void steppedMinimumSize();
     void stepsMovedToTheFitSize();
+    void refitForNewFrameKeepsAMove();
 
     // ---- Rules 3 and 4: remembered placement ---------------------------------
     void restoreUnchangedWhenOnScreen();
@@ -1499,6 +1500,27 @@ void TestSizing::stepsMovedToTheFitSize()
     QVERIFY(!stepOrigin(QSize(500, 300), wantedMinimum, 2.0, 1).base.isValid());
     QCOMPARE(stepOrigin(QSize(500, 300), wantedMinimum, 2.0, 1).minimum, wantedMinimum);
     QCOMPARE(alignedSize(QSize(200, 150), QSize(0, 0), 1.5, 2), steppedMinimum(QSize(200, 150), 1.5, 2));
+}
+
+void TestSizing::refitForNewFrameKeepsAMove()
+{
+    // Fit from maximised under openbox: fitted with the maximised frame (no
+    // side or bottom border), which comes back once the window is normal.
+    const QRect fitted(0, 10, 1280, 536);
+    const QMargins maximised(0, 10, 0, 0), normal(1, 11, 1, 3);
+    // The frame came back, the window where the Fit put it: fit again.
+    QVERIFY(refitForNewFrame(fitted, maximised, fitted, normal));
+    // ... or shifted by the window manager for the new borders.
+    QVERIFY(refitForNewFrame(fitted, maximised, fitted.translated(1, 1), normal));
+    QVERIFY(refitForNewFrame(fitted, maximised, fitted.translated(2, -2), normal));
+    // The person dragged it meanwhile: their place stays.
+    QVERIFY(!refitForNewFrame(fitted, maximised, fitted.translated(40, 25), normal));
+    QVERIFY(!refitForNewFrame(fitted, maximised, fitted.translated(0, 3), normal));
+    QVERIFY(!refitForNewFrame(fitted, maximised, fitted.translated(-120, 0), normal));
+    // Same frame, no frame measured, or another size (handled apart): no.
+    QVERIFY(!refitForNewFrame(fitted, normal, fitted, normal));
+    QVERIFY(!refitForNewFrame(fitted, maximised, fitted, QMargins()));
+    QVERIFY(!refitForNewFrame(fitted, maximised, QRect(fitted.topLeft(), QSize(600, 350)), normal));
 }
 
 void TestSizing::steppedMinimumSize()

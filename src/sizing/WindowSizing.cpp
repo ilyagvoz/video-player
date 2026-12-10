@@ -412,6 +412,17 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     return out;
 }
 
+bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect &now, const QMargins &nowFrame)
+{
+    if (nowFrame.isNull() || nowFrame == fitFrame || now.size() != fitted.size())
+        return false;
+    // The frame's top-left corner stays, or the client area does (X11's
+    // gravity): the client moves by at most the left and top border's change.
+    const QPoint moved = now.topLeft() - fitted.topLeft();
+    return std::abs(moved.x()) <= 1 + std::abs(nowFrame.left() - fitFrame.left())
+        && std::abs(moved.y()) <= 1 + std::abs(nowFrame.top() - fitFrame.top());
+}
+
 bool usesLogicalPixelSteps(const QString &platformName)
 {
     return platformName == QLatin1String("xcb");
