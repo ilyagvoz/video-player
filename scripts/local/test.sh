@@ -123,12 +123,27 @@ if ((side_by_side)); then
         done
         pids=(); names=()
     }
+    # run_programs <busy|quiet>: that kind's whole programs through ctest.
+    run_programs() {
+        local p picked=()
+        for p in "${programs[@]}"; do
+            if { [[ $1 == quiet ]] && [[ $p: =~ $quiet ]]; } || { [[ $1 == busy ]] && ! [[ $p: =~ $quiet ]]; }; then
+                picked+=("$p")
+            fi
+        done
+        ((${#picked[@]})) || return 0
+        local pattern
+        pattern=$(IFS='|'; echo "${picked[*]}")
+        ctest --test-dir "$build" --output-on-failure --no-tests=error -j 12 \
+              -R "^($pattern)(_[0-9]+of[0-9]+)?\$" || failed+=("(ctest $1, above)")
+    }
+    # The quiet ones start only once every busy one, program or function,
+    # has ended: ctest's DEPENDS can't see the functions run here.
     start_functions busy
-    pattern=$(IFS='|'; echo "${programs[*]}")
-    ctest --test-dir "$build" --output-on-failure --no-tests=error -j 12 \
-          -R "^($pattern)(_[0-9]+of[0-9]+)?\$" || failed+=("(ctest, above)")
+    run_programs busy
     wait_functions
     start_functions quiet
+    run_programs quiet
     wait_functions
 else
     pattern=$(IFS='|'; echo "${lite[*]}")
