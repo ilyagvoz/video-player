@@ -170,7 +170,11 @@ if [ -n "$snap_key" ]; then
         echo "apt-install: snapshot took $((SECONDS - snap_start)) s"
     else
         echo "apt-install: could not make the snapshot (the next run installs with apt)" >&2
-        rm -f "$snap/key" "$snap/packages" "$snap_file"
+        # The whole folder goes: actions/cache saves a folder that exists,
+        # even an empty one, and an empty snapshot saved under this key would
+        # count as a hit on every later run on this runner image, which then
+        # skips the cached .deb files and downloads every package again.
+        sudo rm -rf "$snap"
     fi
 fi
 rm -f "$marker" "$before" "$list"
