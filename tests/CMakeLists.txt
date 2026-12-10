@@ -484,9 +484,13 @@ if(VP_UI_TESTS)
             set(extra playlistOfTurnedAndPlainVideo)
         endif()
         # At 200 % a fitted phone video's window is the narrowest Fit makes
-        # (about 270 px here): the volume pop-up still opens inside it.
+        # (about 270 px here): the volume pop-up still opens inside it. And
+        # the automatic Fit through a playlist (about 9 s): leaving
+        # maximised, the window manager gives the window's borders back
+        # after the Fit had measured the maximised frame, which left it past
+        # the screen's edges until the Fit was checked again (WindowSizer).
         if(scale STREQUAL "2")
-            set(extra fitOnAPhoneVideoKeepsVolumeInReach)
+            set(extra fitOnAPhoneVideoKeepsVolumeInReach automaticFitThroughAPlaylist)
         endif()
         add_test(NAME ${test}
                  COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}

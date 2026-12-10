@@ -63,9 +63,25 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         // size) may undo the Fit's size: fit once more. Only once, and only
         // if the window has a size the system would put back: a move, or a
         // resize to any other size, is the user's.
-        if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed
-            || m_window->size() == m_lastFit.geometry.size())
+        if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed)
             return;
+        if (m_window->size() == m_lastFit.geometry.size()) {
+            // The size held, but the Fit may have used the frame of the
+            // state just left: an X11 window manager (openbox) draws no side
+            // or bottom border on a maximised window, and gives them back
+            // only after the window is normal, sometimes after the Fit. The
+            // window, frame included, then reaches past the screen's edges:
+            // fit once more with the frame it has now.
+            const QMargins now = measuredMargins();
+            if (now.isNull() || now == m_lastFit.frameMargins)
+                return;
+            m_fitRetried = true;
+            qInfo("Fit: the window's frame changed from %d,%d,%d,%d to %d,%d,%d,%d afterwards; fitting again",
+                  m_lastFit.frameMargins.left(), m_lastFit.frameMargins.top(), m_lastFit.frameMargins.right(),
+                  m_lastFit.frameMargins.bottom(), now.left(), now.top(), now.right(), now.bottom());
+            applyFit(true);
+            return;
+        }
         if (!isSizeFromBeforeFit()) {
             qInfo("Fit: the window was resized to %dx%d right after; keeping that size", m_window->width(),
                   m_window->height());

@@ -65,7 +65,8 @@ public:
     /// Changes are written this long after the window stops moving.
     static constexpr int kSaveDelayMs = 400;
     /// After a Fit that followed leaving full screen or maximised, how long
-    /// before checking that the system kept the size (fit()).
+    /// before checking that the system kept the size, and the frame the
+    /// Fit measured (fit()).
     static constexpr int kVerifyDelayMs = 400;
     /// After the monitors change, how long to wait for the system to finish
     /// (it reports a change in several steps, and Windows and macOS move
