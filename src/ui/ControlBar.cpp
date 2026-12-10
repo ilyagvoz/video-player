@@ -155,8 +155,12 @@ ControlBar::ControlBar(QWidget *parent)
     m_popupCloseTimer = new QTimer(this);
     m_popupCloseTimer->setSingleShot(true);
     m_popupCloseTimer->setInterval(kPopupCloseMs);
+    // Checked again and again while it is open, not only on a Leave event:
+    // one may never come (on macOS while another app is in front).
     connect(m_popupCloseTimer, &QTimer::timeout, this, [this] {
-        if (m_popupVolume->isSliderDown() || pointerOnVolume())
+        if (m_popupVolume->isSliderDown())
+            m_popupCloseTimer->start();   // being dragged: never closed under the pointer
+        else if (!m_volume->isVisibleTo(this) && pointerOnVolume())
             m_popupCloseTimer->start();   // still in use
         else
             hideVolumePopup();
@@ -525,8 +529,6 @@ bool ControlBar::eventFilter(QObject *watched, QEvent *event)
         case QEvent::Enter:
             if (watched == m_mute && !m_volume->isVisibleTo(this))
                 showVolumePopup();
-            if (m_volumePopup->isVisible())
-                m_popupCloseTimer->stop();
             break;
         case QEvent::Leave:
             if (m_volumePopup->isVisible())
@@ -546,6 +548,7 @@ void ControlBar::showVolumePopup()
     placeVolumePopup();
     m_volumePopup->show();
     m_volumePopup->raise();
+    m_popupCloseTimer->start();
 }
 
 void ControlBar::placeVolumePopup()
@@ -688,9 +691,10 @@ void ControlBar::fitControlsToWidth()
         }
     }
     updateGaps();
-    // The slider is back: no pop-up beside it. Still hidden: the pop-up
-    // follows the button.
-    if (m_volume->isVisibleTo(this))
+    // The slider is back (a message ended, or the window widened): no
+    // pop-up beside it, unless its slider is being dragged; it closes when
+    // let go. Still hidden: the pop-up follows the button.
+    if (m_volume->isVisibleTo(this) && !m_popupVolume->isSliderDown())
         hideVolumePopup();
     else if (m_volumePopup->isVisible())
         placeVolumePopup();

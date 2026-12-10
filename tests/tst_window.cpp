@@ -2047,6 +2047,9 @@ private slots:
         QVERIFY(bar->isInteracting());   // the controls don't fade under the pointer
         point(button, false);
         point(popup, true);              // on into the pop-up
+        // The pointer itself there too: it closes when the pointer is away,
+        // also with no Leave event.
+        QCursor::setPos(popup->mapToGlobal(popup->rect().center()));
         requested.clear();
         QTest::mouseClick(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 10));
         QVERIFY2(!requested.isEmpty() && requested.last().first().toDouble() >= 75,
@@ -2081,6 +2084,35 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         QVERIFY(slider->isVisible());
         QVERIFY(!popup->isVisible());
+
+        // Open, the slider being dragged, and the window widens (or a
+        // message ends): it stays until let go, so the drag isn't cut off and
+        // the slider isn't left held; then it closes.
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        point(button, true);
+        QVERIFY(popup->isVisible());
+        QCursor::setPos(upright->mapToGlobal(upright->rect().center()));
+        QTest::mousePress(upright, Qt::LeftButton, {}, upright->rect().center());
+        QVERIFY(upright->isSliderDown());
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY(slider->isVisible());
+        QVERIFY2(popup->isVisible(), "closed in the middle of a drag");
+        QTest::mouseRelease(upright, Qt::LeftButton, {}, upright->rect().center());
+        QVERIFY(!upright->isSliderDown());
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->isVisible(), 3000);
+
+        // Open, and the pointer moves away with no Leave event at all (macOS
+        // with another app in front): it closes all the same.
+        // (The real pointer is away first, so the window system sends none.)
+        QCursor::setPos(host.mapToGlobal(QPoint(host.width() - 5, 5)));
+        QTest::qWait(50);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        point(button, true);
+        QVERIFY(popup->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->isVisible(), 3000);
 
         // Open, then the controls hide (faded out, fullscreen): it goes too.
         bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
