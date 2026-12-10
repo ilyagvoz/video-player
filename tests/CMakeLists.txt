@@ -174,6 +174,13 @@ if(Python3_Interpreter_FOUND)
     # them), with little CPU: started among the first, so it doesn't end
     # after the window tests.
     set_tests_properties(local_build_failure_causes PROPERTIES TIMEOUT 60 COST 100)
+    # The PC check kit's script (kept outside this repository) cuts its summary
+    # lines with build-windows.ps1's Limit-CauseLine, never inside a letter:
+    # here the twin that checks it, on build-windows.ps1 and made-up old and
+    # fixed cuts; give it --kit <the kit's script or zip> before a kit build.
+    add_test(NAME pc_kit_line_cut
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/kit_line_cut_test.py")
+    set_tests_properties(pc_kit_line_cut PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's Mac shows in the Mac summary as
     # "not tested", under its step, never as a pass: the script's own code,
     # under bash (also as bash 3.2) and each awk found, on ctest's own log.
