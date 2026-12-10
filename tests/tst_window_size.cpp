@@ -2262,7 +2262,7 @@ private:
             QVERIFY2(placed(), qPrintable(why()));
             if (m_window->geometry() != fit.geometry)
                 qInfo("Under Wine: Linux's window manager moved the fitted window from %d,%d to %d,%d, inside the free area",
-                      fit.geometry.x(), fit.geometry.y(), m_window->x(), m_window->y());
+                      fit.geometry.x(), fit.geometry.y(), m_window->geometry().x(), m_window->geometry().y());
         } else {
             QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
         }
