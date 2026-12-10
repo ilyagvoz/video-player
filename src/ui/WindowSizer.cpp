@@ -38,7 +38,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     connect(m_trim, &PictureTrim::ready, this, &WindowSizer::onTrimReady);
     connect(m_trim, &PictureTrim::dropped, this, [this] {
         m_fitAfterTrim = false;
-        cancelFit("another file was opened while looking for bars in the picture");
+        cancelFit("the file ended, or another was opened, while looking for bars in the picture");
     });
 
     m_saveTimer.setSingleShot(true);

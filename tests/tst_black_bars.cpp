@@ -545,6 +545,29 @@ private slots:
         QVERIFY(!player.isPictureTrimmed());
     }
 
+    // Stopped while the second round still looks: it stops too (nothing
+    // more read of the file), and the picture's trim ends with it.
+    void lookEndsWhenPlaybackStops()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        PictureTrim trim(&player);
+        player.load(media("bars_letterbox.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), 10000);
+        QSignalSpy ready(&trim, &PictureTrim::ready);
+        QSignalSpy changed(&trim, &PictureTrim::trimChanged);
+        QVERIFY(!trim.prepare());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        QVERIFY(player.isPictureTrimmed());
+        QVERIFY(trim.isStillLooking());   // 30 more frames, 150 ms apart
+        player.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!trim.isStillLooking(), 2000);
+        QVERIFY(!player.isPictureTrimmed());
+        QTest::qWait(300);
+        QCOMPARE(changed.count(), 0);
+        QVERIFY(!player.isPictureTrimmed());
+    }
+
     void trimIsDroppedWhenAnotherFileStarts()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);

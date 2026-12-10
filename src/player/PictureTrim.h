@@ -30,7 +30,8 @@ class MpvPlayer;
 /// A file that asks for a crop of its own (MpvPlayer::videoCrop(), like
 /// an MKV's PixelCrop) is not trimmed: it shows as its crop has it.
 ///
-/// While the file plays on, a second round looks at more frames; if one
+/// While the file plays on (not after it has ended or stopped), a second
+/// round looks at more frames; if one
 /// shows picture inside a bar (a film whose bars change, like the IMAX
 /// scenes of some films), the trim is made smaller or taken off at once,
 /// so nothing of the picture stays cut off. The window keeps its size then,
@@ -52,8 +53,8 @@ public:
     /// nothing to look at (no picture, not a local file, a crop of the
     /// file's own). Else the look
     /// starts, or is still running, and ready() comes once the picture
-    /// shows as it will be fitted, or dropped() if another file started
-    /// meanwhile.
+    /// shows as it will be fitted, or dropped() if the file ended or
+    /// another one started meanwhile.
     bool prepare();
     /// A look, or a wait for mpv's cropped picture, is running.
     bool isPreparing() const { return m_state != State::Idle; }

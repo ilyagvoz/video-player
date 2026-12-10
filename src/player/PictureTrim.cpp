@@ -53,12 +53,13 @@ PictureTrim::PictureTrim(MpvPlayer *player, QObject *parent)
             drop("another file started");
         forget();
     });
-    // The next file asked for: stop looking at the last one at once.
+    // The file ended (played to its end, stopped, failed), or the next one
+    // was asked for: stop looking at it at once. Nothing more is read of a
+    // file that no longer plays (it may be on a network drive), and no
+    // later round changes a picture that is gone.
     connect(m_player, &MpvPlayer::endOfFile, this, [this] {
-        if (sameFile())
-            return;
         if (m_state != State::Idle)
-            drop("another file was asked for");
+            drop(sameFile() ? "the file ended" : "another file was asked for");
         else
             m_probe.stop();
     });
