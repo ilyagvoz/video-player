@@ -702,7 +702,6 @@ private slots:
         QVERIFY(m_window->playlist()->isEmpty());
         const QImage held = video->grabFramebuffer();
         QVERIFY(!held.isNull());
-        held.save(QStringLiteral("/tmp/claude-0/held.png"));
         int lit = 0;
         for (int y = 0; y < held.height(); y += 4)
             for (int x = 0; x < held.width(); x += 4)
