@@ -146,7 +146,7 @@ def bad_cuts(cut, limit):
     return bad
 
 
-def check_script(label, text, must_pass=True):
+def check_script(label, text):
     """Every case on one script's text. Returns the names that failed."""
     before = len(FAILURES)
     pre = label + ": "
