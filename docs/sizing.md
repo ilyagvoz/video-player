@@ -290,6 +290,16 @@ first, then fits the window to the picture that is left.
   its size then (rule 1): the picture gets bars back rather than losing any
   of itself. The trim never grows after the first answer. The round stops
   when the file ends, is stopped or another starts.
+- **Changes within the margin:** a smaller trim that would show again only
+  the rows or columns Fit cuts beyond each bar anyway (below, "Two rows
+  more"), that is no more than 2 less on every side, is not shown: the trim
+  in force stays (`blackbars::withinEdgeMargin()`). Such a change is an
+  uneven edge the encoder left, not picture: a 10-bit HEVC copy of the
+  letterboxed clip, with the Windows build's FFmpeg (run under Wine), first
+  finds bars of 44 and 45 rows, then 44 and 44. Shown, it would leave a
+  black line of about 4 pixels at the top and bottom of the fitted window
+  until Fit is pressed again. A change of more than 2 on any side, or to no
+  trim at all, is shown as above.
 - **Frames that change size** (a TV recording, a joined file): the trim
   comes off as soon as the second round, or the player itself, meets
   frames of another size than the ones it was found in.
@@ -334,6 +344,8 @@ Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
 | a night view from a still camera: black sky over a lit bridge | none (black above only) | 640 x 360 | |
 | a dark shot, a logo always in its black sky | none (black above only) | 640 x 360 | |
 | a painting on a black wall, grain, a still camera | none (the same picture next to the black in every frame) | 640 x 360 | |
+| the letterboxed film as 10-bit HEVC, reaching 2 rows into the top bar and 1 into the bottom one for 0.3 s | 45 rows each at first; 43 and 44 once the second round reaches those frames: within the margin | 640 x 266 throughout | 1600 x 665 |
+| the same, reaching 3 rows into the top bar only | 45 rows each at first; then none (the top's black ends too far from the picture's usual edge to be a bar, and the bottom's has no pair) | 640 x 266, then 640 x 360 | |
 
 `tst_window_size` checks, in the pixels mpv drew, that the fitted window
 shows no black edge and no edge row or column darker than the picture

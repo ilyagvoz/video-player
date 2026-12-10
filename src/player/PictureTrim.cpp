@@ -168,6 +168,17 @@ void PictureTrim::onRevised(const blackbars::Decision &decision)
     if (!sameFile() || !m_looked)
         return;
     m_decision = decision;
+    const QMargins inForce = trim();
+    if (decision.frameSize == m_frameSize && !inForce.isNull() && blackbars::withinEdgeMargin(decision.trim, inForce)) {
+        // Only the margin cut beyond the bars would show again (an uneven
+        // edge row the encoder left): the window keeps its size, so it
+        // would be a thin black line on two sides. The trim stays.
+        qInfo("Fit: a later frame reaches at most %d rows or columns into the trimmed bars (trim %d,%d,%d,%d): "
+              "the trim in force (%d,%d,%d,%d) stays",
+              blackbars::kEdgeMargin, decision.trim.left(), decision.trim.top(), decision.trim.right(),
+              decision.trim.bottom(), inForce.left(), inForce.top(), inForce.right(), inForce.bottom());
+        return;
+    }
     if (apply(decision)) {
         qInfo("Fit: a later frame shows picture inside the trimmed bars: the trim is now %d,%d,%d,%d",
               decision.trim.left(), decision.trim.top(), decision.trim.right(), decision.trim.bottom());
