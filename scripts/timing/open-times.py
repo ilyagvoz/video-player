@@ -15,8 +15,11 @@ and slowest.
     --cold      empties the system's file cache before each run (Linux, as
                 root): the first start after a reboot. Each run also starts
                 with no remembered window size.
-    --wine      the app is a Windows build: run it with wine (paths as given;
-                Wine maps / to Z:).
+    --wine PREFIX  the app is a Windows build: run it with wine, in this
+                prefix (paths as given; Wine maps / to Z:). Use a prefix for
+                this script alone, such as scripts/wine/build-and-test.sh's
+                build-wine/wineprefix: its wineserver is ended after each run,
+                and with it every program running in that prefix.
 
 Needs a display (DISPLAY on Linux; e.g. Xvfb and a window manager). The
 settings go to a folder of their own (VP_SETTINGS_DIR), so a person's own
@@ -51,6 +54,7 @@ def one_run(app, wine, target, settings, timeout):
     env["VP_SETTINGS_DIR"] = settings
     env["VP_INSTANCE_KEY"] = "vp-timing-" + uuid.uuid4().hex[:12]
     if wine:
+        env["WINEPREFIX"] = wine   # a prefix of its own: its wineserver is ended after each run
         env["WINEDEBUG"] = "-all"
         env["VP_SETTINGS_DIR"] = "Z:" + settings
         env["VP_STARTUP_LOG"] = "Z:" + log_path
@@ -101,10 +105,15 @@ def main():
     p.add_argument("--app", required=True)
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--cold", action="store_true")
-    p.add_argument("--wine", action="store_true")
+    p.add_argument("--wine", metavar="PREFIX",
+                   help="a Windows build, run in this Wine prefix (one for this script alone)")
     p.add_argument("--timeout", type=int, default=60)
     p.add_argument("cases", nargs="+", help="name=path")
     a = p.parse_args()
+    if a.wine:
+        a.wine = os.path.abspath(a.wine)
+        if not os.path.isfile(os.path.join(a.wine, "system.reg")):
+            p.error("--wine %s is no Wine prefix (make one with WINEPREFIX=%s wineboot -i)" % (a.wine, a.wine))
     if a.cold and not os.access("/proc/sys/vm/drop_caches", os.W_OK):
         p.error("--cold empties the file cache through /proc/sys/vm/drop_caches: Linux, as root")
 

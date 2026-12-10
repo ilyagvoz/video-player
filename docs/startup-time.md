@@ -140,7 +140,8 @@ time since the program's start:
     scripts/timing/open-times.py --app build/bin/VideoPlayer --runs 9 \
         small=clip.mp4 film=film.mkv folder=/path/to/folder
     scripts/timing/open-times.py --cold ...   # empties the file cache first (Linux, root)
-    scripts/timing/open-times.py --wine --app path/to/VideoPlayer.exe ...
+    scripts/timing/open-times.py --wine build-wine/wineprefix --app path/to/VideoPlayer.exe ...
+                                              # a prefix for this alone: its programs are ended
 
 The films here were made with ffmpeg: a 60 s 1080p clip at 6 Mbit/s joined
 120 times without re-encoding (`-f concat -c copy`, which puts the MP4's
