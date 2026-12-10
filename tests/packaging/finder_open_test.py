@@ -19,7 +19,8 @@ app's log does). The cases show what the owner's run would report:
   hangs): "not tested" with the reason, exit 0, and the file is never
   opened, so nothing could touch the person's own settings;
 - the file never arrives, arrives but never finishes, can't play, the app
-  quits without playing it, no picture, no sound, the second start without
+  quits without playing it or halfway (no "End of the list" line), no
+  picture, no sound, the second start without
   the settings folder, the window size kept elsewhere: FAIL (exit 1) with an
   error: line;
 - every copy of the app that the check started is gone at the end, while a
@@ -113,7 +114,8 @@ exit 0
 # Stand-in app: answers like the real app's log. FAKE_APP_MODE: plays,
 # never-arrives (waits, file never comes), hangs (file comes, never ends),
 # cant-play, nothing (quits without a Playing line), no-video, no-sound,
-# probe-hangs, settings-elsewhere (plays, but saves no [window] there).
+# probe-hangs, settings-elsewhere (plays, but saves no [window] there),
+# quits-halfway (picture, sound and settings, then a crash before the end).
 # FAKE_PRIVATE=1: macOS's /private/var spelling of the paths.
 APP = r'''
 p=""; [[ $FAKE_PRIVATE == 1 ]] && p=/private
@@ -143,6 +145,8 @@ echo "mpv info: [cplayer] (+) Video --vid=1 (*) (h264 160x90 25.000fps)" >&2
 [[ $FAKE_APP_MODE == no-sound ]] || echo "mpv info: [cplayer] AO: [null] 44100Hz mono 1ch floatp" >&2
 [[ $FAKE_APP_MODE == no-video ]] || echo "mpv info: [cplayer] VO: [libmpv] 160x90 yuv420p" >&2
 save
+[[ $FAKE_APP_MODE == quits-halfway ]] && exit 139
+echo "End of the list: every file played to its end" >&2
 exit 0
 '''
 
@@ -291,6 +295,7 @@ def main():
         fails("second start without the settings folder", "plays", "did not use this run's own settings folder",
               open_mode="env-ignored-second")
         fails("window size kept elsewhere", "settings-elsewhere", "kept its window size outside")
+        fails("quits halfway", "quits-halfway", "the app quit before it reached its end")
 
         # --- the Mac's bash and other awks, on the main cases -----------------------------------
         variants = [("bash 3.2 mode", {"BASH_COMPAT": "3.2"}, None)]

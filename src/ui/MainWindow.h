@@ -300,6 +300,10 @@ private:
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
     void advanceOrFinish();
+    /// A scripted run (--exit-on-end) at the end of its list: says so in the
+    /// log (packaging/macos/finder-open-test.sh, which can't see the exit
+    /// code, looks for the line), then quits, with 1 if any file failed.
+    void finishScriptedRun();
     void onFileLoaded(const QString &path);
     void onReachedEnd();
     void updateNowPlaying();

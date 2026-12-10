@@ -236,6 +236,13 @@ if ! grep -Eq 'AO: \[null\]' "$LOG"; then
     echo "error: no sound was decoded for the file opened the Finder way" >&2
     exit 1
 fi
+# The app's own line at the end of its list (--exit-on-end), as it quits by
+# itself: the file played to its end, not just started. (A quit or crash
+# halfway has no such line.)
+if ! grep -qF "End of the list: every file played to its end" "$LOG"; then
+    echo "error: the file opened the Finder way started, but the app quit before it reached its end" >&2
+    exit 1
+fi
 # The window's size and place, saved as the app quit, went to this run's
 # own settings: the person's own were not touched.
 if ! grep -rqsF "[window]" "$SETTINGS"; then

@@ -1571,7 +1571,13 @@ void MainWindow::advanceOrFinish()
         return;
     }
     if (m_exitOnEnd)
-        QApplication::exit(m_anyFailed ? 1 : 0);
+        finishScriptedRun();
+}
+
+void MainWindow::finishScriptedRun()
+{
+    qInfo("End of the list: %s", m_anyFailed ? "a file failed to play" : "every file played to its end");
+    QApplication::exit(m_anyFailed ? 1 : 0);
 }
 
 void MainWindow::onFileLoaded(const QString &path)
@@ -1617,7 +1623,7 @@ void MainWindow::onReachedEnd()
         return;
     }
     if (m_exitOnEnd)
-        QApplication::exit(m_anyFailed ? 1 : 0);
+        finishScriptedRun();
 }
 
 void MainWindow::updateNowPlaying()
