@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
@@ -123,6 +124,8 @@ int finish(int code)
 
 int main(int argc, char *argv[])
 {
+    QElapsedTimer sinceStart;   // files given at the start wait from here (ExternalOpen)
+    sinceStart.start();
     startuptrace::begin();
 #ifdef Q_OS_MACOS
     // macOS only offers modern OpenGL as a 3.2+ core profile; mpv's renderer
@@ -239,6 +242,7 @@ int main(int argc, char *argv[])
         }
         // Files from Finder (macOS) and from later starts of the app.
         auto *external = new ExternalOpen(&window);
+        external->setStartClock(sinceStart);
         app.installEventFilter(external);
         window.showRestored();   // the size and place it had last time
         startuptrace::mark("window shown");
@@ -247,8 +251,9 @@ int main(int argc, char *argv[])
             QObject::connect(instance.get(), &SingleInstance::filesReceived,
                              external, &ExternalOpen::addFromOtherStart);
             // With the files of starts that come right after this one: Explorer
-            // starts the app once per selected file.
-            external->add(files);
+            // starts the app once per selected file, all with this one, so
+            // the wait for theirs counts from this start (ExternalOpen.h).
+            external->addAtStart(files, sinceStart.elapsed());
         } else {
             window.openFiles(files);   // waits for the video surface if needed
         }
