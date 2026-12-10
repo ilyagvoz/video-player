@@ -150,7 +150,12 @@ public:
     /// when another file is loaded, or playback stops.
     /// Returns false, and changes nothing, for a trim of a file whose crop
     /// is set otherwise (isVideoCropSetForFile()).
+    /// kPictureTrimCheckMs later, and again up to kPictureTrimChecks times,
+    /// it checks that mpv shows the crop asked for (videoCrop()), and while
+    /// paused shows the frame again if not (checkPictureTrim()).
     bool setPictureTrim(const QRect &crop);
+    static constexpr int kPictureTrimCheckMs = 400;
+    static constexpr int kPictureTrimChecks = 5;
     /// A trim set by setPictureTrim() is in force.
     bool isPictureTrimmed() const { return m_pictureTrimmed; }
     /// mpv's video-crop was set for the file playing now by something other
@@ -335,6 +340,7 @@ private:
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void readVideoParams();
+    void checkPictureTrim();
     /// What describeLoadError() needs to know of a local file, from the disk.
     struct FileLook
     {
@@ -501,6 +507,12 @@ private:
     bool m_pictureTrimmed = false;     // setPictureTrim() is in force
     QString m_videoCropOption;         // mpv's video-crop, as last reported
     QString m_pictureTrimValue;        // the last video-crop setPictureTrim() set
+    // The crop setPictureTrim() last asked for (null: all of the frame), for
+    // the file of this generation, and its checks (checkPictureTrim()).
+    QRect m_pictureTrimAsked;
+    quint64 m_pictureTrimFile = 0;
+    int m_pictureTrimChecked = 0;
+    QTimer *m_pictureTrimCheck = nullptr;
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture

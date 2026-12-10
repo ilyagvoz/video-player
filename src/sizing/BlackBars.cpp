@@ -3,7 +3,9 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <array>
 #include <climits>
+#include <cmath>
 #include <vector>
 
 namespace blackbars {
@@ -46,6 +48,18 @@ int contentRun(const std::vector<int> &bright, int length, bool fromEnd)
     return n;
 }
 
+/// Entries from one edge to the first with clear picture straight across
+/// (n if none).
+int wideRun(const std::vector<int> &bright, int length, bool fromEnd)
+{
+    const int n = int(bright.size());
+    for (int i = 0; i < n; ++i) {
+        if (bright[fromEnd ? n - 1 - i : i] * kWideEdge >= length)
+            return i;
+    }
+    return n;
+}
+
 /// The most clear-picture pixels in the kEdgeTolerance + 1 entries from
 /// `from` (counted from one edge) inwards.
 int edgeBright(const std::vector<int> &bright, int from, bool fromEnd)
@@ -83,6 +97,80 @@ const char *sideName(int side)
     return names[side];
 }
 
+/// Rows across a frame are as long as it is wide, and columns tall.
+int lineLength(const QSize &size, int side)
+{
+    return side % 2 == 1 ? size.width() : size.height();
+}
+
+int lineCount(const QSize &size, int side)
+{
+    return side % 2 == 1 ? size.height() : size.width();
+}
+
+/// Where the picture's straight edge lies on `side`, in rows or columns
+/// from the frame's edge: where the most frames showing picture have it
+/// (within kEdgeTolerance; the fewest rows of equals), if kMinTouching
+/// frames at least do. -1 if no place is shared that often.
+int sharedEdge(const QVector<FrameScan> &frames, int side)
+{
+    std::vector<int> at;
+    for (const FrameScan &f : frames) {
+        if (f.informative && sideOf(f.wide, side) < lineCount(f.size, side))
+            at.push_back(sideOf(f.wide, side));
+    }
+    std::sort(at.begin(), at.end());
+    int best = -1;
+    long long bestCount = kMinTouching - 1;
+    for (int v : at) {
+        const long long sharing =
+            std::count_if(at.cbegin(), at.cend(), [v](int w) { return w >= v && w <= v + kEdgeTolerance; });
+        if (sharing > bestCount) {
+            best = v;
+            bestCount = sharing;
+        }
+    }
+    return best;
+}
+
+/// How many different pictures lie next to the edge `at` rows or columns
+/// in from `side`, in the frames whose picture reaches there (`seen`):
+/// frames whose bands (kBandLines, in kBandParts parts) are within
+/// kBandChange of each other on average count as one picture. A camera
+/// that stands still shows one; a film, shot after shot, many.
+int picturesAtEdge(const QVector<FrameScan> &frames, int side, int at, int &seen)
+{
+    std::vector<std::array<double, kBandParts>> looks;
+    seen = 0;
+    for (const FrameScan &f : frames) {
+        const int lines = lineCount(f.size, side);
+        if (!f.informative || sideOf(f.wide, side) > at + kEdgeTolerance)
+            continue;   // dark there in this frame: shows nothing of the edge
+        const QVector<quint8> &parts = side % 2 == 1 ? f.rowParts : f.colParts;
+        const int last = std::min(at + kBandLines, lines / 2);
+        if (parts.size() != qsizetype(lines) * kBandParts || last <= at)
+            continue;
+        std::array<double, kBandParts> band{};
+        for (int i = at; i < last; ++i) {
+            const int line = side >= 2 ? lines - 1 - i : i;
+            for (int k = 0; k < kBandParts; ++k)
+                band[k] += parts[line * kBandParts + k];
+        }
+        for (double &v : band)
+            v /= last - at;
+        ++seen;
+        const bool known = std::any_of(looks.cbegin(), looks.cend(), [&band](const auto &look) {
+            double off = 0;
+            for (int k = 0; k < kBandParts; ++k)
+                off += std::abs(band[k] - look[k]);
+            return off < kBandChange * kBandParts;
+        });
+        if (!known)
+            looks.push_back(band);
+    }
+    return int(looks.size());
+}
+
 } // namespace
 
 FrameScan scanBgr0(const uchar *data, int width, int height, int stride)
@@ -97,9 +185,21 @@ FrameScan scanBgr0(const uchar *data, int width, int height, int stride)
     int *const cMax = colMax.data();
     int *const cSum = colSum.data();
     int *const cBright = colBright.data();
+    // The part of a row each column is in, and the part of a column each
+    // row is in (kBandParts equal parts), with the parts' sizes.
+    std::vector<int> partOfX(width), partOfY(height);
+    std::array<int, kBandParts> xPartSize{}, yPartSize{};
+    for (int x = 0; x < width; ++x)
+        ++xPartSize[partOfX[x] = int(qint64(x) * kBandParts / width)];
+    for (int y = 0; y < height; ++y)
+        ++yPartSize[partOfY[y] = int(qint64(y) * kBandParts / height)];
+    std::vector<int> colPartSum(size_t(width) * kBandParts, 0);
+    scan.rowParts.resize(height * kBandParts);
     for (int y = 0; y < height; ++y) {
         const uchar *p = data + qsizetype(y) * stride;
         int rMax = 0, rSum = 0, rBright = 0;
+        std::array<int, kBandParts> rowPart{};
+        int *const cPart = colPartSum.data() + partOfY[y];
         for (int x = 0; x < width; ++x, p += 4) {
             // Rec. 709 luma from blue, green, red (weights in 1/256).
             const int luma = (19 * p[0] + 183 * p[1] + 54 * p[2] + 128) >> 8;
@@ -107,13 +207,24 @@ FrameScan scanBgr0(const uchar *data, int width, int height, int stride)
             rMax = std::max(rMax, luma);
             rSum += luma;
             rBright += bright;
+            rowPart[partOfX[x]] += luma;
             cMax[x] = std::max(cMax[x], luma);
             cSum[x] += luma;
             cBright[x] += bright;
+            cPart[x * kBandParts] += luma;
         }
         rowMax[y] = rMax;
         rowSum[y] = rSum;
         rowBright[y] = rBright;
+        for (int k = 0; k < kBandParts; ++k)
+            scan.rowParts[y * kBandParts + k] = quint8(xPartSize[k] ? rowPart[k] / xPartSize[k] : 0);
+    }
+    scan.colParts.resize(width * kBandParts);
+    for (int x = 0; x < width; ++x) {
+        for (int k = 0; k < kBandParts; ++k) {
+            scan.colParts[x * kBandParts + k] =
+                quint8(yPartSize[k] ? colPartSum[size_t(x) * kBandParts + k] / yPartSize[k] : 0);
+        }
     }
 
     scan.black = QMargins(blackRun(colMax, colSum, height, false), blackRun(rowMax, rowSum, width, false),
@@ -124,6 +235,8 @@ FrameScan scanBgr0(const uchar *data, int width, int height, int stride)
                          edgeBright(rowBright, scan.content.top(), false),
                          edgeBright(colBright, scan.content.right(), true),
                          edgeBright(rowBright, scan.content.bottom(), true));
+    scan.wide = QMargins(wideRun(colBright, height, false), wideRun(rowBright, width, false),
+                         wideRun(colBright, height, true), wideRun(rowBright, width, true));
     scan.informative = scan.content.top() < height;
 
     // A fingerprint of the picture: its luma on a 16 x 16 grid (FNV-1a).
@@ -152,7 +265,7 @@ Decision decide(const QVector<FrameScan> &all)
             continue;
         const bool repeat = std::any_of(frames.cbegin(), frames.cend(), [&f](const FrameScan &g) {
             return g.signature == f.signature && g.size == f.size && g.black == f.black && g.content == f.content
-                   && g.edge == f.edge && g.informative == f.informative;
+                   && g.edge == f.edge && g.wide == f.wide && g.informative == f.informative;
         });
         if (!repeat)
             frames.append(f);
@@ -187,8 +300,7 @@ Decision decide(const QVector<FrameScan> &all)
         }
         int touching = 0;
         bool wide = false;
-        // Rows across a frame are as long as it is wide, and columns tall.
-        const int length = side % 2 == 1 ? d.frameSize.width() : d.frameSize.height();
+        const int length = lineLength(d.frameSize, side);
         for (const FrameScan &f : std::as_const(frames)) {
             if (f.informative && sideOf(f.content, side) <= bar + kEdgeTolerance) {
                 ++touching;
@@ -206,6 +318,48 @@ Decision decide(const QVector<FrameScan> &all)
         notes << QStringLiteral("%1 bar %2, picture reaches it in %3 frames%4")
                      .arg(QLatin1String(sideName(side))).arg(bar).arg(touching)
                      .arg(wide ? QString() : QStringLiteral(", never straight across: no margin"));
+    }
+
+    // Bars come in pairs, the picture's edges about as far in on both sides,
+    // and the picture next to them changes from frame to frame (BlackBars.h).
+    for (int first = 0; first < 2; ++first) {
+        const int second = first + 2;   // left and right, top and bottom
+        const char *const pair = first == 0 ? "side bars" : "top and bottom bars";
+        const bool barFirst = sideOf(d.bars, first) > 0, barSecond = sideOf(d.bars, second) > 0;
+        if (!barFirst && !barSecond)
+            continue;
+        const auto drop = [&](const QString &why) {
+            setSide(d.bars, first, 0);
+            setSide(d.bars, second, 0);
+            setSide(d.trim, first, 0);
+            setSide(d.trim, second, 0);
+            notes << QStringLiteral("%1: %2: kept").arg(QLatin1String(pair), why);
+        };
+        if (!barFirst || !barSecond) {
+            drop(QStringLiteral("a bar on the %1 only")
+                     .arg(QLatin1String(sideName(barFirst ? first : second))));
+            continue;
+        }
+        const int edgeFirst = sharedEdge(frames, first), edgeSecond = sharedEdge(frames, second);
+        const int nearer = std::min(edgeFirst, edgeSecond), further = std::max(edgeFirst, edgeSecond);
+        if (nearer < 0) {
+            drop(QStringLiteral("the picture's edge is at one place in fewer than %1 frames").arg(kMinTouching));
+            continue;
+        }
+        if (further - nearer > kMatchedSlack && nearer < further * kMatchedShare) {
+            drop(QStringLiteral("the picture begins %1 and %2 in: unequal").arg(edgeFirst).arg(edgeSecond));
+            continue;
+        }
+        int seenFirst = 0, seenSecond = 0;
+        const int picturesFirst = picturesAtEdge(frames, first, edgeFirst, seenFirst);
+        const int picturesSecond = picturesAtEdge(frames, second, edgeSecond, seenSecond);
+        if (picturesFirst < kMinPictures || picturesSecond < kMinPictures) {
+            drop(QStringLiteral("%1 and %2 different pictures next to them in %3 and %4 frames: a still shot")
+                     .arg(picturesFirst).arg(picturesSecond).arg(seenFirst).arg(seenSecond));
+            continue;
+        }
+        notes << QStringLiteral("%1: the picture begins %2 and %3 in, %4 and %5 different pictures next to them")
+                     .arg(QLatin1String(pair)).arg(edgeFirst).arg(edgeSecond).arg(picturesFirst).arg(picturesSecond);
     }
 
     // Bars that leave little picture: more likely a dark film than a frame.

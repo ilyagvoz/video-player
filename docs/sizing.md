@@ -39,7 +39,12 @@ The app starts with the automatic Fit on (`WindowSizer::setAutoFit()`, kept in
 the setting `view/autoFit`): each video is fitted (rule 2) once its size is
 known. Not an audio file's cover art; a window that already has the fitted
 size stays where it is; full screen and minimised stay, and the video is
-fitted when the window leaves them.
+fitted when the window leaves them. It fits the picture as stored: it never
+looks for black bars inside the picture, which only the Fit button trims
+("Bars inside the picture", below). After the Fit button trimmed a file's
+bars, the next file whose frames have the same size (the next episode) shows
+untrimmed; a window the person has moved since stays where they put it, as a
+window of the fitted size would.
 
 With it off, and for everything it doesn't fit, keep-size applies:
 
@@ -213,13 +218,20 @@ stored in 16:9, with black columns at its sides (pillarbox). mpv reports the
 frame's size, so a window fitted to it would keep the bars. Fit trims them
 first, then fits the window to the picture that is left.
 
-- **Only Fit trims.** A file opens as stored, and plays so until Fit is
-  pressed. The first press for a file looks for bars, crops them off with
-  mpv's `video-crop`, and fits the window once mpv shows the cropped picture
+- **Only the Fit button trims** (or W), never the automatic Fit as a video
+  opens. A file opens as stored, and plays so until Fit is pressed. The
+  first press for a file looks for bars, crops them off with mpv's
+  `video-crop`, and fits the window once mpv shows the cropped picture
   (`PictureTrim`, `BarProbe`). Later presses for that file use what was
   found and fit at once. The trim stays while the file plays (the window
   resized by hand, full screen and back) and ends when another file starts,
   the same file is opened again, or playback stops. No setting, no menu.
+- **The person's size wins.** If the window is resized, or moved, while the
+  look still runs (up to 2 s, or longer on a drive slow to answer), that
+  Fit is dropped: the window keeps what the person gave it, and that is
+  what is remembered. The picture is trimmed all the same. (A size or place
+  the window system puts back as the window leaves full screen or
+  maximised doesn't count.)
 - **How it looks:** a second mpv core of its own, decoding only (no picture
   shown, no sound, software decoding, no cache), takes the keyframe nearest
   each of 10 places spread from 5 % to 95 % of the file, as stored: not
@@ -239,6 +251,26 @@ first, then fits the window to the picture that is left.
   scene, is no bar; at least 4 different frames must show clear picture; all
   frames must have the size the player shows; the picture left must be at
   least a quarter of the frame each way; bars under 2 rows are left alone.
+  Two more rules tell bars from black that belongs to the scene, for a
+  camera that stands still:
+  - **Bars come in pairs:** above and below the picture, or at both its
+    sides, with the picture's straight edge (clear picture across half the
+    row) about as far in on both: the nearer at least half the further, or
+    within 8 rows. Black on one side only (a night sky over a lit street,
+    the sky above a channel's logo) or much more on one side (30 rows above,
+    62 below) is kept. So is the other bar of a pair whose one bar the
+    rules above keep, as when subtitles or a logo in it are dim or
+    coloured.
+  - **The picture next to the bars changes:** among the frames looked at,
+    the 8 rows or columns just inside each bar (as 16 averages along them)
+    must show at least 3 different pictures (4 luma levels apart on
+    average), as a film does, cutting from shot to shot. A camera standing
+    still on a lit painting on a black wall, on a night view, shows the
+    same edge in every frame (grain and noise make well under 1 level), and
+    is left whole.
+  Black that is flat, with no grain, was tried as a rule too, and doesn't
+  tell them apart after compression: a dark wall's grain and a bar's black
+  near the picture's edge vary about as much (0.6 against 0.7 luma).
   Anything else, and nothing is trimmed: the picture as stored is the safe
   answer.
 - **Bars that change:** while the film plays, a second round looks at 30
@@ -251,6 +283,13 @@ first, then fits the window to the picture that is left.
 - **Frames that change size** (a TV recording, a joined file): the trim
   comes off as soon as the second round, or the player itself, meets
   frames of another size than the ones it was found in.
+- **Paused:** mpv shows the paused frame again with a new `video-crop`, but
+  takes the crop from its video output's own copy of its settings, which
+  that output's thread updates by itself; on a busy computer it can be late,
+  and the frame then stays as it was (mpv 0.37; about once in 40 changes on
+  two busy cores). The player checks what mpv shows 0.4 s after each change,
+  and while paused shows the frame again if it isn't the crop asked for
+  (`MpvPlayer::checkPictureTrim()`).
 - **Two rows more:** mpv's renderer, scaling a cropped picture, still mixes
   in the pixels just outside the crop, so a crop right at a bar's edge
   leaves a dark line (measured: the edge row 30 % darker with bilinear
@@ -282,6 +321,9 @@ Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
 | a night scene, black at its top, dark ground | none | 640 x 360 | 1600 x 900 |
 | the letterboxed film with 0.3 s that fill the frame | 45 rows at first, none once the second round reaches those frames | 640 x 266, then 640 x 360 | |
 | the letterboxed film with 0.3 s of 480 x 360 frames | 45 rows at first, none once those frames are met | 640 x 266, then whole | |
+| a night view from a still camera: black sky over a lit bridge | none (black above only) | 640 x 360 | |
+| a dark shot, a logo always in its black sky | none (black above only) | 640 x 360 | |
+| a painting on a black wall, grain, a still camera | none (the same picture next to the black in every frame) | 640 x 360 | |
 
 `tst_window_size` checks, in the pixels mpv drew, that the fitted window
 shows no black edge and no edge row or column darker than the picture

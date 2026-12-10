@@ -23,10 +23,30 @@
 ///  - the picture must reach right up to the bar, clearly bright, in at
 ///    least kMinTouching different frames: a hard edge the film keeps
 ///    coming back to, not the edge of a dark area that moves with the scene;
+///  - bars come in pairs: above and below the picture, or at both its
+///    sides, with the picture's straight edges about as far in from the
+///    frame's edges on both (kMatchedShare). Black on one side only, or
+///    much more on one side than on the other, is part of the scene: a
+///    night sky over a lit street, a dark ground. A bar on one side that
+///    the other rules keep (subtitles often in it) keeps its pair too;
+///  - the picture next to the bars changes between the frames looked at,
+///    which come from across the whole file: kMinPictures different ones
+///    (kBandChange) at least, as a film cuts from shot to shot. A camera
+///    that stands still on a scene with black around it (a painting on a
+///    dark wall, a night view) shows the same edge in every frame, and is
+///    left whole, however long the black stays;
 ///  - a frame whose picture reaches into a bar (an IMAX scene of a film
 ///    whose bars change) makes that bar smaller, or none;
 ///  - with too few frames that show anything (kMinInformative), or frames
 ///    of different sizes, nothing is trimmed.
+///
+/// So a film whose bars are uneven by more than kMatchedShare allows, one
+/// with a logo or coloured subtitles that keep one bar from counting, or a
+/// clip of one still shot, keeps its bars: when unsure, nothing is trimmed.
+/// (Flat black, with no grain, was tried as a rule too: after compression a
+/// dark wall's grain and a bar's black near the picture's edge vary about
+/// as much, a spread of 0.6 against 0.7 luma in the clips measured, so it
+/// doesn't tell them apart.)
 ///
 /// Pure functions on pixels, so they are proven by unit tests
 /// (tests/tst_black_bars.cpp); src/player/BarProbe.h feeds them frames
@@ -69,6 +89,22 @@ constexpr int kWideEdge = 2;
 /// What is left must be at least this share of the frame on each axis:
 /// bars wider than that are more likely a dark film than a picture.
 constexpr double kMinPictureShare = 0.25;
+/// Bars come in pairs: where the picture's straight edge lies on one side
+/// (rows or columns from the frame's edge) is at least this share of where
+/// it lies on the other, or within kMatchedSlack of it.
+constexpr double kMatchedShare = 0.5;
+constexpr int kMatchedSlack = 8;
+/// The picture next to a bar: the kBandLines rows or columns inside its
+/// edge, as the mean luma of each of kBandParts equal parts along them.
+constexpr int kBandLines = 8;
+constexpr int kBandParts = 16;
+/// Two frames show different pictures next to a bar when their bands'
+/// parts are this far apart on average. A still camera's frames differ by
+/// grain and noise only (under 1 measured); a film's shots by tens.
+constexpr int kBandChange = 4;
+/// Different pictures next to each bar, among the frames looked at, for a
+/// trim: a film cuts from shot to shot.
+constexpr int kMinPictures = 3;
 
 /// One frame, as the rules need it. In stored pixels (before any crop,
 /// rotation or pixel-shape correction).
@@ -86,6 +122,16 @@ struct FrameScan
     /// `content` (its first kEdgeTolerance + 1), per side: a film's edge
     /// is clear picture nearly all across, subtitles are not.
     QMargins edge;
+    /// Rows or columns from each edge to the first one with clear picture
+    /// straight across (in at least 1/kWideEdge of it): where the film's
+    /// own edge is, past subtitles or a logo in a bar. The frame's height
+    /// or width if none has.
+    QMargins wide;
+    /// Each row's mean luma in kBandParts equal parts along it, row by row
+    /// (height x kBandParts), and each column's likewise, column by column
+    /// (width x kBandParts): what the picture next to a bar looks like.
+    QVector<quint8> rowParts;
+    QVector<quint8> colParts;
     /// Some row has clear picture: false for a black or nearly black frame
     /// (a fade, a dark moment), which shows nothing about the bars.
     bool informative = false;

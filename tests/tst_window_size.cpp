@@ -17,6 +17,7 @@
 #include "KeysActive.h"
 #include "OwnSettings.h"
 #include "Skip.h"
+#include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "player/PictureTrim.h"
@@ -31,6 +32,7 @@
 #include <QApplication>
 #include <QCursor>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QLabel>
@@ -41,6 +43,7 @@
 #include <QStringList>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QWindow>
@@ -338,6 +341,7 @@ private slots:
         m_video = nullptr;
         m_window.reset();
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
+        QSettings().remove(QStringLiteral("view/autoFit"));   // a test that turned it on and failed
     }
 
     void firstStartGetsTheDefaultSize()
@@ -1459,6 +1463,125 @@ private slots:
         QCOMPARE(fitted.count(), 1);
     }
 
+    // The automatic Fit, as a video opens, fits the picture as stored: it
+    // never looks for bars in it, nor trims them; only the Fit button does.
+    // (A night view from a still camera, black above, was once cut.)
+    void automaticFitNeverTrims()
+    {
+        STEP(openWindow());
+        m_window->setAutoFit(true);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        int fits = 0;
+        for (const char *file : {"bars_letterbox.mp4", "bars_none_night_still.mp4"}) {
+            STEP(setUserGeometry());   // not the fitted size: each is fitted
+            STEP(play(QLatin1String(file), {640, 360}));
+            ++fits;
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+            QTest::qWait(1500);   // a look and a trim take well under this
+            MpvPlayer *player = m_window->player();
+            QVERIFY2(!player->isPictureTrimmed(), file);
+            QCOMPARE(m_window->sizer()->trim()->trim(), QMargins());
+            QCOMPARE(m_window->sizer()->trim()->decision().frames, 0);   // not looked at
+            QCOMPARE(player->videoSize(), QSize(640, 360));
+            QCOMPARE(fitted.count(), fits);
+            const sizing::FitResult fit = m_window->sizer()->lastFit();
+            QVERIFY(fit.valid && fit.exact);
+            QVERIFY2(qAbs(double(fit.videoArea.width()) / fit.videoArea.height() - 640.0 / 360.0) < 0.01,
+                     "the window has the stored frame's shape");
+            QTRY_COMPARE(m_window->geometry(), fit.geometry);
+        }
+        QSettings().remove(QStringLiteral("view/autoFit"));
+    }
+
+    // With the automatic Fit, the next episode of the same shape leaves a
+    // window the person moved where they put it: after a Fit by itself,
+    // and after the Fit button trimmed the bars of the last one (the next
+    // shows untrimmed). A window they didn't move is fitted as usual.
+    void nextEpisodeKeepsAWindowThePersonMoved()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->setAutoFit(true);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        STEP(play("bars_letterbox.mp4", {640, 360}));
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 5000);
+        QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
+        STEP(moveByThePerson(QPoint(0, 60)));
+        QRect placed = m_window->geometry();
+        STEP(play("bars_fade_in.mp4", {640, 360}));   // the next episode: the same frames
+        QTest::qWait(1500);
+        QCOMPARE(fitted.count(), 1);
+        QCOMPARE(m_window->geometry(), placed);
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+
+        // The Fit button trims this one's bars; the person moves the window.
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 2, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        const QRect trimmedFit = m_window->sizer()->lastFit().geometry;
+        QTRY_COMPARE(m_window->geometry(), trimmedFit);
+        STEP(moveByThePerson(QPoint(0, 60)));
+        placed = m_window->geometry();
+        STEP(play("bars_letterbox.mp4", {640, 360}));
+        QTest::qWait(1500);
+        QCOMPARE(fitted.count(), 2);
+        QCOMPARE(m_window->geometry(), placed);
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+
+        // Trimmed again, not moved: the next episode is fitted, as stored.
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 3, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
+        STEP(play("bars_fade_in.mp4", {640, 360}));
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 4, 5000);
+        QVERIFY(!m_window->player()->isPictureTrimmed());
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY2(qAbs(double(fit.videoArea.width()) / fit.videoArea.height() - 640.0 / 360.0) < 0.01,
+                 "fitted to the stored frame");
+        QSettings().remove(QStringLiteral("view/autoFit"));
+    }
+
+    // The person resizes the window while Fit still looks for bars (a film
+    // on a drive slow to answer): their size wins, and is the one
+    // remembered; the picture is trimmed all the same.
+    void resizeWhileFitLooksForBarsWins()
+    {
+#ifdef Q_OS_LINUX
+        QVERIFY2(slowdrive::available(), "the stand-in for a slow network drive doesn't work in this build");
+#else
+        if (!slowdrive::available())
+            VP_SKIP("the stand-in for a slow network drive is for Linux");
+#endif
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(QFile::copy(data("bars_letterbox.mp4"), film));
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->openFiles({film});
+        STEP(waitForPicture(QStringLiteral("Film.mp4"), {640, 360}));
+        QTest::qWait(200);
+
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), 8000);   // the look's own opening of the file waits
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QVERIFY(m_window->sizer()->fitWaitsForTrim());
+        QVERIFY(slowdrive::waitUntilHeld());
+        const QSize mine = sizing::steppedMinimum(QSize(700, 450), m_window->devicePixelRatioF(), sizeStep());
+        m_window->resize(mine);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->fitWaitsForTrim(), PictureTrim::kLookWaitMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->trim()->isPreparing(), PictureTrim::kCropWaitMs + 1000);
+        QTest::qWait(500);
+        QCOMPARE(fitted.count(), 0);
+        QCOMPARE(m_window->size(), mine);
+        QVERIFY(m_window->player()->isPictureTrimmed());
+        m_window->sizer()->flush();
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
@@ -1681,6 +1804,16 @@ private:
         const QRect wanted(available.topLeft() + offset, size);
         m_window->setGeometry(wanted);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
+        QTest::qWait(100);   // a window manager may still move it a little
+    }
+
+    /// Moves the window by `by`, as the person would by its title bar, and
+    /// waits until it is there.
+    void moveByThePerson(QPoint by)
+    {
+        const QPoint to = m_window->pos() + by;
+        m_window->move(to);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->pos(), to, 5000);
         QTest::qWait(100);   // a window manager may still move it a little
     }
 

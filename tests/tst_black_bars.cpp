@@ -234,8 +234,9 @@ private slots:
     }
 
     // A dark letterboxed film where the picture reaches the top bar in fewer
-    // than kMinTouching frames: not sure, so the top is kept. (Its bottom is
-    // bright in every frame, right down to the bar: that bar goes.)
+    // than kMinTouching frames: not sure, so the top is kept, and with it
+    // the bottom, though bright in every frame right down to its bar: bars
+    // come in pairs.
     void barsTheFilmRarelyReachesAreKept()
     {
         QVector<FrameScan> frames = brightFrames(kLetterbox, kMinTouching - 1);
@@ -243,7 +244,82 @@ private slots:
             frames << scan(frame(k169, kLetterbox, darkTop(40 + 10 * i, 20 + i)));
         const Decision d = decide(frames);
         qInfo("%s", qPrintable(d.why));
-        COMPARE_MARGINS(d.trim, QMargins(0, 0, 0, 46 + kEdgeMargin));
+        COMPARE_MARGINS(d.trim, QMargins());
+    }
+
+    // Black on one side only, the picture's edge right at it in every frame
+    // and the picture changing: a night sky over a lit street, the camera
+    // still, or a dark ground. Part of the scene, kept.
+    void blackOnOneSideIsKept()
+    {
+        for (const QRect &picture : {QRect(0, 120, 640, 240), QRect(0, 0, 640, 250), QRect(130, 0, 510, 360)}) {
+            const Decision d = decide(brightFrames(picture, 10));
+            qInfo("%s", qPrintable(d.why));
+            COMPARE_MARGINS(d.trim, QMargins());
+        }
+    }
+
+    // Black above and below, but much more on one side: more likely a dark
+    // sky and a dark ground than bars. Kept. (Nearly equal is trimmed:
+    // barsOfUnequalSizesAreFound.)
+    void barsOfVeryUnequalSizesAreKept()
+    {
+        Decision d = decide(brightFrames(QRect(0, 30, 640, 268), 10));   // 30 and 62
+        qInfo("%s", qPrintable(d.why));
+        COMPARE_MARGINS(d.trim, QMargins());
+        d = decide(brightFrames(QRect(30, 0, 520, 360), 10));   // 30 and 90 columns
+        COMPARE_MARGINS(d.trim, QMargins());
+        // Within kMatchedSlack, or half, of each other: bars.
+        d = decide(brightFrames(QRect(0, 40, 640, 272), 10));   // 40 and 48
+        COMPARE_MARGINS(d.bars, QMargins(0, 40, 0, 48));
+    }
+
+    // A camera standing still on a scene with black all round it: a lit
+    // painting on a dark wall, grain in every frame so no two are the same.
+    // Black on all four sides, in pairs, the picture right at it in every
+    // frame, but the same picture: kept. A letterboxed still shot likewise.
+    void aStillShotIsKept()
+    {
+        const auto grainy = [](const QRect &picture, int seed) {
+            QImage img = frame(k169, picture, [](QImage &i, const QRect &r) {
+                QPainter(&i).fillRect(r, QColor(192, 128, 64));
+            });
+            QRandomGenerator rng{quint32(seed)};
+            for (int y = 0; y < img.height(); ++y) {
+                QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+                for (int x = 0; x < img.width(); ++x) {
+                    const int n = int(rng.bounded(7)) - 3;   // grain of +-3
+                    const QRgb p = line[x];
+                    line[x] = qRgb(qBound(0, qRed(p) + n, 255), qBound(0, qGreen(p) + n, 255),
+                                   qBound(0, qBlue(p) + n, 255));
+                }
+            }
+            return scan(img);
+        };
+        for (const QRect &picture : {QRect(160, 80, 320, 200), kLetterbox, kPillarbox}) {
+            QVector<FrameScan> frames;
+            for (int i = 0; i < 10; ++i)
+                frames << grainy(picture, i);
+            const Decision d = decide(frames);
+            qInfo("%s", qPrintable(d.why));
+            QCOMPARE(d.frames, 10);
+            COMPARE_MARGINS(d.trim, QMargins());
+        }
+        // Two shots only, cut back and forth (something moving in the middle
+        // of each, so the frames differ): still not sure. Three are a film.
+        const auto shots = [](int count) {
+            QVector<FrameScan> frames;
+            for (int i = 0; i < 9; ++i) {
+                frames << scan(frame(k169, kLetterbox, [count, i](QImage &img, const QRect &r) {
+                    QPainter p(&img);
+                    p.fillRect(r, QColor::fromHsv(i % count * 120, 160, 200));
+                    p.fillRect(QRect(r.left() + 40 + 50 * i, r.center().y() - 20, 40, 40), QColor(230, 230, 220));
+                }));
+            }
+            return decide(frames);
+        };
+        COMPARE_MARGINS(shots(2).trim, QMargins());
+        COMPARE_MARGINS(shots(3).bars, QMargins(0, 46, 0, 46));
     }
 
     // Fades from black: frames that are black, or so dark they are black
@@ -335,7 +411,9 @@ private slots:
 
     // A frame whose subtitle falls between the points its signature samples
     // has the signature of the same frame without it: it still counts with
-    // its own edges, and the subtitle stays.
+    // its own edges, and the subtitle stays. So does the top bar: the
+    // picture reaches the bottom one only once (the subtitle), not for
+    // certain a bar, and bars come in pairs.
     void subtitlesBetweenSamplePointsStay()
     {
         QVector<FrameScan> frames = brightFrames(kLetterbox, 9);
@@ -348,8 +426,7 @@ private slots:
         const Decision d = decide(frames);
         qInfo("%s", qPrintable(d.why));
         QCOMPARE(d.frames, 10);
-        QVERIFY2(d.trim.bottom() <= 360 - 331, qPrintable(describe(d.trim)));
-        QCOMPARE(d.trim.top(), 46 + kEdgeMargin);
+        COMPARE_MARGINS(d.trim, QMargins());
     }
 
     void barsNotAtBlackLevelAreKept()
@@ -434,6 +511,13 @@ private slots:
         QTest::newRow("no bars, fading in from black") << "bars_none_fade_in.mp4" << QMargins();
         QTest::newRow("dark scene, no bars") << "bars_dark_scene.mp4" << QMargins();
         QTest::newRow("solid colour, one keyframe") << "color_160x90.mp4" << QMargins();
+        // Shots from a camera that stands still, with black in the scene
+        // where a bar could be: black above only (a night sky; the sky over
+        // a logo), or all round the same picture in every frame (a painting
+        // on a black wall, with grain). An earlier version trimmed them.
+        QTest::newRow("night view from a still camera, no bars") << "bars_none_night_still.mp4" << QMargins();
+        QTest::newRow("dark shot with a logo, no bars") << "bars_none_dark_logo.mp4" << QMargins();
+        QTest::newRow("painting on a black wall, no bars") << "bars_none_still_painting.mp4" << QMargins();
     }
 
     void probeFindsTheBarsInRealFiles()

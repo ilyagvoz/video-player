@@ -16,8 +16,9 @@ class MpvPlayer;
 /// 16:9 frame with black above and below it, a 4:3 show with black at its
 /// sides. Fit makes the window fit the picture itself, not the frame.
 ///
-/// Only Fit trims, never the opening of a file: a file shows as stored
-/// until Fit is pressed. The first press for a file looks for bars in
+/// Only the Fit button trims, never the opening of a file nor the automatic
+/// Fit (WindowSizer::setAutoFit()): a file shows as stored until the button
+/// is pressed. The first press for a file looks for bars in
 /// frames from across it (BarProbe, blackbars::decide()), which takes a
 /// moment (0.2 s for a 1080p film to 2 s for a 4K one, measured), then
 /// crops them off with mpv's video-crop (MpvPlayer::setPictureTrim()), and

@@ -34,6 +34,22 @@ but bars_change.mp4:
                        bottom), which mpv applies: Fit leaves such a file as
                        its crop shows it. Needs mkvmerge (MKVToolNix)
 
+and three shots with no bars from a camera that stands still, with black
+in the scene where a bar could be, which Fit must leave whole (after
+clips a review of the trim made, which an earlier version cut):
+
+  bars_none_night_still.mp4  a night view: a black sky (with a little
+                       noise) over a lit bridge straight across at row
+                       126, a city below with lit windows, dark ground, a
+                       car's lights moving along it. Black above only
+  bars_none_dark_logo.mp4  a dark shot: a black sky over a horizon that
+                       rises and falls, and a channel's white logo always
+                       at rows 40-60 in the top right corner. Black above
+                       the logo only
+  bars_none_still_painting.mp4  a lit painting (320x200) in the middle of
+                       a black wall, with film grain all over: black on all
+                       four sides, the same picture in every frame
+
 The pictures are the window test's solid blue (0x2f8fd8), a little
 lighter or darker from frame to frame, with a light square moving across
 it, so each frame differs from the others.
@@ -135,6 +151,42 @@ write("bars_none_fade_in.mp4", [fade(picture(W, H, i), i) for i in range(N)])
 write("bars_change.mp4", [picture(W, H, i // 2) if 29 <= i < 32 else boxed(picture(640, 268, i // 2), 46, 0)
                           for i in range(2 * N)], fps=2 * FPS, gop=1)
 write("bars_dark_scene.mp4", [night(i) for i in range(N)])
+
+
+def night_still(i):
+    rng = np.random.default_rng(100 + i)
+    img = np.zeros((H, W, 3), float)
+    img[:126] = rng.normal(2.0, 0.8, (126, W, 1)).clip(0, None)   # the sky
+    img[126:134] = (200, 190, 150)   # the lit bridge
+    img[134:260] = (28, 30, 36)      # the city
+    windows = np.random.default_rng(7)
+    for _ in range(120):
+        wy, wx = int(windows.integers(150, 250)), int(windows.integers(0, W - 6))
+        img[wy:wy + 5, wx:wx + 4] = (250, 210, 120)
+    img[260:] = (12, 12, 12)         # the ground
+    cx = int((i * 21) % (W - 20))
+    img[300:306, cx:cx + 20] = (255, 255, 230)   # a car's lights
+    return img
+
+
+def dark_logo(i):
+    img = np.zeros((H, W, 3), float)
+    horizon = int(150 + 60 * np.sin(i * 0.25))
+    img[horizon:] = (110, 100, 90)
+    img[horizon:horizon + 6] = (200, 190, 170)
+    img[40:60, 520:600] = (230, 230, 230)   # the logo
+    return img
+
+
+def still_painting(i):
+    img = np.zeros((H, W, 3), float)
+    img[80:280, 160:480] = (192, 128, 64)
+    return img + np.random.default_rng(500 + i).normal(0, 2.5, (H, W, 1))
+
+
+write("bars_none_night_still.mp4", [night_still(i) for i in range(N)])
+write("bars_none_dark_logo.mp4", [dark_logo(i) for i in range(N)])
+write("bars_none_still_painting.mp4", [still_painting(i) for i in range(N)])
 subprocess.run(["mkvmerge", "-q", "-o", "bars_letterbox_pixelcrop.mkv", "--cropping", "0:0,10,0,10",
                 "bars_letterbox.mp4"], check=True)
 

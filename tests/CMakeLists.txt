@@ -423,14 +423,18 @@ if(VP_UI_TESTS)
         vp_copy_soundfont(${name})
     endforeach()
 
-    # tst_big_folder's network drive that is slow to answer (SlowDrive.h):
-    # the C library's file calls defined in the test program itself, which
-    # Qt's and mpv's calls reach only if the program exports them (Linux).
-    target_sources(tst_big_folder PRIVATE SlowDrive.cpp)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_target_properties(tst_big_folder PROPERTIES ENABLE_EXPORTS ON)
-        target_link_libraries(tst_big_folder PRIVATE ${CMAKE_DL_LIBS})
-    endif()
+    # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
+    # and tst_window_size's (Fit still looking for bars when the person
+    # resizes): the C library's file calls defined in the test program
+    # itself, which Qt's and mpv's calls reach only if the program exports
+    # them (Linux).
+    foreach(name tst_big_folder tst_window_size)
+        target_sources(${name} PRIVATE SlowDrive.cpp)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set_target_properties(${name} PROPERTIES ENABLE_EXPORTS ON)
+            target_link_libraries(${name} PRIVATE ${CMAKE_DL_LIBS})
+        endif()
+    endforeach()
 
     # Closing the window while its film's reads wait on a silent network
     # share (tst_closing.cpp): a stand-in silent server, loaded with

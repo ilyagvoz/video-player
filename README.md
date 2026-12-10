@@ -76,7 +76,10 @@ in the dialog's file-type list.
   the video's exact shape, as large as the screen allows above the taskbar or
   Dock. Black bars stored inside the picture itself (a wide film in a 16:9
   frame, an old 4:3 show with black sides) are trimmed first, so the window
-  fits the film, not its bars. The fitted size is then the one kept. See
+  fits the film, not its bars: only when you press Fit, never as a video
+  starts by itself, and only bars it is sure of (black on both sides of the
+  picture, beside a picture that changes through the film); anything else
+  stays whole. The fitted size is then the one kept. See
   [docs/sizing.md](docs/sizing.md).
 - **The sound follows your headphones.** Plug them in while a film plays and
   the sound moves to them; unplug them and it comes back to the speakers.

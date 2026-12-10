@@ -406,6 +406,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
 
+    m_pictureTrimCheck = new QTimer(this);
+    m_pictureTrimCheck->setSingleShot(true);
+    m_pictureTrimCheck->setInterval(kPictureTrimCheckMs);
+    connect(m_pictureTrimCheck, &QTimer::timeout, this, &MpvPlayer::checkPictureTrim);
+
     m_seekWatchdog = new QTimer(this);
     m_seekWatchdog->setSingleShot(true);
     m_seekWatchdog->setInterval(int(kSeekWaitMaxMs));
@@ -711,6 +716,7 @@ void MpvPlayer::load(const QString &path)
     // The Fit button's trim was the last file's: the next one starts as
     // stored. (Asked before the load, so mpv applies it first.)
     setPictureTrim(QRect());
+    m_pictureTrimCheck->stop();
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
@@ -893,6 +899,7 @@ void MpvPlayer::forgetEarlierFailures()
 void MpvPlayer::stop()
 {
     setPictureTrim(QRect());
+    m_pictureTrimCheck->stop();
     m_starting = false;   // nothing asked for starts now
     ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
     mpvCommand({QStringLiteral("stop")});
@@ -2002,7 +2009,42 @@ bool MpvPlayer::setPictureTrim(const QRect &crop)
     if (m_pictureTrimmed)
         m_pictureTrimValue = value;
     setMpvProperty(QStringLiteral("video-crop"), value);
+    m_pictureTrimAsked = crop.isValid() ? crop : QRect();
+    m_pictureTrimFile = m_fileGeneration;
+    m_pictureTrimChecked = 0;
+    m_pictureTrimCheck->start();
     return true;
+}
+
+void MpvPlayer::checkPictureTrim()
+{
+    // mpv applies a new video-crop to the picture showing, paused too, by
+    // showing that frame again; but it takes the crop from its video
+    // output's copy of its settings, which that output's thread updates by
+    // itself. When that thread is late (a busy computer), the frame is shown
+    // again with the crop before, and stays so while paused: no other
+    // showing comes (mpv 0.37; seen about once in 40 changes on two busy
+    // cores). So see what mpv shows, and while paused show the frame again,
+    // as mpv itself does: an exact seek to where it is.
+    if (m_fileGeneration != m_pictureTrimFile || !m_videoFrameSize.isValid() || m_starting)
+        return;   // another file, or no picture
+    const QRect wanted = m_pictureTrimAsked.isValid() ? m_pictureTrimAsked : QRect(QPoint(0, 0), m_videoFrameSize);
+    if (m_videoCrop == wanted)
+        return;
+    if (++m_pictureTrimChecked > kPictureTrimChecks) {
+        qWarning("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for", m_videoCrop.width(),
+                 m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(), wanted.height(), wanted.x(),
+                 wanted.y());
+        return;
+    }
+    // Playing, the next frames take the new crop; a seek shows a new frame.
+    if (m_paused && !m_seeking) {
+        qInfo("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for: showing the frame again",
+              m_videoCrop.width(), m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(),
+              wanted.height(), wanted.x(), wanted.y());
+        mpvCommand({QStringLiteral("seek"), QStringLiteral("0"), QStringLiteral("relative+exact")});
+    }
+    m_pictureTrimCheck->start();
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)

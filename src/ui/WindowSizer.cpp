@@ -101,7 +101,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
             qInfo("Fit: dropped, another file was opened before the picture's size was known");
             return;
         }
-        fit();
+        fitVideo(m_fitWhenSettledLooks);
     });
     connect(m_player, &MpvPlayer::videoSizeSettled, this, &WindowSizer::onVideoSizeSettled);
 
@@ -421,14 +421,38 @@ void WindowSizer::fitAutomatically()
             fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
         if (fit.valid && fit.geometry.size() == m_window->size())
             return;
+        if (isPlacedAfterTrimmedFit()) {
+            qInfo("Fit: the window keeps the place the person gave it after the last Fit trimmed bars; "
+                  "not fitted automatically");
+            return;
+        }
     }
-    fit();
+    // Never a look for bars in the picture: only the Fit button trims them.
+    fitVideo(false);
+}
+
+bool WindowSizer::isPlacedAfterTrimmedFit() const
+{
+    // The last Fit trimmed the bars of a picture stored in frames of the
+    // size this file's are (the next episode), the window still has the
+    // size it gave, and the person has moved it since: the picture shows
+    // untrimmed, and fitting it would move the window back.
+    if (!m_trimmedFitFrames.isValid() || m_player->videoFrameSize() != m_trimmedFitFrames
+        || m_window->size() != m_trimmedFitGeometry.size())
+        return false;
+    const QPoint moved = m_window->geometry().topLeft() - m_trimmedFitGeometry.topLeft();
+    return std::abs(moved.x()) > 2 || std::abs(moved.y()) > 2;
 }
 
 // ---------------------------------------------------------------------------
 // Rules 2 and 4: the Fit button
 
 void WindowSizer::fit()
+{
+    fitVideo(true);
+}
+
+void WindowSizer::fitVideo(bool lookForBars)
 {
     m_autoFitWaiting = false;
     const QSize video = m_player->videoSize();
@@ -439,15 +463,18 @@ void WindowSizer::fit()
         // file's (mpv reports a picture's size once it is shown, which takes
         // a moment, longer for large files): fit the new one once it is known.
         m_fitWhenSettled = true;
+        m_fitWhenSettledLooks = lookForBars;
         m_fitWhenSettledLoad = m_player->loadSerial();
         qInfo("Fit: waiting for the new file's picture size (%dx%d is the last file's)", video.width(),
               video.height());
         return;
     }
     m_fitWhenSettled = false;
-    // Black bars in the picture: looked for once per file, while the window
-    // leaves full screen or maximised; applyFit() waits for that.
-    m_trim->prepare();
+    // Black bars in the picture: looked for once per file, for the Fit
+    // button only, while the window leaves full screen or maximised;
+    // applyFit() waits for that.
+    if (lookForBars)
+        m_trim->prepare();
     m_fitVideo = m_player->videoSize();
     m_fitSourceHeight = m_player->videoSourceHeight();
     m_fitRetried = false;
@@ -622,6 +649,20 @@ void WindowSizer::onTrimReady()
     if (!m_fitAfterTrim)
         return;   // a Fit still waiting for the window state fits this
     m_fitAfterTrim = false;
+    if (m_geometryAtLook.isValid() && isNormal() && !m_stateUnconfirmed && m_window->geometry() != m_geometryAtLook) {
+        // The person resized or moved the window while the look ran (up to
+        // a few seconds on a slow drive): their size and place win, as they
+        // do after any Fit (m_verifyTimer). A size the window system puts
+        // back after leaving full screen or maximised, or a move it makes
+        // then, is not theirs.
+        const bool resized = m_window->size() != m_geometryAtLook.size();
+        if (resized ? !isSizeFromBeforeFit() : !m_fitAfterTrimState) {
+            qInfo("Fit: dropped, the window was %s while looking for bars in the picture; keeping what the person "
+                  "gave it",
+                  resized ? "resized" : "moved");
+            return;
+        }
+    }
     applyFit(m_fitAfterTrimState);
 }
 
@@ -643,9 +684,11 @@ void WindowSizer::applyFit(bool afterStateChange)
 {
     m_fitPending = false;
     if (m_trim->isPreparing()) {
-        // Still looking for bars in the picture: fit once that is done.
+        // Still looking for bars in the picture: fit once that is done,
+        // unless the person resizes or moves the window meanwhile.
         m_fitAfterTrim = true;
         m_fitAfterTrimState = afterStateChange;
+        m_geometryAtLook = isNormal() && !m_stateUnconfirmed ? m_window->geometry() : QRect();
         return;
     }
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
@@ -668,6 +711,12 @@ void WindowSizer::applyFit(bool afterStateChange)
           shown.top(), shown.right(), shown.bottom());
     m_checkFramebuffer = true;
     m_window->setGeometry(fit.geometry);
+    // A Fit to a picture less its bars: the next file of the same frames
+    // shows untrimmed, and the automatic Fit leaves this window where the
+    // person moves it (isPlacedAfterTrimmedFit()).
+    const bool trimmed = !m_trim->trim().isNull();
+    m_trimmedFitFrames = trimmed ? m_player->videoFrameSize() : QSize();
+    m_trimmedFitGeometry = trimmed ? fit.geometry : QRect();
     // The window system may make another size than asked (a window manager
     // with its own resize steps, a screen edge): then the picture may get a
     // bar after all. Say so, for bug reports and tests.
