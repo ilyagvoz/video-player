@@ -41,14 +41,19 @@ Phases (in this order; --phases picks some):
              window must not be black; a text file named .mp4 must fail;
              a file the manifest marks expect=refused (damaged, empty, MIDI)
              must be refused: exit code 1, quickly, with no picture
-  window     the window-size rules: the user's window size stays when the
-             file changes and the picture fills it keeping its shape; Fit
-             makes the window as large as the free screen area allows with
-             no black bars; a resize after Fit is kept; quitting (Ctrl+Q,
-             else closing the window) ends the app with exit code 0
+  window     the window-size rules, with "Fit Every Video Automatically"
+             turned off in the app's settings: the user's window size stays
+             when the file changes and the picture fills it keeping its
+             shape; Fit makes the window as large as the free screen area
+             allows with no black bars; a resize after Fit is kept; quitting
+             (Ctrl+Q, else closing the window) ends the app with exit code 0
   restart    the size from before quitting comes back on the next start;
              the app kept it in its own settings folder (VP_SETTINGS_DIR),
              and changed nothing in the registry
+  autofit    with that setting back at its default (on): each video that
+             starts, also after the user resized the window, gets a window
+             of its own shape, as large as the free screen area allows, with
+             no black bars
   uninstall  the uninstaller removes the app and its registry entries
 
 usage: check-wine.py --setup SETUP.exe --build DIR --qt DIR --runtime-bin DIR
@@ -539,12 +544,52 @@ def title(w):
 
 
 def goto(w, name):
-    for k in ["p"] * 8 + ["n"] * 8:
-        if name in title(w):
+    """Steps through the playlist to the file named so: Up plays the item
+    before (P shows the playlist since the owner's new keys), Down the next."""
+    for k in ["Up"] * 8 + ["Down"] * 8:
+        if playing(w) == name:
             return True
         key(w, k)
         time.sleep(0.9)
-    return name in title(w)
+    return playing(w) == name
+
+
+def playing(w):
+    """The colour clip the window's title names (the longest name that fits,
+    as color_160x90 is the start of color_160x90_rotated90), else None. The
+    playlist plays from the biggest file to the smallest, not in the order the
+    files were given, so the checks ask the window which one plays."""
+    t = title(w)
+    names = [c.split(".")[0] for c, _ in COLOR_CLIPS if c.split(".")[0] in t]
+    return max(names, key=len) if names else None
+
+
+AUTO_FIT_KEY = ("view", "autoFit")
+
+
+def set_auto_fit(a, on):
+    """Sets "Fit Every Video Automatically" in the app's own settings file
+    (VP_SETTINGS_DIR; QSettings' ini form, key view/autoFit): False turns it
+    off, None takes the key out, so the app's default (on) holds."""
+    ini = os.path.join(a.out, "app-settings", "VideoPlayer", "Video Player.ini")
+    os.makedirs(os.path.dirname(ini), exist_ok=True)
+    lines = open(ini, encoding="utf-8").read().splitlines() if os.path.exists(ini) else []
+    section, out, done = None, [], False
+    for line in lines:
+        m = re.match(r"^\[(.*)\]$", line.strip())
+        if m:
+            if section == AUTO_FIT_KEY[0] and on is not None and not done:
+                out.append(f"{AUTO_FIT_KEY[1]}={'true' if on else 'false'}")
+                done = True
+            section = m.group(1)
+        elif section == AUTO_FIT_KEY[0] and line.split("=", 1)[0].strip() == AUTO_FIT_KEY[1]:
+            continue
+        out.append(line)
+    if on is not None and not done:
+        if section != AUTO_FIT_KEY[0]:
+            out += ["", f"[{AUTO_FIT_KEY[0]}]"]
+        out.append(f"{AUTO_FIT_KEY[1]}={'true' if on else 'false'}")
+    open(ini, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
 
 
 def quiet(t=3.0):
@@ -619,6 +664,9 @@ TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
 def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
+    # The kept-size rule holds with "Fit Every Video Automatically" off (on by
+    # default since the owner's auto-fit change); the autofit phase checks it on.
+    set_auto_fit(a, False)
     p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
     w = find_window(30)
     if not w:
@@ -633,13 +681,22 @@ def phase_window(a):
     time.sleep(1.5)
     user = geom(w)
     note(f"user's size: {user[2]}x{user[3]} at {user[0]},{user[1]} (half the free area)")
-    for i, (c, v) in enumerate(COLOR_CLIPS):
+    seen = []
+    for i in range(len(COLOR_CLIPS)):
         if i:
             key(w, "n")
             time.sleep(2.0)
+        name = playing(w)
+        if not name:
+            log(False, "window: the title names the clip that plays", title(w))
+            continue
+        c, v = next((c, v) for c, v in COLOR_CLIPS if c.split(".")[0] == name)
+        seen.append(c)
         g = geom(w)
         log(g == user, f"{c}: window keeps the user's size after the file changed", f"{g} vs {user}")
         check_fill(w, c, v, shots)
+    log(sorted(seen) == sorted(c for c, _ in COLOR_CLIPS), "window: N steps through every clip once",
+        ", ".join(seen))
     for _ in range(5):
         key(w, "p")
         time.sleep(0.8)
@@ -650,7 +707,9 @@ def phase_window(a):
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
         sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
         time.sleep(1.0)
-        goto(w, c.split(".")[0])
+        if not goto(w, c.split(".")[0]):
+            log(False, f"Fit {c}: the clip plays", title(w))
+            continue
         key(w, "w")   # Fit (F is fullscreen since the first-use fixes)
         time.sleep(2.0)
         g = geom(w)
@@ -708,6 +767,73 @@ def phase_restart(a):
     check_settings_kept_apart(a)
 
 
+def phase_autofit(a):
+    """Each video that starts gets a window of its own shape, as large as the
+    free screen area allows, with no black bars: with the setting at its
+    default (on), also after the user resized the window by hand."""
+    set_auto_fit(a, None)
+    shots = os.path.join(a.out, "autofit")
+    os.makedirs(shots, exist_ok=True)
+    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "autofit-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "autofit: the app opened a window")
+        p.kill()
+        return
+    time.sleep(1.5)
+    wx, wy, waw, wah = workarea()
+    seen = []
+    for i in range(len(COLOR_CLIPS)):
+        if i:
+            # The person's own size first: the next video must still get its own.
+            sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+            sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+            time.sleep(1.0)
+            key(w, "n")
+        name = None
+        for _ in range(16):   # up to 8 s for the next file and its automatic Fit
+            time.sleep(0.5)
+            name = playing(w)
+            if name and (not seen or name != seen[-1].split(".")[0]):
+                break
+        if not name:
+            log(False, "autofit: the title names the clip that plays", title(w))
+            continue
+        c, v = next((c, v) for c, v in COLOR_CLIPS if c.split(".")[0] == name)
+        seen.append(c)
+        g = geom(w)
+        for _ in range(12):
+            g = geom(w)
+            if abs(g[2] / g[3] - v[0] / v[1]) / (v[0] / v[1]) < 0.02 or c == "color_40x3200.mp4":
+                break
+            time.sleep(0.5)
+        time.sleep(0.5)
+        g = geom(w)
+        ok, d = onscreen(w)
+        log(ok, f"autofit {c}: window and title bar inside the free screen area", d)
+        quiet(2.8)
+        img = shot(w, os.path.join(shots, "autofit_" + c + ".png"))
+        e = edge_black(img)
+        l, r, t, b = frame_extents(w)
+        wx2, wy2, waw2, wah2 = workarea()
+        slack_w = waw2 - (g[2] + l + r)
+        slack_h = wah2 - (g[3] + t + b)
+        if c == "color_40x3200.mp4":
+            note(f"autofit {c}: very thin picture, side bars expected (edges black t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]})")
+            log(slack_h <= 8, f"autofit {c}: as tall as the free screen area allows", f"spare {slack_h} px down")
+        else:
+            log(sum(e) == 0 and abs(g[2] / g[3] - v[0] / v[1]) / (v[0] / v[1]) < 0.02,
+                f"autofit {c}: the window takes the video's shape, no black bars",
+                f"window {g[2]}x{g[3]} (shape {g[2] / g[3]:.3f}, video {v[0] / v[1]:.3f}); "
+                f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
+            log(min(slack_w, slack_h) <= 8, f"autofit {c}: as large as the free screen area allows",
+                f"spare {slack_w} px across, {slack_h} px down")
+    log(sorted(seen) == sorted(c for c, _ in COLOR_CLIPS), "autofit: N steps through every clip once",
+        ", ".join(seen))
+    rc = quit_app(w, p)
+    log(rc == 0, "autofit: closing the window quits the app cleanly", f"exit {rc}")
+
+
 def phase_bars(a):
     """Fit on films with bars stored in the picture: a start of the app for
     each clip, so it plays at once (no stepping through a playlist whose
@@ -715,6 +841,7 @@ def phase_bars(a):
     the size that the window phase saved stays its own."""
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
+    set_auto_fit(a, None)   # its default (on), as a person's player starts
     for c, shape in BAR_CLIPS:
         p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
         w = find_window(30)
@@ -822,8 +949,11 @@ def phase_open(a):
                 break
             time.sleep(0.5)
         got = played_files(mpvlog)
-        log(len(got) >= 2 and got[1].lower().endswith("tone.mp3") and p.poll() is None,
-            "the open window plays them at once, after the current file", f"played: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
+        # The playlist plays from the biggest file to the smallest: the
+        # biggest of the files handed over plays first.
+        biggest = os.path.basename(max(second, key=os.path.getsize)).lower()
+        log(len(got) >= 2 and got[1].lower().replace(chr(92), "/").endswith("/" + biggest) and p.poll() is None,
+            f"the open window plays them at once, after the current file, the biggest ({biggest}) first", f"played: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
 
         # As Explorer opens a file: the registry's own open command.
         ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
@@ -923,7 +1053,8 @@ def phase_uninstall(a):
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
-          "window": phase_window, "restart": phase_restart, "bars": phase_bars, "open": phase_open,
+          "window": phase_window, "restart": phase_restart, "autofit": phase_autofit, "bars": phase_bars,
+          "open": phase_open,
           "uninstall": phase_uninstall}
 
 
