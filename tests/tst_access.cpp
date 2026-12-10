@@ -25,6 +25,7 @@
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/UiTiming.h"
+#include "ui/WindowSizer.h"
 
 #include <QAbstractButton>
 #include <QAccessible>
@@ -565,9 +566,14 @@ private slots:
             if (qobject_cast<QSlider *>(f))
                 continue;   // its ring is on the handle
             // Inside the ring (2 px, and its rounded corners), all is as it
-            // was: the ring took its width from the padding.
-            const QRect wide = now.rect().adjusted(3, 5, -3, -5);
-            const QRect tall = now.rect().adjusted(5, 3, -5, -3);
+            // was: the ring took its width from the padding. The grab is in
+            // the screen's own pixels, two to a point on a Retina Mac, so
+            // the ring's margins are counted in them too.
+            const qreal ratio = now.devicePixelRatio();
+            const int edge = int(std::ceil(3 * ratio));
+            const int corner = int(std::ceil(5 * ratio));
+            const QRect wide = now.rect().adjusted(edge, corner, -edge, -corner);
+            const QRect tall = now.rect().adjusted(corner, edge, -corner, -edge);
             QVERIFY2(now.copy(wide) == then.copy(wide) && now.copy(tall) == then.copy(tall),
                      qPrintable(describe(f) + QStringLiteral(": moved inside its ring")));
         }
@@ -605,8 +611,16 @@ private slots:
         QCOMPARE(nameOf("FullscreenButton"), QStringLiteral("Fullscreen"));
         m_window->toggleFullscreen();
         QTRY_COMPARE(nameOf("FullscreenButton"), QStringLiteral("Leave fullscreen"));
+        // Each change made before the next: macOS animates full screen and
+        // passes over a request to leave it made meanwhile, so the window
+        // would stay full screen (named "Leave fullscreen" again) over the
+        // next tests' windows. The window system's report, as tst_window_size
+        // waits for it (at most 2 s on a Mac, 0.3 s elsewhere).
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
         m_window->leaveFullscreen();
         QTRY_COMPARE(nameOf("FullscreenButton"), QStringLiteral("Fullscreen"));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
+        QCOMPARE(nameOf("FullscreenButton"), QStringLiteral("Fullscreen"));
         // The playlist button is a toggle: its state says open or closed.
         QAccessibleInterface *list = QAccessible::queryAccessibleInterface(byName("PlaylistButton"));
         QVERIFY(list);
@@ -683,8 +697,15 @@ private slots:
         // Away again: the video.
         area()->setFocus(Qt::OtherFocusReason);
         QVERIFY(!bar->isInteracting());
-        if (QGuiApplication::platformName() != QLatin1String("xcb") || !m_hasVideo)
-            return;   // the rest needs the pointer off the bar (X11 moves it)
+        // The rest needs a picture, and the pointer off the bar so that the
+        // controls fade: only X11 lets a test move it here (a Mac's Terminal
+        // keeps Qt from seeing real pointer moves). Said, not passed over.
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            VP_SKIP("the keyboard's checks passed; that Tab brings faded controls back was not tested: "
+                    "it needs the pointer moved off the bar, which a test does only on Linux (X11)");
+        if (!m_hasVideo)
+            VP_SKIP("the keyboard's checks passed; that Tab brings faded controls back was not tested: "
+                    "mpv showed no picture here");
         QCursor::setPos(m_window->mapToGlobal(QPoint(m_window->width() / 2, 40)));
         m_window->player()->play();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 6000);
