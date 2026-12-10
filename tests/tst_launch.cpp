@@ -287,6 +287,40 @@ private slots:
         QCOMPARE(played(log), QStringList{data("clip_160x90.mp4")});
     }
 
+    // A double-clicked file is asked of mpv at once, as the window comes
+    // up, not after the wait for the other selected files: mpv opens it and
+    // decodes its first picture out of sight meanwhile, and when the wait
+    // ends, the file it has open is the one played, not opened again
+    // (MpvPlayer::preload(), docs/startup-time.md). From the app's own
+    // timing log.
+    void launchedFileIsAskedForAtOnce()
+    {
+        qputenv("QT_LOGGING_RULES", "vp.startup.info=true");
+        auto app = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"), data("clip_160x90.mp4")});
+        qunsetenv("QT_LOGGING_RULES");
+        QString log;
+        QVERIFY2(waitLog(app.get(), &log,
+                         [](const QString &l) { return l.contains(QStringLiteral("picture on screen")); }),
+                 qPrintable(log));
+        stop(app.get());
+        const auto at = [&log](const QString &step) {
+            const QRegularExpression line(QStringLiteral("vp\\.startup: ([\\d.]+) ms \\(\\d+\\): ")
+                                          + QRegularExpression::escape(step));
+            const QRegularExpressionMatch m = line.match(log);
+            return m.hasMatch() ? m.captured(1).toDouble() : -1.0;
+        };
+        const QString file = data("clip_160x90.mp4");
+        const double ahead = at(QStringLiteral("file asked of mpv ahead, out of sight: ") + file);
+        const double wait = at(QStringLiteral("files from outside wait for the rest of their batch"));
+        const double batch = at(QStringLiteral("batch complete"));
+        const double taken = at(QStringLiteral("file asked of mpv (opened ahead): ") + file);
+        QVERIFY2(ahead >= 0 && wait >= 0 && batch >= 0 && taken >= 0, qPrintable(log));
+        QVERIFY2(ahead <= wait, "mpv must be asked for the file before the batch's wait begins");
+        QVERIFY(taken >= batch);
+        QVERIFY2(!log.contains(QStringLiteral("file asked of mpv: ")), "the file must not be opened a second time");
+        QCOMPARE(played(log), QStringList{file});
+    }
+
     // A crash (killed, no clean-up) leaves the lock and the socket behind:
     // the next start must open and play as normal.
     void startAfterCrash()

@@ -228,6 +228,25 @@ public:
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
 
+    /// Opens `path` ahead of time, out of sight and paused, while the
+    /// window still waits to know what it will play (ExternalOpen: a
+    /// double-clicked file, while Explorer may still hand over the other
+    /// files selected with it). mpv opens the file and decodes its first
+    /// picture meanwhile; nothing of it reaches the window, and none of
+    /// mpv's events for anything else is read, until one of these:
+    ///  - load() of the same path takes the file over as it stands: its
+    ///    events come as if load() had just asked for it, sooner;
+    ///  - load() of another path, stop(), or dropPreload() throws it away:
+    ///    nothing of it is reported, ever, so no other file's picture,
+    ///    sound, name or size shows for a moment.
+    /// Only into an idle player with nothing asked for. False if it isn't
+    /// opened (then load() works as always). docs/startup-time.md.
+    bool preload(const QString &path);
+    /// Throws away a file opened by preload() that load() didn't take over.
+    void dropPreload();
+    /// A file opened by preload() waits for load() to take it over.
+    bool hasPreload() const { return m_preload.state == PreloadState::Held; }
+
 public slots:
     /// Replaces whatever is playing with `path` (a local file or URL).
     void load(const QString &path);
@@ -336,6 +355,14 @@ signals:
 private:
     void onWakeup();
     void handleEvent(const mpv_event &event);
+    // preload(): which events belong to a file thrown away unseen.
+    bool swallowDroppedPreload(const mpv_event &event);
+    void releaseEvents();
+    void endPreloadHold(bool keepFile);
+    void endDroppedPreload();
+    void observeProperties();
+    void unobserveProperties();
+    QString targetForMpv(const QString &path) const;
     void handlePropertyChange(const mpv_event &event);
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
@@ -408,6 +435,26 @@ private:
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.
     quint64 m_nextLoadToken = 1;
+    // preload(): a file opened ahead of load(), out of sight.
+    enum class PreloadState {
+        None,
+        Held,      // opened, paused, mpv's events unread: load() may take it over
+        Dropped,   // thrown away: its events are read and dropped (swallowDroppedPreload())
+    };
+    struct Preload {
+        PreloadState state = PreloadState::None;
+        quint64 token = 0;        // its loadfile's
+        QString path;
+        qint64 entry = -1;        // mpv's playlist entry, once its reply says (-1: not yet)
+        bool inside = false;      // Dropped: mpv has started it and not yet ended it
+        bool followed = false;    // Dropped: load() asked for another file after it
+        bool after = false;       // Dropped, ended: the next file's picture is still to come
+        bool wasPaused = false;   // pause before preload() set it
+    } m_preload;
+    bool m_eventsHeld = false;    // preload(): mpv's events wait unread
+    quint64 m_adoptedReply = 0;   // load() took a preload over: mpv's reply comes under this
+    quint64 m_adoptedToken = 0;   // ... and is that load's
+    bool m_pauseComingBack = false;   // endPreloadHold(): mpv still to say pause is back
     QHash<quint64, QString> m_pendingLoads;   // command token -> path
     QHash<qint64, QString> m_entryPaths;      // playlist entry id -> path
     QString m_lastRequested;                  // fallback if ids are missing

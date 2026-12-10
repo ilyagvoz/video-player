@@ -148,6 +148,17 @@ public:
     /// "nothing to play" message, shows as for any open).
     void setFilesOnTheWay(bool onTheWay);
 
+    /// A file opened from outside that is likely to play first (a
+    /// double-clicked file, while its batch waits): mpv opens it now, out
+    /// of sight (MpvPlayer::preload()), so its picture is ready, or nearly,
+    /// when the batch is opened. Only into an empty window whose video
+    /// surface is ready, and only a media file by its name. False if not.
+    bool openAheadFromOutside(const QString &path);
+    /// The batch is opened: a file opened ahead that it didn't play (it was
+    /// another file, or its files are still being read) is thrown away
+    /// unseen.
+    void endOpenAhead();
+
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
     /// their media files, recursively) and starts playing the first one.
