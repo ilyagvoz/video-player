@@ -116,7 +116,7 @@ public static class Harness {
             int[] own = w.Own(self, folders);
             double[] offsets = own.Length > 0 ? w.StartOffsetsOf(own) : new double[0];
             string verdict = "-", detail = "-";
-            if (i < all.Length) {
+            if (i + 1 < all.Length) {   // "---", then the names and the log
                 string[] names = all[i + 1].Split('|');
                 string[] log = new string[all.Length - i - 2];
                 System.Array.Copy(all, i + 2, log, 0, log.Length);
@@ -221,13 +221,14 @@ class Reader:
                         f.write(line + "\n")
             files.append(path)
         out = []
-        for line in self.run(["--own"] + files).splitlines():
+        stdout = self.run(["--own"] + files)
+        for line in stdout.splitlines():
             parts = line.split("\t")
             if len(parts) == 4:
                 out.append(([int(x) for x in parts[0].split(",") if x], [int(x) for x in parts[1].split(",") if x],
                             parts[2], parts[3]))
         if len(out) != len(cases):
-            raise SystemExit("FAIL: the harness gave %d results for %d cases" % (len(out), len(cases)))
+            raise SystemExit("FAIL: the harness gave %d results for %d cases: %s" % (len(out), len(cases), stdout[-800:]))
         return out
 
     def read(self, cases):
@@ -242,12 +243,13 @@ class Reader:
                     f.write(line if line.endswith("\n") else line + "\n")
             files.append(path)
         out = []
-        for line in self.run(files).splitlines():
+        stdout = self.run(files)
+        for line in stdout.splitlines():
             parts = line.split("\t")
             if len(parts) == 4:
                 out.append((parts[0], parts[1], int(parts[2]), [p for p in parts[3].split("|") if p]))
         if len(out) != len(cases):
-            raise SystemExit("FAIL: the reader gave %d results for %d cases: %s" % (len(out), len(cases), r.stdout[-800:]))
+            raise SystemExit("FAIL: the reader gave %d results for %d cases: %s" % (len(out), len(cases), stdout[-800:]))
         return out
 
 
