@@ -44,8 +44,7 @@ Phases (in this order; --phases picks some):
   window     the window-size rules: the user's window size stays when the
              file changes and the picture fills it keeping its shape; Fit
              makes the window as large as the free screen area allows with
-             no black bars, also on films with bars stored in the picture,
-             which it trims; a resize after Fit is kept; quitting (Ctrl+Q,
+             no black bars; a resize after Fit is kept; quitting (Ctrl+Q,
              else closing the window) ends the app with exit code 0
   restart    the size from before quitting comes back on the next start;
              the app kept it in its own settings folder (VP_SETTINGS_DIR),
@@ -620,8 +619,7 @@ TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
 def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
-    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS]
-                  + [os.path.join(TEST_DATA, c) for c, _ in BAR_CLIPS], "window-app.log")
+    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
     w = find_window(30)
     if not w:
         log(False, "window: the app opened a window")
@@ -672,25 +670,6 @@ def phase_window(a):
             log(min(slack_w, slack_h) <= 8, f"Fit {c}: as large as the free screen area allows",
                 f"spare {slack_w} px across, {slack_h} px down")
         fits[c] = g
-    for c, shape in BAR_CLIPS:
-        sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-        sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
-        time.sleep(1.0)
-        if not goto(w, c.split(".")[0]):
-            log(False, f"Fit {c}: the clip plays", title(w))
-            continue
-        key(w, "w")   # the first press looks for the bars first: a moment
-        time.sleep(3.0)
-        g = geom(w)
-        ok, d = onscreen(w)
-        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
-        quiet(2.8)
-        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
-        e = edge_black(img)
-        got = g[2] / g[3]
-        log(sum(e) == 0 and abs(got - shape) / shape < 0.02, f"Fit {c}: bars in the picture trimmed, no black edge",
-            f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
-            f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
     sh("xdotool", "windowsize", "--sync", w, "700", "450")
     sh("xdotool", "windowmove", "--sync", w, str(wx + 100), str(wy + 120))
     time.sleep(2.0)
@@ -727,6 +706,57 @@ def phase_restart(a):
     check_fill(w, "restart portrait", (720, 1280), shots)
     quit_app(w, p)
     check_settings_kept_apart(a)
+
+
+def phase_bars(a):
+    """Fit on films with bars stored in the picture, in a start of their own
+    (both clips from one folder, the first playing at once), after the
+    restart phase, so the size that the window phase saved stays its own."""
+    shots = os.path.join(a.out, "window")
+    os.makedirs(shots, exist_ok=True)
+    p = start_app(a, [os.path.join(TEST_DATA, c) for c, _ in BAR_CLIPS], "bars-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "bars: the app opened a window")
+        p.kill()
+        return
+    time.sleep(1.5)
+    wx, wy, waw, wah = workarea()
+    for i, (c, shape) in enumerate(BAR_CLIPS):
+        if i:
+            key(w, "n")
+        name = c.split(".")[0]
+        for _ in range(30):
+            if name in title(w):
+                break
+            time.sleep(0.5)
+        if name not in title(w):
+            log(False, f"Fit {c}: the clip plays", title(w))
+            continue
+        time.sleep(2.0)   # the automatic Fit as it starts (on by default) is done
+        sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+        sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+        time.sleep(1.0)
+        key(w, "w")   # the first press looks for the bars first: a moment
+        g = geom(w)
+        for _ in range(16):   # 8 s: a look takes up to 4 s on a busy computer
+            time.sleep(0.5)
+            g = geom(w)
+            if abs(g[2] / g[3] - shape) / shape < 0.02:
+                break
+        time.sleep(0.5)
+        g = geom(w)
+        ok, d = onscreen(w)
+        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
+        quiet(2.8)
+        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
+        e = edge_black(img)
+        got = g[2] / g[3]
+        log(sum(e) == 0 and abs(got - shape) / shape < 0.02, f"Fit {c}: bars in the picture trimmed, no black edge",
+            f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
+            f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
+    rc = quit_app(w, p)
+    log(rc == 0, "bars: closing the window quits the app cleanly", f"exit {rc}")
 
 
 # The app under test keeps its settings in VP_SETTINGS_DIR (set in main), so
@@ -894,7 +924,7 @@ def phase_uninstall(a):
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
-          "window": phase_window, "restart": phase_restart, "open": phase_open,
+          "window": phase_window, "restart": phase_restart, "bars": phase_bars, "open": phase_open,
           "uninstall": phase_uninstall}
 
 
