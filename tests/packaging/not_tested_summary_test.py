@@ -119,6 +119,7 @@ NOT_ACTIVE = "the window can't be made active here (macOS left Terminal active),
 MEASURING = ("Measuring the picture mpv drew in the window (no screen grab: VP_HDR_GRAB, "
              "or no Screen Recording access on this Mac)")
 LONG = "x" * 400
+LETTERS = "\u6f22" * 150   # three bytes each: the cut at 300 bytes falls inside one
 
 LAST_TEST_LOG = (
     "Start testing: Dec 09 21:41 UTC\n----------------------------------------------------------\n"
@@ -144,6 +145,7 @@ LAST_TEST_LOG = (
             "SKIP   : TestHdrColour::naturalColourFromFileToFile(HLG to PQ) mpv keeps the first file's colours\n"
             "SKIP   : TestHdrColour::naturalColourFromFileToFile(PQ to HLG) mpv keeps the first file's colours\n"
             "SKIP   : TestHdrColour::longReason() " + LONG + "\n"
+            "SKIP   : TestHdrColour::longLetters() " + LETTERS + "\n"
             "Totals: 4 passed, 0 failed, 3 skipped, 0 blacklisted, 9000ms\n")
     + block(3, 7, "tst_closing",
             "SKIP   : TestClosing::initTestCase() the stand-in for a slow network drive doesn't work in this build\n"
@@ -220,7 +222,7 @@ def run(tmp, parts, window_text=WINDOW_OUTPUT, ctest_rc=0, blocked=False, awk=No
     if awk:
         write_tool(dirs["bin"], "awk", 'exec %s "$@"\n' % awk)
     for name, text in (("LastTest.log", LAST_TEST_LOG), ("ctest-output.txt", CTEST_OUTPUT), ("window.txt", window_text)):
-        with open(os.path.join(dirs["fixtures"], name), "w") as f:
+        with open(os.path.join(dirs["fixtures"], name), "w", encoding="utf-8") as f:
             f.write(text)
     if old_log:   # an earlier run's log and output, left in place
         os.makedirs(os.path.join(dirs["build"], "Testing", "Temporary"))
@@ -250,7 +252,7 @@ def run(tmp, parts, window_text=WINDOW_OUTPUT, ctest_rc=0, blocked=False, awk=No
                CTEST_RC=str(ctest_rc), BUILD_RC="1" if blocked else "0")
     if compat:
         env["BASH_COMPAT"] = compat
-    r = subprocess.run([BASH, script], cwd=work, env=env, capture_output=True, text=True, timeout=50)
+    r = subprocess.run([BASH, script], cwd=work, env=env, capture_output=True, text=True, errors="replace", timeout=50)
     p = os.path.join(dirs["dist"], "local-build-summary.txt")
     text = read(p) if os.path.exists(p) else ""
     detail = "exit %d\n--- summary\n%s--- output (end)\n%s%s" % (r.returncode, text, r.stdout[-3000:], r.stderr[-2000:])
@@ -303,8 +305,11 @@ def check_full(label, r, text, detail, ctest_failed=False):
     longl = [x for x in t if "longReason" in x]
     expect("%s: a long line is cut to 300 characters" % label,
            len(longl) == 1 and len(longl[0]) == 300 and longl[0].endswith("..."), "\n".join(longl))
+    lettersl = [x for x in t if "longLetters" in x]
+    expect("%s: a long line of letters is cut before a letter, not inside one" % label,
+           lettersl == ["not tested: tst_hdr_colour: longLetters (" + "\u6f22" * 85 + "..."], "\n".join(lettersl))
     expect("%s: the ctest step has those lines and no others" % label,
-           len(t) == len(want) + 1 + (1 if ctest_failed else 0), "\n".join(t))
+           len(t) == len(want) + 2 + (1 if ctest_failed else 0), "\n".join(t))
     expect("%s: nothing from outside a test's output, nor a FAIL! line" % label,
            not any(("TestStray" in x or "TestConsole" in x or "seenOnly" in x or "outside" in x
                     or "seekNearTheEnd" in x) for x in t), "\n".join(t))

@@ -499,6 +499,17 @@ if(VP_UI_TESTS)
         set_tests_properties(tst_access_keys_without_system PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
             TIMEOUT 300 COST 50)
+
+        # tst_access's focus ring at 200 % display scaling, as on a Retina
+        # Mac (two pixels to a point): a ring 2 points wide is 4 pixels in
+        # the control's picture there, and the check inside it must allow
+        # for that. About 1 s.
+        add_test(NAME tst_access_at_2x
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" 2
+                         $<TARGET_FILE:tst_access> focusRingShowsOnlyThereAndMovesNothing)
+        set_tests_properties(tst_access_at_2x PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
+            TIMEOUT 120)
     endif()
 
     # tst_screens plays the window manager's part (maximised, then normal
