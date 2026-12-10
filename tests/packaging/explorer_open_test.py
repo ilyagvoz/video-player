@@ -413,6 +413,11 @@ def check_script_text(text):
         expect("the script gives the copies %s" % env, ("$env:%s = " % env) in text)
     expect("the script never sets VP_PLAIN_OPEN (the copies open as Explorer's would)",
            "Remove-Item env:VP_PLAIN_OPEN" in text and "$env:VP_PLAIN_OPEN =" not in text)
+    # A player the person opens meanwhile is not the check's: it counts and
+    # closes only the copies the shell started from its own process.
+    expect("the script counts and closes only the copies it started",
+           text.count("$started = @(Own-Ids $watch)") == 1 and "$ids = @(Own-Ids $watch)" in text
+           and "$watch.ParentOf($_) -eq $PID" in text)
 
 
 def check_pwsh_parse(work):

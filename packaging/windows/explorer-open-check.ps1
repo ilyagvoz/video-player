@@ -288,6 +288,7 @@ public sealed class ProcessWatch {
     readonly string name;
     readonly Dictionary<int, DateTime> seen = new Dictionary<int, DateTime>();
     readonly Dictionary<int, string> paths = new Dictionary<int, string>();
+    readonly Dictionary<int, int> parents = new Dictionary<int, int>();
     readonly DateTime from;
     volatile bool stop;
     Thread thread;
@@ -314,7 +315,8 @@ public sealed class ProcessWatch {
                     }
                     string path = null;
                     try { path = p.MainModule.FileName; } catch { }
-                    lock (seen) { paths[p.Id] = path; }
+                    int parent = ParentPid(p.Id);
+                    lock (seen) { paths[p.Id] = path; parents[p.Id] = parent; }
                 } catch { }
             }
             Thread.Sleep(5);
@@ -343,6 +345,51 @@ public sealed class ProcessWatch {
             for (int i = 0; i < ids.Length; i++) ms[i] = (seen[ids[i]] - seen[ids[0]]).TotalMilliseconds;
         }
         return ms;
+    }
+
+    // The process that started it (-1: unknown). The shell's Open, called
+    // from this script, starts the copies from this script's own process;
+    // a player the person opens meanwhile comes from Explorer instead.
+    public int ParentOf(int id) {
+        lock (seen) { int p; return parents.TryGetValue(id, out p) ? p : -1; }
+    }
+
+    // The start times of these, in ms after the first of them.
+    public double[] StartOffsetsOf(int[] ids) {
+        double[] ms = new double[ids.Length];
+        lock (seen) {
+            for (int i = 0; i < ids.Length; i++) ms[i] = (seen[ids[i]] - seen[ids[0]]).TotalMilliseconds;
+        }
+        return ms;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PROCESSENTRY32W {
+        public uint dwSize; public uint cntUsage; public uint th32ProcessID; public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID; public uint cntThreads; public uint th32ParentProcessID; public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool Process32FirstW(IntPtr snapshot, ref PROCESSENTRY32W entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool Process32NextW(IntPtr snapshot, ref PROCESSENTRY32W entry);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
+    static int ParentPid(int pid) {
+        IntPtr snap = CreateToolhelp32Snapshot(2, 0);   // TH32CS_SNAPPROCESS
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return -1;
+        try {
+            PROCESSENTRY32W e = new PROCESSENTRY32W();
+            e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            for (bool ok = Process32FirstW(snap, ref e); ok; ok = Process32NextW(snap, ref e)) {
+                if (e.th32ProcessID == (uint)pid) return (int)e.th32ParentProcessID;
+            }
+            return -1;
+        } finally { CloseHandle(snap); }
     }
 
     public string PathOf(int id) {
@@ -505,6 +552,16 @@ function Done($verdict, $why) {
     throw 'VP_EXPLORER_DONE'
 }
 
+# The copies this check started: those the shell started from this
+# script's own process; if it started none from here (it handed the Open to
+# another process), every copy of the player that started meanwhile.
+function Own-Ids($watch) {
+    $all = @($watch.Ids())
+    $byUs = @($all | Where-Object { $watch.ParentOf($_) -eq $PID })
+    if ($byUs.Count) { return $byUs }
+    return $all
+}
+
 function Read-Shared($path) {
     try {
         $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
@@ -636,11 +693,15 @@ try {
         Start-Sleep -Milliseconds 200
     }
     $watch.Stop()
-    $ids = @($watch.Ids())
+    $ids = @(Own-Ids $watch)
     $started = $ids
+    if ($ids.Count -and $watch.ParentOf($ids[0]) -ne $PID) {
+        [void]$Notes.Add('note: Explorer open: the shell started the copies from another process than this check''s, so any copy of this player that started meanwhile counted as the check''s')
+    }
     $ours = @($ids | Where-Object { $p = $watch.PathOf($_); -not $p -or (Same-Path $p $AppExe) })
     $created = $null
-    $offsets = @($watch.StartOffsets())
+    $offsets = @()
+    if ($ids.Count) { $offsets = @($watch.StartOffsetsOf([int[]]$ids)) }
     if ($ours.Count -eq $ids.Count) { $created = [double[]]$offsets }
     $lines = (Read-Shared $trace) -split "`n"
     $reading = [VideoPlayerCheck.TraceReading]::Read([string[]]$lines, [string[]]$NameOrder, $created)
@@ -664,7 +725,7 @@ try {
         $Result = @('ERROR', "stopped by an error at line $($_.InvocationInfo.ScriptLineNumber): $_")
     }
 } finally {
-    if ($watch) { try { $watch.Stop() } catch { } ; $started = @($watch.Ids()) }
+    if ($watch) { try { $watch.Stop() } catch { } ; $started = @(Own-Ids $watch) }
     # The copies this check started: asked to close (the window saves its
     # size to this run's own settings), then ended after 10 s.
     $left = @()
