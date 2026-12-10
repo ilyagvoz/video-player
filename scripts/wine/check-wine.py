@@ -1030,9 +1030,9 @@ def restart_auto_fit(a, shots, kept):
     # filled, within the window manager's nudge: the app reads Wine's frame
     # as a 30 px title bar and no border, the real one has 20 and 5, so
     # openbox moves a new window that fills the height up by its 5 px
-    # bottom border (a frame's width at most).
+    # bottom border (by its side borders, one that fills the width).
     lr, rr, tr, br = frame_extents(w)
-    nudge = max(lr, rr, tr, br)
+    nudge = br if across else lr + rr
     i, j = (0, 1) if across else (1, 0)
     log((g[2], g[3]) == (moved[2], moved[3]) and g[i] == moved[i] and abs(g[j] - moved[j]) <= nudge,
         f"restart again, auto-fit on {c}: the fitted window comes back at its size and where the person put it, "
