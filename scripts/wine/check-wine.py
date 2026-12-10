@@ -157,13 +157,22 @@ def sh(*a):
 
 # A screenshot that doesn't return in this many seconds is ended and taken
 # once more; if that one hangs too, the check it was for fails with the reason.
-GRAB_TIMEOUT = float(os.environ.get("VP_WINE_GRAB_TIMEOUT", "20"))
+# (import -window <id> of a window that has just closed prints "no window
+# with specified ID exists" and then never returns: a short clip's app can
+# quit between the check that it runs and the screenshot.)
+GRAB_TIMEOUT = 20.0
 
 
-def grab(window, path, what):
+def grab(window, path, what, alive=None):
     """Photographs an X window ("root": the whole screen) into `path` with
-    ImageMagick's import. Returns None, or why no picture was taken."""
+    ImageMagick's import. `alive`, if given, says whether the window can
+    still be there: no try is made once it says no. Returns None, or why no
+    picture was taken."""
     for attempt in (1, 2):
+        if alive is not None and not alive():
+            return ("the window closed before the screenshot" if attempt == 1 else
+                    f"the window closed while the screenshot was taken (import didn't return "
+                    f"within {GRAB_TIMEOUT:.0f} s)")
         if os.path.exists(path):
             os.remove(path)   # never read what a try that was ended left behind
         try:
@@ -374,7 +383,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
         p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
     picture = None
     tries = []
-    grab_hung = None
+    no_grab = None
     if is_video and clip.get("control") != "unplayable" and not refused:
         # wait for the first frame to reach the renderer, then photograph the
         # window; try again a few times while it plays (a 4K frame can take a
@@ -390,10 +399,10 @@ def play_one(a, exe, clip, clips_dir, outdir):
         for _ in range(8):
             if not w or p.poll() is not None:
                 break
-            why = grab(w, shot + ".try.png", f"play {name}")
-            if why and "did not return" in why:
-                grab_hung = why
-                break   # the clip ends meanwhile: no third wait
+            why = grab(w, shot + ".try.png", f"play {name}", alive=lambda: p.poll() is None)
+            if why and "import failed" not in why:
+                no_grab = why
+                break   # it hung twice, or the app has quit: no third wait
             try:
                 st = picture_stats(shot + ".try.png")
             except Exception as e:  # noqa: BLE001 - reported, not fatal
@@ -440,8 +449,8 @@ def play_one(a, exe, clip, clips_dir, outdir):
     if has_audio and not r["ao"]:
         r["problems"].append("no sound decoded")
     if is_video:
-        if grab_hung and (not picture or "error" in picture):
-            r["problems"].append(f"no picture of the window taken while it played: {grab_hung}")
+        if no_grab and (not picture or "error" in picture):
+            r["problems"].append(f"no picture of the window taken while it played: {no_grab}")
         elif not picture or "error" in picture:
             r["problems"].append("no picture of the window taken while it played")
         elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
