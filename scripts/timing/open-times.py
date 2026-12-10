@@ -105,6 +105,8 @@ def main():
     p.add_argument("--timeout", type=int, default=60)
     p.add_argument("cases", nargs="+", help="name=path")
     a = p.parse_args()
+    if a.cold and not os.access("/proc/sys/vm/drop_caches", os.W_OK):
+        p.error("--cold empties the file cache through /proc/sys/vm/drop_caches: Linux, as root")
 
     for case in a.cases:
         name, _, path = case.partition("=")
