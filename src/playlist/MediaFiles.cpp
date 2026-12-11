@@ -1033,6 +1033,32 @@ QChar sortLetter(QChar c)
 constexpr char32_t kSymbolUnit = 2;            // + the symbol's rank
 constexpr char32_t kNumberUnit = 0x1000000;    // then the number's length and digits
 constexpr char32_t kLetterUnit = 0x1000001;    // + the letter's sortLetter()
+constexpr char32_t kHanUnit = kLetterUnit + 0x10000;   // + a Chinese character's code
+
+// Letters sort by their code, all but the Chinese characters (Han), which
+// Chinese, Japanese and Korean names share: Explorer and Finder both list
+// them after every other letter, so Korean (Hangul, "기생충") comes before
+// them, as do Yi, Javanese, the letters of Hebrew's and Arabic's
+// presentation forms, and those outside the BMP (Gothic, Deseret).
+// Among themselves they keep the order of their codes: Extension A, the
+// main block, those outside the BMP (by their first UTF-16 unit, planes 2
+// and 3), its compatibility block. Kana stay before Hangul, as Windows'
+// tables put them; ICU's put Hangul first, so neither order is both
+// systems'. (Measured with Windows' sort tables under Wine and with ICU's;
+// see koreanNamesComeBeforeChineseAndJapanese in tst_playlist.)
+bool isHan(char16_t u)
+{
+    return (u >= 0x3400 && u <= 0x4dbf)    // Extension A
+           || (u >= 0x4e00 && u <= 0x9fff) // the main block
+           || (u >= 0xd840 && u <= 0xd8bf) // planes 2 and 3 (Extension B on), first unit
+           || (u >= 0xf900 && u <= 0xfaff); // compatibility characters that don't fold
+}
+
+// The unit of a letter (or other character) that isn't ASCII.
+char32_t letterUnit(char16_t u)
+{
+    return isHan(u) ? kHanUnit + u : kLetterUnit + u;
+}
 
 // The symbols of ASCII and those common in names, in an order that keeps
 // every pair on which Explorer and Finder agree (each of "+<=>" after "(",
@@ -1259,7 +1285,7 @@ char32_t unitOf(QChar c, bool symbol)
         return asciiUnit(u);
     const char16_t folded = sortLetter(c).unicode();
     if (!symbol)
-        return folded < 0x80 ? asciiUnit(folded) : kLetterUnit + folded;
+        return folded < 0x80 ? asciiUnit(folded) : letterUnit(folded);
     // "≠" sorts as "=", as its accent comes off; an ASCII letter or digit
     // never stands for a symbol.
     const bool asciiAlnum = folded < 0x80 && QChar(folded).isLetterOrNumber();
@@ -1279,7 +1305,7 @@ qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
     }
     const bool symbol = isSymbolAt(s, i);
     if (c.isSurrogate()) {   // outside the BMP: an emoji, a bold "A"
-        out[0] = symbol ? kSymbolUnit + symbolRank(u) : kLetterUnit + u;
+        out[0] = symbol ? kSymbolUnit + symbolRank(u) : letterUnit(u);
         return 1;
     }
     const QChar plain = plainForm(c, symbol);
