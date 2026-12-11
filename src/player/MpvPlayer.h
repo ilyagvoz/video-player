@@ -518,6 +518,16 @@ private:
     // to be elsewhere, kHeldShortfall short of it or more), or the next
     // seek or file.
     bool m_resumeHeld = false;
+    // mpv's time was read at once as a seek ended (endSeek()), and its next
+    // report of the time hasn't come yet. That report can be one mpv took
+    // while it was still seeking (its time then: the seek's target), as mpv
+    // sends changed properties only once all its other reports are read,
+    // and so after the seek's playback-restart; mpv's next time follows
+    // about 50 ms later, on a busy computer much later. So the time in that
+    // report is checked against mpv's time now. Not across files
+    // (resetSeeking()): the next file's first time would be read while mpv
+    // starts its decoders, and that read waits for them.
+    bool m_checkNextTime = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
     QTimer *m_firstPictureWait = nullptr;   // the limit on m_seekWaitsForFirstPicture

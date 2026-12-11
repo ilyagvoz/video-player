@@ -32,6 +32,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
    play), `--mpv-option ao=null` (no sound card on CI) and `--test-hooks`
    (below). It also turns on the app's mpv IPC
    (`--mpv-option input-ipc-server=…`) to watch the app's own player.
+   mpv answers nothing while its core is busy, as when it sets up a
+   decoder (FFV1's Vulkan decoder, on a machine with no graphics card and
+   Mesa's software Vulkan: 3 s on 2 cores, over 10 s with six lanes on 2
+   cores), so the watch waits for each answer as long as the app runs; the
+   clip's time limit bounds that wait. An answer slower than 5 s is named
+   as a "slow to answer" warning. A connection lost while the app still
+   runs fails the clip and says so (`play_clips_test.py`, in ctest, stands
+   in for the app to prove each case).
 3. **Check.** A file passes when all of these hold:
    - the app played it to the end by itself (exit code 0) and at least 75%
      of its length played. A **video** file must be seen playing that far:

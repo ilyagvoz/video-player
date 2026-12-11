@@ -75,6 +75,22 @@ class IpcError(Exception):
     pass
 
 
+# How long one read of the app's player waits before it looks whether the
+# app still runs. mpv answers nothing while its core is busy, as when it
+# sets up a decoder: FFV1's Vulkan decoder, which mpv picks on a machine
+# with no graphics card when Mesa's software Vulkan (lavapipe) is installed,
+# held every answer for 3 s while its shaders were made (2 cores), and for
+# over 10 s with six lanes playing on 2 cores. A request waits for its
+# answer as long as the app runs: the clip's time limit (--timeout) bounds
+# it, as the app is killed there, which closes the connection. (A 10 s read
+# limit once ended the watch there as if the app had quit: the clip, which
+# then played to its end, failed as "played only 0.00 s".)
+READ_WAIT = 1.0
+# An answer that took longer than this is named in the results: a warning,
+# not a failure.
+SLOW_ANSWER = 5.0
+
+
 class MpvIpc:
     """Minimal synchronous client for mpv's JSON IPC (one request at a time).
 
@@ -84,20 +100,25 @@ class MpvIpc:
     dropping event lines on the way.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, alive=None):
         self.path = path
+        self.alive = alive    # the app still runs (None: assume it does)
         self.buf = b""
         self.next_id = 1
         self.events = []
         self.closed = False   # the app's end of the connection is gone
+        self.slowest = 0.0    # seconds, the longest wait for an answer
         self.f = None
         self.sock = None
         if IS_WINDOWS:
+            # Reads block until the app answers or its pipe closes (when it
+            # quits or is killed at the clip's time limit).
             self.f = open(path, "r+b", buffering=0)
         else:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.settimeout(10)
             self.sock.connect(path)
+            self.sock.settimeout(READ_WAIT)
 
     def close(self):
         try:
@@ -120,17 +141,28 @@ class MpvIpc:
             self.closed = True   # a pipe or socket the app has closed
             raise
 
-    def _recv(self):
-        try:
-            if self.sock:
-                data = self.sock.recv(65536)
-            else:
-                data = self.f.read(65536)
-        except socket.timeout:
-            raise
-        except OSError:
-            self.closed = True   # a pipe or socket the app has closed
-            raise
+    def _recv(self, wait=True):
+        """The next bytes from the app. With `wait`, for as long as the app
+        runs (READ_WAIT); else a read that finds nothing for a while raises
+        socket.timeout."""
+        while True:
+            try:
+                if self.sock:
+                    data = self.sock.recv(65536)
+                else:
+                    data = self.f.read(65536)
+                break
+            except socket.timeout:
+                if not wait:
+                    raise
+                if self.alive is not None and not self.alive():
+                    # The app is gone, yet its end of the connection isn't.
+                    self.closed = True
+                    raise IpcError("connection closed (the app has quit)")
+                continue   # mpv is busy: its answer comes later
+            except OSError:
+                self.closed = True   # a pipe or socket the app has closed
+                raise
         if not data:
             self.closed = True
             raise IpcError("connection closed")
@@ -149,7 +181,7 @@ class MpvIpc:
                 if self.sock:
                     self.sock.settimeout(1.0)
                 for _ in range(64):
-                    self.buf += self._recv()
+                    self.buf += self._recv(wait=False)
             except (IpcError, OSError):
                 pass
         for line in self.buf.split(b"\n"):
@@ -164,6 +196,7 @@ class MpvIpc:
     def command(self, *args):
         rid = self.next_id
         self.next_id += 1
+        asked = time.monotonic()
         try:
             self._send((json.dumps({"command": list(args), "request_id": rid}) + "\n").encode())
             while True:
@@ -177,6 +210,7 @@ class MpvIpc:
                     self.events.append(msg)
                     continue
                 if msg.get("request_id") == rid:
+                    self.slowest = max(self.slowest, time.monotonic() - asked)
                     return msg
         except (OSError, ValueError) as e:
             raise IpcError(str(e))
@@ -194,7 +228,7 @@ def connect_ipc(path, proc, deadline):
         try:
             if not IS_WINDOWS and not os.path.exists(path):
                 raise FileNotFoundError(path)
-            return MpvIpc(path)
+            return MpvIpc(path, alive=lambda: proc.poll() is None)
         except OSError as e:
             last = e
             time.sleep(0.02)
@@ -449,12 +483,18 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 time.sleep(0.03)
         except IpcError as e:
             # Normal end: the app quit at the end of the file and closed the
-            # connection. Anything before a connection is a problem.
+            # connection. Anything before a connection is a problem, and so
+            # is losing the connection while the app's end of it is still
+            # open (an answer this script can't read): the watch ended, not
+            # the file.
             ended_at = time.monotonic()
             if ipc is None:
                 r["problems"].append(str(e))
+            elif not ipc.closed and proc.poll() is None:
+                r["problems"].append(f"lost the watch on the app's player while it ran: {e}")
         finally:
             if ipc:
+                r["slowest_answer"] = round(ipc.slowest, 2)
                 ipc.take_rest()
                 for ev in ipc.events:
                     if ev.get("event") == "end-file":
@@ -675,6 +715,9 @@ def add_warnings(r):
         r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
     if r["passed"] and r.get("quit_seconds", 0) > SLOW_QUIT:
         r["warnings"].append(f"slow to quit: {r['quit_seconds']:.0f} s after the file ended")
+    if r.get("slowest_answer", 0) > SLOW_ANSWER:
+        r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
+                             "to answer one request (busy, as when it sets up a decoder)")
 
 
 def markdown(results, label, skipped, meta):

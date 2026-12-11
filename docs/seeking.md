@@ -53,6 +53,17 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
   short of it (mpv was moved without the player asking), or the next seek
   or file comes.
+- **mpv's late report of its time:** mpv sends changed properties only
+  once its other reports are read, so its first report of the time after
+  a seek can come after the seek's end (playback-restart), with the time it
+  had while seeking: the target. The player reads mpv's time at once as a
+  seek ends, so that late report put the picture's place
+  (`MpvPlayer::shownPosition()`) back at the target until mpv's next time,
+  about 50 ms later, and on a busy computer much later. Paused on a song,
+  that hid the hold's short reading (a full parallel test run failed so).
+  The first time report after a seek ends is now checked against mpv's time
+  read then (`MpvPlayer::m_checkNextTime`; tst_player
+  `seekEndsAtMpvsOwnTime`).
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the
