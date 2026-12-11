@@ -415,6 +415,18 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "input-vo-keyboard", "no");
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
+    // IAMF sound (YouTube's and Android's 3D audio, raw .iamf or in an MP4)
+    // reaches mpv as an IAMF audio element's sub-streams, which mpv 0.42 and
+    // later (the Mac's and the Windows build's libmpv) mark as "dependent"
+    // and hide, as not playable on their own: with no other track, nothing
+    // played ("No video or audio streams selected"). Shown, they are chosen
+    // as mpv 0.41 and older choose them: the first sub-stream plays (all of
+    // a stereo IAMF, the front pair of a 5.1 one), since mpv has no IAMF
+    // mixer yet. Other files keep their tracks: mpv prefers a track that
+    // isn't dependent (a Dolby Vision file's base layer, which still brings
+    // its enhancement layer along). Older mpv lacks the option: nothing to
+    // show there.
+    mpv_set_option_string(m_mpv, "show-dependent-tracks", "yes");
 
     m_pictureTrimCheck = new QTimer(this);
     m_pictureTrimCheck->setSingleShot(true);

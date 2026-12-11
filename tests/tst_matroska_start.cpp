@@ -105,6 +105,10 @@ private slots:
         QTest::newRow("in block groups") << matroska(920, {0, -920, -880}, 1000000, Blocks::Group) << true;
         QTest::newRow("cluster of unknown size") << matroska(920, {0, -920}, 1000000, Blocks::Simple, true) << true;
         QTest::newRow("ticks of 0.1 ms") << matroska(9200, {0, -9200, -8800}, 100000) << true;
+        // The tick counts: 8200 ticks of 0.1 ms is 0.82 s (8.2 s in ms);
+        // 110 ticks of 10 ms is 1.1 s (0.11 s in ms).
+        QTest::newRow("ticks of 0.1 ms, first frame at 0.82 s") << matroska(9200, {0, -1000, -900}, 100000) << true;
+        QTest::newRow("ticks of 10 ms, first frame at 1.1 s") << matroska(150, {0, -40, -20}, 10000000) << false;
         QTest::newRow("sound before the picture") << matroska(40, {0, -40}) << true;
         // Files mpv starts right: no frame before the cluster's time.
         QTest::newRow("in order") << matroska(0, {0, 40, 80, 120}) << false;

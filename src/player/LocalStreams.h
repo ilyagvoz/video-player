@@ -50,9 +50,11 @@ struct Route {
 /// and Formats, the sound of AV1 streaming, outside an MP4). FFmpeg reads
 /// it with no times and can't seek in it, and mpv's seek to the start, as it
 /// turns the sound on (RealAudio1.h), landed past the file's end: it ended
-/// at once with nothing heard, on mpv 0.41 with FFmpeg 8 (the Mac's libmpv
-/// is the same mpv code). Such a file goes through the stream that reads a
-/// file as it is and can't seek (RealAudio1.h), and plays whole.
+/// at once with nothing heard, on mpv 0.41 with FFmpeg 8. Such a file goes
+/// through the stream that reads a file as it is and can't seek
+/// (RealAudio1.h), and plays whole. (mpv 0.42 and later, the Mac's and the
+/// Windows build's, play IAMF only with its tracks shown: MpvPlayer.cpp,
+/// show-dependent-tracks.)
 bool isIamfFileName(const QString &path);
 
 /// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,
