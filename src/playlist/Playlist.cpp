@@ -69,12 +69,12 @@ void Playlist::setFiles(const QStringList &files)
     emit currentIndexChanged(m_current);
 }
 
-void Playlist::append(const QStringList &files)
+void Playlist::append(const QStringList &files, bool toSort)
 {
-    insert(count(), files);
+    insert(count(), files, toSort);
 }
 
-int Playlist::insert(int row, const QStringList &files)
+int Playlist::insert(int row, const QStringList &files, bool toSort)
 {
     if (row < 0 || row > count())
         row = count();
@@ -84,7 +84,7 @@ int Playlist::insert(int row, const QStringList &files)
     beginInsertRows(QModelIndex(), row, row + int(files.size()) - 1);
     for (qsizetype i = 0; i < files.size(); ++i)
         m_files.insert(row + i, files.at(i));
-    m_added.insert(m_added.begin() + row, size_t(files.size()), true);
+    m_added.insert(m_added.begin() + row, size_t(files.size()), toSort);
     if (m_current >= row)
         m_current += int(files.size());
     endInsertRows();

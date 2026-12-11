@@ -2397,6 +2397,42 @@ private slots:
         m_window.reset();
     }
 
+    // As the app starts it: a file dropped on a row of the playlist panel
+    // stays where it was dropped, also when files dropped on the window
+    // later are sorted in by name around it.
+    void fileDroppedOnARowStaysThere()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name) {
+            const QString path = dir.filePath(QLatin1String(name));
+            return QFile::copy(data("clip_30s.mp4"), path);
+        };
+        QVERIFY(make("Ep 2.mp4") && make("Ep 10.mp4") && make("Ep 11.mp4") && make("Ep 1.mp4"));
+        m_window->useAppDefaults();
+        m_window->openFiles({dir.filePath("Ep 2.mp4"), dir.filePath("Ep 10.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"Ep 2.mp4", "Ep 10.mp4"}), 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(dir.filePath("Ep 11.mp4"))});
+        const QPoint pos = dropBefore(view, 0);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &enter);
+        QDragMoveEvent move(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &move);
+        QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &dropEvent);
+        QVERIFY(dropEvent.isAccepted());
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"Ep 11.mp4", "Ep 2.mp4", "Ep 10.mp4"}),
+                                  10000);
+        drop(m_window.get(), {dir.filePath("Ep 1.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"Ep 1.mp4", "Ep 11.mp4", "Ep 2.mp4", "Ep 10.mp4"}), 10000);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
     // Files handed over together while one plays, from this folder and
     // another (Explorer's search results; a typed command line): a new list
     // whichever of them comes first, as their order is only set once they

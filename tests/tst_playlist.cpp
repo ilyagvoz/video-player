@@ -1496,7 +1496,7 @@ private slots:
         p.setCurrentIndex(2);
         // Dropped while it plays, in a drop's order (biggest first, then by
         // name): each goes where it would be had it been there from the start.
-        p.append(paths({"Cut.mp4", "Ep 1.mp4", "Ep 3.mp4", "Ep 11.mp4"}));
+        p.append(paths({"Cut.mp4", "Ep 1.mp4", "Ep 3.mp4", "Ep 11.mp4"}), true);
         QSignalSpy current(&p, &Playlist::currentIndexChanged);
         p.sortBySize();
         QCOMPARE(names(p), QStringList({"Cut.mp4", "Movie.mp4", "3 Bonus.mp4", "Ep 1.mp4", "Ep 2.mp4", "Ep 3.mp4",
@@ -1511,7 +1511,7 @@ private slots:
         QVERIFY(changed.isEmpty());
 
         // Another folder's file of the same size goes after this folder's.
-        p.insert(0, paths({"sub/Ep 0.mp4"}));
+        p.insert(0, paths({"sub/Ep 0.mp4"}), true);
         p.sortBySize();
         QCOMPARE(names(p).mid(2), QStringList({"3 Bonus.mp4", "Ep 1.mp4", "Ep 2.mp4", "Ep 3.mp4", "Ep 10.mp4",
                                                "Ep 11.mp4", "sub/Ep 0.mp4"}));
@@ -1521,7 +1521,7 @@ private slots:
         // keeps it; the new file goes before the first it sorts before.
         p.setFiles(paths({"Ep 10.mp4", "Ep 3.mp4"}) + QStringList{url1});
         p.setCurrentIndex(1);
-        p.append(paths({"Ep 2.mp4"}) + QStringList{url2});
+        p.append(paths({"Ep 2.mp4"}) + QStringList{url2}, true);
         p.sortBySize();
         QCOMPARE(names(p).mid(0, 3), QStringList({"Ep 2.mp4", "Ep 10.mp4", "Ep 3.mp4"}));
         QCOMPARE(p.files().mid(3), QStringList({url1, url2}));   // no size: as listed, then as added
@@ -1530,20 +1530,29 @@ private slots:
         // Rows moved or removed before the sort: what was listed and what
         // was added stay told apart.
         p.setFiles(paths({"Ep 10.mp4", "Ep 2.mp4"}));
-        p.append(paths({"Ep 1.mp4"}));
+        p.append(paths({"Ep 1.mp4"}), true);
         p.move({2}, 0);   // "Ep 1" to the top, by hand
         p.sortBySize();
         QCOMPARE(names(p), QStringList({"Ep 1.mp4", "Ep 10.mp4", "Ep 2.mp4"}));
         p.setFiles(paths({"Ep 10.mp4", "Ep 2.mp4"}));
-        p.append(paths({"Ep 1.mp4"}));
+        p.append(paths({"Ep 1.mp4"}), true);
         p.remove({0});
         p.sortBySize();
         QCOMPARE(names(p), QStringList({"Ep 1.mp4", "Ep 2.mp4"}));
 
+        // Files put in a place of their own (dropped on a row, brought back
+        // by Undo) count as listed there: the next files sorted in don't
+        // move them.
+        p.setFiles(paths({"Ep 2.mp4", "Ep 10.mp4"}));
+        p.insert(0, paths({"Ep 11.mp4"}));
+        p.append(paths({"Ep 1.mp4"}), true);
+        p.sortBySize();
+        QCOMPARE(names(p), QStringList({"Ep 1.mp4", "Ep 11.mp4", "Ep 2.mp4", "Ep 10.mp4"}));
+
         // The same file added again goes after its listed copy, which plays
         // on: the copy is up next.
         p.setFiles(paths({"Ep 2.mp4"}));
-        p.append(paths({"Ep 2.mp4"}));
+        p.append(paths({"Ep 2.mp4"}), true);
         p.sortBySize();
         QCOMPARE(p.currentIndex(), 0);
         QCOMPARE(p.count(), 2);
