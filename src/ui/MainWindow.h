@@ -7,8 +7,10 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPersistentModelIndex>
 #include <QPoint>
+#include <QPointer>
 #include <QStringList>
 
 #include <deque>
@@ -198,6 +200,10 @@ public slots:
     void toggleMute();
     void toggleFullscreen();
     void leaveFullscreen();
+    /// A small window that lists every key the player knows (and what the
+    /// mouse does), made from the window's own commands so it never goes
+    /// out of date. F1 on Windows and Linux, Cmd+? on a Mac.
+    void showKeyboardShortcuts();
     void setPlaylistVisible(bool visible);
     void togglePlaylist();
     /// Fit button: resizes the window so the video fills it with no bars,
@@ -472,6 +478,8 @@ private:
     QList<QAction *> m_viewActions;
     QAction *m_actAbout = nullptr;
     QAction *m_actNotices = nullptr;   // third-party licences (Notices)
+    QAction *m_actKeys = nullptr;      // Keyboard Shortcuts
+    QPointer<QMessageBox> m_keysBox;
     QAction *m_actCloseWindow = nullptr;   // the Mac's File > Close Window
     QAction *m_actMinimize = nullptr;      // the Mac's Window > Minimize
 

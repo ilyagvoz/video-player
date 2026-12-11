@@ -26,6 +26,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -206,6 +207,26 @@ QStringList names(const Playlist *p)
     for (const QString &f : p->files())
         out.append(QFileInfo(f).fileName());
     return out;
+}
+
+/// Right-clicks the playlist row `row` and returns the menu that opens.
+QMenu *rightClickRow(PlaylistView *view, int row)
+{
+    const QPoint pos = view->visualRect(view->model()->index(row, 0)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view->viewport()->mapToGlobal(pos));
+    QApplication::sendEvent(view->viewport(), &event);
+    QMenu *menu = nullptr;
+    QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); }, 2000);
+    return menu;
+}
+
+QAction *menuAction(QMenu *menu, const char *name)
+{
+    for (QAction *a : menu->actions()) {
+        if (a->objectName() == QLatin1String(name))
+            return a;
+    }
+    return nullptr;
 }
 
 /// Plays the person at the app's own Open Files or Add to Playlist window,
@@ -1408,6 +1429,213 @@ private slots:
                 }
             }
         }
+    }
+
+    void rightClickOnARowOffersPlayAndRemove()
+    {
+        // The first-use walk of 11 December: a right-click on a row, to
+        // remove that file, opened the window's menu, which says nothing
+        // about the row. A row's own menu plays it or removes it; off the
+        // rows the window's menu still opens; the hint says so.
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("tone.opus")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        const QStringList before = names(m_window->playlist());
+
+        // Right-clicks `row` (-1: below the last row) and returns the menu.
+        const auto rightClick = [view](int row) -> QMenu * {
+            const QPoint pos = row >= 0 ? view->visualRect(view->model()->index(row, 0)).center()
+                                        : QPoint(view->viewport()->width() / 2, view->viewport()->height() - 4);
+            QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view->viewport()->mapToGlobal(pos));
+            QApplication::sendEvent(view->viewport(), &event);
+            QMenu *menu = nullptr;
+            QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); },
+                            2000);
+            return menu;
+        };
+        const auto named = [](QMenu *menu, const char *name) -> QAction * {
+            for (QAction *a : menu->actions()) {
+                if (a->objectName() == QLatin1String(name))
+                    return a;
+            }
+            return nullptr;
+        };
+
+        // Remove: that row goes, whichever row was chosen before.
+        view->selectionModel()->setCurrentIndex(view->model()->index(0, 0), QItemSelectionModel::ClearAndSelect);
+        QMenu *menu = rightClick(2);
+        QVERIFY(menu);
+        QCOMPARE(menu->objectName(), QStringLiteral("PlaylistRowMenu"));
+        QCOMPARE(view->selectedRows(), QList<int>({2}));
+        QAction *remove = named(menu, "PlaylistRowRemove");
+        QVERIFY(remove);
+        QVERIFY2(!remove->shortcut().isEmpty(), "the menu shows the key that does the same");
+        remove->trigger();
+        menu->close();
+        QTRY_COMPARE(names(m_window->playlist()), before.mid(0, 2));
+
+        // Play: that file plays.
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        menu = rightClick(1);
+        QVERIFY(menu);
+        QAction *play = named(menu, "PlaylistRowPlay");
+        QVERIFY(play);
+        play->trigger();
+        menu->close();
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 1);
+
+        // Below the last row: the window's menu, as before.
+        menu = rightClick(-1);
+        QVERIFY(menu);
+        QVERIFY(menu->objectName() != QStringLiteral("PlaylistRowMenu"));
+        QVERIFY(!named(menu, "PlaylistRowRemove"));
+        menu->close();
+
+        // The panel's hint names both ways to remove, and double-click.
+        auto *hint = m_window->findChild<QLabel *>(QStringLiteral("PlaylistDropHint"));
+        QVERIFY(hint);
+        QVERIFY2(hint->text().contains(QStringLiteral("Right-click")), qPrintable(hint->text()));
+        QVERIFY2(hint->text().contains(QStringLiteral("Double-click")), qPrintable(hint->text()));
+    }
+
+    void rowMenuActsOnTheClickedFileWhenTheListChanges()
+    {
+        // The check of #252: the row menu kept plain row numbers, and the
+        // list can change while the menu is open (a big folder's later batch
+        // sorts in, biggest first). Remove then took out the playing file,
+        // not the one clicked. The menu acts on the file clicked, wherever
+        // it has moved, and on nothing once that file is gone.
+        // Sizes: seek_longgop > clip_30s > chirp_30s > clip_160x90.
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}));
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 0);
+
+        // Remove, after a bigger file sorted in above the clicked one.
+        QMenu *menu = rightClickRow(view, 1);   // clip_160x90
+        QVERIFY(menu);
+        m_window->addFiles({data("seek_longgop.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        QVERIFY(menu->isVisible());
+        menuAction(menu, "PlaylistRowRemove")->trigger();
+        menu->close();
+        QTRY_COMPARE(names(m_window->playlist()), QStringList({"seek_longgop.mp4", "clip_30s.mp4"}));
+
+        // Play, after a file sorted in above the clicked one.
+        m_window->addFiles({data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        const int playing = m_window->playlist()->currentIndex();
+        menu = rightClickRow(view, 2);   // clip_160x90
+        QVERIFY(menu);
+        m_window->addFiles({data("chirp_30s.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "chirp_30s.mp4", "clip_160x90.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), playing);
+        menuAction(menu, "PlaylistRowPlay")->trigger();
+        menu->close();
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 3);
+
+        // The clicked file is gone before the menu is used: it does nothing.
+        menu = rightClickRow(view, 2);   // chirp_30s
+        QVERIFY(menu);
+        m_window->playlist()->remove({2});
+        const QStringList left = names(m_window->playlist());
+        QCOMPARE(left, QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        const int current = m_window->playlist()->currentIndex();
+        menuAction(menu, "PlaylistRowRemove")->trigger();
+        menuAction(menu, "PlaylistRowPlay")->trigger();
+        menu->close();
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), left);
+        QCOMPARE(m_window->playlist()->currentIndex(), current);
+    }
+
+    void keyboardShortcutsListEveryKey()
+    {
+        // The first-use walk of 11 December pressed Up for louder and got the
+        // next file: the keys were listed nowhere but a Mac's menu bar. The
+        // right-click menu has Keyboard Shortcuts (F1, Cmd+? on a Mac), a
+        // list made from the window's own commands: every key of every
+        // command is in it.
+        QAction *keys = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Keyboard Shortcuts"))
+                keys = a;
+        }
+        QVERIFY2(keys, "a Keyboard Shortcuts command");
+        QCOMPARE(keys->shortcut(), QKeySequence(QKeySequence::HelpContents));
+
+        // In the right-click menu.
+        const QPoint pos(m_window->width() / 2, m_window->height() / 3);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, pos, m_window->mapToGlobal(pos));
+        QApplication::sendEvent(m_window.get(), &event);
+        QMenu *menu = nullptr;
+        QVERIFY(QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); },
+                                2000));
+        QVERIFY(menu->actions().contains(keys));
+        menu->close();
+
+        // Its key opens the list.
+        const auto box = [this]() -> QMessageBox * {
+            const auto boxes = m_window->findChildren<QMessageBox *>(QStringLiteral("KeyboardShortcuts"));
+            return boxes.size() == 1 && boxes.first()->isVisible() ? boxes.first() : nullptr;
+        };
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+        QTRY_VERIFY(box());
+        QMessageBox *list = box();
+        // Not modal: the player still takes clicks and keys.
+        QVERIFY(!list->isModal());
+        const QString text = list->text();
+        int listed = 0;
+        for (const QAction *a : m_window->actions()) {
+            for (const QKeySequence &key : a->shortcuts()) {
+                const int code = key[0].key();
+                if (code == Qt::Key_MediaPlay || code == Qt::Key_MediaPause || code == Qt::Key_MediaPrevious
+                    || code == Qt::Key_MediaNext || code == Qt::Key_MediaTogglePlayPause)
+                    continue;   // a keyboard's own media keys, as the list leaves them out
+                const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+                QVERIFY2(text.contains(shown), qPrintable(a->text() + QStringLiteral(": ") + shown));
+                ++listed;
+            }
+        }
+        QVERIFY(listed >= 20);
+        // Up and B are both "previous", but not the same: the list tells.
+        QVERIFY(text.contains(QStringLiteral("Previous file")));
+        QVERIFY(text.contains(QStringLiteral("Back to the start, or the previous file")));
+        QVERIFY(text.contains(QStringLiteral("Mouse wheel")));
+        // The playlist's own keys too (the check of #252 found them left
+        // out): every key of its table, and by name the ones it acts on.
+        QVERIFY(text.contains(QStringLiteral("In the playlist")));
+        for (const PlaylistView::KeyHelp &help : PlaylistView::keyHelp()) {
+            QVERIFY2(text.contains(help.what.toHtmlEscaped()), qPrintable(help.what));
+            QVERIFY(!help.keys.isEmpty());
+            for (const QKeySequence &key : help.keys) {
+                const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+                QVERIFY2(text.contains(shown), qPrintable(help.what + QStringLiteral(": ") + shown));
+            }
+        }
+        for (const QKeySequence &key : {QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace),
+                                        QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter),
+                                        QKeySequence(Qt::ALT | Qt::Key_Up), QKeySequence(Qt::ALT | Qt::Key_Down)}) {
+            const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+            QVERIFY2(text.contains(shown), qPrintable(shown));
+        }
+
+        // Asked again: the same list, not a second one.
+        keys->trigger();
+        QApplication::processEvents();
+        QCOMPARE(m_window->findChildren<QMessageBox *>(QStringLiteral("KeyboardShortcuts")).size(), 1);
+        list->close();
     }
 
     void unplayableFileIsMarkedInThePlaylist()
