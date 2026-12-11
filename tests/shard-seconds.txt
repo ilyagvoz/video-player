@@ -215,7 +215,7 @@ tst_window hintsNeverStartALineWithADot 0.48
 tst_window filesDroppedOnPanelGoInNameOrder 0.48
 tst_window droppedFilesAsShippedPlayBiggestFirst 0.47
 tst_window playNearTheEndOfAFileThatIsNotLastPlaysOn 0.46
-tst_window keyboardShortcutsListTakesTheKeys 0.44
+tst_window keyboardShortcutsListTakesTheKeys 0.56
 tst_window filesInTheListAlreadyAreNotListedTwice 0.43
 tst_window dropOfFilesAndAFolderIsTheSameInAnyOrder 0.40
 tst_window openFolderPlaysMediaInNaturalOrder 0.40
