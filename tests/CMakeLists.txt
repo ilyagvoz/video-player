@@ -22,10 +22,11 @@ set(VP_DISPLAY_LAUNCHER "")
 if(VP_TEST_OWN_DISPLAY)
     set(VP_DISPLAY_LAUNCHER "${CMAKE_CURRENT_SOURCE_DIR}/tools/with-xvfb.sh")
 endif()
-# Linux CI: the two longest window tests (about 50 s each, mostly real-time
-# waits for timers and playback) run as this many processes each, every one
-# taking every N-th test function (tests/tools/qtest-shard.sh), so together
-# they still run every function. 1 (the default) runs each as one process.
+# Linux CI: the longest window tests (mostly real-time waits for timers and
+# playback) run as this many processes each, every one taking a share of the
+# test functions of about the same seconds (tests/tools/qtest-shard.sh,
+# tests/shard-seconds.txt), so together they still run every function.
+# 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
 # A stand-in for a network share whose server went silent: from a given
@@ -435,10 +436,14 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run.
-        # tst_seek too (about 19 s alone): its shares run beside each other,
+        # tst_seek too (about 35 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
         # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
         # most of it waiting for a slow drive's stand-in or for playback).
+        # tst_seek's shares run in the quiet part of the run, at its end:
+        # with its tests of taps during a slow seek (about 35 s alone), two
+        # shares took 16 and 21 s there and three 12-15 s (4 cores, ctest
+        # -j 16), and the timing tests beside them still passed.
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
@@ -736,13 +741,80 @@ if(VP_UI_TESTS)
         TIMEOUT 180 COST 50)
 endif()
 
+# The order ctest starts the tests in (COST, highest first): how long each
+# test took on GitHub's 4-core runner beside the others, in seconds (the
+# median of 34 CI runs on 11 December 2026); for a program split into shares
+# (VP_TEST_SHARDS), its whole time over the number of shares. The longest
+# start first, so they end with the others rather than after them: in
+# declaration order, with COST 100 or 50 each, tst_black_bars and the 200 %
+# window test started late and ended last on CI, and the busy part of the
+# run waited for them. These replace the COST values above where they name
+# the same test; a test that takes under 5 s keeps its own.
+# pc_kit_explorer_open, most of it compiling, took 26-40 s with 16 tests at
+# once (23 s with 12) and ended the busy part last, so it counts 38.
+set(vp_test_seconds
+    tst_window_size 140  tst_big_folder 152  tst_window 114  tst_player 93
+    tst_vanished_files 38  tst_open_files 36  tst_window_size_at_2x 35
+    tst_window_size_at_1.5x 34  mac_finder_open 28  tst_black_bars 26
+    tst_screens 26  tst_window_size_at_1.75x 23  tst_shipped 23
+    pc_kit_explorer_open 38  tst_window_size_at_1.25x 22
+    wine_checks_sync_give_up 22  local_build_failure_causes 18
+    tst_access_keys_without_system 18  generate_clips_stuck_ffmpeg 16
+    tst_access 14  tst_closing 14  tst_hdr_colour 14
+    tst_window_size_small_1.5x 13  tst_mixed_folder 11  tst_odd_names 10
+    sound_follows_output 9  tst_keep_awake 8  app_quit_during_count 6
+    display_launcher_start 6)
+get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
+list(LENGTH vp_test_seconds vp_test_seconds_length)
+math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
+foreach(i RANGE 0 ${vp_test_seconds_last} 2)
+    math(EXPR j "${i} + 1")
+    list(GET vp_test_seconds ${i} name)
+    list(GET vp_test_seconds ${j} seconds)
+    foreach(test IN LISTS vp_tests_to_order)
+        if(test STREQUAL name)
+            set_tests_properties(${test} PROPERTIES COST ${seconds})
+        elseif(test MATCHES "^${name}_[0-9]+of([0-9]+)$")
+            math(EXPR share "${seconds} / ${CMAKE_MATCH_1}")
+            set_tests_properties(${test} PROPERTIES COST ${share})
+        endif()
+    endforeach()
+endforeach()
+
 # The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must
 # not run beside the busy window tests, which keep every core of a CI machine
 # at work. With a display of their own each (Linux CI), they run together,
-# after every other test has ended (DEPENDS orders them; it doesn't need the
+# after every busy test has ended (DEPENDS orders them; it doesn't need the
 # others to pass): they leave most of the machine idle, as they did one after
 # another, but no longer wait for each other. Otherwise (one shared display,
 # or a desktop) each still runs alone.
+#
+# They don't wait for the tests that mostly wait themselves (vp_light_tests):
+# no window, and a few per cent of one core over their run (measured alone:
+# tst_player's shares 5 %, the script checks 1-18 %, tst_keep_awake 8 %).
+# Those may still be running, or start, beside them. On GitHub the busy
+# tests' last few seconds, with only such tests left, kept the machine half
+# idle before the timing tests could start (docs/ci.md). A test not named
+# here counts as busy.
+set(vp_light_tests
+    local_build_failure_causes wine_checks_sync_give_up mac_finder_open
+    generate_clips_stuck_ffmpeg display_launcher_start tst_keep_awake
+    tst_keep_awake_dbus tst_single_instance local_build_not_tested
+    local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
+    windows_env_merge installer_file_types mac_bundle_libs
+    mac_build_script_guards silent_drive_release_in_looks)
+get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)
+foreach(test IN LISTS vp_all_tests_so_far)
+    if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")
+        list(APPEND vp_light_tests ${test})
+    endif()
+endforeach()
+set(vp_light_tests_here "")
+foreach(test IN LISTS vp_light_tests)
+    if(test IN_LIST vp_all_tests_so_far)
+        list(APPEND vp_light_tests_here ${test})
+    endif()
+endforeach()
 set(vp_quiet_tests tst_playlist)
 if(VP_UI_TESTS)
     if(VP_TEST_SHARDS GREATER 1)
@@ -759,8 +831,17 @@ if(VP_UI_TESTS)
 endif()
 if(VP_TEST_OWN_DISPLAY)
     get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
-    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests})
+    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests} ${vp_light_tests_here})
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
+    # ctest starts the tests that others wait for first, the most waited-for
+    # (deepest) first: the busy tests, which the timing tests wait for. The
+    # light tests, which only the quit checks below wait for, would start
+    # after every busy test had started, at the end. This step, which does
+    # nothing, waits for them, so they start with the busy tests, by COST.
+    if(vp_light_tests_here)
+        add_test(NAME light_tests_done COMMAND ${CMAKE_COMMAND} -E true)
+        set_tests_properties(light_tests_done PROPERTIES DEPENDS "${vp_light_tests_here}")
+    endif()
 else()
     set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
 endif()
