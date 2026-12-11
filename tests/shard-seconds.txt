@@ -165,10 +165,12 @@ tst_window failedLastFileKeepsTheListOnScreen 7.57
 tst_window keysLeaveAFileThatCantSeekPlaying 3.83
 tst_window nowPlayingReadsAtEveryWidth 3.58
 tst_window oldRealAudioOtherSoundPlaysAgainAfterItsEnd 3.39
+tst_window seekBarToTheEndFinishesTheList 3.30
 tst_window controlsFadeAndReturn 2.53
 tst_window endOfListHoldsTheLastFrame 2.24
 tst_window seekBarOfAFileThatCantSeekTakesNoClick 2.23
 tst_window undoIsOfferedForAFewSecondsOnly 2.15
+tst_window pausedSkipPastTheEndFinishesTheList 2.10
 tst_window ctrlZStillUndoesLateInTheOffer 1.80
 tst_window clockThatStandsStillShowsUnknown 1.80
 tst_window briefMessageDoesNotCutALongOneShort 1.72
@@ -179,7 +181,7 @@ tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.61
 tst_window mediaPlayAtTheEndOfTheListStartsTheLastFileAgain 1.61
 tst_window volumeInReachAtEveryWidth 1.56
 tst_window droppedFilesTakeTheirPlaceByName 1.45
-tst_window seekingPastTheEndHolds 1.42
+tst_window seekingPastTheEndHolds 1.70
 tst_window noWelcomeScreenBetweenFiles 1.22
 tst_window mediaKeysPlayPauseAndSkip 1.22
 tst_window mediaPlayAndPausePressedTwiceAtOnce 1.03
