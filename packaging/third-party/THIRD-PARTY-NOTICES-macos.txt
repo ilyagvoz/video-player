@@ -16,10 +16,10 @@ and version 2 does not, so this library as a whole is licensed under the GNU
 General Public License, version 3 or later. FFmpeg in it is built without its
 GPL parts (LGPL 2.1 or later).
 
-Each part of the video engine is built from the exact source release named
-below, checked by its SHA-256 checksum or git commit, by the script
-packaging/macos/build-libmpv.sh of Video Player's own source code. One
-change is made to mpv, described under mpv below.
+Each part of the video engine is built from the exact source release or
+git commit named below, checked by its SHA-256 checksum or git commit, by
+the script packaging/macos/build-libmpv.sh of Video Player's own source
+code. One change is made to FFmpeg, described under FFmpeg below.
 
 The user interface uses Qt 6.10.1, under the GNU Lesser General Public
 License, version 3. Qt's libraries are included unmodified, as separate
@@ -39,14 +39,11 @@ PART 1. WHAT IS INCLUDED
 Video engine (Contents/Frameworks/libmpv.2.dylib)
 ------------------------------------------------------------------------------
 
-  1. mpv 0.42.0
+  1. mpv 0.42.0-248-g97f1d5071 (commit 97f1d50712d2f1256a6a99a5031a91ba9804e65b)
     What:    Media player engine (libmpv)
     Licence: GPL-2.0-or-later (as built: gpl option on)
-    Source:  https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz
-    Note:    Built with one change: in video/out/mac/view.swift, the use of
-             MetalLayer is wrapped in "#if HAVE_VULKAN" (this build has no
-             Vulkan). The change is made by packaging/macos/build-libmpv.sh in
-             Video Player's source code.
+    Source:  https://github.com/mpv-player/mpv (commit
+             97f1d50712d2f1256a6a99a5031a91ba9804e65b)
 
   2. FFmpeg 8.0
     What:    Audio and video decoding
@@ -373,12 +370,8 @@ PART 2. COPYRIGHT NOTICES AND LICENCE TEXTS, BY PART
 ==============================================================================
 
 ------------------------------------------------------------------------------
-mpv 0.42.0
+mpv 0.42.0-248-g97f1d5071 (commit 97f1d50712d2f1256a6a99a5031a91ba9804e65b)
 ------------------------------------------------------------------------------
-
-Built with one change: in video/out/mac/view.swift, the use of MetalLayer is
-wrapped in "#if HAVE_VULKAN" (this build has no Vulkan). The change is made by
-packaging/macos/build-libmpv.sh in Video Player's source code.
 
 mpv is a fork of mplayer2, which is a fork of MPlayer.
 

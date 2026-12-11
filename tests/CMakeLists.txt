@@ -398,7 +398,7 @@ endif()
 #                    renamed, a folder moved, a drive pulled out while a file
 #                    on it plays) are skipped with one note, a run of them in
 #                    one step, and the rest of the list plays
-#   tst_hdr_colour   phone HDR video (HLG, HDR10, Dolby Vision 8.4) shows
+#   tst_hdr_colour   HDR video (HLG, HDR10, Dolby Vision 8.4 and 5) shows
 #                    natural colour on an ordinary screen, measured in the
 #                    window's pixels (tests/data/make_hdr_clips.py)
 #   tst_access       every control by keyboard alone and as a screen reader

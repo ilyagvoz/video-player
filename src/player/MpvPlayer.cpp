@@ -396,11 +396,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         // HDR video (phones film HLG, HDR10 and Dolby Vision) is fitted to
         // the screen's brightness with the BT.2390 curve on every renderer
         // (docs/hdr.md). mpv's "auto" is BT.2390 in its "gpu" renderer, which
-        // the Linux and macOS builds' libmpv draws with, but "spline" in
-        // "gpu-next", which the render API has used by default since
-        // November 2026 (the Windows build's libmpv): there HDR's white came
-        // out at half the screen's brightness, and every phone video looked
-        // dim and dull (tests/tst_hdr_colour.cpp measures it).
+        // older libmpv (Linux CI's) draws with, but "spline" in "gpu-next",
+        // which the render API has used by default since November 2026 (the
+        // Windows and macOS builds' libmpv): there HDR's white came out at
+        // half the screen's brightness, and every phone video looked dim and
+        // dull (tests/tst_hdr_colour.cpp measures it).
         setOption(m_mpv, "tone-mapping", "bt.2390");
     } else {
         setOption(m_mpv, "vo", "null");
