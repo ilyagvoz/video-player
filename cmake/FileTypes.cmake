@@ -18,16 +18,18 @@
 # and each of them plays on both engines the app ships: the Windows build's
 # libmpv and the Mac's. None more: a type is offered under "Open with" only
 # once a sample of it has played on both, and a type no shipped engine plays
-# (raw Dirac, .drc) is offered nowhere. tests/packaging/check_file_types.py
-# keeps these lists, the dialog's and the record of what played in step.
+# is offered nowhere (none today: raw Dirac, .drc, plays since the app reads
+# it at its header's rate, src/player/LocalStreams.h).
+# tests/packaging/check_file_types.py keeps these lists, the dialog's and
+# the record of what played in step.
 #
 # MIDI music (.mid .midi .kar .rmi) holds notes, not sound: the app plays
 # it with its own synthesizer (src/player/MidiStream.h). Tracker music
 # (.mod .xm .it .s3m) plays through libopenmpt on both systems. Playlists
 # (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they name.
 set(VP_VIDEO_EXTENSIONS
-    3g2 3gp 3gp2 3gpp amv asf av1 avi bik divx dv dvr-ms evo f4v flv h264
-    h265 hevc ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv mov mp2v mp4
+    3g2 3gp 3gp2 3gpp amv asf av1 avi bik divx drc dv dvr-ms evo f4v flv
+    h264 h265 hevc ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv mov mp2v mp4
     mp4v mpe mpeg mpg mpv mts mxf nsv nut obu ogm ogv qt rm rmvb roq svi tod
     trp ts tts vob vp8 vp9 vro webm wmv wtv y4m)
 set(VP_AUDIO_EXTENSIONS

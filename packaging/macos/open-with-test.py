@@ -15,14 +15,14 @@ what Finder makes of it. So this:
 
   - registers this copy of the app with Launch Services (lsregister -f);
   - makes an empty file of every type the app's Info.plist lists (Launch
-    Services goes by the name: an empty file is enough), and of .m4p, .aa,
-    .aax and .drc, which the app must not be offered for;
+    Services goes by the name: an empty file is enough), and of .m4p, .aa
+    and .aax, which the app must not be offered for;
   - asks NSWorkspace for the apps that can open each one (the list Finder's
     Open With shows), through JavaScript for Automation (osascript);
   - forgets this copy again (lsregister -u).
 
 Prints "ok: ..." and exits 0 when the copy is offered for every listed type
-and none of the four; prints "error: ..." lines and exits 1 when not. Prints
+and none of the three; prints "error: ..." lines and exits 1 when not. Prints
   not tested: Finder's Open With list: the whole check (<why>)
 and exits 0 when it couldn't ask: Launch Services doesn't know this copy,
 lists another copy of the app in its place, or osascript failed.
@@ -42,9 +42,9 @@ OSASCRIPT = os.environ.get("VP_OSASCRIPT", "/usr/bin/osascript")
 LSREGISTER = os.environ.get(
     "VP_LSREGISTER",
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
-# Types the app must not be offered for: copy-protected iTunes music,
-# Audible audiobooks, and raw Dirac video, which no shipped engine plays.
-MUST_NOT = ["m4p", "aa", "aax", "drc"]
+# Types the app must not be offered for: copy-protected iTunes music and
+# Audible audiobooks, which no shipped engine plays.
+MUST_NOT = ["m4p", "aa", "aax"]
 
 # For each path given after the first argument: the path, a tab, then each
 # app that can open it as "<app path>=<bundle id>", joined by "|". The

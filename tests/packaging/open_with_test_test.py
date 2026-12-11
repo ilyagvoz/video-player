@@ -4,7 +4,7 @@ machine but Windows, with stand-ins for Apple's osascript and lsregister.
 
 The stand-in osascript answers as NSWorkspace would, from a scenario: the
 app copy offered for every type it lists and for none of .m4p .aa .aax
-.drc (passes), offered for .m4p too (fails), not offered for .mp4 (fails),
+(passes), offered for .m4p too (fails), not offered for .mp4 (fails),
 not known to Launch Services (not tested), another copy listed in its
 place (not tested), and osascript failing (not tested). The stand-in
 lsregister must be asked to register the copy and to forget it again.
@@ -37,7 +37,7 @@ lines = ["@bundle\t" + "|".join(([] if scenario == "unknown" else [app + "=" + b
 for path in args[1:]:
     ext = path.rsplit(".", 1)[1]
     apps = ["/System/Applications/QuickTime Player.app=com.apple.QuickTimePlayerX"]
-    mine = ext not in ("m4p", "aa", "aax", "drc")
+    mine = ext not in ("m4p", "aa", "aax")
     if scenario == "m4p" and ext == "m4p":
         mine = True
     if scenario == "no-mp4" and ext == "mp4":
