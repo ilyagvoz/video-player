@@ -150,6 +150,12 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME mac_bundle_libs
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
         set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+        # The Mac smoke test's check of Finder's Open With list
+        # (packaging/macos/open-with-test.py), with stand-ins for osascript
+        # and lsregister: passes, fails and says "not tested" when it should.
+        add_test(NAME mac_open_with_list
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/open_with_test_test.py")
+        set_tests_properties(mac_open_with_list PROPERTIES TIMEOUT 60)
     endif()
     # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
     # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
@@ -800,7 +806,7 @@ set(vp_light_tests
     generate_clips_stuck_ffmpeg display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
-    windows_env_merge installer_file_types mac_bundle_libs
+    windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
     mac_build_script_guards silent_drive_release_in_looks)
 get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)
 foreach(test IN LISTS vp_all_tests_so_far)

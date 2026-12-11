@@ -23,6 +23,12 @@
 # folder) fails the test. This Mac may well have Homebrew, where an app that
 # still points at it would start and play anyway.
 #
+# Then open-with-test.py asks Launch Services which types Finder's Open With
+# offers the installed app for: every type its Info.plist lists, and none of
+# .m4p .aa .aax .drc (copy-protected iTunes music, Audible audiobooks, raw
+# Dirac), which it can't play. It prints a "not tested:" line instead when
+# it can't ask.
+#
 # Last, finder-open-test.sh opens the first media file in the installed app
 # the way Finder does (open -a: LaunchServices and an open-documents Apple
 # Event, not the command line), with this run's own settings folder, and
@@ -151,5 +157,7 @@ if lipo -archs "$BIN" | grep -qw x86_64 && [[ "$(uname -m)" == arm64 ]]; then
         echo "note: Rosetta is not installed here; the Intel half was not run"
     fi
 fi
+echo "== Finder's Open With list"
+"$PY" -I "$(dirname "$0")/open-with-test.py" "$APP"
 "$(dirname "$0")/finder-open-test.sh" "$APP" "${MEDIA[0]}"
 rm -rf "${WORK:?}"
