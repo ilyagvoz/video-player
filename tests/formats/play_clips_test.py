@@ -274,6 +274,13 @@ def main():
                     f"(before playing {r.get('stuck_before_playing')}), "
                     f"waits {r.get('long_waits')}")
 
+        # Every case plays at once in this process, each app's player on a
+        # socket of its own: the path came from a hash of the case's name,
+        # cut to 5 digits, and two names shared one about once in 650 runs.
+        a, b = play_clips.ipc_path_for("song"), play_clips.ipc_path_for("song")
+        expect("every clip played gets a player socket of its own, even under the same name",
+               a != b, f"both {a}" if a == b else f"{a} and {b}")
+
         # Every case at once: they are almost all waiting (two of them 11 s
         # of it), so together they take as long as the longest one.
         cases = {"plays": ([], 30.0),
