@@ -40,6 +40,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QMap>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
@@ -789,6 +790,10 @@ private slots:
         QFETCH(QString, file);
         QFETCH(QSize, video);
         QFETCH(QSize, start);
+        // The sizer checks the video widget, beside the panel, against the
+        // size Fit asked for: no warning that the window system made
+        // another.
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
         STEP(openWindow());
         STEP(setUserGeometry(QPoint(40, 60), start));
         STEP(play(file, video));
@@ -803,6 +808,8 @@ private slots:
         QVERIFY(fit.valid);
         QVERIFY(fit.exact);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        if (QByteArray(QTest::currentDataTag()) == "2.39:1 film")
+            QTest::qWait(WindowSizer::kSettleCheckMs + 200);   // once: the check after a Fit
         // openbox may nudge a window by a pixel: a second Fit puts it right
         // and changes nothing else.
         m_window->fitWindowToVideo();
