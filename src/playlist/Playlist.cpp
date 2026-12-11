@@ -180,9 +180,11 @@ void Playlist::sortBySize()
                      [&sizes](int a, int b) { return sizes[size_t(a)] > sizes[size_t(b)]; });
     // Each run of one known size holds those listed before, in their order,
     // and those added since, in theirs (one drop is in order already): they
-    // are merged, each added one before the first listed one it sorts
-    // before. A list in name order stays so; one put in an order of its own
-    // (rows dragged, a playlist file's order) keeps it.
+    // are merged, walking both in their order, each added one before the
+    // next listed one it sorts before. A list in name order stays so; one
+    // put in an order of its own (rows dragged, a playlist file's order)
+    // keeps it. Written out, not std::merge(), which asks for both to be
+    // sorted by the comparison, and a list in its own order isn't.
     std::vector<int> listed;
     std::vector<int> added;
     for (size_t start = 0; start < order.size();) {
@@ -196,8 +198,15 @@ void Playlist::sortBySize()
             for (size_t i = start; i < end; ++i)
                 (m_added[size_t(order[i])] ? added : listed).push_back(order[i]);
             if (!listed.empty() && !added.empty()) {
-                std::merge(listed.cbegin(), listed.cend(), added.cbegin(), added.cend(), order.begin() + qsizetype(start),
-                           [this](int a, int b) { return media::sameSizeCompare(m_files.at(a), m_files.at(b)) < 0; });
+                size_t l = 0;
+                size_t a = 0;
+                for (size_t i = start; i < end; ++i) {
+                    const bool takeAdded =
+                        a < added.size()
+                        && (l == listed.size()
+                            || media::sameSizeCompare(m_files.at(added[a]), m_files.at(listed[l])) < 0);
+                    order[i] = takeAdded ? added[a++] : listed[l++];
+                }
             }
         }
         start = end;
