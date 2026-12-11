@@ -55,7 +55,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
      playing time is too short. That playing time runs until the app quit,
      so it counts the quit too (about 0.2 s): on video, with the picture
      requests, that was 0.2–0.45 s, enough for a 1 s video stopped at 50–70%
-     to pass, which is why video goes by its position alone;
+     to pass, which is why video goes by its position alone. The playing
+     time doesn't count either once the app's player took more than 5 s to
+     answer: the time it was stuck counted as playing, and a player stuck
+     for 11 s that then stopped 0.05 s into a 1 s file passed. Such a file
+     must be seen playing 75% of its length. (Every audio file answered
+     within 1 s on 2 cores with six lanes; mpv's position can lag what it
+     played by a whole block, 1 s on TTA, so it can't bound the time
+     instead);
    - an audio decoder ran (when the file has sound);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own

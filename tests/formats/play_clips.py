@@ -22,7 +22,8 @@ A clip passes when all of these hold:
   * it played at least --min-played (default 75%) of the clip: seen playing
     that far, or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the first
-    position seen to the app's quit),
+    position seen to the app's quit), and its player never took more than
+    5 s (SLOW_ANSWER) to answer,
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -87,7 +88,9 @@ class IpcError(Exception):
 # then played to its end, failed as "played only 0.00 s".)
 READ_WAIT = 1.0
 # An answer that took longer than this is named in the results: a warning,
-# not a failure.
+# not a failure. On an audio-only file it also means that the time that
+# passed shows nothing of how much of it played (see the verdict in
+# play_one): such a file must be seen playing far enough.
 SLOW_ANSWER = 5.0
 
 
@@ -588,6 +591,20 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                              + (" (mpv reported the end of the file)" if r["reached_end"] else ""))
     elif not r["reached_end"]:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
+    elif r.get("slowest_answer", 0.0) > SLOW_ANSWER:
+        # The playing time counts real time, also the time mpv answered
+        # nothing because its core was stuck, when it plays on only what it
+        # had queued. A stall of several seconds would then stand in for the
+        # file: a player stuck for 11 s that then stopped 0.05 s into a 1 s
+        # file passed. Its time can't be told from the stall's (mpv's
+        # position can lag what it played by its queue, a whole 1 s block
+        # on TTA, so it can't bound the time either), so the file must be
+        # seen playing far enough. No audio file comes near this on 2 cores
+        # with six lanes: their slowest answers took at most 1 s.
+        r["problems"].append(
+            f"played only {r['played']:.2f} of {clip['duration']:.1f} s: mpv reported the end of "
+            f"the file, but its player answered nothing for {r['slowest_answer']:.0f} s, so the "
+            "time that passed doesn't show how much played")
     elif r.get("playing_time", 0.0) < limit:
         r["problems"].append(
             f"ended too soon: mpv reported the end after at most {r.get('playing_time', 0.0):.2f} s "
