@@ -83,10 +83,28 @@ FitResult fit(const Screens &screens, const QSize &video, const QMargins &frame,
     return fitWindowToVideo(r, screens);
 }
 
+// fit() with the frame that shows measured in physical pixels at `dpr`, as
+// WindowSizer measures it on Windows (FitRequest::shownFramePixels).
+FitResult fitMeasured(const Screens &screens, const QSize &video, const QMargins &frame,
+                      const QMargins &shownPixels, qreal dpr, const QRect &current = kSomewhere)
+{
+    FitRequest r;
+    r.video = video;
+    r.frameGeometry = current;
+    r.frameMargins = frame;
+    r.hiddenFrame = hiddenFor(frame);
+    r.shownFramePixels = shownPixels;
+    r.shownFramePixelRatio = dpr;
+    return fitWindowToVideo(r, screens);
+}
+
 // Properties every valid Fit result must have. Returns an empty string when
-// all hold, else what failed (so random tests can report the case).
+// all hold, else what failed (so random tests can report the case). The
+// frame that shows is `shownPixels` physical pixels where they are given,
+// else as many as Qt's margins can stand for (physicalOverhang()).
 QString fitProblems(const FitResult &r, const Screens &screens, const QSize &video,
-                    const QMargins &frame, const QMargins &chrome, int sourceHeight = 0)
+                    const QMargins &frame, const QMargins &chrome, int sourceHeight = 0,
+                    const QMargins &shownPixels = QMargins(-1, -1, -1, -1))
 {
     if (!r.valid)
         return QStringLiteral("not valid");
@@ -103,7 +121,7 @@ QString fitProblems(const FitResult &r, const Screens &screens, const QSize &vid
         return QStringLiteral("exact flag disagrees with mpv's picture");
     if (r.screenName != s.name || r.frameMargins != frame || r.hiddenFrame != hiddenFor(frame))
         return QStringLiteral("screen name or margins not copied");
-    const QMargins over = physicalOverhang(r.geometry, visibleFrame(frame, hiddenFor(frame)), s);
+    const QMargins over = physicalOverhang(r.geometry, visibleFrame(frame, hiddenFor(frame)), s, shownPixels);
     if (!over.isNull())
         return QStringLiteral("the window reaches %1,%2,%3,%4 physical px past the available area")
             .arg(over.left()).arg(over.top()).arg(over.right()).arg(over.bottom());
@@ -183,6 +201,7 @@ private slots:
     void nativePixelsCheckedAgainstQt();
     void fitWithNativePixels();
     void fitWithNativePixelsRandom();
+    void fitKeepsTheTitleBarOnScreen();
     void fitInLogicalPixelSteps_data();
     void fitInLogicalPixelSteps();
     void fitInLogicalPixelStepsRandom();
@@ -524,11 +543,20 @@ void TestSizing::fitWindows150Percent()
     QFETCH(QSize, area);
     QFETCH(QRect, geometry);
     const Screens screens{windows1440pAt150()};
-    const FitResult r = fit(screens, video, kWindowsFrame);
-    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+    // The frame that shows, as measured on Windows: the 1 px border lines
+    // and a 46 px title bar (Qt's 31).
+    const QMargins shownPixels(1, 46, 1, 1);
+    const FitResult r = fitMeasured(screens, video, kWindowsFrame, shownPixels, 1.5);
+    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins(), 0, shownPixels), QString());
     QVERIFY(r.exact);
     QCOMPARE(r.videoArea, area);
     QCOMPARE(r.geometry, geometry);
+    // Unmeasured (before the window has shown at its normal size), the
+    // lines may be 2 physical pixels and the title bar 47, by Qt's numbers:
+    // the window keeps all of that on the screen, and is no larger.
+    const FitResult guessed = fit(screens, video, kWindowsFrame);
+    QCOMPARE(fitProblems(guessed, screens, video, kWindowsFrame, QMargins()), QString());
+    QVERIFY(guessed.geometry.width() <= r.geometry.width() && guessed.geometry.height() <= r.geometry.height());
 }
 
 void TestSizing::fitMacRetina_data()
@@ -572,9 +600,11 @@ void TestSizing::fitTwoMonitors()
     const Screens screens{windows1080p(), second};
     const QSize video(1920, 1080);
 
-    // Mostly on the second monitor: fitted and centred there, at 150 %.
-    FitResult r = fit(screens, video, kWindowsFrame, QRect(2200, 100, 976, 639));
-    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins()), QString());
+    // Mostly on the second monitor: fitted and centred there, at 150 %,
+    // with the frame measured there (fitWindows150Percent()).
+    const QMargins shownPixels(1, 46, 1, 1);
+    FitResult r = fitMeasured(screens, video, kWindowsFrame, shownPixels, 1.5, QRect(2200, 100, 976, 639));
+    QCOMPARE(fitProblems(r, screens, video, kWindowsFrame, QMargins(), 0, shownPixels), QString());
     QCOMPARE(r.screenIndex, 1);
     QCOMPARE(r.screenName, QStringLiteral("\\\\.\\DISPLAY2"));
     QCOMPARE(r.videoArea, QSize(1565, 880));
@@ -879,8 +909,19 @@ void TestSizing::fitRandomCasesAreBarFree()
         const int shortfall = heightBound ? maxArea.height() - r.videoArea.height()
                                           : maxArea.width() - r.videoArea.width();
         // At a fractional scaling, a pixel or two less where Qt rounded the
-        // available area up (fitProblems() checks the physical pixels).
-        const int physicalSlack = isWholeRatio(dpr) ? 0 : 2;
+        // available area up (fitProblems() checks the physical pixels); and
+        // the pixels the frame may have beyond its logical margins, as Qt
+        // rounds them (mostFramePhysical(): at 250 % and 300 % a side of none
+        // may be 1 physical pixel, one of 31 may be 94), a logical pixel for
+        // each side that has some, as the window moves by whole ones.
+        const auto beyond = [dpr](int a, int b) {
+            const auto side = [dpr](int logical) {
+                return int(std::ceil(std::max(0, mostFramePhysical(logical, dpr) - qRound(logical * dpr)) / dpr));
+            };
+            return side(a) + side(b);
+        };
+        const int physicalSlack = (isWholeRatio(dpr) ? 0 : 2)
+            + (heightBound ? beyond(frame.top(), frame.bottom()) : beyond(frame.left(), frame.right()));
         QVERIFY2(shortfall >= 0 && shortfall <= fitSearchRange(dpr) + physicalSlack, qPrintable(ctx));
         if (r.exact) {
             ++exact;
@@ -941,7 +982,9 @@ void TestSizing::fitIsTheLargestBarFreeSize()
                 }
             }
         }
-        const FitResult r = fit(screens, video, QMargins(), QRect(10, 10, 50, 50));
+        // A window with no frame at all, as the window system says (a frame
+        // Qt merely reports as none may be a physical pixel at 250 %).
+        const FitResult r = fitMeasured(screens, video, QMargins(), QMargins(0, 0, 0, 0), dpr, QRect(10, 10, 50, 50));
         const QString ctx = QStringLiteral("case %1: video %2x%3 area %4x%5 dpr %6 got %7x%8, brute force %9x%10")
                                 .arg(i).arg(video.width()).arg(video.height())
                                 .arg(maxArea.width()).arg(maxArea.height()).arg(dpr)
@@ -1048,12 +1091,12 @@ void TestSizing::fitStaysOnThePhysicalScreen()
         QVERIFY2(fitProblems(r, screens, v.size, frame, QMargins(), v.sourceHeight).isEmpty(), qPrintable(ctx));
         QVERIFY2(r.exact, qPrintable(ctx));
         // The picture's pixels all on the screen's free area, as the system
-        // has it, with the frame that shows around them: as many physical
-        // pixels of it as Qt's logical margins surely stand for (Windows'
-        // 1 px line is 1 physical pixel at any scaling).
+        // has it, with the frame that shows around them: however many
+        // physical pixels it has that Qt rounds to its logical margins (a
+        // title bar Qt rounded down included).
         const QMargins shown = visibleFrame(frame, hiddenFor(frame));
-        const QMargins shownPhysical(fewestPhysical(shown.left(), dpr), fewestPhysical(shown.top(), dpr),
-                                     fewestPhysical(shown.right(), dpr), fewestPhysical(shown.bottom(), dpr));
+        const QMargins shownPhysical(mostFramePhysical(shown.left(), dpr), mostFramePhysical(shown.top(), dpr),
+                                     mostFramePhysical(shown.right(), dpr), mostFramePhysical(shown.bottom(), dpr));
         QVERIFY2(physicalAvailable.contains(client.marginsAdded(shownPhysical)), qPrintable(ctx));
         QCOMPARE(r.framebuffer, client.size());
         // Still as large as Fit makes it: one side within the search range of
@@ -1071,10 +1114,11 @@ void TestSizing::fitStaysOnThePhysicalScreenRandom()
     // scalings, with taskbars on any side and frames drawn in physical
     // pixels, turned into Qt's logical numbers as Qt does. The fitted
     // client area, all of the picture, lies on the free area's physical
-    // pixels, and so does the frame, but for the part of a pixel Qt's
-    // rounded frame margins can't tell (fewestPhysical()).
+    // pixels, and so does all of the frame, though Qt's rounded margins
+    // don't tell its last pixel (mostFramePhysical()): a title bar of 94 px
+    // at 300 % is Qt's 31, and Fit once took it for 93.
     QRandomGenerator g(1600);
-    const qreal ratios[] = {1.25, 1.5, 1.75, 2.25, 2.5, 1.0, 2.0};
+    const qreal ratios[] = {1.25, 1.5, 1.75, 2.25, 2.5, 1.0, 2.0, 3.0, 4.0, 5.0, 3.5};
     for (int i = 0; i < 4000; ++i) {
         const qreal dpr = ratios[g.bounded(int(std::size(ratios)))];
         QSize size = randomSize(g, 900, 4000);
@@ -1115,11 +1159,7 @@ void TestSizing::fitStaysOnThePhysicalScreenRandom()
         const QString problems = fitProblems(r, screens, video, frame, QMargins());
         QVERIFY2(problems.isEmpty(), qPrintable(ctx + QStringLiteral(": ") + problems));
         QVERIFY2(physicalAvailable.contains(client), qPrintable(ctx));
-        const QMargins unknown(mostPhysical(frame.left(), dpr) - fewestPhysical(frame.left(), dpr),
-                               mostPhysical(frame.top(), dpr) - fewestPhysical(frame.top(), dpr),
-                               mostPhysical(frame.right(), dpr) - fewestPhysical(frame.right(), dpr),
-                               mostPhysical(frame.bottom(), dpr) - fewestPhysical(frame.bottom(), dpr));
-        QVERIFY2(physicalAvailable.marginsAdded(unknown).contains(client.marginsAdded(physicalFrame)), qPrintable(ctx));
+        QVERIFY2(physicalAvailable.contains(client.marginsAdded(physicalFrame)), qPrintable(ctx));
         QCOMPARE(r.framebuffer, client.size());
     }
 }
@@ -1139,7 +1179,7 @@ Screen qt610Screen(const QRect &physical, const QRect &physicalAvailable, qreal 
 
 // A Windows 10/11 frame at `dpr`, drawn in physical pixels: side borders
 // of round(8 x dpr), of which a 1 px line shows, and a title bar of
-// round(31 x dpr) that shows in full. `frame` and `hidden` are Qt's
+// `title` physical pixels (round(31 x dpr) if 0) that shows in full. `frame` and `hidden` are Qt's
 // logical margins and WindowSizer's measure of the part that doesn't show
 // (the part that shows, rounded up to whole logical pixels).
 struct DrawnFrame
@@ -1149,9 +1189,11 @@ struct DrawnFrame
     QMargins frame;
     QMargins hidden;
 };
-DrawnFrame windowsFrameAt(qreal dpr)
+DrawnFrame windowsFrameAt(qreal dpr, int title = 0)
 {
-    const int side = int(std::lround(8 * dpr)), title = int(std::lround(31 * dpr));
+    const int side = int(std::lround(8 * dpr));
+    if (title <= 0)
+        title = int(std::lround(31 * dpr));
     DrawnFrame f;
     f.physical = QMargins(side, title, side, side);
     f.shownPhysical = QMargins(1, title, 1, 1);
@@ -1253,21 +1295,33 @@ void TestSizing::fitWithNativePixels()
     QVERIFY(fit.exact);
     const QRect client = physicalClient(fit.geometry, known);
     QVERIFY(physicalAvailable.contains(client.marginsAdded(f.shownPhysical)));
-    // Measured at another scaling, the frame's pixels don't count: not even
-    // a bottom border thicker than the guess, which would cost a pixel.
-    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, mostPhysical(1, dpr));
-    r.shownFramePixelRatio = 1.5;
+    // Unmeasured, the frame may have as many pixels as Qt's margins stand
+    // for, and all of them stay on the screen: here the lines 3 pixels
+    // (Qt's 1 at 250 %), which costs a few.
     FitRequest unmeasured = r;
     unmeasured.shownFramePixels = QMargins(-1, -1, -1, -1);
-    QCOMPARE(fitWindowToVideo(r, {known}).geometry, fitWindowToVideo(unmeasured, {known}).geometry);
+    unmeasured.shownFramePixelRatio = 0;
+    const FitResult guessedFrame = fitWindowToVideo(unmeasured, {known});
+    QVERIFY(physicalAvailable.contains(physicalClient(guessedFrame.geometry, known)
+                                           .marginsAdded(QMargins(3, mostFramePhysical(f.frame.top(), dpr), 3, 3))));
+    QVERIFY(guessedFrame.geometry.height() < fit.geometry.height());
+    // Measured at another scaling, the frame's pixels don't count.
+    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, 1);
+    r.shownFramePixelRatio = 1.5;
+    QCOMPARE(fitWindowToVideo(r, {known}).geometry, guessedFrame.geometry);
     // Nor do more pixels than the frame's logical margin stands for: the
     // window system's frame and Qt's disagree (Wine: its measure took in 4
     // pixels below Qt's 5 px frame at 100 %, and Fit lost them).
     r.shownFramePixelRatio = dpr;
-    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, mostPhysical(1, dpr) + 1);
-    QCOMPARE(fitWindowToVideo(r, {known}).geometry, fitWindowToVideo(unmeasured, {known}).geometry);
-    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, mostPhysical(1, dpr));
-    QVERIFY(fitWindowToVideo(r, {known}).geometry != fitWindowToVideo(unmeasured, {known}).geometry);
+    FitRequest bottomUnmeasured = r;
+    bottomUnmeasured.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, -1);
+    const QRect bottomGuessed = fitWindowToVideo(bottomUnmeasured, {known}).geometry;
+    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, mostFramePhysical(1, dpr) + 20);
+    QCOMPARE(fitWindowToVideo(r, {known}).geometry, bottomGuessed);
+    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, mostFramePhysical(1, dpr) + 1);
+    QCOMPARE(fitWindowToVideo(r, {known}).geometry, bottomGuessed);
+    r.shownFramePixels = QMargins(1, f.shownPhysical.top(), 1, mostFramePhysical(1, dpr) - 1);
+    QVERIFY(fitWindowToVideo(r, {known}).geometry != bottomGuessed);
 
     // Qt 6.10 with the taskbar above, at 150 %: its free area starts at
     // 72, a window there at 48. Centred on Qt's numbers, the window's
@@ -1299,7 +1353,7 @@ void TestSizing::fitWithNativePixelsRandom()
     // Where neither is known it is as before (the fallback test above), and
     // so is a whole scaling with Qt 6.9's numbers.
     QRandomGenerator g(2510);
-    const qreal ratios[] = {1.25, 1.5, 1.75, 2.25, 2.5, 3.0, 1.0, 2.0};
+    const qreal ratios[] = {1.25, 1.5, 1.75, 2.25, 2.5, 3.0, 1.0, 2.0, 4.0, 5.0, 3.5};
     int trimmed = 0, larger = 0, beforeOff = 0;
     for (int i = 0; i < 3000; ++i) {
         const qreal dpr = ratios[g.bounded(int(std::size(ratios)))];
@@ -1314,7 +1368,18 @@ void TestSizing::fitWithNativePixelsRandom()
         const Screen qt = qt610 ? qt610Screen(physical, physicalAvailable, dpr)
                                 : qtScreen(physical, physicalAvailable, dpr);
         const Screen known = withNativePixels(qt, physical, physicalAvailable);
-        const DrawnFrame f = windowsFrameAt(dpr);
+        // Title bars of any height: Windows' own, or a pixel or two more
+        // (a line above it), which Qt may round down, at 300 % too. Border
+        // lines of 0-2 pixels, side by side, so each side's measure counts
+        // for that side.
+        DrawnFrame f = windowsFrameAt(dpr, int(std::lround(31 * dpr)) + g.bounded(3));
+        if (g.bounded(3) == 0) {
+            f.shownPhysical = QMargins(g.bounded(3), f.shownPhysical.top(), g.bounded(3), g.bounded(3));
+            const auto up = [dpr](int px) { return int(std::ceil(px / dpr)); };
+            f.hidden = QMargins(f.frame.left() - std::min(f.frame.left(), up(f.shownPhysical.left())), 0,
+                                f.frame.right() - std::min(f.frame.right(), up(f.shownPhysical.right())),
+                                f.frame.bottom() - std::min(f.frame.bottom(), up(f.shownPhysical.bottom())));
+        }
         const int w = g.bounded(16, 7681);
         const double aspect = std::exp(g.bounded(2.0 * std::log(20.0)) - std::log(20.0));
         FitRequest r;
@@ -1363,9 +1428,7 @@ void TestSizing::fitWithNativePixelsRandom()
 
         // Never smaller than Fit with Qt's numbers alone, where that one is
         // on the screen. It was not with Qt 6.10's free area above or left
-        // of the screen's corner, nor where Qt rounds the title bar down (47
-        // physical pixels at 150 % are 31 logical, which stand for as few
-        // as 46): its top line could be a pixel past the free area.
+        // of the screen's corner.
         const Screen guessedScreen = qt;
         FitRequest guessed = r;
         guessed.shownFramePixels = QMargins(-1, -1, -1, -1);
@@ -1378,7 +1441,8 @@ void TestSizing::fitWithNativePixelsRandom()
                          && fit.geometry.height() >= before.geometry.height(),
                      qPrintable(ctx + at));
             larger += fit.geometry.size() != before.geometry.size();
-            if (!qt610 && isWholeRatio(dpr))
+            // At 100 % and 200 % Qt's numbers are exact, frame included.
+            if (!qt610 && isWholeRatio(dpr) && dpr <= 2)
                 QVERIFY2(fit.geometry == before.geometry, qPrintable(ctx + at));
         } else {
             ++beforeOff;
@@ -1391,6 +1455,125 @@ void TestSizing::fitWithNativePixelsRandom()
     QVERIFY(trimmed > 0);
     QVERIFY(larger > 0);
     QVERIFY(beforeOff > 0);
+}
+
+void TestSizing::fitKeepsTheTitleBarOnScreen()
+{
+    // Qt rounds each side of a window's frame to whole logical pixels, at a
+    // whole scaling too: a 94 px title bar at 300 % is 31 logical pixels,
+    // as is a 93 px one. Fit then took a measured 94 for more than Qt's 31
+    // allow (a frame Qt and the window system disagree on, as under Wine),
+    // dropped it and counted 93: the window's top line was a pixel past the
+    // top of the free area. Unmeasured (before the window has been shown
+    // at its normal size, or measured on another monitor), it counted the
+    // fewest pixels Qt's margin stands for, 1-3 too few at 125-500 %.
+    //
+    // Every title bar height from 20 to 45 logical pixels' worth, at each
+    // scaling, measured, measured elsewhere and unmeasured, with the
+    // taskbar above (also a few pixels thicker), below or on neither side,
+    // on a screen whose physical pixels Fit knows and on one where it has
+    // Qt's numbers alone: the
+    // client area and the frame that shows lie on the free area. Measured,
+    // Fit gives up no pixel to the title bar it doesn't really have: its
+    // window is the one made with no physical check at all, wherever that
+    // one fits, and never smaller than unmeasured.
+    const qreal ratios[] = {1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0};
+    const QRect physical(0, 0, 3840, 2160);
+    const QSize videos[] = {{1440, 1080}, {1920, 1080}};
+    enum Measure { Measured, MeasuredElsewhere, Unmeasured };
+    int spillsBefore = 0, cases = 0;
+    for (const qreal dpr : ratios) {
+        const int bar = int(std::lround(48 * dpr));
+        // A taskbar above a few pixels thicker than Windows makes it, too
+        // (another bar docked beside it): the free area's top then lies
+        // between whole logical pixels. At 500 % a title bar of 156 px is
+        // Qt's 31, which stand for up to 157: counted as 157, the window
+        // below a 244 px bar would have been a logical pixel lower.
+        const QRect taskbars[] = {physical.adjusted(0, 0, 0, -bar), physical.adjusted(0, bar, 0, 0),
+                                  physical.adjusted(0, bar + 1, 0, 0), physical.adjusted(0, bar + 4, 0, 0), physical};
+        for (int title = int(std::lround(20 * dpr)); title <= int(std::lround(45 * dpr)); ++title) {
+            const DrawnFrame f = windowsFrameAt(dpr, title);
+            for (const QRect &physicalAvailable : taskbars) {
+                const bool qt610 = (title + physicalAvailable.y()) % 2;
+                const Screen qt = qt610 ? qt610Screen(physical, physicalAvailable, dpr)
+                                        : qtScreen(physical, physicalAvailable, dpr);
+                const Screen known = withNativePixels(qt, physical, physicalAvailable);
+                QVERIFY(hasNativePixels(known));
+                for (const bool native : {true, false}) {
+                    // Qt 6.10's free area is off by its corner without the
+                    // screen's physical pixels (fitWithNativePixelsRandom).
+                    if (!native && qt610 && physicalAvailable.y() > 0)
+                        continue;
+                    // Nor does Qt's free area alone tell a taskbar a pixel
+                    // off a whole logical one at 200 % or 300 %, which it
+                    // takes for exact (Windows gives its physical pixels).
+                    if (!native && physicalAvailable.y() > bar)
+                        continue;
+                    const Screen &screen = native ? known : qt;
+                    for (const QSize &video : videos) {
+                        for (const Measure measure : {Measured, MeasuredElsewhere, Unmeasured}) {
+                            FitRequest r;
+                            r.video = video;
+                            r.frameMargins = f.frame;
+                            // Unmeasured, all of Qt's frame counts as shown.
+                            r.hiddenFrame = measure == Unmeasured ? QMargins() : f.hidden;
+                            r.frameGeometry = QRect(screen.available.topLeft() + QPoint(100, 100), QSize(600, 400));
+                            if (measure != Unmeasured) {
+                                r.shownFramePixels = f.shownPhysical;
+                                r.shownFramePixelRatio = measure == Measured ? dpr : (dpr == 1.0 ? 1.5 : 1.0);
+                            }
+                            const FitResult fit = fitWindowToVideo(r, {screen});
+                            const QString ctx =
+                                QStringLiteral("%1 %, title bar %2 px (Qt's %3), free area %4,%5 %6x%7 (Qt %8, %9), "
+                                               "video %10x%11, %12: window %13,%14 %15x%16")
+                                    .arg(dpr * 100).arg(title).arg(f.frame.top()).arg(physicalAvailable.x())
+                                    .arg(physicalAvailable.y()).arg(physicalAvailable.width())
+                                    .arg(physicalAvailable.height()).arg(qt610 ? "6.10" : "6.9")
+                                    .arg(native ? "physical pixels known" : "Qt's numbers alone")
+                                    .arg(video.width()).arg(video.height())
+                                    .arg(measure == Measured ? "measured"
+                                                             : measure == MeasuredElsewhere ? "measured elsewhere"
+                                                                                            : "unmeasured")
+                                    .arg(fit.geometry.x()).arg(fit.geometry.y()).arg(fit.geometry.width())
+                                    .arg(fit.geometry.height());
+                            QVERIFY2(fit.valid, qPrintable(ctx));
+                            ++cases;
+                            const QRect shown = physicalClient(fit.geometry, screen).marginsAdded(f.shownPhysical);
+                            QVERIFY2(physicalAvailable.contains(shown),
+                                     qPrintable(ctx + QStringLiteral(", shown %1,%2 %3x%4 physical")
+                                                          .arg(shown.x()).arg(shown.y()).arg(shown.width())
+                                                          .arg(shown.height())));
+                            QCOMPARE(fit.framebuffer, framebufferSize(fit.videoArea, dpr));
+                            // The rule before: the fewest pixels, and a
+                            // measure over mostPhysical() dropped.
+                            const QMargins shownLogical = visibleFrame(r.frameMargins, r.hiddenFrame);
+                            if (measure != Measured || f.shownPhysical.top() > mostPhysical(shownLogical.top(), dpr))
+                                spillsBefore += fewestPhysical(shownLogical.top(), dpr) < title;
+                            if (measure != Measured || !native)
+                                continue;
+                            FitRequest unchecked = r;
+                            unchecked.shownFramePixels = QMargins(0, 0, 0, 0);
+                            Screen unbounded = known;
+                            unbounded.nativeAvailable = QRect(-100000, -100000, 200000, 200000);
+                            const FitResult plain = fitWindowToVideo(unchecked, {unbounded});
+                            if (physicalAvailable.contains(
+                                    physicalClient(plain.geometry, known).marginsAdded(f.shownPhysical)))
+                                QVERIFY2(fit.geometry == plain.geometry, qPrintable(ctx));
+                            FitRequest unmeasured = r;
+                            unmeasured.shownFramePixels = QMargins(-1, -1, -1, -1);
+                            unmeasured.shownFramePixelRatio = 0;
+                            const FitResult guessed = fitWindowToVideo(unmeasured, {known});
+                            QVERIFY2(fit.geometry.width() >= guessed.geometry.width()
+                                         && fit.geometry.height() >= guessed.geometry.height(),
+                                     qPrintable(ctx));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    qInfo("%d cases; the rule before took the title bar for fewer pixels than it has in %d", cases, spillsBefore);
+    QVERIFY(spillsBefore > 0);
 }
 
 // ===========================================================================

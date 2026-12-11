@@ -110,8 +110,10 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   too (`physicalOverhang()`): the client area as Qt rounds it for the window
   system, against the free area. Where it would reach past, a side that
   spans the free area is a logical pixel shorter, or the window moves a
-  logical pixel in. At whole scalings (100 %, 200 %, a Mac's points) nothing
-  is rounded and nothing changes.
+  logical pixel in. At 100 % and 200 % (a Mac's points too) nothing is
+  rounded and nothing changes. The frame is: Qt rounds each of its sides
+  to whole logical pixels at any scaling, 300 % and above included, where
+  a 94 px title bar is 31 logical pixels, as a 93 px one is.
 - **Which real pixels:** on Windows Fit asks the system itself for each
   monitor's physical pixels (`GetMonitorInfo`, where Qt gets its own
   numbers) and measures the frame that shows in physical pixels (the
@@ -125,9 +127,17 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   6.12 scales it again), so with the taskbar at the top or left at 150 %
   Qt's free area started half again as far in as a window there, and a
   window centred on it reached up to 36 physical pixels past the bottom of
-  a 1080p screen. Elsewhere (Linux, Wine, or numbers that don't match) Fit
-  assumes the free area is as small, and a frame side as thin, as Qt's
-  numbers allow, as before.
+  a 1080p screen. A measured frame side counts wherever Qt's rounded
+  margin could stand for it (`mostFramePhysical()`), so the 94 px title bar
+  at 300 % counts as 94: Fit once took it for a frame Qt and Windows
+  disagree on, counted 93, and left the window's top line a pixel past the
+  top of the free area. Elsewhere (Linux, Wine, or numbers that don't
+  match) Fit assumes the free area is as small as Qt's numbers allow; and
+  wherever the frame hasn't been measured at this scaling (before the
+  window has shown at its normal size, or on another monitor), each frame
+  side as thick as Qt's numbers allow, so all of it stays on the screen
+  (it was as thin as they allow, and a title bar Qt had rounded down could
+  sit 1-3 pixels past the top).
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
   The button is greyed out while an audio file without cover art plays. With
