@@ -603,15 +603,18 @@ private slots:
         }
     }
 
-    // Explorer and Finder each have an order of their own among the ASCII
-    // symbols, and differ on a third of the pairs ("_" is first in Finder,
-    // late in Explorer). The player's order keeps every pair the two agree
-    // on (each "+" "<" "=" ">" after "(" "[" "^" "_", say); where they
-    // differ it goes by character code. Hyphen and apostrophe are placed by
-    // Finder alone: Explorer passes over them.
+    // Explorer and Finder each have an order of their own among symbols,
+    // and differ on a third of the pairs ("_" is first in Finder, late in
+    // Explorer). The player's order keeps every pair the two agree on (each
+    // of "+" "<" "=" ">" after "(" "[" "^" "_", curly quotes before them,
+    // say); where they differ it goes by character code. The hyphen, the
+    // dashes and the apostrophe are placed by Finder alone: Explorer passes
+    // over them.
     void symbolOrderKeepsWhatExplorerAndFinderAgreeOn()
     {
-        const QString order = QStringLiteral(" _-!,.:;?'\"#$%&()*/@[\\]^`{|}+<=>~");
+        const QString order = QStringLiteral(" _-\u2013\u2014!,.:;?\u00a1\u00bf\u00b7\u2026'\"#$%&()*/@[\\]^`{|}~"
+                                             "\u2018\u2019\u201c\u201d+<=>\u00a3\u00a5\u00ab\u00bb\u00a7\u00a9"
+                                             "\u00ae\u00b0\u00b6\u2022\u20ac\u2605\u266a\u2728");
         QStringList expected;
         for (const QChar c : order)
             expected.append(QString(c) + QStringLiteral("x"));
@@ -621,11 +624,16 @@ private slots:
             std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
             QCOMPARE(shuffled, expected);
         }
-        // Explorer's order (Windows' sort tables, hyphen and apostrophe
-        // aside) and Finder's (ICU's): the player agrees with each pair the
-        // two agree on.
-        const QString explorer = QStringLiteral(" !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>");
-        const QString finder = QStringLiteral(" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$");
+        // Each symbol before "x" in Explorer's order (Windows' sort tables,
+        // as CompareStringEx gives them under Wine) and Finder's (ICU's
+        // root order): the player agrees with each pair the two agree on.
+        const QString explorer = QStringLiteral(" !\"#$%&()*,./:;?@[\\]^_`{|}~\u00a1\u00bf\u2018\u2019\u201c\u201d"
+                                                "\u00a3\u00a5\u20ac+<=>\u00ab\u00bb\u00a7\u00a9\u00ae\u00b0\u00b6"
+                                                "\u00b7\u2026\u2605\u266a\u2728\u2022");
+        const QString finder = QStringLiteral(" _-\u2013\u2014,;:!\u00a1?\u00bf\u2026.\u00b7'\u2018\u2019\"\u201c"
+                                              "\u201d\u00ab\u00bb()[]{}\u00a7\u00b6@*/\\&#%\u2022`^\u00b0\u00a9\u00ae"
+                                              "+<=>|~\u2605\u266a\u2728$\u00a3\u00a5\u20ac");
+        QCOMPARE(finder.size(), order.size());
         int agreed = 0;
         for (const QChar a : finder) {
             for (const QChar b : finder) {
@@ -640,7 +648,13 @@ private slots:
                          qPrintable(QStringLiteral("\"%1\" and \"%2\"").arg(a).arg(b)));
             }
         }
-        QVERIFY(agreed > 600);
+        QVERIFY(agreed > 2000);
+        // A symbol with a stroke over it sorts as the symbol, as "é" sorts
+        // as "e" ("≠" is "=" and a mark); other symbols after those above,
+        // by their code.
+        QVERIFY(media::naturalLess("\u2260x", ">x"));
+        QVERIFY(media::naturalLess("\u2728x", "\u2192x"));
+        QVERIFY(media::naturalLess("\u2192x", "\U0001F3ACx"));
     }
 
     // --- what counts as media -----------------------------------------------
