@@ -25,16 +25,25 @@ and runs there: CI's package list installs `pulseaudio` and
 `pulseaudio-utils`, which it needs. Without them it reports itself
 skipped.
 
-Both run on pushes to `main`, on pull requests, and by hand (Actions tab →
-the workflow → **Run workflow**). A change that touches only documentation
-(`*.md` at the top, `docs/`, any `README.md`) starts neither. A newer push
-cancels the older run on the same branch.
+Both run on pushes to `main` and by hand (Actions tab → the workflow →
+**Run workflow**). On a pull request CI always runs; the format check only
+when the pull request changes what decides how a file of some format plays:
+`src/player/`, `src/main.cpp`, `src/ui/MainWindow.*`, `src/third_party/`,
+the CMake files, `tests/formats/`, `formats.yml` or
+`scripts/ci/apt-install.sh` (the list is in `formats.yml`). A change
+elsewhere that stops files playing at all fails CI's own whole-app tests
+(`app_quit_clean`, `app_hevc_decodes`). Half of the 30 pull requests before
+10 December 2026 would have skipped it, about 2.5 runner minutes each. A
+change that touches only documentation (`*.md` at the top, `docs/`, any
+`README.md`) starts neither. A newer push cancels the older run on the same
+branch.
 
 ## How long a run takes
 
 Measured on GitHub on 10 December 2026 (pull request 209), job time from
 start to end. GitHub's runner for this repository has 4 cores
-(`ubuntu24 20261129.29.1`).
+(`ubuntu24 20261129.29.1`). A full Debug build takes about 39 MB of compiler
+cache, so CI's 200 MB limit holds about five builds.
 
 | Step | CI, before | CI, snapshot made | CI, snapshot unpacked | Formats, before | Formats, snapshot made | Formats, snapshot unpacked |
 |---|---|---|---|---|---|---|

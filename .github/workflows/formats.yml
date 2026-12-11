@@ -30,11 +30,26 @@ on:
       - '*.md'
       - 'docs/**'
       - '**/README.md'
+  # On a pull request, only when it changes what decides how a file of some
+  # format plays: the player, the app's start and its main window (opening a
+  # file, --exit-on-end), the MIDI synth, the build, this check itself. A
+  # change elsewhere that breaks playing in general is caught by CI's own
+  # whole-app tests (app_quit_clean, app_hevc_decodes); every push to main
+  # still runs this check. About 2.5 runner minutes saved on the other
+  # pull requests (15 of the 30 before 10 December 2026 would have skipped it).
   pull_request:
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
-      - '**/README.md'
+    paths:
+      - 'src/player/**'
+      - 'src/main.cpp'
+      - 'src/ui/MainWindow.*'
+      - 'src/third_party/**'
+      - 'src/CMakeLists.txt'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'tests/formats/**'
+      - '!tests/formats/README.md'
+      - '.github/workflows/formats.yml'
+      - 'scripts/ci/apt-install.sh'
   workflow_dispatch:
 
 permissions:

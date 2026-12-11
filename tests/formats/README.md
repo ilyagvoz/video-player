@@ -1,8 +1,9 @@
 # Format playback test
 
 Proves the player plays the files people actually have, and that the picture
-really appears in its window. CI runs it on Linux for each pull request
-(`.github/workflows/formats.yml`: one job, about 2-3 minutes). GitHub's macOS
+really appears in its window. CI runs it on Linux for each push to `main` and each pull request that
+changes the player, its start or its build (`.github/workflows/formats.yml`,
+list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's macOS
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
