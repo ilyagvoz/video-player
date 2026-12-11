@@ -9,7 +9,8 @@
 //    the same size in a file manager's order (a space or a symbol before a
 //    digit, a digit before a letter, "2" before "10").
 //  - Opening one video brings its folder's files and starts with itself.
-//  - Several files on one command line play biggest first.
+//  - Several files on one command line play biggest first, files of the
+//    same size in a file manager's order.
 //  - Each new video resizes the window to it, with no bars, as large as the
 //    screen allows and fully on it.
 //  - With the automatic Fit turned off by its setting, the window keeps the
@@ -587,24 +588,18 @@ private slots:
             args << inFolder(name);
         auto app = start(args);
         QVERIFY2(app->waitFor([&] { return app->played().size() >= given.size(); }, 30000), qPrintable(app->log()));
-        const QStringList played = app->played();
-        QCOMPARE(played.mid(0, 3),
+        QCOMPARE(app->played(),
                  (QStringList{QStringLiteral("Biggest.mp4"), QStringLiteral("2nd biggest.mp4"),
-                              QStringLiteral("Middle.mp4")}));
-        QStringList same = played.mid(3);
-        same.sort();
-        QCOMPARE(same, (QStringList{QStringLiteral("10 b.mp4"), QStringLiteral("2 b.mp4"), QStringLiteral("a.mp4")}));
+                              QStringLiteral("Middle.mp4"), QStringLiteral("2 b.mp4"), QStringLiteral("10 b.mp4"),
+                              QStringLiteral("a.mp4")}));
         QCOMPARE(app->positions().constFirst(), QStringLiteral("1/%1").arg(given.size()));
     }
 
     // Files of one size on one command line: in a file manager's order, as
-    // a drop on the window plays them. TODO(#228): that pull request makes
-    // the command line play in a drop's order; until it is on main, files
-    // of one size keep the order given, so this check waits for it.
+    // a drop on the window plays them (Explorer puts the file grabbed
+    // first; here "a").
     void commandLineFilesOfOneSizeInNameOrder()
     {
-        QSKIP("TODO: turn on once pull request #228 (several files on one command line play in a drop's "
-              "order) is on main");
         const QStringList given{QStringLiteral("a.mp4"), QStringLiteral("10 b.mp4"), QStringLiteral("_Extras.mp4"),
                                 QStringLiteral("2 b.mp4")};
         QStringList args{QStringLiteral("--mpv-option"), QStringLiteral("speed=8")};

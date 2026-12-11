@@ -119,15 +119,18 @@ public:
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file
-    /// dialog or one batch from Finder hands over: played in the fixed order
-    /// of media::orderDroppedItems(), whatever order they came in.
+    /// dialog, one batch from Finder or a command line of several items hands
+    /// over: played in the fixed order of media::orderDroppedItems(),
+    /// whatever order they came in.
     void openDropped(const QStringList &paths);
     void addDropped(const QStringList &paths);
 
     /// Files opened from outside the window (ExternalOpen: the command line,
     /// Explorer or Finder, a later start of the app). Into an empty window
     /// they become the playlist; else they play at once, as "Play now" does:
-    /// right after the current file, the rest of the list staying.
+    /// right after the current file, the rest of the list staying. With
+    /// "fill from folder" on, any item from another folder than the playing
+    /// file's (or a folder) makes them a new list instead, whatever their order.
     void openFromOutside(const QStringList &paths, FolderScan::Order order);
     /// Brings the window to the front: out of the Dock or taskbar if it was
     /// minimised, as it was (fullscreen stays fullscreen).

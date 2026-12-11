@@ -1,5 +1,6 @@
 // The app itself, started as Explorer, Finder or a command line starts it:
-//  - files given at launch play, in the order given;
+//  - several files given at launch play in a drop's order (by name), as
+//    files dropped on its shortcut come grabbed file first;
 //  - a later start hands its files to the window already open and ends at
 //    once (no second window), and they play there at once;
 //  - after a crash, nothing left behind stops the next start.
@@ -80,10 +81,16 @@ class TestLaunch : public QObject
         return e;
     }
 
-    std::unique_ptr<QProcess> start(const QStringList &args, const QString &workDir = QString())
+    // `ownWindow`: no VP_INSTANCE_KEY, so a scripted run (--exit-on-end)
+    // opens a window of its own, with no hand-off between starts.
+    std::unique_ptr<QProcess> start(const QStringList &args, const QString &workDir = QString(),
+                                    bool ownWindow = false)
     {
         auto p = std::make_unique<QProcess>();
-        p->setProcessEnvironment(env());
+        QProcessEnvironment e = env();
+        if (ownWindow)
+            e.remove(QStringLiteral("VP_INSTANCE_KEY"));
+        p->setProcessEnvironment(e);
         p->setProcessChannelMode(QProcess::MergedChannels);
         if (!workDir.isEmpty())
             p->setWorkingDirectory(workDir);
@@ -151,22 +158,53 @@ private slots:
         m_key = QStringLiteral("vp-test-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
     }
 
-    // Files given at launch (a command line, or several files opened at
-    // once) play, in the order given; the app quits after the last one with
-    // --exit-on-end.
-    void launchWithFilesPlaysThemInOrder()
+    // Several files given at launch on one command line, as Explorer gives
+    // the files dropped on the app's shortcut (the grabbed one first, then
+    // the rest as the folder shows them), play in a drop's order: by name,
+    // "2" before "10". The app quits after the last one with --exit-on-end.
+    // Both ways a start opens them: in the one window for all starts, and
+    // in a window of its own (a scripted run, or no single-instance server).
+    void launchWithFilesPlaysThemInFolderOrder_data()
     {
+        QTest::addColumn<bool>("ownWindow");
+        QTest::newRow("the one window") << false;
+        QTest::newRow("a window of its own") << true;
+    }
+
+    void launchWithFilesPlaysThemInFolderOrder()
+    {
+        QFETCH(bool, ownWindow);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString ep1 = dir.filePath(QStringLiteral("Ep 1.mp4"));
+        const QString ep2 = dir.filePath(QStringLiteral("Ep 2.mp4"));
+        const QString ep10 = dir.filePath(QStringLiteral("Ep 10.mp4"));
+        for (const QString &ep : {ep1, ep2, ep10})
+            QVERIFY(QFile::copy(data("clip_160x90.mp4"), ep));
         // At four times normal speed: the files end sooner, in the same order.
         auto app = start({QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=4"),
-                          data("tone.mp3"), data("clip_160x90.mp4")});
+                          ep2, ep1, ep10},
+                         QString(), ownWindow);
         QVERIFY(app->waitForFinished(60000));
         const QString log = QString::fromUtf8(app->readAll());
         QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(log));
-        QCOMPARE(played(log), (QStringList{data("tone.mp3"), data("clip_160x90.mp4")}));
+        QCOMPARE(played(log), (QStringList{ep1, ep2, ep10}));
+    }
+
+    // One file plays as given, also when its name isn't a file's (a stream).
+    void launchWithOneFilePlaysIt()
+    {
+        auto app = start({QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=4"),
+                          data("tone.mp3")});
+        QVERIFY(app->waitForFinished(60000));
+        const QString log = QString::fromUtf8(app->readAll());
+        QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(log));
+        QCOMPARE(played(log), QStringList{data("tone.mp3")});
     }
 
     // A start while the app is open: its files go to the open window, which
-    // plays them at once (after the current file, as "Play now"), and the
+    // plays them at once (after the current file, as "Play now"), in a
+    // drop's order (by name, whatever order the start gave them in), and the
     // start ends without a window of its own. A path relative to where it
     // was started still finds the file.
     void secondStartHandsFilesToOpenWindow()
@@ -177,7 +215,7 @@ private slots:
 
         QElapsedTimer timer;
         timer.start();
-        auto second = start({QStringLiteral("tone.mp3"), data("clip_160x90.mp4")}, kData);
+        auto second = start({data("tone.mp3"), QStringLiteral("clip_160x90.mp4")}, kData);
         QVERIFY(second->waitForFinished(15000));
         const QString secondLog = QString::fromUtf8(second->readAll());
         QVERIFY2(second->exitCode() == 0, qPrintable(secondLog));
@@ -185,8 +223,8 @@ private slots:
         QVERIFY2(played(secondLog).isEmpty(), "the second start must not play anything itself");
 
         QVERIFY2(waitLog(first.get(), &log, [](const QString &l) { return played(l).size() == 2; }), qPrintable(log));
-        QCOMPARE(played(log).at(1), data("tone.mp3"));
-        QVERIFY(log.contains(QStringLiteral("Playing 2/3: ")));   // clip_30s, tone, clip_160x90
+        QCOMPARE(played(log).at(1), data("clip_160x90.mp4"));
+        QVERIFY(log.contains(QStringLiteral("Playing 2/3: ")));   // clip_30s, clip_160x90, tone
         QCOMPARE(first->state(), QProcess::Running);
         stop(first.get());
     }

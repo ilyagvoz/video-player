@@ -2380,6 +2380,44 @@ private slots:
         m_window.reset();
     }
 
+    // Files handed over together while one plays, from this folder and
+    // another (Explorer's search results; a typed command line): a new list
+    // whichever of them comes first, as their order is only set once they
+    // are sorted. Before, the first one handed over decided: from this
+    // folder, they played now inside the old list.
+    void filesFromTwoFoldersMakeANewListInAnyOrder_data()
+    {
+        QTest::addColumn<bool>("hereFirst");
+        QTest::newRow("this folder's first") << true;
+        QTest::newRow("the other's first") << false;
+    }
+
+    void filesFromTwoFoldersMakeANewListInAnyOrder()
+    {
+        QFETCH(bool, hereFirst);
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("other")));
+        for (const char *name : {"a.mp4", "b.mp4", "c.mp4", "other/x.mp4"})
+            QVERIFY(QFile::copy(data("clip_30s.mp4"), dir.filePath(QLatin1String(name))));
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->setFillFromFolder(true);
+        m_window->openFiles({dir.filePath("a.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"a.mp4", "b.mp4", "c.mp4"}), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("a.mp4"), 10000);
+
+        const QString here = dir.filePath("c.mp4");
+        const QString there = dir.filePath("other/x.mp4");
+        m_window->openFromOutside(hereFirst ? QStringList{here, there} : QStringList{there, here},
+                                  FolderScan::Order::AsDrop);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        QStringList listed = m_window->playlist()->files();
+        listed.sort();
+        QCOMPARE(listed, (QStringList{here, there}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
     void deleteInPanelRemovesAndMovesOn()
     {
         m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("tone.opus")});

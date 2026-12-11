@@ -179,9 +179,10 @@ finished: this plays now"); the files go to the end of the list. Hold **Shift** 
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
-The items of one drop (and of one pick in the Open or Add dialog, or one
-batch opened from Finder) play in a fixed order, whatever order the file
-manager sends them in (`media::orderDroppedItems`): first the loose files,
+The items of one drop (and of one pick in the Open or Add dialog, one
+batch opened from Finder, or several items on one command line, as
+Explorer starts the app for files dropped on its shortcut) play in a fixed
+order, whatever order the file manager sends them in (`media::orderDroppedItems`): first the loose files,
 in **natural name order** like a folder's; then each folder's contents,
 folders in natural name order; then anything else, such as a URL, by its
 text. Windows Explorer sends the item the drag started from first, so

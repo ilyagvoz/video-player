@@ -84,14 +84,13 @@ void ExternalOpen::flush()
         return;
     m_opened = true;
     startuptrace::mark("batch complete");
-    if (messages.size() == 1) {
-        m_window->openFromOutside(messages.first(), FolderScan::Order::AsGiven);
-    } else {
-        QStringList files;
-        for (const QStringList &message : messages)
-            files += message;
-        m_window->openFromOutside(files, FolderScan::Order::AsDrop);
-    }
+    QStringList files;
+    for (const QStringList &message : messages)
+        files += message;
+    // Several items, from one start or many, in the fixed order of a drop:
+    // Explorer starts the app once with all the files dropped on its
+    // shortcut, the grabbed one first (ExternalOpen.h). One item as given.
+    m_window->openFromOutside(files, files.size() > 1 ? FolderScan::Order::AsDrop : FolderScan::Order::AsGiven);
     // Played by now if it was the batch's first file; else gone unseen.
     m_window->endOpenAhead();
     // After: by now the first file is asked for, or the window says why
