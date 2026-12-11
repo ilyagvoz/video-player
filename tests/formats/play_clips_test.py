@@ -27,12 +27,23 @@ as the app's --mpv-option, make it misbehave:
 - stand-in-garble: answers with a line that isn't JSON, then plays on.
   Must fail, and say that the watch was lost, not that the file played
   too little.
+- stand-in-stall=SECONDS with stand-in-stop=0.05: answers nothing for that
+  long, then plays 0.05 s and reports the end. Must fail: a stall in the
+  answers is no playing time. (The check counted the real time from the
+  first position seen, asked for before the stall, and passed it: with an
+  11 s stall since the watch waits for slow answers, with a 6 s one before
+  that too.)
+- stand-in-drain=SECONDS: like mpv at the end of a file whose last audio is
+  still queued (up to 0.75 s of a 1 s WavPack clip): once that much of the
+  file is left, it answers nothing more, plays it out and quits. Must pass:
+  the file played to its end, though the last position seen is short of it.
 
 With none, it plays the file and must pass.
 
 Usage: play_clips_test.py     (exit 0 when every case holds)
 """
 
+import concurrent.futures
 import os
 import shutil
 import stat
@@ -113,6 +124,10 @@ while True:
     req = json.loads(line)
     if "stand-in-hang" in opts:
         time.sleep(3600)
+    if "stand-in-drain" in opts and started is not None \
+            and position() >= DURATION - float(opts["stand-in-drain"]):
+        time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
+        continue
     if "stand-in-stall" in opts and not stalled:
         stalled = True
         time.sleep(float(opts["stand-in-stall"]))
@@ -181,25 +196,52 @@ def main():
                     f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
                     f"slowest answer {r.get('slowest_answer')}")
 
-        r = play("plays", [])
+        # Every case at once: they are almost all waiting (two of them 11 s
+        # of it), so together they take as long as the longest one.
+        cases = {"plays": ([], 30.0),
+                 "stall": (["stand-in-stall=11"], 30.0),
+                 "hang": (["stand-in-hang"], 4.0),
+                 "stop": (["stand-in-stop=0.4"], 30.0),
+                 "stall-stop": (["stand-in-stall=11", "stand-in-stop=0.05"], 30.0),
+                 "6s-stall-stop": (["stand-in-stall=6", "stand-in-stop=0.05"], 30.0),
+                 "drain": (["stand-in-drain=0.75"], 30.0),
+                 "garble": (["stand-in-garble"], 30.0)}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
+        res = {name: run.result() for name, run in runs.items()}
+
+        r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
 
-        r = play("stall", ["stand-in-stall=11"])
+        r = res["stall"]
         expect("a player that answers nothing for 11 s, then plays the whole file, passes",
                r["passed"] and r["played"] >= 0.75, show(r))
         expect("... and its slow answer is named as a warning",
                any(w.startswith("slow to answer") for w in r["warnings"]), show(r))
 
-        r = play("hang", ["stand-in-hang"], timeout=4.0)
+        r = res["hang"]
         expect("a player that never answers, in an app that never quits, fails (killed at the limit)",
                not r["passed"] and any("killed" in p for p in r["problems"]), show(r))
 
-        r = play("stop", ["stand-in-stop=0.4"])
+        r = res["stop"]
         expect("a player that stops after 0.4 s of a 1 s file, and says it ended, fails",
                not r["passed"] and any("ended too soon" in p or "played only" in p for p in r["problems"]),
                show(r))
 
-        r = play("garble", ["stand-in-garble"])
+        r = res["stall-stop"]
+        expect("a player that answers nothing for 11 s, then stops 0.05 s into a 1 s file "
+               "and says it ended, fails",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["6s-stall-stop"]
+        expect("... and so does one that answers nothing for 6 s first",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["drain"]
+        expect("a player that plays out the last 0.75 s without answering, and quits, passes",
+               r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",
                not r["passed"] and any(p.startswith("lost the watch") for p in r["problems"]), show(r))
     finally:
