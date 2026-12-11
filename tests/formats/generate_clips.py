@@ -333,6 +333,12 @@ CLIPS = [
          size=(320, 180), args=vsrc(320, 180, rate=240, dur=1.0) + asrc(dur=1.0) + X264 + AAC),
     dict(name="mkv_h264_vfr", file="mkv_h264_vfr.mkv", container="Matroska MKV", vc="H.264, variable frame rate (30 fps, then 7.5 fps)", ac="AAC",
          size=(320, 180), args=vsrc(320, 180, rate=30) + asrc() + ["-vf", "select='lt(n\\,30)+not(mod(n\\,4))'", "-fps_mode", "vfr"] + X264 + AAC),
+    # Raw Dirac / SMPTE VC-2 (BBC), at 30 fps: FFmpeg stamps its pictures
+    # with times that put them all within 0.1 ms, and mpv dropped them and
+    # ended at once; the app plays it frame by frame at the rate its header
+    # states (src/player/LocalStreams.h, isRawDirac()).
+    dict(name="drc_dirac_raw", dur=1.0, file="drc_dirac_raw.drc", container="raw Dirac (no container)", vc="Dirac / SMPTE VC-2, 30 fps", ac="(none)",
+         size=(320, 180), args=vsrc(320, 180, rate=30, dur=1.0) + ["-c:v", "vc2", "-an", "-f", "dirac"]),
     dict(name="mp4_h264_1frame", dur=0.04, file="mp4_h264_1frame.mp4", container="MP4", vc="H.264, a single frame", ac="(none)",
          size=(320, 180), one_frame=True, args=vsrc(320, 180, dur=1.0) + ["-frames:v", "1"] + X264 + ["-an"]),
     dict(name="mkv_h264_ass", dur=1.0, file="mkv_h264_ass.mkv", container="Matroska MKV", vc="H.264, with styled ASS subtitles (anime releases)", ac="AAC",

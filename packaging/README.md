@@ -193,7 +193,7 @@ PC and a real Mac:
   the app or macOS) and (its Intel half) under Rosetta. Ask Launch Services
   which types Finder's Open With offers the app for
   ([`macos/open-with-test.py`](macos/open-with-test.py)): every type it
-  lists, and none of .m4p, .aa, .aax and .drc. Then
+  lists, and none of .m4p, .aa and .aax. Then
   ([`macos/finder-open-test.sh`](macos/finder-open-test.sh)) open the first
   sample in that app the way Finder does: `open -n -W -a <app> <file>`, so
   LaunchServices hands the file over as an open-documents Apple Event, not
