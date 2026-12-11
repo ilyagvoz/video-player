@@ -191,9 +191,10 @@ struct FitRequest
     /// round it to a whole logical pixel. Negative on a side for unknown.
     /// Counts only on a screen of `shownFramePixelRatio`, the device pixel
     /// ratio it was measured at, and on a side only if it fits in that
-    /// side's logical margin (mostPhysical()): a larger one means the
-    /// window system's frame and Qt's disagree (under Wine the measure
-    /// takes in more than Qt's frame), and Qt's margin counts.
+    /// side's logical margin as Qt rounds it (mostFramePhysical(), which
+    /// lets a 94 px title bar at 300 % be Qt's 31 logical pixels): a larger
+    /// one means the window system's frame and Qt's disagree (under Wine
+    /// the measure takes in more than Qt's frame), and Qt's margin counts.
     QMargins shownFramePixels{-1, -1, -1, -1};
     qreal shownFramePixelRatio = 0;
 };
@@ -339,6 +340,16 @@ int fewestPhysical(int logical, qreal dpr);
 /// logical x dpr.
 int mostPhysical(int logical, qreal dpr);
 
+/// The most physical pixels a side of a window's frame can have that Qt
+/// reports as `logical` logical ones at `dpr`: up to just under
+/// (logical + 0.5) x dpr, at a whole ratio too. Qt rounds each frame margin
+/// on its own at any scaling (QHighDpi::fromNativePixels(QMargins)): a
+/// 94 px title bar at 300 % is 31 logical pixels, of which mostPhysical()
+/// would count 93, and a window whose title bar sits on the free area's
+/// edge by Qt's numbers is then a pixel past it. At 100 % and 200 % no
+/// pixel more: there the next one already rounds to the next logical one.
+int mostFramePhysical(int logical, qreal dpr);
+
 /// How many physical pixels of the window, whose client area is `geometry`
 /// and whose frame that shows is `shownFrame` (logical; visibleFrame()),
 /// lie past each edge of `screen`'s available area. The client area's
@@ -348,9 +359,11 @@ int mostPhysical(int logical, qreal dpr);
 /// edges are those. Else they are as far in as Qt's rounded numbers allow,
 /// so a side is 0 only if the window stays inside however Qt rounded them.
 /// Of the frame, a side of `shownFramePixels` that is not negative is its
-/// physical width as measured; else the fewest physical pixels the window
-/// system can draw a side of that many logical pixels in count: a frame
-/// side of 1 logical pixel at 150 % is at least 1 physical pixel, not 1.5.
+/// physical width as measured; else the most physical pixels Qt reports as
+/// that many logical ones count (mostFramePhysical()): unmeasured, the
+/// frame may be any of them, and all of it stays on the screen. (Before
+/// that rule, the fewest counted, and a title bar Qt had rounded down
+/// could sit 1-3 pixels past the top of the free area.)
 QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen,
                           const QMargins &shownFramePixels = QMargins(-1, -1, -1, -1));
 

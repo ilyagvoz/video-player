@@ -406,6 +406,17 @@ int mostPhysical(int logical, qreal dpr)
     return int(std::ceil((logical + 0.5) * dpr - kHair)) - 1;
 }
 
+int mostFramePhysical(int logical, qreal dpr)
+{
+    if (!(dpr > 0))
+        return logical;
+    if (logical < 0)
+        return qRound(logical * dpr);
+    // qRound takes a half up: (logical + 0.5) x dpr itself is reported as
+    // the next logical pixel.
+    return std::max(0, int(std::ceil((logical + 0.5) * dpr - kHair)) - 1);
+}
+
 QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen,
                           const QMargins &shownFramePixels)
 {
@@ -437,9 +448,11 @@ QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, con
         availRight = fewestPhysical(a.x() - origin.x(), dpr) + fewestPhysical(a.width(), dpr);
         availBottom = fewestPhysical(a.y() - origin.y(), dpr) + fewestPhysical(a.height(), dpr);
     }
-    // The frame's physical pixels: as measured, else the fewest its logical
-    // margins stand for.
-    const auto frame = [dpr](int logical, int pixels) { return pixels >= 0 ? pixels : fewestPhysical(logical, dpr); };
+    // The frame's physical pixels: as measured, else the most its logical
+    // margins can stand for, as Qt rounds them.
+    const auto frame = [dpr](int logical, int pixels) {
+        return pixels >= 0 ? pixels : mostFramePhysical(logical, dpr);
+    };
     return QMargins(std::max(0, availLeft - (left - frame(shownFrame.left(), shownFramePixels.left()))),
                     std::max(0, availTop - (top - frame(shownFrame.top(), shownFramePixels.top()))),
                     std::max(0, right + frame(shownFrame.right(), shownFramePixels.right()) - availRight),
@@ -464,13 +477,14 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     // only an invisible border may reach past it (visiblePart()).
     const QMargins shown = visibleFrame(frame, request.hiddenFrame);
     // Its physical pixels, if measured at this screen's scaling, on each
-    // side where they fit in the logical margin: more would mean the window
-    // system's frame and Qt's disagree (Wine's, for one), and Qt's margins
-    // count, as without a measure.
+    // side where they fit in the logical margin as Qt rounds it, at a whole
+    // ratio too (a title bar of 94 px at 300 % is Qt's 31): more would mean
+    // the window system's frame and Qt's disagree (Wine's, for one), and
+    // Qt's margins count, as without a measure.
     QMargins shownPixels(-1, -1, -1, -1);
     if (request.shownFramePixelRatio > 0 && qFuzzyCompare(request.shownFramePixelRatio, dpr)) {
         const auto side = [dpr](int pixels, int logical) {
-            return pixels >= 0 && pixels <= mostPhysical(logical, dpr) ? pixels : -1;
+            return pixels >= 0 && pixels <= mostFramePhysical(logical, dpr) ? pixels : -1;
         };
         const QMargins &m = request.shownFramePixels;
         shownPixels = QMargins(side(m.left(), shown.left()), side(m.top(), shown.top()),
@@ -492,8 +506,10 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     bool exact = false;
     QSize client;
     int x = 0, y = 0;
-    // Each round fixes a pixel on a side, and a side needs at most two.
-    constexpr int kRounds = 6;
+    // Each round moves the window a logical pixel along a side, or makes
+    // that side shorter. A side needs a few: a frame side Qt's numbers leave
+    // a pixel or two open is counted at its most (physicalOverhang()).
+    constexpr int kRounds = 12;
     for (int round = 0;; ++round) {
         const AreaSearch found = largestFilledArea(request.video, request.sourceHeight, limit, dpr, chrome, step);
         videoArea = found.area;
@@ -561,10 +577,13 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
             break;
         // The window moves a logical pixel away from the edge it passes, if
         // the free area has room on the other side and that doesn't take it
-        // back past the other edge; else that side is too long, and loses a
-        // logical pixel.
+        // back past the other edge; else that side is too long, and the
+        // video area loses a logical pixel there: its limit goes below the
+        // size it has now (the limit may be above it, where the search for a
+        // bar-free size stopped short of it, and a pixel off the limit alone
+        // would give the same area again).
         const auto fix = [](int before, int after, int start, int length, int areaStart, int areaLength,
-                            int &limitSide, int &shift) {
+                            int current, int &limitSide, int &shift) {
             if (before == 0 && after == 0)
                 return;
             const int away = before > 0 ? 1 : -1;
@@ -572,13 +591,14 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
             if (room && !(before > 0 && after > 0) && shift * away >= 0) {
                 shift += away;
             } else {
-                limitSide = std::max(1, limitSide - 1);
+                limitSide = std::max(1, std::min(limitSide, current) - 1);
                 shift = 0;
             }
         };
-        fix(over.left(), over.right(), x, visibleSize.width(), avail.x(), avail.width(), limit.rwidth(), nudge.rx());
-        fix(over.top(), over.bottom(), y, visibleSize.height(), avail.y(), avail.height(), limit.rheight(),
-            nudge.ry());
+        fix(over.left(), over.right(), x, visibleSize.width(), avail.x(), avail.width(), videoArea.width(),
+            limit.rwidth(), nudge.rx());
+        fix(over.top(), over.bottom(), y, visibleSize.height(), avail.y(), avail.height(), videoArea.height(),
+            limit.rheight(), nudge.ry());
     }
 
     out.valid = true;
