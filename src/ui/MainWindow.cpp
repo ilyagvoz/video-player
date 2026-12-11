@@ -107,6 +107,13 @@ QString listPath(const QString &item)
     return QDir::cleanPath(QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : item));
 }
 
+// The same, as a key that is equal for names the system takes as one file.
+QString listedKey(const QString &item)
+{
+    const QString path = listPath(item);
+    return kPathCase == Qt::CaseInsensitive ? path.toCaseFolded() : path;
+}
+
 // How long closing the window waits for folder reads and looks to end
 // (~MainWindow). A stopped one ends at its next entry, in a few ms on a
 // healthy drive; this is a moment more, so the close stays well under a
@@ -760,10 +767,11 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
     // that leaves none, the first of them in the list plays.
     const bool skipListed = m_fillFromFolder && !m_exitOnEnd;
     if (skipListed && paths.size() > kQuickItems) {
+        const QHash<QString, int> listed = listedRows();
         QStringList fresh;
         int firstListed = -1;
         for (const QString &path : paths) {
-            const int row = listedRow(path);
+            const int row = listed.value(listedKey(path), -1);
             if (row < 0)
                 fresh.append(path);
             else if (firstListed < 0 || row < firstListed)
@@ -787,6 +795,15 @@ int MainWindow::listedRow(const QString &file) const
             return row;
     }
     return -1;
+}
+
+QHash<QString, int> MainWindow::listedRows() const
+{
+    QHash<QString, int> rows;
+    rows.reserve(m_playlist->count());
+    for (int row = m_playlist->count() - 1; row >= 0; --row)
+        rows.insert(listedKey(m_playlist->fileAt(row)), row);   // the first of a name listed twice
+    return rows;
 }
 
 void MainWindow::setFilesOnTheWay(bool onTheWay)
@@ -1015,11 +1032,12 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // them, it plays where it is, and the others join the list.
     QPersistentModelIndex playThere;
     if (request.skipListed) {
+        const QHash<QString, int> listed = listedRows();
         QStringList fresh;
         int freshStart = 0;
         for (int i = 0; i < files.size(); ++i) {
             const QString &file = files.at(i);
-            const int row = listedRow(file);
+            const int row = listed.value(listedKey(file), -1);
             const int inBatch = row < 0 ? int(fresh.indexOf(file)) : -1;
             if (i == start) {
                 if (row >= 0)

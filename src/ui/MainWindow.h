@@ -5,6 +5,7 @@
 #include "playlist/MissingFiles.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QMainWindow>
 #include <QPersistentModelIndex>
 #include <QPoint>
@@ -245,6 +246,9 @@ private:
                   FolderScan::Order order = FolderScan::Order::AsGiven, bool skipListed = false);
     /// The row of `file` in the list (by its name: no look at the disk), or -1.
     int listedRow(const QString &file) const;
+    /// The list's files, each with its row, to look many files up at once
+    /// (listedKey() of each name).
+    QHash<QString, int> listedRows() const;
     /// Puts `files` (all of one open or drop, or the first of a folder still
     /// being read) in place of the list or at `insertRow` (-1: the end),
     /// and starts the first if asked to or if nothing plays. Returns the row
