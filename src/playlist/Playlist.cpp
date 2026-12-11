@@ -62,6 +62,7 @@ void Playlist::setFiles(const QStringList &files)
 {
     beginResetModel();
     m_files = files;
+    m_added.assign(size_t(m_files.size()), false);
     m_current = m_files.isEmpty() ? -1 : 0;
     endResetModel();
     emit filesChanged();
@@ -83,6 +84,7 @@ int Playlist::insert(int row, const QStringList &files)
     beginInsertRows(QModelIndex(), row, row + int(files.size()) - 1);
     for (qsizetype i = 0; i < files.size(); ++i)
         m_files.insert(row + i, files.at(i));
+    m_added.insert(m_added.begin() + row, size_t(files.size()), true);
     if (m_current >= row)
         m_current += int(files.size());
     endInsertRows();
@@ -115,6 +117,7 @@ void Playlist::remove(const QList<int> &rows)
     for (auto it = sorted.crbegin(); it != sorted.crend(); ++it) {
         beginRemoveRows(QModelIndex(), *it, *it);
         m_files.removeAt(*it);
+        m_added.erase(m_added.begin() + *it);
         endRemoveRows();
     }
     int newCurrent = -1;
@@ -175,6 +178,31 @@ void Playlist::sortBySize()
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(),
                      [&sizes](int a, int b) { return sizes[size_t(a)] > sizes[size_t(b)]; });
+    // Each run of one known size holds those listed before, in their order,
+    // and those added since, in theirs (one drop is in order already): they
+    // are merged, each added one before the first listed one it sorts
+    // before. A list in name order stays so; one put in an order of its own
+    // (rows dragged, a playlist file's order) keeps it.
+    std::vector<int> listed;
+    std::vector<int> added;
+    for (size_t start = 0; start < order.size();) {
+        const qint64 size = sizes[size_t(order[start])];
+        size_t end = start + 1;
+        while (end < order.size() && sizes[size_t(order[end])] == size)
+            ++end;
+        if (size >= 0 && end - start > 1) {
+            listed.clear();
+            added.clear();
+            for (size_t i = start; i < end; ++i)
+                (m_added[size_t(order[i])] ? added : listed).push_back(order[i]);
+            if (!listed.empty() && !added.empty()) {
+                std::merge(listed.cbegin(), listed.cend(), added.cbegin(), added.cend(), order.begin() + qsizetype(start),
+                           [this](int a, int b) { return media::sameSizeCompare(m_files.at(a), m_files.at(b)) < 0; });
+            }
+        }
+        start = end;
+    }
+    std::fill(m_added.begin(), m_added.end(), false);
     if (!std::is_sorted(order.begin(), order.end()))
         reorder(order);
 }
@@ -188,12 +216,15 @@ void Playlist::reorder(const std::vector<int> &order)
     std::vector<int> newRow(order.size());
     QStringList files;
     files.reserve(qsizetype(order.size()));
+    std::vector<bool> added(order.size());
     for (int i = 0; i < int(order.size()); ++i) {
         newRow[size_t(order[size_t(i)])] = i;
         files.append(m_files.at(order[size_t(i)]));
+        added[size_t(i)] = m_added[size_t(order[size_t(i)])];
     }
     const int oldCurrent = m_current;
     m_files = files;
+    m_added = std::move(added);
     if (m_current >= 0)
         m_current = newRow[size_t(m_current)];
     const QModelIndexList from = persistentIndexList();

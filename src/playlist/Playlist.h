@@ -46,8 +46,14 @@ public:
     /// nothing moved.
     int move(const QList<int> &rows, int destination);
     /// Reorders from the biggest file to the smallest, by media::knownSize()
-    /// (same sizes keep their order, unknown ones come last); the current
-    /// entry stays current.
+    /// (unknown ones come last, in their order); the current entry stays
+    /// current, and plays on. Among files of the same size, those listed at
+    /// the last sort (or by setFiles()) keep their order, and those added
+    /// since (insert(), append()) keep theirs and go in among them by
+    /// media::sameSizeCompare(): a file dropped on a list in name order
+    /// takes its place by name ("Ep 1" before "Ep 2" and "Ep 10"), wherever
+    /// it came from (a drop, the Open dialog, a file manager, a command
+    /// line).
     void sortBySize();
     void clear();
 
@@ -120,6 +126,9 @@ private:
     void emitRowChanged(int row);
 
     QStringList m_files;
+    // For each entry of m_files: added since the last sortBySize() (or
+    // setFiles()).
+    std::vector<bool> m_added;
     int m_current = -1;
     QIcon m_currentIcon;
     QIcon m_otherIcon;

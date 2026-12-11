@@ -1462,6 +1462,24 @@ QStringList biggestFirst(const QStringList &files)
     return out;
 }
 
+int sameSizeCompare(const QString &a, const QString &b)
+{
+    const auto split = [](const QString &file) {
+        const QUrl url(file);
+        const QString path = url.isLocalFile() ? url.toLocalFile() : file;
+        const qsizetype slash = path.lastIndexOf(QLatin1Char('/'));
+        return std::make_pair(path.left(slash + 1), path.mid(slash + 1));
+    };
+    const auto [folderA, nameA] = split(a);
+    const auto [folderB, nameB] = split(b);
+    if (folderA != folderB) {
+        const int byFolder = naturalCompare(folderA, folderB);
+        if (byFolder != 0)
+            return byFolder;
+    }
+    return naturalCompare(nameA, nameB);
+}
+
 qint64 knownSize(const QString &path)
 {
     const std::lock_guard<std::mutex> lock(sizesLock());
