@@ -26,6 +26,8 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <string>
+#include <vector>
 
 #ifdef Q_OS_LINUX
 #include <ctime>
@@ -781,6 +783,223 @@ private slots:
         for (const QString &name : expected)
             touch(dir.path(), name);
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+    }
+
+    // A name led by a number written as one sign (a fraction, a superscript,
+    // a circled or parenthesised number, a Roman numeral) comes after the
+    // numbers and before the letters, as both Explorer and Finder list it:
+    // "10 Ten", "¼ Quarter", "½ Time", "② Second", then "Apple". Before,
+    // every such name came after "Zoo". Among themselves by value ("¼" "½"
+    // "¹" "②" "⑩", then the Roman "Ⅱ" "Ⅲ"), as Windows lists them: this
+    // list is Explorer's order (Windows' sort tables under Wine). Finder
+    // (ICU) puts 9 of its 171 pairs the other way round: it reads "½" as
+    // "1⁄2" (after "¹"), "⑩" as "1" "0" (before "②") and "Ⅱ" as the
+    // letters "II" (after "Apple").
+    void numberSignsSortAfterNumbersBeforeLetters()
+    {
+        const QStringList expected = {
+            "10 Ten.mp4",   "\u00bc Quarter.mp4", "\u00bd Time.mp4", "\u00b9 First.mp4",
+            "\u2461 Second.mp4", "\u2469 Tenth.mp4", "\u2161 Part.mp4", "\u2162 Part.mp4",
+            "Apple.mp4",    "Movie 10.mkv", "Movie \u00bd.mkv", "Movie \u00b2.mkv",
+            "Movie \u2161.mkv",  "Movie \u2162.mkv", "Movie A.mkv", "Movie II.mkv",
+            "Movie III.mkv", "Show.mp4",    "Zoo.mp4",
+        };
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString &name : expected)
+            touch(dir.path(), name);
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+    }
+
+    // A series numbered with such signs plays in order: "Episode Ⅰ" to
+    // "Episode Ⅻ" (Ⅸ ninth, not fifth, as reading it as the letters "IX"
+    // would put it), "ⅰ" to "ⅻ", "Ⅰ" "Ⅴ" "Ⅹ" "Ⅼ" "Ⅽ" "Ⅾ" "Ⅿ" and the signs
+    // for 1,000 to 100,000 ("ↀ" ... "ↈ"), "①" to "⑳", "¹" to "⁹" (by
+    // code "²" and "³" came before "¹"). As Explorer lists them. Finder
+    // (ICU) reads "Ⅸ" as the letters "IX", before "Ⅴ", and "⑩" as "1" "0",
+    // before "②", and puts "ↀ" ... "ↈ" first.
+    void seriesNumberedWithSignsPlayInOrder()
+    {
+        const QStringList series = {
+            QStringLiteral("\u2160\u2161\u2162\u2163\u2164\u2165\u2166\u2167\u2168\u2169\u216a\u216b"),
+            QStringLiteral("\u2170\u2171\u2172\u2173\u2174\u2175\u2176\u2177\u2178\u2179\u217a\u217b"),
+            QStringLiteral("\u2160\u2164\u2169\u216c\u216d\u216e\u216f\u2180\u2181\u2182\u2187\u2188"),
+            QStringLiteral("\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468\u2469"
+                           "\u246a\u246b\u246c\u246d\u246e\u246f\u2470\u2471\u2472\u2473"),
+            QStringLiteral("\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"),
+        };
+        for (const QString &signs : series) {
+            for (const char *form : {"Episode %1.mkv", "%1 Part.mkv"}) {
+                QStringList expected;
+                for (const QChar c : signs)
+                    expected.append(QString::fromLatin1(form).arg(c));
+                QStringList shuffled = expected;
+                for (int round = 0; round < 10; ++round) {
+                    std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+                    std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+                    QCOMPARE(shuffled, expected);
+                }
+                QTemporaryDir dir;
+                QVERIFY(dir.isValid());
+                for (const QString &name : expected)
+                    touch(dir.path(), name);
+                QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+            }
+        }
+    }
+
+    // Malayalam's fraction signs ("൘", 1/160) count for nothing, as in
+    // Windows: "൘ Part" comes before "½ Part" and "Apple Part", as both
+    // Explorer and Finder list it (it came after them before), and "൘x"
+    // with "x".
+    void malayalamFractionSignsCountForNothing()
+    {
+        for (const QChar c : QStringLiteral("\u0d58\u0d5b\u0d5e\u0d76\u0d78")) {
+            const QString sign(c);
+            QVERIFY(media::naturalLess(sign + " Part.mkv", "\u00bd Part.mkv"));
+            QVERIFY(media::naturalLess(sign + " Part.mkv", "Apple Part.mkv"));
+            QCOMPARE(media::naturalSortKey(sign + "x"), media::naturalSortKey("x"));
+            QVERIFY(media::naturalLess(sign + "x", "xx"));
+        }
+    }
+
+    // A sign that counts for nothing, or an accent, may stand anywhere in a
+    // name, at its end too (a folder has no extension). Over every name of
+    // up to three characters from a few that sort apart, together or not at
+    // all, the order must stay one order: never a < b and b < a, never
+    // a < b < c < a, and always the key's order (which std::sort and a
+    // folder read rely on alike).
+    void namesWithSkippedSignsSortOneWay()
+    {
+        const QString alphabet = QStringLiteral("xX൘൶a 1́");
+        QStringList names;
+        for (const QChar c1 : alphabet) {
+            names << QString(c1);
+            for (const QChar c2 : alphabet) {
+                names << QString(c1) + c2;
+                for (const QChar c3 : alphabet)
+                    names << QString(c1) + c2 + c3;
+            }
+        }
+        const qsizetype n = names.size();
+        std::vector<std::u32string> keys;
+        for (const QString &name : names)
+            keys.push_back(media::naturalSortKey(name));
+        std::vector<signed char> order(size_t(n * n));
+        const auto at = [&](qsizetype a, qsizetype b) -> signed char & {
+            return order[size_t(a * n + b)];
+        };
+        for (qsizetype a = 0; a < n; ++a) {
+            for (qsizetype b = 0; b < n; ++b) {
+                const int r = media::naturalCompare(names.at(a), names.at(b));
+                at(a, b) = r < 0 ? -1 : (r > 0 ? 1 : 0);
+                const int byKey = keys[size_t(a)].compare(keys[size_t(b)]);
+                const int k = byKey != 0 ? byKey : names.at(a).compare(names.at(b));
+                QVERIFY2(at(a, b) == (k < 0 ? -1 : (k > 0 ? 1 : 0)),
+                         qPrintable(QStringLiteral("key and compare differ: [%1] [%2]")
+                                        .arg(names.at(a), names.at(b))));
+            }
+        }
+        for (qsizetype a = 0; a < n; ++a) {
+            for (qsizetype b = 0; b < n; ++b) {
+                QVERIFY2(at(a, b) == -at(b, a),
+                         qPrintable(QStringLiteral("both ways: [%1] [%2]")
+                                        .arg(names.at(a), names.at(b))));
+                if (at(a, b) >= 0)
+                    continue;
+                for (qsizetype c = 0; c < n; ++c) {
+                    if (at(b, c) < 0 && at(a, c) >= 0)
+                        QFAIL(qPrintable(QStringLiteral("a cycle: [%1] < [%2] < [%3]")
+                                             .arg(names.at(a), names.at(b), names.at(c))));
+                }
+            }
+        }
+        // The three names that went round in a circle, sorted from every
+        // order they can come in.
+        QStringList three = {"xx", "Xx൘", "X൘x"};
+        std::sort(three.begin(), three.end());
+        QStringList first;
+        do {
+            QStringList sorted = three;
+            std::sort(sorted.begin(), sorted.end(), media::naturalLess);
+            if (first.isEmpty())
+                first = sorted;
+            QCOMPARE(sorted, first);
+        } while (std::next_permutation(three.begin(), three.end()));
+    }
+
+    // Each such sign followed by "x", in Explorer's order (Windows' sort
+    // tables, CompareStringEx with SORT_DIGITSASNUMBERS, under Wine 9.0) and
+    // Finder's (ICU 74, numeric, case ignored); "=" between ties. The
+    // player keeps every pair on which the two agree (2,008 of them; 947
+    // the other way round before). Where they don't, it keeps its order
+    // against digits, symbols and letters, and among the signs goes by
+    // value, as Explorer does.
+    void numberSignsKeepWhatExplorerAndFinderAgreeOn()
+    {
+        const QString explorer = QStringLiteral(
+            "(|.|_|0|1|9|10|100|\u2080|\u2070=\u24ea|\u2189|\u3007|\u215b|\u00bc|\u2153|"
+            "\u00bd|\u2cfd|\u0f2a|\u2154|\u00be|\u2780|\u2081=\u2776|\u00b9=\u2460|\u1369|"
+            "\u2474|\u2488|\u2082|\u00b2=\u2461|\u2475|\u2489|\u00b3|\u2074|\u2185|\u2468|"
+            "\u277f|\u2469|\u1372|\u247d|\u2491|\u24eb|\u246a|\u2473|\u3251|\u09f4|\u215f|"
+            "\u2160|\u2161=\u2171|\u2162|\u2163|\u216b=\u217b|\u216c|\u2180|a|b|\u00e9|iii|ii|"
+            "iv|i|v|xii|x|z|\u16ee|\u3280");
+        const QString finder = QStringLiteral(
+            "_|.|\u2474|\u247d|\u2475|(|0|1|9|10|100|\u09f4|\u1372|\u2180|\u2cfd|\u2189|"
+            "\u2070=\u2080=\u24ea=\u3007|\u2488|\u00bd|\u2153|\u00bc|\u215b|\u215f|\u2491|"
+            "\u2469=\u277f|\u246a=\u24eb|\u00b9=\u2081=\u2460=\u2776=\u2780=\u1369=\u0f2a|"
+            "\u2489|\u2154|\u2473|\u3251|\u00b2=\u2082=\u2461|\u00be|\u00b3|\u2074|\u2185|"
+            "\u2468|a|b|\u00e9|\u2162=iii|\u2161=\u2171=ii|\u2163=iv|\u2160=i|\u216c|v|"
+            "\u216b=\u217b=xii|x|z|\u16ee|\u3280");
+        const auto rankIn = [](const QString &order) {
+            QHash<QString, int> rank;
+            const QStringList groups = order.split(u'|');
+            for (int k = 0; k < groups.size(); ++k) {
+                for (const QString &item : groups.at(k).split(u'='))
+                    rank.insert(item + "x", k);
+            }
+            return rank;
+        };
+        const QHash<QString, int> inExplorer = rankIn(explorer);
+        const QHash<QString, int> inFinder = rankIn(finder);
+        QCOMPARE(inExplorer.size(), 71);
+        QCOMPARE(QSet<QString>(inExplorer.keyBegin(), inExplorer.keyEnd()),
+                 QSet<QString>(inFinder.keyBegin(), inFinder.keyEnd()));
+        int agreed = 0;
+        QStringList wrong;
+        for (auto a = inExplorer.cbegin(); a != inExplorer.cend(); ++a) {
+            for (auto b = inExplorer.cbegin(); b != inExplorer.cend(); ++b) {
+                if (a.value() >= b.value() || inFinder.value(a.key()) >= inFinder.value(b.key()))
+                    continue;   // only pairs that both put a first
+                ++agreed;
+                if (!media::naturalLess(a.key(), b.key()))
+                    wrong.append(a.key() + " " + b.key());
+                const int k = media::naturalSortKey(a.key()).compare(media::naturalSortKey(b.key()));
+                if (k >= 0)
+                    wrong.append("key: " + a.key() + " " + b.key());
+            }
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("%1 pairs: %2").arg(wrong.size()).arg(wrong.mid(0, 40).join(u", "))));
+        QCOMPARE(agreed, 2008);
+        // Every number sign of the BMP that the player ranks among them
+        // comes after "100" and before "a", whatever follows it.
+        int signs = 0;
+        for (char32_t u = 0x80; u < 0x10000; ++u) {
+            const QChar c{char16_t(u)};
+            if (c.category() != QChar::Number_Other && c.category() != QChar::Number_Letter)
+                continue;
+            const QString name = QString(c) + "x";
+            const std::u32string key = media::naturalSortKey(name);
+            if (key > media::naturalSortKey("100x") && key < media::naturalSortKey("a"))
+                ++signs;
+        }
+        QVERIFY2(signs > 290, qPrintable(QString::number(signs)));   // 305
     }
 
     // Korean names (Hangul) before Chinese and Japanese ones (Han), as

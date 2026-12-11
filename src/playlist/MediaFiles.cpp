@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1005,6 +1006,25 @@ bool isMark(QChar c)
     return c.category() == QChar::Mark_NonSpacing || c.unicode() == 0xff9e || c.unicode() == 0xff9f;
 }
 
+// Malayalam's fraction signs, from 1/160 to 3/16 ("൘" ... "൞", "൶" ... "൸"),
+// count for nothing in the order, as Windows passes over them ("൘ Part"
+// before "( Part", "൘x" with "x"). ICU puts them first among the number
+// signs. Any place among the units breaks some pair the two agree on;
+// passing over them breaks the fewest (none with a space or a letter after
+// the sign).
+bool isIgnoredSign(QChar c)
+{
+    const char16_t u = c.unicode();
+    return (u >= 0x0d58 && u <= 0x0d5e) || (u >= 0x0d76 && u <= 0x0d78);
+}
+
+// What naturalCompare() passes over at the end of a name, as the key gives
+// it no unit: a mark or an ignored sign ("x" and "X൘" differ only in text).
+bool countsForNothing(QChar c)
+{
+    return isMark(c) || isIgnoredSign(c);
+}
+
 // The letter that `c` sorts as, the way Explorer and Finder sort names: a
 // letter with accents sorts with its plain letter ("Élan" between "Echo"
 // and "Fall", not after "Zoo"), case aside. Only accents come off: a
@@ -1022,21 +1042,24 @@ QChar sortLetter(QChar c)
     return c.toCaseFolded();
 }
 
-// Names sort as Explorer and Finder list them, by three kinds of
+// Names sort as Explorer and Finder list them, by four kinds of
 // character: spaces, punctuation and symbols first, then numbers, then
-// letters (and all else). Windows' sort tables (CompareStringEx with
-// SORT_DIGITSASNUMBERS) and ICU's (which Finder's sort uses) agree on that:
-// "_Extras", "[Bonus]" and "(2019) Film" before "01 Intro", "Movie 2"
-// before "Movie2". Not the system's language, though: the order is the
-// same on every computer.
+// numbers written as one sign ("½", "²", "①"), then letters (and all
+// else). Windows' sort tables (CompareStringEx with SORT_DIGITSASNUMBERS)
+// and ICU's (which Finder's sort uses) agree on that: "_Extras", "[Bonus]"
+// and "(2019) Film" before "01 Intro", "Movie 2" before "Movie2", "10 Ten"
+// before "½ Time" before "Apple". Not the system's language, though: the
+// order is the same on every computer.
 //
 // Each character outside a number is one unit of naturalSortKey(), and
 // naturalCompare() compares the same units: a symbol's below every number,
-// a number's below every letter's. (A compatibility form that stands for
-// several characters, "‼" for "!!", gives one unit for each of them.)
-constexpr char32_t kSymbolUnit = 2;            // + the symbol's rank
-constexpr char32_t kNumberUnit = 0x1000000;    // then the number's length and digits
-constexpr char32_t kLetterUnit = 0x1000001;    // + the letter's sortLetter()
+// a number's below every number sign's, a number sign's below every
+// letter's. (A compatibility form that stands for several characters, "‼"
+// for "!!", gives one unit for each of them.)
+constexpr char32_t kSymbolUnit = 2;                  // + the symbol's rank
+constexpr char32_t kNumberUnit = 0x1000000;          // then the number's length and digits
+constexpr char32_t kNumberSignUnit = 0x1000001;      // + the sign's numberSignRank()
+constexpr char32_t kLetterUnit = 0x1010001;          // + the letter's sortLetter()
 constexpr char32_t kHanUnit = kLetterUnit + 0x10000;   // + a Chinese character's code
 
 // Letters sort by their code, all but the Chinese characters (Han), which
@@ -1399,9 +1422,187 @@ char32_t unitOf(QChar c, bool symbol)
     return kSymbolUnit + symbolRank(asciiAlnum ? u : folded);
 }
 
+// A number written as one sign: a fraction ("¼", "⅓"), a superscript or
+// subscript ("²", "₃"), a circled, parenthesised or dotted number ("①",
+// "⑴", "⒈", "❶"), and the like in other scripts ("፲", Ethiopic ten).
+// Explorer and Finder both list a name led by one after the numbers and
+// before the letters, and among themselves roughly by value: "¼" before
+// "½" before "¹" before "②" before "⑩". Measured on each such sign of
+// the BMP followed by "x" with Windows' sort tables (under Wine) and
+// ICU's: the order below keeps every pair of the 19,557 on which the two
+// agree. Where they don't (Windows puts "¹" before "⑴" and "⑩" after
+// "⑨"; ICU, reading "⑴" as "(1)" and "⑩" as "1" "0", the other way
+// round), it goes by value, as Windows does.
+//
+// Roman numerals written as one sign ("Ⅰ" ... "Ⅻ") too, by value, as
+// Windows lists them: "Episode Ⅰ" to "Episode Ⅻ" play in order. ICU
+// reads "Ⅸ" as the letters "IX", before "Ⅴ" and after "Apple"; the two
+// agree only that "Ⅱ Part" comes before "Show".
+//
+// Not every number sign: those that Explorer or Finder file with the
+// letters of their script stay letters, as before ("ᛮ", a runic numeral,
+// "㊀", a circled CJK one; "〸", Hangzhou thirty, and Bamum and Khmer
+// numerals, where the two differ). Malayalam's fraction signs ("൘", 1/160)
+// count for nothing, as in Windows (sortUnits()).
+//
+// The value of a sign whose value Qt doesn't give (digitValue() is the
+// value of a single digit alone, and "⑩" decomposes to "10" but "❿" to
+// nothing), from Unicode's tables. `late` puts a sign after the others of
+// the same value (Tibetan's half digits, as in Windows); `tier` after all
+// signs of a lower one, as Windows lists them: the Bengali currency
+// numerators, then "⅟", then the Roman numerals ("Ⅰ" ... "Ⅿ", "ↀ").
+struct SignRun
+{
+    char16_t first;
+    char16_t last;
+    int numerator;     // of the first's value
+    int denominator;
+    int step;          // numerator to add for each next sign
+    int late = 0;
+    int tier = 0;
+};
+constexpr SignRun kSignValues[] = {
+    {0x09f4, 0x09f9, 0, 1, 0, 0, 1},       // ৴ - ৹ Bengali currency numerators
+    {0x0b72, 0x0b74, 1, 4, 1},             // ୲ - ୴ Oriya ¼ ½ ¾
+    {0x0b75, 0x0b77, 1, 16, 1},            // ୵ - ୷ Oriya 1/16 1/8 3/16
+    {0x0bf0, 0x0bf0, 10, 1, 0},            // ௰ ௱ ௲ Tamil 10 100 1000
+    {0x0bf1, 0x0bf1, 100, 1, 0},
+    {0x0bf2, 0x0bf2, 1000, 1, 0},
+    {0x0c78, 0x0c78, 0, 1, 0},             // ౸ - ౾ Telugu fraction digits
+    {0x0c79, 0x0c7b, 1, 1, 1},
+    {0x0c7c, 0x0c7e, 1, 1, 1},
+    {0x0d70, 0x0d70, 10, 1, 0},            // ൰ ൱ ൲ Malayalam 10 100 1000
+    {0x0d71, 0x0d71, 100, 1, 0},
+    {0x0d72, 0x0d72, 1000, 1, 0},
+    {0x0d73, 0x0d75, 1, 4, 1},             // ൳ - ൵ Malayalam ¼ ½ ¾
+    {0x0f2a, 0x0f32, 1, 2, 2, 1},          // ༪ - ༲ Tibetan ½ 1½ ... 8½
+    {0x0f33, 0x0f33, -1, 2, 0},            // ༳ Tibetan -½
+    {0x1372, 0x137a, 10, 1, 10},           // ፲ - ፺ Ethiopic 10 - 90
+    {0x137b, 0x137b, 100, 1, 0},           // ፻ ፼ Ethiopic 100 10000
+    {0x137c, 0x137c, 10000, 1, 0},
+    {0x2160, 0x216b, 1, 1, 1, 0, 3},       // Ⅰ - Ⅻ Roman 1 - 12
+    {0x216c, 0x216c, 50, 1, 0, 0, 3},      // Ⅼ Ⅽ Ⅾ Ⅿ Roman 50 100 500 1000
+    {0x216d, 0x216d, 100, 1, 0, 0, 3},
+    {0x216e, 0x216e, 500, 1, 0, 0, 3},
+    {0x216f, 0x216f, 1000, 1, 0, 0, 3},
+    {0x2170, 0x217b, 1, 1, 1, 0, 3},       // ⅰ - ⅻ
+    {0x217c, 0x217c, 50, 1, 0, 0, 3},      // ⅼ ⅽ ⅾ ⅿ
+    {0x217d, 0x217d, 100, 1, 0, 0, 3},
+    {0x217e, 0x217e, 500, 1, 0, 0, 3},
+    {0x217f, 0x217f, 1000, 1, 0, 0, 3},
+    {0x2180, 0x2180, 1000, 1, 0, 0, 3},    // ↀ ↁ ↂ Roman 1000 5000 10000
+    {0x2181, 0x2181, 5000, 1, 0, 0, 3},
+    {0x2182, 0x2182, 10000, 1, 0, 0, 3},
+    {0x2185, 0x2185, 6, 1, 0},             // ↅ ↆ Roman 6, 50
+    {0x2186, 0x2186, 50, 1, 0},
+    {0x2187, 0x2187, 50000, 1, 0, 0, 3},   // ↇ ↈ Roman 50000 100000
+    {0x2188, 0x2188, 100000, 1, 0, 0, 3},
+    {0x24eb, 0x24f4, 11, 1, 1},            // ⓫ - ⓴ 11 - 20
+    {0x24fe, 0x24fe, 10, 1, 0},            // ⓾ ❿ ➉ ➓ 10
+    {0x277f, 0x277f, 10, 1, 0},
+    {0x2789, 0x2789, 10, 1, 0},
+    {0x2793, 0x2793, 10, 1, 0},
+    {0x2cfd, 0x2cfd, 1, 2, 0},             // ⳽ Coptic ½
+    {0x3007, 0x3007, 0, 1, 0},             // 〇 ideographic zero
+    {0x3021, 0x3029, 1, 1, 1},             // 〡 - 〩 Hangzhou 1 - 9
+    {0x3248, 0x324f, 10, 1, 10},           // ㉈ - ㉏ 10 - 80 on a square
+    {0xa830, 0xa832, 1, 4, 1},             // ꠰ - ꠲ North Indic ¼ ½ ¾
+    {0xa833, 0xa835, 1, 16, 1},            // ꠳ - ꠵ North Indic 1/16 1/8 3/16
+};
+
+struct SignOrder
+{
+    int tier = -1;     // -1: not a number sign
+    double value = 0;
+    int late = 0;
+    char16_t code = 0;
+    bool operator<(const SignOrder &o) const
+    {
+        return std::tie(tier, value, late, code) < std::tie(o.tier, o.value, o.late, o.code);
+    }
+};
+
+// Where the number sign u sorts among the others; tier -1 for any other
+// character.
+SignOrder signOrder(char16_t u)
+{
+    const QChar c(u);
+    if (c.category() != QChar::Number_Other && c.category() != QChar::Number_Letter)
+        return {};
+    for (const SignRun &run : kSignValues) {
+        if (u >= run.first && u <= run.last)
+            return {run.tier, double(run.numerator + (u - run.first) * run.step) / run.denominator, run.late, u};
+    }
+    if (c.digitValue() >= 0)   // "²", "①", "₃", "❶", "፩"
+        return {0, double(c.digitValue()), 0, u};
+    switch (c.decompositionTag()) {
+    case QChar::Super:
+    case QChar::Sub:
+    case QChar::Circle:
+    case QChar::Compat:
+    case QChar::Fraction:
+        break;
+    default:
+        return {};
+    }
+    // "⑩" is "10", "⑴" "(1)", "⒈" "1.", "¼" "1⁄4", "⅟" "1⁄".
+    QString parts = c.decomposition();
+    if (parts.startsWith(u'(') && parts.endsWith(u')'))
+        parts = parts.mid(1, parts.size() - 2);
+    else if (parts.endsWith(u'.'))
+        parts.chop(1);
+    const qsizetype slash = parts.indexOf(QChar(0x2044));
+    const auto number = [](QStringView digits) {
+        int n = 0;
+        for (const QChar d : digits) {
+            if (d.unicode() < u'0' || d.unicode() > u'9' || n > 100000)
+                return -1;
+            n = n * 10 + (d.unicode() - u'0');
+        }
+        return digits.isEmpty() ? -1 : n;
+    };
+    if (slash < 0) {
+        const int n = number(parts);
+        return n < 0 ? SignOrder{} : SignOrder{0, double(n), 0, u};
+    }
+    const int above = number(QStringView(parts).left(slash));
+    if (above < 0)
+        return {};
+    if (slash + 1 == parts.size())   // "⅟", after every value
+        return {2, 0, 0, u};
+    const int below = number(QStringView(parts).mid(slash + 1));
+    return below <= 0 ? SignOrder{} : SignOrder{0, double(above) / below, 0, u};
+}
+
+// The number sign u's place among them, from 1; 0 for any other character.
+char32_t numberSignRank(char16_t u)
+{
+    const QChar::Category category = QChar::category(char32_t(u));
+    if (category != QChar::Number_Other && category != QChar::Number_Letter)
+        return 0;
+    // Built once: every number sign of the BMP, by code, with its place.
+    static const std::vector<std::pair<char16_t, char32_t>> ranks = [] {
+        std::vector<SignOrder> signs;
+        for (char32_t v = 0x80; v < 0x10000; ++v) {
+            const SignOrder order = signOrder(char16_t(v));
+            if (order.tier >= 0)
+                signs.push_back(order);
+        }
+        std::sort(signs.begin(), signs.end());
+        std::vector<std::pair<char16_t, char32_t>> byCode;
+        for (size_t k = 0; k < signs.size(); ++k)
+            byCode.emplace_back(signs[k].code, char32_t(k + 1));
+        std::sort(byCode.begin(), byCode.end());
+        return byCode;
+    }();
+    const auto it = std::lower_bound(ranks.cbegin(), ranks.cend(), std::make_pair(u, char32_t(0)));
+    return it != ranks.cend() && it->first == u ? it->second : 0;
+}
+
 // The units that s[i], neither a digit nor a mark, sorts as, written to
 // `out`: one, or one for each character of a compatibility form of
-// several ("‼"). Returns how many.
+// several ("‼"), or none for a sign that counts for nothing. Returns how
+// many.
 qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
 {
     const QChar c = s.at(i);
@@ -1420,6 +1621,15 @@ qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
         out[0] = letterUnit(parts.at(0).unicode());
         out[1] = letterUnit(parts.at(1).unicode());
         return 2;
+    }
+    if (!symbol) {
+        if (const char32_t rank = numberSignRank(u)) {
+            out[0] = kNumberSignUnit + rank;
+            return 1;
+        }
+        // Malayalam's fraction signs: no unit (see isIgnoredSign()).
+        if (isIgnoredSign(c))
+            return 0;
     }
     const QChar plain = plainForm(c, symbol);
     if (symbol) {
@@ -1482,14 +1692,16 @@ int naturalCompare(const QString &a, const QString &b)
             j = ej;
             continue;
         }
-        // A number sorts after a space or symbol, before a letter.
+        // A number sorts after a space or symbol, before a number sign
+        // ("½") or a letter.
         char32_t ua[kMaxUnits] = {kNumberUnit};
         char32_t ub[kMaxUnits] = {kNumberUnit};
         const qsizetype na = da ? 1 : sortUnits(a, i, ua);
         const qsizetype nb = db ? 1 : sortUnits(b, j, ub);
         if (na != 1 || nb != 1) {
-            // A form of several characters ("‼", "™"): rare enough to
-            // compare the two names' keys whole.
+            // A form of several characters ("‼", "™"), or a sign that
+            // counts for nothing ("൘"): rare enough to compare the two
+            // names' keys whole.
             const int byKey = naturalSortKey(a).compare(naturalSortKey(b));
             return byKey != 0 ? (byKey < 0 ? -1 : 1) : naturalTieCompare(a, b);
         }
@@ -1498,9 +1710,12 @@ int naturalCompare(const QString &a, const QString &b)
         ++i;
         ++j;
     }
-    while (i < a.size() && isMark(a.at(i)))
+    // What is left of the longer name counts only if the key gives it a
+    // unit: an accent or an ignored sign at the end doesn't ("X൘" and "x"
+    // differ only in text, as their keys are the same).
+    while (i < a.size() && countsForNothing(a.at(i)))
         ++i;
-    while (j < b.size() && isMark(b.at(j)))
+    while (j < b.size() && countsForNothing(b.at(j)))
         ++j;
     if (i < a.size())
         return 1;
@@ -1551,10 +1766,10 @@ bool naturalLess(const QString &a, const QString &b)
 //    leading zeros (one digit at least), then each digit's value (0-9);
 //  - any other character gives its sortUnits() (one, or one for each
 //    character a form like "‼" stands for): a space's or symbol's are
-//    below kNumberUnit, a letter's above it.
+//    below kNumberUnit, a number sign's ("½") and a letter's above it.
 // Keys equal up to a token start the same kind of token, so a number's
 // length meets the other number's length, a digit meets a digit, and a
-// number comes after any symbol and before any letter, as in
+// number comes after any symbol and before any number sign or letter, as in
 // naturalCompare(). A name whose tokens run out first is the smaller, as
 // there. Each unit is a char32_t, so a letter never meets a number's
 // marker or length by accident.
