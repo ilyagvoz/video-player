@@ -27,4 +27,18 @@ void mark(const char *step, const QString &detail);
 void awaitPicture();
 void pictureDrawn();
 
+/// Windows: the extended-length form ("\\?\C:\...", "\\?\UNC\server\share\...")
+/// of `fullPath`, a full path as GetFullPathNameW gives it; a path already in
+/// that form, or a device path ("\\.\..."), comes back as it is. begin()
+/// opens the log by this form, as QFile did, so a log path longer than 260
+/// characters opens too (the app declares no long-path awareness). Plain
+/// text, so tests check it on every system.
+QString extendedLengthPath(const QString &fullPath);
+
+#ifdef Q_OS_WIN
+/// The path begin() hands CreateFileW for `path` (VP_STARTUP_LOG): made full
+/// by GetFullPathNameW, then in its extended-length form.
+QString windowsOpenPath(const QString &path);
+#endif
+
 } // namespace startuptrace
