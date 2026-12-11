@@ -79,7 +79,8 @@ in the dialog's file-type list.
   the window: put it on half the screen, and every video, small or huge, is
   scaled to fill that window. The window comes back at the
   same size and place the next time the player starts (moved back onto the
-  screen if that monitor is gone). If you'd rather have every video as large
+  screen if that monitor is gone), with the playlist open or closed as you
+  left it, so the picture comes back at its size too. If you'd rather have every video as large
   as it fits, turn on "Fit Every Video Automatically" in the right-click menu
   (off by default; remembered): then, as a video starts, the window takes the
   largest size with no black bars, as if you pressed Fit.

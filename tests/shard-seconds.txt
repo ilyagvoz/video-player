@@ -260,6 +260,7 @@ tst_window_size coverArtStaysThroughSeeksAndLoops 2.90
 tst_window_size automaticFitThroughAPlaylist 2.87
 tst_window_size automaticFitTurnedOffKeepsTheSize 2.82
 tst_window_size lateRestoreIsFittedAgain 2.78
+tst_window_size playlistComesBackAsLeft 1.95
 tst_window_size automaticFitAcrossRestarts 1.66
 tst_window_size resolutionChangeMidFile 1.45
 tst_window_size playlistOfTurnedAndPlainVideo 1.41
