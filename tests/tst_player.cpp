@@ -276,22 +276,33 @@ QString shownTransfer(MpvPlayer &player)
     return player.getMpvProperty(QStringLiteral("video-out-params/gamma")).toString();
 }
 
-// The colour tests: libmpv before 0.38 keeps the colours it first showed a
-// picture with when only the colours change, and its "format" filter has
-// none of the brightness options (max_cll, max_fall) that the app gives an
-// HDR10 file without colour tags (playback::untaggedHdr10Filter()), so there
-// the app sets no such filter (playback::formatFilterTakesHdrData()). Ubuntu 24.04 (Linux CI) has 0.37; the
-// Windows and macOS builds have newer. Those tests skip there, and say why.
-bool showsColourChanges(MpvPlayer &player)
+// Whether this libmpv is a 0.x older than 0.`minor` (an unknown version is
+// taken as new, as the app does).
+bool mpvBefore(MpvPlayer &player, int minor)
 {
     const QString version = player.getMpvProperty(QStringLiteral("mpv-version")).toString();
     const QRegularExpressionMatch v = QRegularExpression(QStringLiteral("(\\d+)\\.(\\d+)")).match(version);
-    return !(v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 38);
+    return v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < minor;
 }
-#define VP_NEEDS_COLOUR_CHANGES(player)                                                                \
-    do {                                                                                               \
-        if (!showsColourChanges(player))                                                               \
-            VP_SKIP("this mpv keeps the colours it first showed (colour changes came with mpv 0.38)"); \
+
+// libmpv's "format" filter has the brightness options (min-luma, max-luma,
+// max_cll, max_fall) that the app gives an HDR10 file without colour tags
+// (playback::untaggedHdr10Filter()) from 0.41 on; before that it refuses
+// the filter, so the app sets none (playback::formatFilterTakesHdrData()).
+// Worked out here on its own, from mpv's source, not by asking the app.
+// Such an mpv also shows a change of colours alone from file to file (mpv
+// before 0.38 kept the first file's). Ubuntu 24.04 (Linux CI) has 0.37; the
+// Windows and macOS builds have newer. Tests that need the filter skip on
+// older mpv, and say why.
+bool takesHdrDataFilter(MpvPlayer &player)
+{
+    return !mpvBefore(player, 41);
+}
+#define VP_NEEDS_HDR_DATA_FILTER(player)                                                                     \
+    do {                                                                                                     \
+        if (!takesHdrDataFilter(player))                                                                     \
+            VP_SKIP("this mpv refuses the colour filter for untagged HDR10 (its HDR data options came with " \
+                    "mpv 0.41)");                                                                            \
     } while (false)
 
 // Plays the HDR10 clip whose colour tags were lost, paused, with the answers
@@ -4738,7 +4749,7 @@ private slots:
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         const QString sdr = media("hdr_sdr_control.mp4");
         untaggedHdrAnswerAfter(
             player, [&] { player.load(sdr); }, [&] { return holdmpv::untilPlaying(player, sdr, 100); });
@@ -4757,7 +4768,7 @@ private slots:
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         untaggedHdrAnswerAfter(
             player, [&] { player.stop(); },
             // mpv says idle as it takes the stop, before it has closed the
@@ -4787,7 +4798,7 @@ private slots:
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
         player.load(media("hdr_pq_untagged.mkv"));
         QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
@@ -4842,7 +4853,7 @@ private slots:
         }
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         player.pause();
         player.load(path);
         QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
@@ -4854,13 +4865,14 @@ private slots:
         QCOMPARE(player.videoSize(), shown);
     }
 
-    /// libmpv before 0.38 refuses the colour filter of an untagged HDR10
-    /// file (its "format" filter has no brightness options: max-luma,
-    /// max_cll, max_fall), and mpv 0.37 then frees the refused filter's
-    /// settings twice when the next file starts: the player crashed now and
-    /// then on Next from one such file to another (seen walking a folder of
-    /// the test clips). There the app leaves the file's colours to mpv, as
-    /// they would show anyway; newer mpv gets the filter (the tests above).
+    /// libmpv before 0.41 refuses the colour filter of an untagged HDR10
+    /// file (its "format" filter has no brightness options: min-luma,
+    /// max-luma, max_cll, max_fall), with an error line for each file, and
+    /// mpv 0.37 then frees the refused filter's settings twice when the next
+    /// file starts: the player crashed now and then on Next from one such
+    /// file to another (seen walking a folder of the test clips). There the
+    /// app leaves the file's colours to mpv, as they would show anyway;
+    /// newer mpv gets the filter (the tests above), and takes it.
     void untaggedHdrColoursLeftToAnMpvThatRefusesThem()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -4870,7 +4882,7 @@ private slots:
             if (text.contains(QLatin1String("Creating filter 'format' failed")))
                 refused = true;
         });
-        const bool takesFilter = showsColourChanges(player);
+        const bool takesFilter = takesHdrDataFilter(player);
         QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
         const QString files[] = {media("hdr_pq_untagged_pixelcrop.mkv"), media("hdr_pq_untagged_wide_pixelcrop.mkv")};
         for (int round = 0; round < 6; ++round) {

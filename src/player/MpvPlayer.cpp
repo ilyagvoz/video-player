@@ -2315,7 +2315,7 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
         return;
     const quint64 generation = m_fileGeneration;
     m_colourCheckedGeneration = generation;
-    // An mpv that refuses the filter (before 0.38) shows the same picture
+    // An mpv that refuses the filter (before 0.41) shows the same picture
     // without it, and 0.37 crashed on the next file after a refused one
     // (playback::formatFilterTakesHdrData()).
     if (!m_formatFilterTakesHdrData || playback::untaggedHdr10Filter(decoderParams, false).isEmpty())
