@@ -24,8 +24,14 @@ what Finder makes of it. So this:
 Prints "ok: ..." and exits 0 when the copy is offered for every listed type
 and none of the three; prints "error: ..." lines and exits 1 when not. Prints
   not tested: Finder's Open With list: the whole check (<why>)
-and exits 0 when it couldn't ask: Launch Services doesn't know this copy,
-lists another copy of the app in its place, or osascript failed.
+and exits 0 when it couldn't ask: Launch Services doesn't know this copy
+(lsregister's own exit code doesn't decide that), lists another copy of the
+app in its place for every type, or osascript failed. When it lists another
+copy (one in Applications, or the build folder's) in this one's place for
+some types only, those types get a line of their own,
+  not tested: Finder's Open With list: <n> of its <m> types (...)
+and the others are checked as above: Finder still offers Video Player for
+them, and which copy it names is Launch Services' choice.
 
 VP_OSASCRIPT, VP_LSREGISTER: the programs to use (stand-ins in the Linux
 test, tests/packaging/open_with_test_test.py).
@@ -123,11 +129,15 @@ def main():
         name = f"sample.{ext}"
         open(os.path.join(work, name), "wb").close()
         names[ext] = name
+    # lsregister's own exit code doesn't decide: on some macOS versions it
+    # reports a Spotlight error for a copy it registers anyway, and the
+    # smoke test has already started this copy, which can register it too.
+    # What decides is whether Launch Services knows this copy (below).
     registered = subprocess.run([LSREGISTER, "-f", app_dir], capture_output=True, text=True)
+    reg_note = "" if registered.returncode == 0 else (
+        f"; lsregister -f exited {registered.returncode}: "
+        + (registered.stderr or registered.stdout).strip()[-200:])
     try:
-        if registered.returncode != 0:
-            return not_tested(f"lsregister -f exited {registered.returncode}: "
-                              + (registered.stderr or registered.stdout).strip()[-200:])
         try:
             r = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-", bundle_id]
                                + [os.path.join(work, names[e]) for e in exts + MUST_NOT],
@@ -146,7 +156,7 @@ def main():
     copies = [p for p, _ in got.get("@bundle", [])]
     if app not in copies:
         return not_tested(f"Launch Services doesn't know this copy at {app}; it knows "
-                          + (", ".join(copies) or "none"))
+                          + (", ".join(copies) or "none") + reg_note)
     missing, other_copy, wrong = [], [], []
     for ext in exts:
         apps = got.get(names[ext])
@@ -159,18 +169,28 @@ def main():
     for ext in MUST_NOT:
         if any(p == app for p, _ in got.get(names[ext], [])):
             wrong.append(f".{ext}")
-    if other_copy and not missing and len(other_copy) == len(exts):
+    if other_copy and not missing and not wrong and len(other_copy) == len(exts):
         return not_tested("Launch Services lists another copy of Video Player in this one's place: "
                           + other_copy[0])
-    ok = not missing and not other_copy and not wrong
-    if missing or other_copy:
-        print(f"error: Finder doesn't offer Video Player for {len(missing) + len(other_copy)} of its "
-              f"{len(exts)} types: {' '.join(missing + other_copy)}", file=sys.stderr)
+    # A type for which Finder lists another copy of Video Player (one already
+    # in Applications, or the build folder's) in this one's place still
+    # offers Video Player; which copy Launch Services picks is its own
+    # choice, so those types are not tested, never failed.
+    ok = not missing and not wrong
+    if missing:
+        print(f"error: Finder doesn't offer Video Player for {len(missing)} of its "
+              f"{len(exts)} types: {' '.join(missing)}", file=sys.stderr)
     if wrong:
         print(f"error: Finder offers Video Player for types it can't play: {' '.join(wrong)}", file=sys.stderr)
-    if ok:
+    if ok and not other_copy:
         print(f"ok: Finder offers Video Player for all {len(exts)} of its types, among them .mp4 .mov .mp3 "
               f".m4a .mkv, and not for {' '.join('.' + e for e in MUST_NOT)}")
+    elif ok:
+        print(f"ok: Finder offers this copy of Video Player for {len(exts) - len(other_copy)} of its "
+              f"{len(exts)} types, and not for {' '.join('.' + e for e in MUST_NOT)}")
+    if other_copy:
+        print(f"not tested: {CHECK}: {len(other_copy)} of its {len(exts)} types (Launch Services lists another "
+              f"copy of Video Player for them in this one's place: {' '.join(other_copy)})"[:600])
     return 0 if ok else 1
 
 
