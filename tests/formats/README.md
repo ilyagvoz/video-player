@@ -120,7 +120,7 @@ small, so they add about 45 s to the run):
 | H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV and MP4 cut off halfway (play to the cut, say "ended early") |
 | VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index, MP4 with its first 4 KB destroyed, empty file (refused with a message) |
 | DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1, MIDI (played by the app's own synthesizer), tracker music (.mod, through libopenmpt; written byte by byte, as FFmpeg can't make one) | |
-| Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4 |
+| Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4; raw Dirac / VC-2 (.drc, 30 fps; FFmpeg stamps its pictures with wrong times, so the app plays them at its header's rate) |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
 
 Newest formats (what cameras, phones and streaming use today; 1 s each,

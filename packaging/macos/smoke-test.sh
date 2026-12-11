@@ -25,8 +25,8 @@
 #
 # Then open-with-test.py asks Launch Services which types Finder's Open With
 # offers the installed app for: every type its Info.plist lists, and none of
-# .m4p .aa .aax .drc (copy-protected iTunes music, Audible audiobooks, raw
-# Dirac), which it can't play. It prints a "not tested:" line instead when
+# .m4p .aa .aax (copy-protected iTunes music, Audible audiobooks), which it
+# can't play. It prints a "not tested:" line instead when
 # it can't ask.
 #
 # Last, finder-open-test.sh opens the first media file in the installed app

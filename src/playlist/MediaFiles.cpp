@@ -29,10 +29,7 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
     // Never destroyed: a folder scan still running on its own thread while
     // the app quits may read it after static objects are gone.
     static const QSet<QString> &video = *new QSet<QString>{
-        // Not raw Dirac (.drc): mpv gives its frames no times and ends the
-        // file at once, on every engine the app ships (11 December 2026);
-        // tests/packaging/check_file_types.py keeps it out.
-        "3g2", "3gp", "3gp2", "3gpp", "amv", "asf", "avi", "bik", "divx", "dv",
+        "3g2", "3gp", "3gp2", "3gpp", "amv", "asf", "avi", "bik", "divx", "drc", "dv",
         "dvr-ms", "evo", "f4v", "flv", "h264", "h265", "hevc", "m1v", "m2t", "m2ts",
         "m2v", "m4v", "mjpeg", "mjpg", "mk3d", "mkv", "mov", "mp2v", "mp4", "mp4v",
         "mpe", "mpeg", "mpg", "mpv", "mts", "mxf", "nsv", "nut", "ogm", "ogv", "qt",

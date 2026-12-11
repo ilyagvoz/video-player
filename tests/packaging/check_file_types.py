@@ -96,11 +96,12 @@ def app_extensions():
 # a sample of every offered type with the Windows build under Wine
 # (scripts/wine/check-wine.py) and with the Mac's engine pins
 # (packaging/macos/build-libmpv.sh) built on Linux.
-ENGINES_CANT_PLAY = {
-    # raw Dirac: FFmpeg decodes its frames, but mpv (0.37 to 0.42 and later)
-    # gives them no times, drops them all and ends the file at once
-    "drc": "raw Dirac video",
-}
+# None today. Raw Dirac (.drc) was here: FFmpeg decodes its frames, but
+# stamps them with times that mpv (0.37 to 0.42 and later) dropped them all
+# for, ending the file at once. The app now plays it frame by frame at the
+# rate its header states (src/player/LocalStreams.h, isRawDirac()), and the
+# format test plays a sample.
+ENGINES_CANT_PLAY = {}
 
 
 # Offered types the format test has no sample of, each played to its end

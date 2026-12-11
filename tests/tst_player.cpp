@@ -3545,6 +3545,104 @@ private slots:
         QVERIFY2(furthest > 0.85, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
     }
 
+    // Raw Dirac (.drc: Dirac or SMPTE VC-2 pictures with no container, as
+    // the BBC's tools and FFmpeg's VC-2 encoder write them). FFmpeg stamps
+    // each picture with its number but counts in 1/1,200,000 s, so mpv
+    // dropped every picture and ended the file at once, on Ubuntu's mpv
+    // and on the Windows and Mac engines alike. The app reads the rate the
+    // stream's sequence header states (LocalStreams.h, rawDiracFrameRate()),
+    // and mpv plays the pictures one after another at that rate, their
+    // times ignored.
+    void rawDiracFrameRateIsReadFromItsHeader_data()
+    {
+        QTest::addColumn<QByteArray>("head");
+        QTest::addColumn<double>("rate");
+        // The first parse units FFmpeg's VC-2 encoder wrote, at these rates.
+        QTest::newRow("24000/1001") << QByteArray::fromHex("42424344000000001c000000007087001823bf1515001aa889c95ffc")
+                                    << 24000.0 / 1001;
+        QTest::newRow("25") << QByteArray::fromHex("424243440000000018000000007087001823bf449c95ffc0") << 25.0;
+        QTest::newRow("50") << QByteArray::fromHex("424243440000000018000000007087001823bf4167257ff0") << 50.0;
+        QTest::newRow("12.5") << QByteArray::fromHex("424243440000000018000000007087001823bf44bc95ffc0") << 12.5;
+        QTest::newRow("7, as a fraction of its own")
+            << QByteArray::fromHex("424243440000000017000000007087001823bf027257ff") << 7.0;
+        // No rate of its own: its base video format's (720p at 60000/1001,
+        // format 9 of the specification's table 10.1), written by hand.
+        QTest::newRow("720p60, its base format's") << QByteArray::fromHex("4242434400000000110000000070844801")
+                                                   << 60000.0 / 1001;
+        // A padding unit first (parse code 0x30, 13 bytes): the sequence
+        // header is the next one.
+        QTest::newRow("after padding")
+            << QByteArray::fromHex("42424344300000000d00000000"
+                                   "424243440000000018000000007087001823bf4167257ff0")
+            << 50.0;
+        // No header to read: another format, cut short, a unit that points
+        // nowhere, a base video format the specification doesn't have.
+        QTest::newRow("not Dirac") << QByteArray::fromHex("000000186674797069736f6d") << 0.0;
+        QTest::newRow("cut short") << QByteArray::fromHex("424243440000000018000000007087") << 0.0;
+        QTest::newRow("next unit at 0") << QByteArray::fromHex("42424344300000000000000000") << 0.0;
+        QTest::newRow("unknown base format")
+            << QByteArray::fromHex("4242434400000000180000000070870018ff") << 0.0;
+    }
+
+    void rawDiracFrameRateIsReadFromItsHeader()
+    {
+        QFETCH(QByteArray, head);
+        QFETCH(double, rate);
+        QCOMPARE(localstreams::rawDiracFrameRate(head), rate);
+    }
+
+    void rawDiracPlaysEveryPictureAtItsRate()
+    {
+        const QString path = media("dirac_64x36_30fps.drc");   // 30 pictures, 30 a second
+        QVERIFY(localstreams::isRawDiracFileName(path));
+        double rate = 0;
+        QVERIFY(localstreams::isRawDirac(path, &rate));
+        QCOMPARE(rate, 30.0);
+        const localstreams::Route route = localstreams::routeFor(path);
+        QVERIFY(route.ignoreTimes);
+        QCOMPARE(route.frameRate, 30.0);
+        QVERIFY(route.url.isEmpty());
+        // Another file named .drc is opened as it is.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mp4 = dir.filePath(QStringLiteral("not dirac.DRC"));
+        QVERIFY(QFile::copy(media("clip_160x90.mp4"), mp4));
+        QVERIFY(localstreams::isRawDiracFileName(mp4));
+        QVERIFY(!localstreams::isRawDirac(mp4));
+        QVERIFY(!localstreams::routeFor(mp4).ignoreTimes);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        double furthest = -1;
+        connect(&player, &MpvPlayer::positionChanged, this, [&](double s) { furthest = std::max(furthest, s); });
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("dirac"), kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("correct-pts")).toBool(), false);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("container-fps")).toDouble(), 30.0);
+        // No length and no seek, like the other raw streams
+        // (fileThatCantSeekPlaysOnThroughASeek).
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // The last picture shows at 29/30 s: at mpv's own guess of 25 a
+        // second it would at 1.16 s, and with the file's own times at 0.
+        QVERIFY2(furthest > 0.8 && furthest < 1.0, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
+
+        // The next file plays by its times again.
+        loaded.clear();
+        player.load(media("clip_160x90.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("correct-pts")).toBool(), true);
+        QVERIFY(player.getMpvProperty(QStringLiteral("container-fps")).toDouble() != 30.0);
+        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek(), kTimeoutMs);
+        player.stop();
+    }
+
     // Raw Motion JPEG for the tests below: `pictures` of the pictures in
     // tests/data, one after another, as a camera writes them.
     static QByteArray motionJpeg(const QList<QPair<QByteArray, int>> &pictures)
