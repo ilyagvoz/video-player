@@ -124,19 +124,37 @@ bool movedInsideByHiddenFrame(const QRect &asked, const QRect &restored, const Q
 /// them instead (openbox: 1 px each side). Each side moves in only by what
 /// its border lacks: a side with a pixel of room before the edge keeps its
 /// place (openbox, after a Fit with the playlist open on a 1920-wide
-/// screen: QRect(0,201 1919x678) came back as QRect(1,201 1918x678)).
-/// True if `restored` is `asked` made narrower so: `asked` came within
-/// kSlack of both side edges of the free area, each side moved in by 0 to
-/// kSlack, at least one by 1 or more, and none moved out. Its top and
-/// bottom stay put.
+/// screen: QRect(0,201 1919x678) came back as QRect(1,201 1918x678); a
+/// window the whole 1920 wide came back 1 px in on both sides).
+/// True if `restored` is `asked` made narrower so: each side moved in by
+/// exactly what a kBorder-wide border lacks between `asked` and that side's
+/// edge of the free area (none where it has the room), at least one side
+/// moved, and its top and bottom stay put. So a slip of ours of 2 px or
+/// more, or of 1 px on a side that had room, fails.
 bool shrunkAcrossByHiddenFrame(const QRect &asked, const QRect &restored, const QRect &available)
 {
-    constexpr int kSlack = 3;   // side borders are thin: openbox's are 1 px
+    static constexpr int kBorder = 1;   // openbox's side borders; every squeeze seen under Wine is 1 px a side
+    // What the border lacks where `room` pixels lie between the window and the edge.
+    const auto lacks = [](int room) { return room >= kBorder ? 0 : room <= 0 ? kBorder : kBorder - room; };
     const int inLeft = restored.left() - asked.left();
     const int inRight = asked.right() - restored.right();
-    return inLeft >= 0 && inLeft <= kSlack && inRight >= 0 && inRight <= kSlack && inLeft + inRight >= 1
-        && restored.top() == asked.top() && restored.bottom() == asked.bottom()
-        && asked.left() - available.left() <= kSlack && available.right() - asked.right() <= kSlack;
+    return inLeft + inRight >= 1
+        && inLeft == lacks(asked.left() - available.left())
+        && inRight == lacks(available.right() - asked.right())
+        && restored.top() == asked.top() && restored.bottom() == asked.bottom();
+}
+
+/// Under Wine with a Linux window manager running (the Wine runners'
+/// openbox), whose frame the Windows program can't see. The program can't
+/// see the window manager either, so whoever starts one beside Wine says so
+/// by setting VP_WINE_WINDOW_MANAGER to its name (scripts/wine). Unset or
+/// empty: no window manager, and Wine puts every window exactly where it is
+/// asked, so the allowances for that frame (movedInsideByHiddenFrame(),
+/// shrunkAcrossByHiddenFrame()) are off. Never on a real PC, nor on Linux
+/// or the Mac (runsUnderWine()).
+bool wineWindowManagerRuns()
+{
+    return runsUnderWine() && !qEnvironmentVariable("VP_WINE_WINDOW_MANAGER").isEmpty();
 }
 
 bool isBlack(QRgb c)
@@ -2542,14 +2560,14 @@ private:
                      qPrintable(QStringLiteral("%1 after %2").arg(describe(restored), describe(fit.geometry))));
             QVERIFY(qAbs(double(restored.width()) / restored.height()
                          - double(fit.geometry.width()) / fit.geometry.height()) < 0.01);
-        } else if (runsUnderWine()
+        } else if (wineWindowManagerRuns()
                    && movedInsideByHiddenFrame(fit.geometry, restored, m_window->screen()->availableGeometry())) {
             // Wine's window manager, not the app (see movedInsideByHiddenFrame()).
             // The third start in fitIsRememberedAcrossRestarts() shows that
             // it doesn't add up.
             qInfo("Under Wine: Linux's window manager moved the new window from %d,%d to %d,%d, inside the free area",
                   fit.geometry.x(), fit.geometry.y(), restored.x(), restored.y());
-        } else if (wineShrink && runsUnderWine()
+        } else if (wineShrink && wineWindowManagerRuns()
                    && shrunkAcrossByHiddenFrame(fit.geometry, restored, m_window->screen()->availableGeometry())) {
             qInfo("Under Wine: Linux's window manager made the new window %s, not %s, to fit its side borders"
                   " in the free area",
@@ -2682,7 +2700,7 @@ private:
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
-        if (wineFrame && runsUnderWine()) {
+        if (wineFrame && wineWindowManagerRuns()) {
             const QRect available = m_window->screen()->availableGeometry();
             const auto placed = [&] {
                 const QRect now = m_window->geometry();
