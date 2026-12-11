@@ -89,6 +89,21 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   menu bar), minus the frame that shows (title bar and borders), minus any
   part of the window that is not video (a menu bar inside the window, a
   docked control bar). Controls that overlay the video take no space.
+- **With the playlist open:** the panel stands beside the picture on the
+  window's right, not over it, so the video area is the window less the
+  panel, and that is what gets the video's shape: the whole picture shows,
+  with no bar, and the window is the picture plus the panel
+  (`FitRequest::sidePanel`). The panel is 300 px wide in a window at least
+  twice as wide, and half the window in a narrower one
+  (`sidePanelWidth()`); Fit makes the window at least 600 px wide, so the
+  panel has its full width there whatever it had before. A picture
+  narrower than 300 px (a tall video on a small screen) gets a window
+  twice its width instead, the panel as wide as the picture. Very wide
+  films on a narrow screen fit across the width the panel leaves, which
+  makes them less tall: under the window's minimum height (150 px) they get
+  a thin bar, as they would in a window that narrow anyway. With the
+  playlist closed Fit is as it was. Closing the panel leaves the window as
+  it is (keep-size), and the picture takes the whole window again.
 - **Size:** the video's shape decides which side limits. A video relatively
   wider than the free space gets the full width; a taller one the full
   height. That side is made as long as possible; the other follows from the
@@ -549,9 +564,12 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
   window's own state event), the change counts as done straight away, so a
   Fit from maximised doesn't wait the 2 s.
 - **Fit** (the control bar's button, **W**, the right-click and macOS menus):
-  - Nothing inside the window counts as chrome: the controls and the
-    playlist float over the video. Chrome is measured as whatever the window holds around
-    the video area, so a menu bar or a docked panel would be counted.
+  - The controls float over the video and count for nothing. Chrome is
+    measured as whatever the window holds around the video widget, so a
+    menu bar would be counted. The open playlist is passed apart, as
+    `FitRequest::sidePanel` (`WindowSizer::setSidePanel()`), because its
+    width depends on the window's: Fit places it at the width it will have
+    in the fitted window.
   - `sourceHeight` comes from mpv's `video-out-params` (`h`, or `w` when the
     video is turned by 90 or 270 degrees): what the video output uses.
   - The minimum size passed is the window's own minimum, at least a

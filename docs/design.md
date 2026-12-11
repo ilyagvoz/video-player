@@ -32,7 +32,7 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 | Token | Value | Used for |
 |---|---|---|
 | window | `#0E0F13` | window background, letterbox area |
-| panel | `#16181E` (94 % opaque over video) | playlist panel |
+| panel | `#16181E` (94 % opaque, over the window background) | playlist panel |
 | surface | `#1F222A` | tooltips, menus, buttons on the empty screen |
 | line | `rgba(255,255,255,0.08)` | separators, panel edge |
 | text | `#ECECEC` | primary text and icons (`#F2F2F2`) |
@@ -46,13 +46,18 @@ Type is the system UI font (Segoe UI on Windows, San Francisco on macOS) at
 
 Layers from bottom to top, all children of the central widget:
 
-1. **Video** (`MpvVideoWidget`) fills the window. Letterbox bars, when the
+1. **Video** (`MpvVideoWidget`) fills the window (beside the playlist panel
+   when it is open). Letterbox bars, when the
    window and video shapes differ, are `window` black.
 2. **Control bar** (`ControlBar`, object name `ControlBar`) overlaid on the
    bottom edge, full width (minus the playlist panel when it is open),
    ~100 px tall including a transparent-to-black gradient so it reads on
    bright video.
-3. **Playlist panel** (`PlaylistPanel`) overlaid on the right edge, 300 px wide.
+3. **Playlist panel** (`PlaylistPanel`) on the right edge, 300 px wide (half
+   the window in a window under 600 px). It stands beside the picture, not
+   over it: while it is open the video widget ends where the panel starts,
+   so the whole picture shows, and Fit sizes that part to the video
+   (docs/sizing.md, rule 2). Opening or closing it never resizes the window.
 4. **Empty-state hint** (centred) when nothing is loaded.
 
 On **Windows** hide the menu bar (it would put a permanent strip above the

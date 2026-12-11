@@ -6,6 +6,7 @@
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
+#include "sizing/WindowSizing.h"
 #include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
@@ -406,7 +407,10 @@ MainWindow::MainWindow(QWidget *parent)
     // The size and place the window had last time (the default size on the
     // first start). This window never resizes itself when a file loads; only
     // the Fit button does (WindowSizer, docs/sizing.md).
-    m_sizer = new WindowSizer(this, m_area, m_player);
+    // The sizer measures what is around the video widget: the open playlist
+    // beside it counts (setSidePanel()).
+    m_sizer = new WindowSizer(this, m_video, m_player);
+    m_sizer->setSidePanel(m_panel->isVisible() ? kPanelWidth : 0);
     m_sizer->restore();
     updatePictureState();
     updateNavigation();
@@ -1753,6 +1757,8 @@ void MainWindow::setPlaylistVisible(bool visible)
 {
     const bool hadFocus = m_panel->isAncestorOf(QApplication::focusWidget());
     m_panel->setVisible(visible);
+    if (m_sizer)
+        m_sizer->setSidePanel(visible ? kPanelWidth : 0);
     m_controls->setPlaylistVisible(visible);
     m_actPlaylist->setChecked(visible);
     layoutOverlays();
@@ -2332,8 +2338,12 @@ void MainWindow::showStoppedList()
 void MainWindow::layoutOverlays()
 {
     const QRect r = m_area->rect();
-    m_video->setGeometry(r);
-    const int panelWidth = m_panel->isVisible() ? std::min(300, r.width() / 2) : 0;
+    // The open playlist stands beside the picture, not over it: the video
+    // widget ends where the panel starts, so the whole picture shows, and
+    // Fit sizes the picture's part of the window to the video
+    // (WindowSizer::setSidePanel()).
+    const int panelWidth = m_panel->isVisible() ? sizing::sidePanelWidth(r.width(), kPanelWidth) : 0;
+    m_video->setGeometry(0, 0, r.width() - panelWidth, r.height());
     const int barHeight = m_controls->sizeHint().height();
     // In a narrow window the controls keep the full width, and the panel
     // stops above them, so play, previous and next stay in reach.
