@@ -587,6 +587,25 @@ if(VP_UI_TESTS)
         set_tests_properties(tst_window_size_small_1.75x PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1600x1000x24"
             TIMEOUT 120 COST 50)
+
+        # The Keyboard Shortcuts list (F1) on a small laptop's screen,
+        # 1366x768 at 125 % (614 logical px tall, where the check of #252
+        # saw its Close button fall off the bottom), and on a 1920x1080 one
+        # at 100 %, under a window manager that frames it: all of it on the
+        # screen, every row in view, Close in reach. About 2 s each.
+        foreach(case "1366x768:1.25" "1920x1080:1")
+            string(REPLACE ":" ";" parts "${case}")
+            list(GET parts 0 screen)
+            list(GET parts 1 scale)
+            set(test "tst_window_keys_${screen}_${scale}x")
+            add_test(NAME ${test}
+                     COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                             $<TARGET_FILE:tst_window> keyboardShortcutsListFitsTheScreen
+                             keyboardShortcutsListEveryKey)
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=${screen}x24"
+                TIMEOUT 120)
+        endforeach()
     endif()
 
     # tst_mixed_folder checks that the window keeps its size through every

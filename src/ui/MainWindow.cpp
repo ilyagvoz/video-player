@@ -19,26 +19,35 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
-#include <QDragEnterEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QDropEvent>
-#include <QFileDialog>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsOpacityEffect>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPropertyAnimation>
+#include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTimer>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWindow>
 
@@ -629,7 +638,7 @@ void MainWindow::showKeyboardShortcuts()
             return false;
         }
     };
-    QString rows;
+    QStringList rows;
     const auto row = [&rows](const QString &what, const QString &keys) {
         rows += QStringLiteral("<tr><td style=\"padding-right:18px\">%1</td><td><b>%2</b></td></tr>")
                     .arg(what.toHtmlEscaped(), keys.toHtmlEscaped());
@@ -661,9 +670,11 @@ void MainWindow::showKeyboardShortcuts()
     row(tr("Double-click the video"), tr("Fullscreen"));
     row(tr("Mouse wheel over the video"), tr("Volume"));
     // The playlist's own keys, while it has the keyboard (a click in it,
-    // or Tab), from the table that drives them.
-    rows += QStringLiteral("<tr><td colspan=\"2\" style=\"padding-top:8px\"><b>%1</b></td></tr>")
-                .arg(tr("In the playlist").toHtmlEscaped());
+    // or Tab), from the table that drives them. Its heading row is marked,
+    // so a column never ends on it.
+    const QString heading = QStringLiteral("<tr><td colspan=\"2\" style=\"padding-top:8px\"><b>%1</b></td></tr>")
+                                .arg(tr("In the playlist").toHtmlEscaped());
+    rows += heading;
     for (const PlaylistView::KeyHelp &help : PlaylistView::keyHelp()) {
         QStringList keys;
         for (const QKeySequence &key : help.keys)
@@ -671,15 +682,99 @@ void MainWindow::showKeyboardShortcuts()
         row(help.what, keys.join(QStringLiteral(", ")));
     }
 
-    auto *box = new QMessageBox(QMessageBox::NoIcon, tr("Keyboard Shortcuts"),
-                                QStringLiteral("<table>%1</table>").arg(rows), QMessageBox::Close, this);
+    auto *box = new QDialog(this);
     box->setObjectName(QStringLiteral("KeyboardShortcuts"));
-    box->setTextFormat(Qt::RichText);
+    box->setWindowTitle(tr("Keyboard Shortcuts"));
     box->setAttribute(Qt::WA_DeleteOnClose);
     // Not modal: the player goes on taking clicks and keys with the list open.
     box->setWindowModality(Qt::NonModal);
+    auto *page = new QWidget;
+    auto *columns = new QHBoxLayout(page);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(box->fontMetrics().height() * 2);
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName(QStringLiteral("KeyboardShortcutsScroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(page);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::rejected, box, &QDialog::reject);
+    // Return closes it, as it did when the list was a message box.
+    QPushButton *close = buttons->button(QDialogButtonBox::Close);
+    close->setDefault(true);
+    auto *layout = new QVBoxLayout(box);
+    layout->addWidget(scroll, 1);
+    layout->addWidget(buttons);
+
+    // The list is about 780 px tall in one column: taller than a 1366x768
+    // laptop screen at 125 % (614 logical px, less the taskbar), where the
+    // check of #252 saw Close fall off the bottom. So it takes as many
+    // columns (up to three) as it needs to fit the screen it opens on, all
+    // of it in view; only a screen too small even for that scrolls it, and
+    // Close stays in reach below the scrolling part.
+    const auto fill = [&](int count) {
+        while (QLayoutItem *item = columns->takeAt(0)) {
+            delete item->widget();
+            delete item;
+        }
+        const int perColumn = (int(rows.size()) + count - 1) / count;
+        int from = 0;
+        for (int c = 0; c < count && from < rows.size(); ++c) {
+            int to = c == count - 1 ? int(rows.size()) : std::min(int(rows.size()), from + perColumn);
+            if (to < rows.size() && rows.at(to - 1) == heading)
+                --to;   // the heading goes with its rows
+            auto *label = new QLabel(QStringLiteral("<table>%1</table>").arg(rows.mid(from, to - from).join(QString())));
+            label->setObjectName(QStringLiteral("KeyboardShortcutsColumn"));
+            label->setTextFormat(Qt::RichText);
+            label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            columns->addWidget(label, 0, Qt::AlignTop);
+            from = to;
+        }
+        columns->addStretch(1);
+        page->adjustSize();
+        layout->activate();
+    };
+    // The room on the screen the player is on, less the list's own title
+    // bar and edges (not known before it is shown: the player's, or a
+    // usual title bar's, whichever is more).
+    const QScreen *screen = this->screen() ? this->screen() : QGuiApplication::primaryScreen();
+    const QSize frame(std::max(frameGeometry().width() - width(), 16),
+                      std::max(frameGeometry().height() - height(), 48));
+    const QSize room = screen ? screen->availableGeometry().size() - frame : QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    const QMargins margins = layout->contentsMargins();
+    const auto needed = [&] {
+        const QSize content = page->sizeHint();
+        return QSize(content.width() + margins.left() + margins.right(),
+                     content.height() + margins.top() + margins.bottom() + layout->spacing()
+                         + buttons->sizeHint().height());
+    };
+    QSize size;
+    for (int count = 1; count <= 3; ++count) {
+        fill(count);
+        size = needed();
+        if (size.height() <= room.height() || count == 3)
+            break;
+        // Wider than the screen with one more column: stay at this many.
+        fill(count + 1);
+        if (needed().width() > room.width()) {
+            fill(count);
+            break;
+        }
+        fill(count);
+    }
+    size = needed();
+    if (size.height() > room.height())   // scrolls: room for its bar
+        size.rwidth() += scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    if (size.width() > room.width())
+        size.rheight() += scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    box->resize(size.boundedTo(room));
     m_keysBox = box;
     box->show();
+    // In front, with the keyboard, so Return and Esc reach it and not the
+    // player behind (where Return is Fullscreen).
+    box->raise();
+    box->activateWindow();
+    close->setFocus();
 }
 
 QWidget *MainWindow::windowInFront() const

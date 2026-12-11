@@ -6,6 +6,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QDialog>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPersistentModelIndex>
@@ -479,7 +480,7 @@ private:
     QAction *m_actAbout = nullptr;
     QAction *m_actNotices = nullptr;   // third-party licences (Notices)
     QAction *m_actKeys = nullptr;      // Keyboard Shortcuts
-    QPointer<QMessageBox> m_keysBox;
+    QPointer<QDialog> m_keysBox;
     QAction *m_actCloseWindow = nullptr;   // the Mac's File > Close Window
     QAction *m_actMinimize = nullptr;      // the Mac's Window > Minimize
 
