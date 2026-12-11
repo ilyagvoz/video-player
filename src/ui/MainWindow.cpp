@@ -1581,11 +1581,24 @@ void MainWindow::seekBy(double seconds)
     // files, so within a burst the seeks go to keyframes (a picture at each
     // step, docs/seeking.md), and once the key is let go the last one lands
     // exactly: holding Right for ten repeats goes exactly 50 s.
-    const bool burst = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kSeekBurstMs;
+    const bool repeat = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kSeekBurstMs;
+    // A separate press that comes before the last seek is done (a 4K file
+    // with keyframes far apart: an exact seek takes half a second to
+    // seconds) goes to a keyframe first, which shows at once, and the exact
+    // seek follows as soon as that picture is there (MpvPlayer paces them).
+    // As exact seeks alone, each press replaced the one before before it
+    // showed anything, and the picture stood still for as long as the taps
+    // went on (docs/seeking.md). On ordinary files a seek is done well
+    // before the next press, and every press is just exact.
+    const bool overtakes = !repeat && m_player->isSeeking();
     m_seekKeyClock.start();
-    m_player->seekRelative(seconds, !burst);
-    if (burst)
+    m_player->seekRelative(seconds, !repeat && !overtakes);
+    if (repeat) {
         m_seekSettleTimer->start();
+    } else if (overtakes) {
+        m_seekSettleTimer->stop();
+        m_player->finishSeek();
+    }
     showControls();
 }
 
