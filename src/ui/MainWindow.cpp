@@ -1846,6 +1846,11 @@ void MainWindow::playCurrent()
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     m_loadPending = true;
     m_pictureTimer->start();   // the new file's picture is a moment away
+    // Seek keys pressed in the last file: their exact landing was for it
+    // (MpvPlayer::load() drops its seeks), and the first press in this one
+    // is a press of its own, not part of their burst.
+    m_seekSettleTimer->stop();
+    m_seekKeyClock.invalidate();
     m_player->load(path);
     m_player->play();
     updatePictureState();   // a sound file's card goes with it

@@ -943,6 +943,12 @@ void MpvPlayer::endDroppedPreload()
 
 void MpvPlayer::load(const QString &path)
 {
+    // A seek of the last file's that is still running, or waiting behind a
+    // keyframe seek's picture (two quick presses of Right), is that file's:
+    // the playback-restart that ends the running one can come after this
+    // load, and the waiting one would then be sent into the new file, which
+    // started part way in (tst_seek nextRightAfterQuickTapsStartsAtTheStart).
+    resetSeeking();
     if (m_preload.state == PreloadState::Held) {
         if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
             // Taken over as it is: as below, without asking mpv again.
@@ -1148,6 +1154,7 @@ void MpvPlayer::stop()
         endPreloadHold(false);   // stopped with the rest below
     setPictureTrim(QRect());
     m_pictureTrimCheck->stop();
+    resetSeeking();       // nothing waiting is sent once the file is gone (load())
     m_starting = false;   // nothing asked for starts now
     ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
     mpvCommand({QStringLiteral("stop")});
