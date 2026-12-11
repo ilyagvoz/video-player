@@ -1252,7 +1252,22 @@ char32_t unlistedRank(char16_t u)
     case QChar::Separator_Paragraph:
         return afterListed(listedIndex(u' '), u);
     case QChar::Punctuation_Dash:
-        return afterListed(listedIndex(u'\u2014'), u);
+        // The hyphens ("‐", its no-break twin "‑", the Armenian "֊",
+        // Canadian "᐀" and Mongolian "᠆") and the figure dash ("‒")
+        // go after the hyphen-minus and before the en dash, as in both
+        // ("A-B", "A‐B", "A‒B", "A–B"), by their code. All other
+        // dashes ("―", "⸺", "〜") after "—".
+        switch (u) {
+        case 0x058a:
+        case 0x1400:
+        case 0x1806:
+        case 0x2010:
+        case 0x2011:   // as a symbol, plainForm() gives "‐"
+        case 0x2012:
+            return afterListed(listedIndex(u'-'), u);
+        default:
+            return afterListed(listedIndex(u'\u2014'), u);
+        }
     case QChar::Punctuation_Connector:
         return afterListed(listedIndex(u'_'), u);
     case QChar::Punctuation_Open:
@@ -1664,8 +1679,9 @@ int naturalCompare(const QString &a, const QString &b)
         const bool da = a.at(i).isDigit();
         const bool db = b.at(j).isDigit();
         if (da && db) {
-            // Compare the two numbers: skip leading zeros, then the longer
-            // run is the bigger number; equal lengths compare digit by digit.
+            // Compare the two numbers: skip leading zeros (a zero of any
+            // script: "０" in "Ｅｐ ０１" too), then the longer run is the
+            // bigger number; equal lengths compare digit by digit.
             qsizetype ei = i;
             while (ei < a.size() && a.at(ei).isDigit())
                 ++ei;
@@ -1673,10 +1689,10 @@ int naturalCompare(const QString &a, const QString &b)
             while (ej < b.size() && b.at(ej).isDigit())
                 ++ej;
             qsizetype si = i;
-            while (si + 1 < ei && a.at(si) == QLatin1Char('0'))
+            while (si + 1 < ei && a.at(si).digitValue() == 0)
                 ++si;
             qsizetype sj = j;
-            while (sj + 1 < ej && b.at(sj) == QLatin1Char('0'))
+            while (sj + 1 < ej && b.at(sj).digitValue() == 0)
                 ++sj;
             const qsizetype la = ei - si;
             const qsizetype lb = ej - sj;
@@ -1763,7 +1779,8 @@ bool naturalLess(const QString &a, const QString &b)
 // The key is the name as naturalCompare() walks it, one token after another:
 //  - a mark (an accent written as a character of its own) gives nothing;
 //  - a run of digits gives kNumberUnit, the number's length without its
-//    leading zeros (one digit at least), then each digit's value (0-9);
+//    leading zeros (one digit at least; a zero is one of any script, "0",
+//    "０" or "٠"), then each digit's value (0-9);
 //  - any other character gives its sortUnits() (one, or one for each
 //    character a form like "‼" stands for): a space's or symbol's are
 //    below kNumberUnit, a number sign's ("½") and a letter's above it.
@@ -1794,7 +1811,7 @@ std::u32string naturalSortKey(const QString &name)
             while (end < n && name.at(end).isDigit())
                 ++end;
             qsizetype start = i;
-            while (start + 1 < end && name.at(start) == QLatin1Char('0'))
+            while (start + 1 < end && name.at(start).digitValue() == 0)
                 ++start;
             key.push_back(kNumberUnit);
             key.push_back(char32_t(end - start));
