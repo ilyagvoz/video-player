@@ -43,6 +43,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QTreeView>
 #include <QSettings>
@@ -218,6 +220,15 @@ QMenu *rightClickRow(PlaylistView *view, int row)
     QMenu *menu = nullptr;
     QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); }, 2000);
     return menu;
+}
+
+/// The Keyboard Shortcuts list's text: its columns, one after another.
+QString keysListText(const QWidget *list)
+{
+    QString text;
+    for (const QLabel *column : list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn")))
+        text += column->text();
+    return text;
 }
 
 QAction *menuAction(QMenu *menu, const char *name)
@@ -1559,6 +1570,44 @@ private slots:
         QCOMPARE(m_window->playlist()->currentIndex(), current);
     }
 
+    void rowMenuRemoveSparesTheOthersOnceTheClickedFileIsGone()
+    {
+        // The check of #252 found this guard with no test: two files chosen,
+        // the menu opened on one of them, and that one leaves the list while
+        // the menu is open. The menu was about it, so Remove does nothing;
+        // without the guard it would take out the other chosen file, which
+        // is still in the list.
+        m_window->openFiles({data("clip_30s.mp4"), data("chirp_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        const QStringList all = names(m_window->playlist());
+        const QString kept = all.at(0);
+        const QString clickedName = all.at(2);
+
+        // The first and the last chosen; the menu opens on the last, which
+        // keeps both chosen and offers to remove the two.
+        view->selectionModel()->select(view->model()->index(0, 0),
+                                       QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        view->selectionModel()->select(view->model()->index(2, 0),
+                                       QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QMenu *menu = rightClickRow(view, 2);
+        QVERIFY(menu);
+        QAction *remove = menuAction(menu, "PlaylistRowRemove");
+        QVERIFY(remove);
+        QCOMPARE(remove->text(), QStringLiteral("Remove 2 Files from Playlist"));
+
+        // The clicked file goes while the menu is open; the other chosen one stays.
+        m_window->playlist()->remove({2});
+        QCOMPARE(names(m_window->playlist()), QStringList({kept, all.at(1)}));
+        QVERIFY(!names(m_window->playlist()).contains(clickedName));
+        remove->trigger();
+        menu->close();
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), QStringList({kept, all.at(1)}));
+    }
+
     void keyboardShortcutsListEveryKey()
     {
         // The first-use walk of 11 December pressed Up for louder and got the
@@ -1585,17 +1634,17 @@ private slots:
         menu->close();
 
         // Its key opens the list.
-        const auto box = [this]() -> QMessageBox * {
-            const auto boxes = m_window->findChildren<QMessageBox *>(QStringLiteral("KeyboardShortcuts"));
+        const auto box = [this]() -> QDialog * {
+            const auto boxes = m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts"));
             return boxes.size() == 1 && boxes.first()->isVisible() ? boxes.first() : nullptr;
         };
         QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
         QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
         QTRY_VERIFY(box());
-        QMessageBox *list = box();
+        QDialog *list = box();
         // Not modal: the player still takes clicks and keys.
         QVERIFY(!list->isModal());
-        const QString text = list->text();
+        const QString text = keysListText(list);
         int listed = 0;
         for (const QAction *a : m_window->actions()) {
             for (const QKeySequence &key : a->shortcuts()) {
@@ -1634,8 +1683,61 @@ private slots:
         // Asked again: the same list, not a second one.
         keys->trigger();
         QApplication::processEvents();
-        QCOMPARE(m_window->findChildren<QMessageBox *>(QStringLiteral("KeyboardShortcuts")).size(), 1);
+        QCOMPARE(m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")).size(), 1);
         list->close();
+    }
+
+    void keyboardShortcutsListFitsTheScreen()
+    {
+        // The check of #252: the list was 625x781 px, taller than a
+        // 1366x768 laptop screen at 125 % (614 logical px), so its Close
+        // button fell off the bottom. It fits the screen it opens on now,
+        // all of it in view and Close in reach; ctest runs this at 1366x768
+        // and 125 %, and at 1920x1080 and 100 %, under a window manager.
+        // The player in the screen's top left corner, where the list,
+        // centred over it, would start furthest out.
+        const QRect room = m_window->screen()->availableGeometry();
+        m_window->move(room.topLeft());
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+        QDialog *list = nullptr;
+        QTRY_VERIFY((list = m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")))
+                    && list->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(list));
+        QTest::qWait(300);   // the window manager places and frames it
+        const QRect frame = list->frameGeometry();
+        qInfo() << "screen" << m_window->screen()->geometry() << "room" << room << "list" << frame
+                << "columns" << list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn")).size();
+        QVERIFY2(room.contains(frame), "the whole list on the screen");
+
+        // Close in reach, on the screen, and Return or Esc close the list.
+        auto *buttons = list->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QPushButton *close = buttons->button(QDialogButtonBox::Close);
+        QVERIFY(close && close->isVisible());
+        const QRect closeRect(close->mapToGlobal(QPoint(0, 0)), close->size());
+        QVERIFY2(room.contains(closeRect), "Close on the screen");
+
+        // Every row in view, nothing scrolled away, on these screens.
+        auto *scroll = list->findChild<QScrollArea *>(QStringLiteral("KeyboardShortcutsScroll"));
+        QVERIFY(scroll);
+        QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
+        QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+        for (QLabel *column : list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn"))) {
+            const QRect shown(column->mapTo(scroll->viewport(), QPoint(0, 0)), column->sizeHint());
+            QVERIFY2(scroll->viewport()->rect().contains(shown), "a column cut off");
+        }
+        // And the playlist's heading starts a column or sits under others,
+        // never last in one, away from its rows.
+        for (QLabel *column : list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn")))
+            QVERIFY(!column->text().endsWith(QStringLiteral("<b>In the playlist</b></td></tr></table>")));
+
+        // In front with the keyboard, so Return reaches it, not the player's
+        // Fullscreen behind it.
+        QVERIFY(QTest::qWaitForWindowActive(list));
+        QTest::keyClick(close, Qt::Key_Return);
+        QVERIFY(!m_window->isFullScreen());
+        QTRY_VERIFY(!m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")));
     }
 
     void unplayableFileIsMarkedInThePlaylist()
