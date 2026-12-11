@@ -1246,6 +1246,9 @@ private slots:
             // before "\u304c\u3063\u3053\u3046" above).
             {"\u30dc\u30af.mkv", "\u307d\u304f.mkv"},
             {"\uff76\uff76\uff9e.mkv", "\u304c\u304b.mkv"},
+            // Kana that differ only in kind ("\u30ab" and "\u304b") leave it to a later
+            // kana's voicing: "\u30ab\u304b" before "\u304b\u304c".
+            {"\u30ab\u304b.mkv", "\u304b\u304c.mkv"},
             // A voicing mark after no kana makes a name more voiced.
             {"\uff68 Part.mkv", "\u3099\u30a4 Part.mkv"},
             {"\uff21.mkv", "a\uff9e.mkv"},
