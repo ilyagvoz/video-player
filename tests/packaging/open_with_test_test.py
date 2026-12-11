@@ -6,8 +6,13 @@ The stand-in osascript answers as NSWorkspace would, from a scenario: the
 app copy offered for every type it lists and for none of .m4p .aa .aax
 (passes), offered for .m4p too (fails), not offered for .mp4 (fails),
 not known to Launch Services (not tested), another copy listed in its
-place (not tested), and osascript failing (not tested). The stand-in
-lsregister must be asked to register the copy and to forget it again.
+place (not tested; fails still when this copy is offered for .m4p),
+another copy listed in its place for some types only
+(passes for the others, those not tested; fails still for .m4p), and
+osascript failing (not tested). lsregister failing doesn't decide: the
+check goes by whether Launch Services knows the copy (passes when it does,
+not tested when not). The stand-in lsregister must be asked to register
+the copy and to forget it again.
 
 Run by ctest (mac_open_with_list).
 """
@@ -33,7 +38,8 @@ if scenario == "fails":
     print("execution error: something", file=sys.stderr)
     sys.exit(1)
 bid = args[0]
-lines = ["@bundle\t" + "|".join(([] if scenario == "unknown" else [app + "=" + bid]) + [other + "=" + bid])]
+unknown = scenario in ("unknown", "lsregister-fails-unknown")
+lines = ["@bundle\t" + "|".join(([] if unknown else [app + "=" + bid]) + [other + "=" + bid])]
 for path in args[1:]:
     ext = path.rsplit(".", 1)[1]
     apps = ["/System/Applications/QuickTime Player.app=com.apple.QuickTimePlayerX"]
@@ -42,8 +48,14 @@ for path in args[1:]:
         mine = True
     if scenario == "no-mp4" and ext == "mp4":
         mine = False
-    if scenario == "other-copy":
+    if scenario in ("some-other-copy", "some-other-copy-m4p") and ext in ("mp4", "mov"):
         apps.append(other + "=" + bid)
+    elif scenario == "some-other-copy-m4p" and ext == "m4p":
+        apps.append(app + "=" + bid)
+    elif scenario in ("other-copy", "other-copy-m4p"):
+        apps.append(other + "=" + bid)
+        if scenario == "other-copy-m4p" and ext == "m4p":
+            apps.append(app + "=" + bid)
     elif mine:
         apps.append(app + "=" + bid)
     lines.append(path + "\t" + "|".join(apps))
@@ -52,6 +64,9 @@ print("\n".join(lines))
 
 FAKE_LSREGISTER = r'''#!/bin/sh
 echo "$@" >> "$LSLOG"
+case "$SCENARIO" in lsregister-fails*)
+    echo "lsregister: failed to scan $2: -10814 from spotlight" >&2; exit 1 ;;
+esac
 '''
 
 
@@ -90,7 +105,16 @@ def main():
             ("unknown", 0, "not tested: Finder's Open With list: the whole check (Launch Services doesn't know"),
             ("other-copy", 0, "not tested: Finder's Open With list: the whole check (Launch Services lists "
                               "another copy"),
+            ("other-copy-m4p", 1, "error: Finder offers Video Player for types it can't play: .m4p"),
             ("fails", 0, "not tested: Finder's Open With list: the whole check (osascript exited 1"),
+            ("some-other-copy", 0, "ok: Finder offers this copy of Video Player for 5 of its 7 types"),
+            ("some-other-copy", 0, "not tested: Finder's Open With list: 2 of its 7 types (Launch Services lists "
+                                   "another copy of Video Player for them in this one's place: .mov (lists "),
+            ("some-other-copy-m4p", 1, "error: Finder offers Video Player for types it can't play: .m4p"),
+            ("lsregister-fails", 0, "ok: Finder offers Video Player for all 7 of its types"),
+            ("lsregister-fails-unknown", 0, "not tested: Finder's Open With list: the whole check (Launch Services "
+                                            "doesn't know this copy"),
+            ("lsregister-fails-unknown", 0, "lsregister -f exited 1: lsregister: failed to scan"),
         ]
         for scenario, want_rc, want_text in cases:
             if os.path.exists(lslog):

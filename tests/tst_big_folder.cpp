@@ -37,6 +37,7 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMimeData>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
@@ -130,6 +131,15 @@ bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
 /// Everything else the window does still counts: the app's own handlers,
 /// waiting for a drive, a folder or a lock, and painting its widgets
 /// (QPainter, before the composing starts).
+///
+/// The meter times the composing by its own slots on the video's
+/// aboutToCompose() and frameSwapped(), so it must be their only receiver.
+/// A slot of the app's on frameSwapped() runs before the meter's, as the app
+/// connects first: its work would land inside the time left out, and a
+/// 300 ms freeze there would pass unseen. So would one on aboutToCompose()
+/// connected after the meter's. composingShared() says when either has
+/// another receiver (looked at on every tick), and the checks fail then:
+/// time such a slot some other way before giving the app one.
 class StallMeter : public QObject
 {
 public:
@@ -171,6 +181,7 @@ public:
             m_composeStartNs = m_clock.nsecsElapsed();
             m_composeStartWaitNs = runQueueWaitNs(&m_composeStartCpuNs);
         });
+        m_video = video;
         connect(video, &QOpenGLWidget::frameSwapped, this, [this] {
             if (!m_composing)
                 return;
@@ -183,11 +194,13 @@ public:
             if (cpuNs >= 0 && m_composeStartCpuNs >= 0)
                 m_composedCpuNs += cpuNs - m_composeStartCpuNs;
         });
+        lookForOtherReceivers();
     }
     /// Counts the time since the last tick too (a call that has just
     /// returned without letting the loop run).
     void tick()
     {
+        lookForOtherReceivers();
         const qint64 now = m_clock.elapsed();
         const qint64 wall = now - m_last;
         qint64 own = wall;
@@ -224,13 +237,42 @@ public:
     /// The window's thread's longest single wait, in ms, or -1 where it
     /// can't be watched (not Linux). Read it after stop().
     qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
+    /// Empty while the meter is the only receiver of the video's
+    /// aboutToCompose() and frameSwapped() (see the class's note); else
+    /// what it found, for a failure to say.
+    QString composingShared() const { return m_composingShared; }
     void stop()
     {
         m_timer.stop();
         stopWatching();
+        lookForOtherReceivers();
     }
 
 private:
+    /// QObject::receivers() is protected; a pointer to it taken through a
+    /// class of the test's own calls it on any object.
+    struct Receivers : QObject
+    {
+        static int of(const QObject *object, const char *signal)
+        {
+            return (object->*(&Receivers::receivers))(signal);
+        }
+    };
+
+    void lookForOtherReceivers()
+    {
+        if (!m_video || !m_composingShared.isEmpty())
+            return;
+        const int about = Receivers::of(m_video, SIGNAL(aboutToCompose()));
+        const int swapped = Receivers::of(m_video, SIGNAL(frameSwapped()));
+        if (about != 1 || swapped != 1)
+            m_composingShared = QStringLiteral("the video's aboutToCompose() has %1 receivers and its "
+                                               "frameSwapped() %2, the stall meter's own included: the "
+                                               "meter must be the only one of each, or work in another "
+                                               "slot hides in the composing it leaves out")
+                                    .arg(about).arg(swapped);
+    }
+
     /// Nanoseconds this thread has spent ready to run but waiting for a
     /// CPU, or -1 where that can't be read; and in `onCpuNs`, those it has
     /// run on one (-1 likewise).
@@ -357,6 +399,8 @@ private:
     qint64 m_composedCpuNs = 0;
     qint64 m_lastComposedNs = 0;
     qint64 m_lastComposedCpuNs = 0;
+    QPointer<QOpenGLWidget> m_video;   // whose composing is left out
+    QString m_composingShared;
     std::thread m_watcher;
     std::atomic<bool> m_watching{false};
     std::atomic<qint64> m_longestWaitNs{0};
@@ -504,6 +548,7 @@ struct Times
     qint64 longestStallWork = -1;  // the window's own work in it
     qint64 longestStallWall = -1;  // as the wall clock saw it
     qint64 longestStallComposing = -1;  // software OpenGL's composing left out of it
+    QString composingShared;   // StallMeter::composingShared()
 };
 
 } // namespace
@@ -2789,6 +2834,7 @@ private:
         t.longestStallWork = stall.longestOwnWork();
         t.longestStallWall = stall.longestWall();
         t.longestStallComposing = stall.longestComposing();
+        t.composingShared = stall.composingShared();
         disconnect(conn);
         disconnect(rows);
         disconnect(reset);
@@ -2823,6 +2869,7 @@ private:
         // a budget of the reading thread's own time). The waits for a CPU are
         // left out of the stall (StallMeter): they are the machine's, not
         // the app's.
+        QVERIFY2(t.composingShared.isEmpty(), qPrintable(t.composingShared));
         QVERIFY2(t.call < kStallMs, qPrintable(QStringLiteral("the %1 call itself took %2 ms").arg(how).arg(t.call)));
         QVERIFY2(t.playing < kFirstFileMs,
                  qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
@@ -2862,6 +2909,7 @@ private:
                               "composing the window left out)")
                    .arg(stall.longestWait()).arg(stall.longest()).arg(stall.longestOwnWork())
                    .arg(stall.longestWall()).arg(stall.longestComposing()));
+        QVERIFY2(stall.composingShared().isEmpty(), qPrintable(stall.composingShared()));
 #ifdef Q_OS_LINUX
         QVERIFY2(stall.longestWait() >= 0, "the window's thread could not be watched");
 #endif
