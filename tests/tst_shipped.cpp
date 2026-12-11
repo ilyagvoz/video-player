@@ -461,10 +461,21 @@ class TestShipped : public QObject
 #ifdef VP_HAVE_XCB
     /// Waits until `file` plays, mpv's picture and the X window satisfy
     /// `pred`, and stay so for a moment (a window manager's last nudge).
+    /// The picture must have the shape of the video named in `file`
+    /// ("color_1920x804.mp4"), so the window of the file before can't pass
+    /// for this one's while mpv still shows that.
     template <typename Pred>
     void waitForWindow(App *app, X11 &x, const QString &file, Pred pred, Picture *picOut, WindowOnScreen *winOut,
                        int timeoutMs = 15000)
     {
+        static const QRegularExpression size(QStringLiteral("(\\d+)x(\\d+)"));
+        const QRegularExpressionMatch m = size.match(file);
+        QVERIFY2(m.hasMatch(), qPrintable(file));
+        const double aspect = m.captured(1).toDouble() / m.captured(2).toDouble();
+        const auto sameShape = [aspect](const Picture &p) {
+            return p.pictureWidth() > 0 && p.pictureHeight() > 0
+                   && qAbs(double(p.pictureWidth()) / p.pictureHeight() / aspect - 1.0) < 0.02;
+        };
         QVERIFY2(app->waitFor([&] { return !app->played().isEmpty() && app->played().constLast() == file; }),
                  qPrintable(QStringLiteral("%1 never started; log:\n%2").arg(file, app->log())));
         QElapsedTimer t;
@@ -482,7 +493,7 @@ class TestShipped : public QObject
                 // mpv's area is the window's client area: the two readings
                 // agree once the resize has reached both.
                 const bool settled = pic.w == win.client.width() && pic.h == win.client.height();
-                heldFor = settled && pred(pic, win) ? heldFor + 1 : 0;
+                heldFor = settled && sameShape(pic) && pred(pic, win) ? heldFor + 1 : 0;
                 if (heldFor >= 3)
                     break;
             }
