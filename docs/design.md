@@ -16,9 +16,10 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 
 1. **Nothing between the user and the picture.** No permanent toolbars, no
    status bar. The controls float over the bottom of the video and fade away.
-2. **The window fits the video.** Each video that starts gets the largest
-   window with no black bars, unless the user turned that off; then only the
-   Fit button (or fullscreen) resizes it. Because the controls
+2. **The window keeps the size you give it.** Opening a video never resizes
+   it; the picture scales into it. The Fit button sizes the window to the
+   video with no black bars; "Fit Every Video Automatically" in the
+   right-click menu, off by default, does that for each video as it starts. Because the controls
    and the playlist float *over* the video, opening or hiding them never
    changes the window or the video size either.
 3. **One obvious way to do each thing**, with a tooltip that names the

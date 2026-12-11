@@ -718,10 +718,11 @@ if(VP_UI_TESTS)
 
     # tst_shipped: the app program as the owner gets it, with its shipped
     # defaults on (MainWindow::useAppDefaults(): biggest file first, a video
-    # brings its folder, every video fitted), which most other tests turn
-    # off. A folder, one video, a command line of several files; each video
-    # fitted with no bar and on screen; the person's size kept with the
-    # automatic Fit off; and the W key's Fit. It sees the window from
+    # brings its folder, the window keeps its size), which most other tests
+    # turn off. A folder, one video, a command line of several files; the
+    # person's size kept as videos change on a fresh install; each video
+    # fitted with no bar and on screen with the automatic Fit turned on,
+    # the size kept with it off again; and the W key's Fit. It sees the window from
     # outside: the app's log, mpv's IPC socket and the X server (libxcb), on
     # a smaller screen under openbox, as a desktop would. About 15 s, beside
     # the other tests.

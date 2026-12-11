@@ -67,6 +67,8 @@ constexpr int kCantSeekMessageMs = 2500;
 constexpr int kGoneLookAheadMs = 250;
 const char kVolumeKey[] = "playback/volume";
 const char kAutoFitKey[] = "view/autoFit";
+/// The owner chose "keep my size": no automatic Fit until the person turns it on.
+constexpr bool kAutoFitByDefault = false;
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
 
@@ -696,7 +698,11 @@ void MainWindow::useAppDefaults()
 {
     m_fillFromFolder = true;
     m_biggestFirst = true;
-    const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), true).toBool();
+    // Off unless the person ticked "Fit Every Video Automatically": a new
+    // video keeps the window's size (docs/sizing.md, rule 1). Only that
+    // menu item writes the setting (setAutoFit()), so a saved value is
+    // always the person's own choice and is kept as it is.
+    const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), kAutoFitByDefault).toBool();
     m_actAutoFit->setChecked(autoFit);
     m_sizer->setAutoFit(autoFit);
 }

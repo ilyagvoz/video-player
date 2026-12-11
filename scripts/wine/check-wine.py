@@ -48,21 +48,22 @@ Phases (in this order; --phases picks some):
              a file the manifest marks expect=refused (damaged, empty, MIDI)
              must be refused: exit code 1, quickly, with no picture
   window     the window-size rules, both ways the app can work. With "Fit
-             Every Video Automatically" on, as the app starts by default:
-             each video that starts, from a size the user set, makes the
-             window what Fit makes it (inside the free screen area, as large
-             as it allows, no black bars, and Fit by hand changes nothing),
-             and the picture fills it keeping its shape. With it off (the
-             app's saved choice): the user's window size stays when the file
+             Every Video Automatically" turned on (the person's saved
+             choice): each video that starts, from a size the user set,
+             makes the window what Fit makes it (inside the free screen
+             area, as large as it allows, no black bars, and Fit by hand
+             changes nothing), and the picture fills it keeping its shape.
+             With nothing saved, as the app starts by default (it is off):
+             the user's window size stays when the file
              changes and the picture fills it keeping its shape; Fit makes
              the window as large as the free screen area allows with no
              black bars; a resize after Fit is kept. Quitting (Ctrl+Q, else
              closing the window) ends the app with exit code 0
-  restart    with automatic fitting off (as the window phase left it), the
-             size from before quitting comes back on the next start;
-             the app kept it in its own settings folder (VP_SETTINGS_DIR),
-             and changed nothing in the registry. Then with it on, as the
-             app starts by default: with no file the window comes back at
+  restart    with automatic fitting off (the default, as the window phase
+             left it), the size from before quitting comes back on the next
+             start; the app kept it in its own settings folder
+             (VP_SETTINGS_DIR), and changed nothing in the registry. Then
+             with it turned on (the person's saved choice): with no file the window comes back at
              its size and place; a video of another shape is fitted as it
              starts (as Fit makes it, no black bars); the person moves the
              fitted window, and the next start with that video brings it
@@ -821,8 +822,8 @@ def quit_app(w, p):
         return "hung"
 
 
-# "Fit Every Video Automatically" (the right-click menu) is on unless the
-# person turned it off; the app keeps that choice in its settings, as
+# "Fit Every Video Automatically" (the right-click menu) is off unless the
+# person turned it on; the app keeps that choice in its settings, as
 # view/autoFit. The checks set it there between starts, as the menu would
 # have left it: clicking a Qt menu through Wine isn't reliable enough.
 def settings_ini(a):
@@ -887,10 +888,11 @@ def check_fitted(w, c, v, shots, what):
 
 
 def window_auto_fit(a, shots):
-    """Fit Every Video Automatically on, as the app starts by default: each
-    video that starts resizes the window as Fit would, also from a size the
-    person set, and the picture fills it keeping its shape."""
-    set_auto_fit(a, None)   # never chosen: on by default
+    """Fit Every Video Automatically turned on, as the person can in the
+    right-click menu: each video that starts resizes the window as Fit
+    would, also from a size the person set, and the picture fills it
+    keeping its shape."""
+    set_auto_fit(a, True)   # the person's choice (off by default)
     p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-autofit-app.log")
     w = find_window(30)
     if not w:
@@ -945,8 +947,9 @@ def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
     window_auto_fit(a, shots)
-    # Turned off: the person's window size stays (the goal's first rule).
-    set_auto_fit(a, False)
+    # As shipped, nothing saved: off, so the person's window size stays (the
+    # goal's first rule).
+    set_auto_fit(a, None)   # never chosen: off by default
     p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
     w = find_window(30)
     if not w:
@@ -955,7 +958,7 @@ def phase_window(a):
         return
     time.sleep(1.5)
     log(True, "window: the app opened a window", f"{geom(w)}; {onscreen(w)[1]}")
-    note("Fit Every Video Automatically is off from here on (the app's saved choice)")
+    note("Fit Every Video Automatically is off from here on (never chosen: the app's default)")
     wx, wy, waw, wah = workarea()
     sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
     resize(w, waw // 2, wah // 2)
@@ -1024,14 +1027,14 @@ def same_place(g, want, what):
 
 
 def restart_auto_fit(a, shots, kept):
-    """Restarts with "Fit Every Video Automatically" on, as the app starts
-    by default (docs/sizing.md, rules 1 and 3): the size and place from
+    """Restarts with "Fit Every Video Automatically" turned on, as the
+    person can in the right-click menu (docs/sizing.md, rules 1 and 3): the size and place from
     before quitting come back (MainWindow restores them before any file
     plays), then a video that starts is fitted as the Fit button fits it,
     unless the window already has that size, which stays where the person
     put it. `kept` is the size and place the person gave the window last
     (the window phase's last), which the restart with it off kept."""
-    set_auto_fit(a, None)   # never chosen: on by default
+    set_auto_fit(a, True)   # the person's choice (off by default)
     # Nothing to play: nothing to fit, so the window is as it was.
     p = start_app(a, [], "restart-autofit-empty-app.log")
     w = find_window(30)
@@ -1136,7 +1139,7 @@ def phase_bars(a):
     the size that the window phase saved stays its own."""
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
-    set_auto_fit(a, None)   # as the app starts by default (the window phase left it off)
+    set_auto_fit(a, None)   # as the app starts by default: off (the restart phase left it on)
     for c, shape, settle in BAR_CLIPS:
         p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
         w = find_window(30)
@@ -1152,7 +1155,7 @@ def phase_bars(a):
             log(False, f"Fit {c}: the clip plays", title(w))
             quit_app(w, p)
             continue
-        time.sleep(2.0)   # the automatic Fit as it starts (on by default) is done
+        time.sleep(2.0)   # the clip has started (no automatic Fit: off by default)
         wx, wy, waw, wah = workarea()
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
         resize(w, waw // 2, wah // 2)

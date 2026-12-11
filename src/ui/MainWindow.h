@@ -80,8 +80,9 @@ public:
     /// For scripted runs (--exit-on-end).
     void setExitOnEnd(bool on) { m_exitOnEnd = on; }
 
-    /// How the app starts, and tests of the plain window don't: each video
-    /// fitted as it starts (unless the user turned that off),
+    /// How the app starts, and tests of the plain window don't: the
+    /// automatic Fit as the person last chose it in the menu (off until
+    /// they turn it on: a new video keeps the window's size),
     /// setFillFromFolder() and setBiggestFirst().
     void useAppDefaults();
     /// Opening one video into an empty (or replaced) playlist also adds the
@@ -202,7 +203,8 @@ public slots:
     /// Fit button: resizes the window so the video fills it with no bars,
     /// as large as the screen allows; the new size is remembered.
     void fitWindowToVideo();
-    /// Fit every video by itself as it starts; remembered.
+    /// Fit every video by itself as it starts; remembered. The menu item
+    /// is the only caller, so the setting holds only the person's choice.
     void setAutoFit(bool on);
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
