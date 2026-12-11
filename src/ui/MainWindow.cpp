@@ -708,9 +708,10 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
     const int current = m_playlist->currentIndex();
     bool elsewhere = false;   // in another folder than what plays
     if (m_fillFromFolder && !m_exitOnEnd && !empty) {
-        const QUrl url(paths.first());
-        const QString path = QDir::cleanPath(
-            QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : paths.first()));
+        const auto clean = [](const QString &item) {
+            const QUrl url(item);
+            return QDir::cleanPath(QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : item));
+        };
 #ifdef Q_OS_WIN
         constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
 #else
@@ -718,17 +719,28 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
 #endif
         // One file that is in the list already (its folder came with the
         // first): play it there rather than list it twice.
-        for (int row = 0; paths.size() == 1 && row < m_playlist->count(); ++row) {
-            if (m_playlist->fileAt(row).compare(path, cs) == 0) {
-                playRow(row);
-                return;
+        if (paths.size() == 1) {
+            const QString path = clean(paths.first());
+            for (int row = 0; row < m_playlist->count(); ++row) {
+                if (m_playlist->fileAt(row).compare(path, cs) == 0) {
+                    playRow(row);
+                    return;
+                }
             }
         }
         // A video of another folder, or a folder: a new list. By the names
-        // alone, as the drive may be slow to answer.
+        // alone, as the drive may be slow to answer. Every item counts, not
+        // the first handed over: a batch's order is only set once it is
+        // sorted (a drop's order, biggest first), after a look at the disk,
+        // and the files of several starts come in no set order. So a batch
+        // that holds anything from elsewhere is a new list, whatever its
+        // order (Explorer's search results can mix folders).
         const auto folderOf = [](const QString &file) { return file.left(file.lastIndexOf(QLatin1Char('/'))); };
-        elsewhere = !media::hasMediaExtension(path) || current < 0
-                    || folderOf(QDir::cleanPath(m_playlist->fileAt(current))).compare(folderOf(path), cs) != 0;
+        const QString here = current < 0 ? QString() : folderOf(QDir::cleanPath(m_playlist->fileAt(current)));
+        elsewhere = current < 0 || std::any_of(paths.cbegin(), paths.cend(), [&](const QString &item) {
+            const QString path = clean(item);
+            return !media::hasMediaExtension(path) || here.compare(folderOf(path), cs) != 0;
+        });
     }
     if (empty || elsewhere)
         addPaths(paths, true, -1, false, order);

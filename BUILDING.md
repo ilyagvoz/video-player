@@ -181,16 +181,19 @@ built only with `-DVP_UI_TESTS=ON`:
   make that a failure, as CI does.
 - `tst_open_files`: files from outside the window (`src/ui/ExternalOpen`):
   macOS's open events from Finder, files a later start hands over, and the
-  launch's own files. Into an empty window they become the playlist (in the
-  order given, or by name when several starts sent them); into a playing
-  one they play at once after the current file; a later start brings a
-  minimised window back.
-- `tst_launch`: the built app program. Files given at launch play in the
-  order given; a second start hands its files to the open window and ends
-  at once (relative paths too); several files opened together from
-  Explorer (one start each, all at once) become one list in one window,
-  with or without the player already open; a start after a crash plays as
-  normal.
+  launch's own files. Into an empty window they become the playlist:
+  several items, from one start or several, sorted as a drop is (by the
+  app's defaults the biggest file first, by name among files of one size,
+  as Explorer and Finder list them); one item plays as given. Into a
+  playing one they play at once after the current file; a later start
+  brings a minimised window back.
+- `tst_launch`: the built app program. Several files given at launch (as
+  Explorer gives the files dropped on the app's shortcut) play sorted as a
+  drop is, one file as given; a second start hands its files to the open
+  window and ends at once (relative paths too); several files opened
+  together from Explorer (one start each, all at once) become one list in
+  one window, with or without the player already open; a start after a
+  crash plays as normal.
 - `tst_closing` (Linux): closing the window while its film's reads wait on
   a silent network share (the stand-in above): the window closes within 1 s,
   also after Next, and with a look at newly opened files held on the share
