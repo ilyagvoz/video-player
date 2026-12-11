@@ -27,7 +27,8 @@ in the dialog's file-type list.
   the other videos of its folder join the list: it plays first, then the
   smaller ones. A big folder (thousands of files, or a slow network
   drive) is read in the background, and plays once all of it is read. Add
-  files while something plays and they are sorted in; files dropped on a
+  files while something plays and they are sorted in (files of one size by
+  name: "Ep 1" before "Ep 2" and "Ep 10"); files dropped on a
   row of the playlist stay where you drop them. The
   playlist panel (**P**) shows each file with its size, and what is playing; double-click to jump, drag to
   reorder, **Delete** to remove. A file that can't be played stays in the
@@ -67,8 +68,11 @@ in the dialog's file-type list.
   playlist, sorted as a drop on the window is (also files dropped on the
   player's desktop shortcut, which arrive as one command line); if any of
   them is from another folder, they start a new playlist. Files of the
-  playing folder that are in the playlist already aren't listed twice: the
-  one that would play first plays where it is. `--new-instance` opens a
+  playing folder that are in the playlist already aren't listed twice: only
+  the new ones join it. Of up to 64 files opened together, the one that
+  would play first plays (where it is, if it was listed already); of more,
+  the first new one plays, or, with none new, the first of them in the
+  list. `--new-instance` opens a
   separate window.
 - **Every video as large as it fits.** As a video starts, the window takes the
   largest size with no black bars, as if you pressed Fit. Turn it off with

@@ -102,8 +102,10 @@ build and run a lite set in seconds, or everything with `-Full` or `--full`.
 - `tst_playlist`: the playlist (order, auto-advance, next/previous, insert,
   remove, drag to reorder, the current entry through all of these) and
   opening folders (media files only, natural order "2" before "10",
-  subfolders, hidden files, folder links that loop), and the loose files of
-  a drop sorted by name while folders keep their place.
+  subfolders, hidden files, folder links that loop), the loose files of
+  a drop sorted by name while folders keep their place, and files added to
+  a list sorted biggest first taking their place by name among those of
+  their size, the current entry and the one after it unchanged.
 - `tst_sizing`: the window-size rules (docs/sizing.md) as pure functions:
   the picture inside a kept window size, mpv's exact picture rectangle
   (checked against the real mpv), the Fit button's bar-free size on many
@@ -162,7 +164,8 @@ built only with `-DVP_UI_TESTS=ON`:
 - `tst_window`: opening a folder, dropping files on the window and on the
   playlist panel, the keyboard shortcuts, the seek bar and volume clicks, the
   controls fading, deleting the playing item, the remembered volume, dropped
-  files in name order, play/previous/next staying in narrow windows, the
+  files in name order (also among files of one size dropped on a list that
+  plays, with no new start of the file playing), play/previous/next staying in narrow windows, the
   About box and Qt's file dialog reading in light and dark mode (with the
   app's stylesheet loaded), that loading files never resizes the window,
   and the first-use fixes: the end of the list held on its last frame, the

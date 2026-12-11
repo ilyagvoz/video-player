@@ -32,6 +32,13 @@ QStringList biggestFirst(const QStringList &files);
 /// The size in bytes biggestFirst() last found for `path`; -1 if it found
 /// none. Looks at no disk; any thread.
 qint64 knownSize(const QString &path);
+/// Where a file goes among files of the same size that are listed already
+/// (Playlist::sortBySize()): files of one folder in natural order of their
+/// names ("Ep 1" before "Ep 2" before "Ep 10"), files of different folders
+/// by their folders' paths, in natural order (a folder's own files before
+/// those of its subfolders), so each folder's files stay together. Takes
+/// local paths or file URLs. Looks at no disk.
+int sameSizeCompare(const QString &a, const QString &b);
 
 /// The extensions hasMediaExtension() accepts, and those of playlists
 /// (M3U, M3U8, PLS) and CUE sheets, as name patterns ("*.mp4"), sorted: the

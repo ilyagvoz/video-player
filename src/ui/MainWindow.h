@@ -258,7 +258,7 @@ private:
     /// `idleStarts` false: it doesn't start just because nothing plays
     /// (something opened before it, and not found yet, plays first).
     int addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                 bool *started = nullptr, bool idleStarts = true, int startAt = 0);
+                 bool *started = nullptr, bool idleStarts = true, int startAt = 0, bool toSort = false);
 
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
@@ -340,6 +340,12 @@ private:
     /// Sorts the list after `request` has joined it, unless its files were
     /// dropped on a row.
     void sortAfter(const AddRequest &request);
+    /// sortAfter() sorts `request`'s files in: they join the list to be
+    /// sorted (Playlist::insert()'s `toSort`).
+    bool sortsIn(const AddRequest &request) const
+    {
+        return sortsBySize() && request.skip == 0 && (request.playNow || !request.before.isValid());
+    }
     /// What is done once a reading (or a late look) has ended: the list
     /// that ran out goes on, files held back play, the black of an open
     /// from outside ends.

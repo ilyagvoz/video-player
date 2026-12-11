@@ -31,11 +31,14 @@ public:
     /// Replaces the list; the first entry becomes current.
     void setFiles(const QStringList &files);
     /// Adds to the end; if the list was empty the first added becomes current.
-    void append(const QStringList &files);
+    /// `toSort`: as insert().
+    void append(const QStringList &files, bool toSort = false);
     /// Inserts before `row` (clamped; -1 or past the end means at the end);
     /// returns the row of the first inserted file. If the list was empty the
-    /// first inserted becomes current.
-    int insert(int row, const QStringList &files);
+    /// first inserted becomes current. `toSort`: they are put in their place
+    /// by the next sortBySize(); otherwise they count as listed where they
+    /// are put (dropped on a row, brought back by Undo).
+    int insert(int row, const QStringList &files, bool toSort = false);
     /// Removes the given rows (any order, duplicates and bad rows ignored).
     /// If the current entry is among them, the entry that followed it becomes
     /// current (none, -1, if nothing followed) and currentRemoved() is sent.
@@ -46,8 +49,14 @@ public:
     /// nothing moved.
     int move(const QList<int> &rows, int destination);
     /// Reorders from the biggest file to the smallest, by media::knownSize()
-    /// (same sizes keep their order, unknown ones come last); the current
-    /// entry stays current.
+    /// (unknown ones come last, in their order); the current entry stays
+    /// current, and plays on. Among files of the same size, those listed keep
+    /// their order, and those added since the last sort to be sorted
+    /// (insert() or append() with `toSort`) keep theirs and go in among them by
+    /// media::sameSizeCompare(): a file dropped on a list in name order
+    /// takes its place by name ("Ep 1" before "Ep 2" and "Ep 10"), wherever
+    /// it came from (a drop, the Open dialog, a file manager, a command
+    /// line).
     void sortBySize();
     void clear();
 
@@ -120,6 +129,9 @@ private:
     void emitRowChanged(int row);
 
     QStringList m_files;
+    // For each entry of m_files: added to be sorted in by the next
+    // sortBySize() (insert()'s `toSort`).
+    std::vector<bool> m_added;
     int m_current = -1;
     QIcon m_currentIcon;
     QIcon m_otherIcon;
