@@ -871,6 +871,14 @@ private slots:
         // Forward again has nowhere to go: no seek, the end stays.
         QTest::keyClick(m_window.get(), Qt::Key_Right);
         QVERIFY2(player->isAtEnd() && !player->isSeeking(), "forward at the end made a seek");
+        // Back from there leaves the end; past it again comes back to it.
+        QTest::keyClick(m_window.get(), Qt::Key_Left);   // -5 s
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() > 24 && player->position() < 26,
+                                  qPrintable(QStringLiteral("back from the end: at %1 s").arg(player->position())), 5000);
+        QVERIFY2(!player->isAtEnd(), "back from the end: still at the end");
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);   // +30 s
+        QTest::qWait(600);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->isAtEnd(), 5000);
         drop(m_window.get(), {data("clip_160x90.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
