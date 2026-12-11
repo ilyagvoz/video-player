@@ -752,8 +752,44 @@ private slots:
         QTest::qWait(400);
         QVERIFY(!player->isIdle());
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        // Held there, forward has nowhere to go: the file stays at its end.
+        // A seek there stopped mpv on the last frame, no longer at its end,
+        // so the list no longer counted as finished.
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QTest::qWait(400);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(),
+                 qPrintable(QStringLiteral("forward at the end left it, at %1 s").arg(player->position())));
         QTest::keyClick(m_window.get(), Qt::Key_Left);   // back 5 s from the end
         QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && player->position() > 23 && player->position() < 27, 5000);
+
+        // The same on a busy computer, where the window reads mpv's news
+        // late (CI, with this test first in its share). Shift+Right during
+        // the seek to 20 s goes to a keyframe first: mpv lands on the last
+        // one and plays on to the end, and the exact seek that follows went
+        // only once the window read that landing, after mpv had reached the
+        // end. Here the window reads nothing until mpv is at the end.
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isSeeking(), 5000);
+        QTest::qWait(300);   // a press of its own, not a held key
+        player->seek(20);
+        QVERIFY(player->isSeeking());
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);   // +30 s
+        QVERIFY2(holdmpv::untilEnd(*player), "mpv never reached the end");
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 5000);
+        QTest::qWait(400);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(),
+                 qPrintable(QStringLiteral("the seek's end left it, at %1 s").arg(player->position())));
+
+        // Back, and forward past the end again before mpv has made the step
+        // back (mpv still holds the end): forward, the last one asked for,
+        // is not dropped; the picture ends up on the last frame.
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);
+        QTest::qWait(600);   // the held key's exact seek follows its keyframe seek (MainWindow::seekBy())
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() > 29,
+                                  qPrintable(QStringLiteral("back and forward past the end stopped at %1 s")
+                                                 .arg(player->position())),
+                                  5000);
     }
 
     void filesAddedAtTheEndPlay()
