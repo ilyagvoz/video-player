@@ -39,10 +39,12 @@ encoder).
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -63,6 +65,77 @@ def test_data(name):
     """The bytes of a file in tests/data (one not made with FFmpeg)."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", name), "rb") as f:
         return f.read()
+
+
+def sample(name):
+    """The bytes of a ready-made sample in tests/formats/samples: a format
+    that FFmpeg can play but not make (or only with an encoder that the
+    machines making the clips don't have). samples/README.md says how each
+    was made."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", name), "rb") as f:
+        return f.read()
+
+
+# ---- DSD (Super Audio CD) files, written byte by byte ------------------------
+# No FFmpeg can encode DSD, so these two are made here: a 441 Hz tone at
+# -6 dB, through a second-order delta-sigma modulator as in a DSD recorder,
+# at DSD64 (2.8224 MHz, 1 bit). 2822400 / 441 = 6400 bits make one period, so
+# one settled period is made and repeated (about 0.1 s in Python).
+DSD64 = 2822400
+
+
+def dsd_bits(seconds, freq=441):
+    per = DSD64 // freq
+    i1 = i2 = 0.0
+    y = 1.0
+    period = []
+    for n in range(per * 3):                # two periods to settle, then one kept
+        x = 0.5 * math.sin(2 * math.pi * n / per)
+        i1 += x - y
+        i2 += i1 - y
+        y = 1.0 if i2 >= 0 else -1.0
+        if n >= per * 2:
+            period.append(1 if y > 0 else 0)
+    total = int(DSD64 * seconds)
+    return (period * (total // per + 1))[:total]
+
+
+def pack_bits(bits, lsb_first):
+    weights = [1 << k for k in range(8)] if lsb_first else [0x80 >> k for k in range(8)]
+    return bytes(sum(w for w, b in zip(weights, bits[i:i + 8]) if b) for i in range(0, len(bits), 8))
+
+
+def dsf_file(seconds=1.0, channels=2):
+    """Sony's DSD stream file (.dsf): 4096-byte blocks per channel, each
+    channel's bytes least significant bit first."""
+    bits = dsd_bits(seconds)
+    ch = pack_bits(bits, lsb_first=True)
+    block = 4096
+    nblocks = -(-len(ch) // block)
+    ch += b"\0" * (nblocks * block - len(ch))
+    data = b"".join(ch[i * block:(i + 1) * block] * channels for i in range(nblocks))
+    # version 1, format 0 (raw DSD), channel type (2: stereo), channels,
+    # rate, 1 bit, samples per channel, block size, reserved
+    fmt = struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, 2 if channels == 2 else 1, channels,
+                      DSD64, 1, len(bits), block, 0)
+    body = fmt + struct.pack("<4sQ", b"data", 12 + len(data)) + data
+    return struct.pack("<4sQQQ", b"DSD ", 28, 28 + len(body), 0) + body
+
+
+def dff_file(seconds=1.0, channels=2):
+    """Philips' DSDIFF file (.dff): one uncompressed DSD chunk, the channels'
+    bytes interleaved, most significant bit first; big-endian chunk sizes."""
+    ch = pack_bits(dsd_bits(seconds), lsb_first=False)
+    data = bytes(b for byte in ch for b in (byte,) * channels)
+
+    def chunk(cid, body):
+        return cid + struct.pack(">Q", len(body)) + body + (b"\0" if len(body) % 2 else b"")
+    names = [b"SLFT", b"SRGT"] if channels == 2 else [b"C   "]
+    prop = b"SND " + chunk(b"FS  ", struct.pack(">I", DSD64)) \
+        + chunk(b"CHNL", struct.pack(">H", channels) + b"".join(names)) \
+        + chunk(b"CMPR", b"DSD " + bytes([14]) + b"not compressed" + b"\0")
+    return chunk(b"FRM8", b"DSD " + chunk(b"FVER", struct.pack(">I", 0x01050000))
+                 + chunk(b"PROP", prop) + chunk(b"DSD ", data))
 
 
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
@@ -325,6 +398,77 @@ CLIPS = [
     # The same file as the smoke tests' (tests/data/make_tune_mod.py).
     dict(name="audio_mod_tracker", dur=1.9, file="audio_mod_tracker.mod", container="ProTracker module (tracker music)", ac="tracker music (libopenmpt)", kind="audio",
          data=test_data("tune.mod")),
+]] + [dict(c, rare=True, newest=True) for c in [
+    # ---- today's codecs and containers (added December 2026) --------------
+    # Phones, cameras, streaming downloads and hi-res music of today. The
+    # ones that FFmpeg plays but can't make are ready-made files in
+    # tests/formats/samples (each a few KB; samples/README.md says how each
+    # was made and with which encoder).
+    # Video codecs of today
+    dict(name="mp4_vvc_aac", dur=1.0, file="mp4_vvc_aac.mp4", container="MP4", vc="H.266 / VVC (vvenc)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mp4_vvc_aac.mp4")),
+    dict(name="mkv_vvc_opus", dur=1.0, file="mkv_vvc_opus.mkv", container="Matroska MKV", vc="H.266 / VVC 10-bit (vvenc)", ac="Opus",
+         size=(320, 180), data=lambda: sample("mkv_vvc_opus.mkv")),
+    dict(name="mp4_apv_aac", dur=1.0, file="mp4_apv_aac.mp4", container="MP4", vc="APV 4:2:2 10-bit (Samsung pro video, OpenAPV)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mp4_apv_aac.mp4")),
+    dict(name="mkv_av1_hdr10_grain", dur=1.0, file="mkv_av1_hdr10_grain.mkv", container="Matroska MKV", vc="AV1 10-bit HDR10 with film grain synthesis", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p10le",
+             "-svtav1-params", "film-grain=8:color-primaries=9:transfer-characteristics=16:matrix-coefficients=9:"
+             "mastering-display=G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.329)L(1000,0.0001):content-light=1000,400",
+             "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+             "-c:a", "libopus", "-b:a", "48k"]),
+    # Dolby Vision (streaming downloads and phones): profile 5 has no HDR10
+    # picture underneath, so a player that ignores its colour data shows it
+    # green and purple; profile 8.1 falls back to HDR10.
+    dict(name="mp4_hevc_dv5", dur=1.0, file="mp4_hevc_dv5.mp4", container="MP4", vc="HEVC Dolby Vision profile 5 (streaming)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mp4_hevc_dv5.mp4")),
+    dict(name="mkv_hevc_dv81", dur=1.0, file="mkv_hevc_dv81.mkv", container="Matroska MKV", vc="HEVC Dolby Vision profile 8.1 (HDR10 base)", ac="E-AC-3 5.1",
+         size=(320, 180), data=lambda: sample("mkv_hevc_dv81.mkv")),
+    # Apple: transparency and spatial (3D) video in HEVC
+    dict(name="mov_hevc_alpha", dur=1.0, file="mov_hevc_alpha.mov", container="QuickTime MOV", vc="HEVC with transparency (alpha layer, Apple)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mov_hevc_alpha.mov")),
+    dict(name="mov_mvhevc_spatial", dur=1.0, file="mov_mvhevc_spatial.mov", container="QuickTime MOV", vc="MV-HEVC, two views (iPhone spatial video)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mov_mvhevc_spatial.mov")),
+    # Cameras
+    dict(name="mov_hevc_422_10bit", dur=1.0, file="mov_hevc_422_10bit.mov", container="QuickTime MOV", vc="HEVC 4:2:2 10-bit (mirrorless camera)", ac="PCM 24-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv422p10le", "-tag:v", "hvc1", "-c:a", "pcm_s24le"]),
+    dict(name="mxf_xavc_intra", dur=1.0, file="mxf_xavc_intra.mxf", container="MXF (Sony XAVC style)", vc="H.264 High 4:2:2 Intra 10-bit", ac="PCM 24-bit",
+         size=(640, 360), args=vsrc(640, 360, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv422p10le", "-profile:v", "high422",
+             "-x264-params", "keyint=1", "-c:a", "pcm_s24le"]),
+    # Containers written in pieces: screen recorders (OBS), live streams, CMAF
+    dict(name="mp4_fragmented", dur=1.0, file="mp4_fragmented.mp4", container="MP4, fragmented (CMAF / streaming)", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC
+         + ["-movflags", "frag_keyframe+empty_moov+default_base_moof"]),
+    dict(name="mov_fragmented", dur=1.0, file="mov_fragmented.mov", container="MOV, fragmented (OBS recording)", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-movflags", "frag_keyframe+empty_moov", "-f", "mov"]),
+    dict(name="mp4_h264_opus", dur=1.0, file="mp4_h264_opus.mp4", container="MP4", vc="H.264", ac="Opus (Opus in MP4)",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k"]),
+    # Audio of today
+    dict(name="audio_opus_71", dur=1.0, file="audio_opus_71.opus", container="Ogg Opus", ac="Opus 7.1", kind="audio",
+         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "libopus", "-b:a", "256k"]),
+    # Plays on no system yet: mpv takes no ambisonic channel layout ("Converting
+    # libavcodec frame to mpv frame failed", mpv 0.41 to its December 2026
+    # master), so the app must at least refuse it at once, with a message.
+    # When a newer mpv plays it, this clip fails: then make it a normal one.
+    dict(name="audio_opus_ambisonics", dur=1.0, file="audio_opus_ambisonics.opus", container="Ogg Opus", ac="Opus ambisonics (first order, 360° video sound)", kind="audio",
+         expect="refused", args=asrc(dur=1.0, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
+    dict(name="audio_flac_mp4", dur=1.0, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
+         args=asrc(dur=1.0) + ["-c:a", "flac", "-f", "mp4"]),
+    dict(name="audio_iamf", dur=1.0, file="audio_iamf.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus 5.1 (YouTube, Android)", kind="audio",
+         data=lambda: sample("audio_iamf.iamf")),
+    dict(name="audio_iamf_mp4", dur=1.0, file="audio_iamf_mp4.mp4", container="MP4", ac="IAMF, Opus stereo", kind="audio",
+         data=lambda: sample("audio_iamf_mp4.mp4")),
+    # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
+    # neither the Windows nor the Mac build has, so the app must refuse it at
+    # once, with a message.
+    dict(name="audio_lc3", dur=1.0, file="audio_lc3.lc3", container="LC3 file", ac="LC3 (Bluetooth LE Audio)", kind="audio",
+         expect="refused", data=lambda: sample("audio_lc3.lc3")),
+    dict(name="audio_dsf", dur=1.0, file="audio_dsf.dsf", container="DSF (Sony DSD stream file)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
+         data=dsf_file),
+    dict(name="audio_dff", dur=1.0, file="audio_dff.dff", container="DSDIFF (Philips .dff)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
+         data=dff_file),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can
@@ -562,8 +706,10 @@ def main():
                 helpers.append(fpath)
             c = dict(c, args=[a.replace("{dir}", args.out_dir) for a in c.get("args", [])])
             if "text" in c or "data" in c:
+                data = c.get("data")
                 with open(out, "wb") as f:
-                    f.write(c["data"] if "data" in c else c["text"].encode("utf-8"))
+                    # data: bytes, or a function that makes them (DSD files)
+                    f.write((data() if callable(data) else data) if "data" in c else c["text"].encode("utf-8"))
                 p = subprocess.CompletedProcess([], 0, "")
             elif c.get("pre") == "rotate":
                 # Encode upright, then copy into a new file whose display

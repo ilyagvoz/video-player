@@ -109,6 +109,7 @@ vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no medi
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
+vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)

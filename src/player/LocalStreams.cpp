@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/DiskLooks.h"
+#include "player/MatroskaStart.h"
 #include "player/PlaybackPolicy.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
@@ -48,7 +49,7 @@ bool mayGoThroughAStream(const QString &path)
 {
     return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
-           || containercrop::mayHaveCrop(path);
+           || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path);
 }
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -99,9 +100,18 @@ Route routeFor(const QString &path)
         route.lavfFormat = QStringLiteral("mjpeg");
     if (QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0 && isSoundOnlyRoq(path))
         route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
+    if (isIamfFileName(path))
+        route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in raw IAMF
     if (containercrop::mayHaveCrop(path))
         route.crop = containercrop::cropOf(path);
+    if (mkvstart::isMatroskaFileName(path))
+        route.mkvStartAtZero = mkvstart::startsLateFile(path);
     return route;
+}
+
+bool isIamfFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("iamf"), Qt::CaseInsensitive) == 0;
 }
 
 bool isMotionJpegFileName(const QString &path)
@@ -295,6 +305,8 @@ void OnLoad::run()
                     }
                     if (route.crop.isValid())
                         applyCrop(m_client, route.crop);
+                    if (route.mkvStartAtZero)
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
                 }
             }
             mpv_hook_continue(m_client, id);

@@ -383,7 +383,8 @@ def phase_install(a):
 # tst_black_bars looks for bars in real clips with a second mpv core and
 # trims them with video-crop: with the pinned Windows libmpv here, a newer
 # mpv than Linux's.
-UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_playlist", "offscreen"),
+UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_matroska_start", "offscreen"),
+              ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_startup_trace", "offscreen"),
               ("tst_keep_awake", "offscreen"),
