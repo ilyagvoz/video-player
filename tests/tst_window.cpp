@@ -3008,7 +3008,15 @@ private slots:
         m_window->setVolumeLevel(10);
         QTest::qWait(700);
         m_window->setVolumeLevel(0);
+        QTest::qWait(700);   // 0 is saved too
         QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 25);
+        // The level it came back at is saved, as any other: the next start
+        // has it, not the 0 before it.
+        QTest::qWait(700);
+        m_window.reset();
+        init();
+        volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
         QCOMPARE(volume->value(), 25);
 
         // Left at 0 when the player closed: the next start comes back at 50 %.

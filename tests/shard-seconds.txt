@@ -170,6 +170,7 @@ tst_window seekBarToTheEndFinishesTheList 4.04
 tst_window keysLeaveAFileThatCantSeekPlaying 3.82
 tst_window seekingPastTheEndHolds 3.73
 tst_window oldRealAudioOtherSoundPlaysAgainAfterItsEnd 3.45
+tst_window muteAtZeroBringsTheSoundBack 3.20
 tst_window controlsFadeAndReturn 2.53
 tst_window pausedSkipPastTheEndFinishesTheList 2.31
 tst_window seekBarOfAFileThatCantSeekTakesNoClick 2.27
@@ -179,7 +180,6 @@ tst_window clockThatStandsStillShowsUnknown 2.00
 tst_window previousAtTheEndOfTheListPlaysTheFileBefore 1.85
 tst_window addedMessageKeepsItsWordsInANarrowBar 1.83
 tst_window ctrlZStillUndoesLateInTheOffer 1.81
-tst_window muteAtZeroBringsTheSoundBack 1.72
 tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.70
 tst_window mediaPlayAtTheEndOfTheListStartsTheLastFileAgain 1.64
 tst_window volumeInReachAtEveryWidth 1.64
