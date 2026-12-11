@@ -37,6 +37,22 @@ as the app's --mpv-option, make it misbehave:
   still queued (up to 0.75 s of a 1 s WavPack clip): once that much of the
   file is left, it answers nothing more, plays it out and quits. Must pass:
   the file played to its end, though the last position seen is short of it.
+- stand-in-stall=4.9, stand-in-stall=3,3 (one stall on each of two
+  requests) or stand-in-stall=1.5,1.5,1.5, with stand-in-stop=0.05:
+  shorter stalls, each under the 5 s that marks a slow answer, the later
+  ones while the file plays. Playback
+  stands still while the player answers nothing, as mpv's does when its
+  core is stuck. Must fail: together they are no playing time either.
+- stand-in-no-reply with stand-in-stall=11 and stand-in-stop=0.05 (and
+  stand-in-stall-after=3: the first three requests, as far as its sound
+  decoder, are answered): the stalled request is never answered; the player
+  plays on to 0.05 s, reports the end and quits. Must fail: a wait that ends with the app's quit counts as
+  a stall too. (Only answered requests were timed, so this passed.)
+- stand-in-lag=SECONDS: reports a position that lags what played by that
+  much, as mpv's does on audio by up to one block (1 s on TTA, 0.5 s on
+  WavPack). With stand-in-lag=0.5 and stand-in-stall=2, a file that is
+  slow to answer once and never seen past half its length. Must pass: it
+  played to its end, and one short stall is no reason to doubt it.
 
 With none, it plays the file and must pass.
 
@@ -73,7 +89,10 @@ conn, _ = server.accept()
 conn.settimeout(0.01)
 buf = b""
 started = None          # playback starts at the first request (mpv: once loaded)
-stalled = False
+# One stall (answering nothing) on each of the first requests.
+stalls = [float(t) for t in opts.get("stand-in-stall", "").split(",") if t]
+LAG = float(opts.get("stand-in-lag", 0))
+answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered before them
 paused_at = None
 paused_for = 0.0
 end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
@@ -128,9 +147,22 @@ while True:
             and position() >= DURATION - float(opts["stand-in-drain"]):
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
         continue
-    if "stand-in-stall" in opts and not stalled:
-        stalled = True
-        time.sleep(float(opts["stand-in-stall"]))
+    if stalls and answer_first > 0:
+        answer_first -= 1
+    elif stalls:
+        # Playback stands still while the player answers nothing (mpv's
+        # core is stuck), so the stall is no playing time.
+        took = stalls.pop(0)
+        time.sleep(took)
+        if started is not None and paused_at is None:
+            paused_for += took
+        if "stand-in-no-reply" in opts:
+            # Never answers this request: plays on to its end and quits.
+            if started is None:
+                started = time.monotonic()
+            while position() < end:
+                time.sleep(0.005)
+            continue
     if started is None:
         started = time.monotonic()
     if "stand-in-garble" in opts:
@@ -140,7 +172,7 @@ while True:
     cmd = req["command"]
     reply = {"request_id": req["request_id"], "error": "success"}
     if cmd[0] == "get_property":
-        values = {"time-pos": position(), "idle-active": False, "pause": paused_at is not None,
+        values = {"time-pos": max(0.0, position() - LAG), "idle-active": False, "pause": paused_at is not None,
                   "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
                   "audio-codec-name": "flac"}
         if cmd[1] in values:
@@ -194,7 +226,8 @@ def main():
         def show(r):
             return (f"passed {r['passed']}, problems {r['problems']}, warnings {r['warnings']}, "
                     f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
-                    f"slowest answer {r.get('slowest_answer')}")
+                    f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')}, "
+                    f"waits {r.get('long_waits')}")
 
         # Every case at once: they are almost all waiting (two of them 11 s
         # of it), so together they take as long as the longest one.
@@ -204,6 +237,12 @@ def main():
                  "stop": (["stand-in-stop=0.4"], 30.0),
                  "stall-stop": (["stand-in-stall=11", "stand-in-stop=0.05"], 30.0),
                  "6s-stall-stop": (["stand-in-stall=6", "stand-in-stop=0.05"], 30.0),
+                 "4.9s-stall-stop": (["stand-in-stall=4.9", "stand-in-stop=0.05"], 30.0),
+                 "2x3s-stall-stop": (["stand-in-stall=3,3", "stand-in-stop=0.05"], 30.0),
+                 "3x1.5s-stall-stop": (["stand-in-stall=1.5,1.5,1.5", "stand-in-stop=0.05"], 30.0),
+                 "unanswered-stall-stop": (["stand-in-stall=11", "stand-in-stall-after=3", "stand-in-no-reply",
+                                            "stand-in-stop=0.05"], 30.0),
+                 "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
                  "drain": (["stand-in-drain=0.75"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
@@ -236,6 +275,29 @@ def main():
         r = res["6s-stall-stop"]
         expect("... and so does one that answers nothing for 6 s first",
                not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["4.9s-stall-stop"]
+        expect("... and one that answers nothing for 4.9 s first",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["2x3s-stall-stop"]
+        expect("... and one that answers nothing for 3 s, twice",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["3x1.5s-stall-stop"]
+        expect("... and one that answers nothing for 1.5 s, three times (none of them long, "
+               "together long)",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["unanswered-stall-stop"]
+        expect("... and one that answers nothing for 11 s, never answers that request, "
+               "then stops 0.05 s into the file and quits",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["lag-short-stall"]
+        expect("a player whose position lags 0.5 s, and that answers nothing for 2 s once, "
+               "then plays the whole file, passes",
+               r["passed"] and r["played"] < 0.75, show(r))
 
         r = res["drain"]
         expect("a player that plays out the last 0.75 s without answering, and quits, passes",

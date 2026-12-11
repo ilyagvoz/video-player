@@ -22,8 +22,8 @@ A clip passes when all of these hold:
   * it played at least --min-played (default 75%) of the clip: seen playing
     that far, or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the first
-    position seen to the app's quit), and its player never took more than
-    5 s (SLOW_ANSWER) to answer,
+    position seen to the app's quit), and its player was stuck, answering
+    nothing, for no more than 2.5 s in all (STALL_BUDGET),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -88,10 +88,23 @@ class IpcError(Exception):
 # then played to its end, failed as "played only 0.00 s".)
 READ_WAIT = 1.0
 # An answer that took longer than this is named in the results: a warning,
-# not a failure. On an audio-only file it also means that the time that
-# passed shows nothing of how much of it played (see the verdict in
-# play_one): such a file must be seen playing far enough.
+# not a failure. (On an audio-only file, STALL_BUDGET below, which counts
+# every stall, decides whether the time that passed shows how much played.)
 SLOW_ANSWER = 5.0
+# mpv answers within a few milliseconds while it plays; a wait longer than
+# this is time its core was stuck (busy, or frozen), and playback stood
+# still with it but for its tiny audio queue (BASE_OPTIONS). Each wait's
+# time beyond this, and that of a request still unanswered when the app
+# quit, adds up to the time the player was stuck.
+ANSWER_FLOOR = 0.1
+# On an audio-only file, the most stuck time, in all, that the playing time
+# may hold: more, and the file must be seen playing far enough (see the
+# verdict in play_one). Shorter stalls add up: two of 3 s each, or one of
+# 4.9 s, that then stopped 0.05 s into a 1 s file, passed with the 5 s rule
+# alone. On 2 cores with two CPU hogs and six lanes, the most of any audio
+# file was 0.89 s (TTA, one 0.99 s answer; WavPack 0.43 s; every other file
+# under 0.1 s): 2.5 s leaves room for slower machines.
+STALL_BUDGET = 2.5
 
 
 class MpvIpc:
@@ -111,6 +124,9 @@ class MpvIpc:
         self.events = []
         self.closed = False   # the app's end of the connection is gone
         self.slowest = 0.0    # seconds, the longest wait for an answer
+        self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
+        self.unanswered = 0.0 # seconds the last request waited, if never answered
+        self.long_waits = []  # each wait longer than ANSWER_FLOOR, in seconds
         self.f = None
         self.sock = None
         if IS_WINDOWS:
@@ -196,10 +212,32 @@ class MpvIpc:
                 self.events.append(msg)
         self.buf = b""
 
+    def _waited(self, seconds, answered=True):
+        """Count one wait for an answer: an answered one, or the one in
+        flight when the connection closed (the app quit or was killed)."""
+        if answered:
+            self.slowest = max(self.slowest, seconds)
+        else:
+            self.unanswered = seconds
+        if seconds > ANSWER_FLOOR:
+            self.stuck += seconds - ANSWER_FLOOR
+            self.long_waits.append(round(seconds, 2))
+
     def command(self, *args):
         rid = self.next_id
         self.next_id += 1
         asked = time.monotonic()
+        try:
+            return self._command(rid, args, asked)
+        except IpcError:
+            # The request in flight when the app closed the connection: its
+            # wait counts too. An app that answered nothing for 11 s, then
+            # quit at the end of a file it played 0.05 s of, never answered
+            # that request, and only answered ones were timed.
+            self._waited(time.monotonic() - asked, answered=False)
+            raise
+
+    def _command(self, rid, args, asked):
         try:
             self._send((json.dumps({"command": list(args), "request_id": rid}) + "\n").encode())
             while True:
@@ -213,7 +251,7 @@ class MpvIpc:
                     self.events.append(msg)
                     continue
                 if msg.get("request_id") == rid:
-                    self.slowest = max(self.slowest, time.monotonic() - asked)
+                    self._waited(time.monotonic() - asked)
                     return msg
         except (OSError, ValueError) as e:
             raise IpcError(str(e))
@@ -498,6 +536,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         finally:
             if ipc:
                 r["slowest_answer"] = round(ipc.slowest, 2)
+                r["stuck"] = round(ipc.stuck, 2)
+                r["unanswered"] = round(ipc.unanswered, 2)
+                r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
                 for ev in ipc.events:
                     if ev.get("event") == "end-file":
@@ -591,19 +632,21 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                              + (" (mpv reported the end of the file)" if r["reached_end"] else ""))
     elif not r["reached_end"]:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
-    elif r.get("slowest_answer", 0.0) > SLOW_ANSWER:
+    elif r.get("stuck", 0.0) > STALL_BUDGET:
         # The playing time counts real time, also the time mpv answered
         # nothing because its core was stuck, when it plays on only what it
-        # had queued. A stall of several seconds would then stand in for the
-        # file: a player stuck for 11 s that then stopped 0.05 s into a 1 s
-        # file passed. Its time can't be told from the stall's (mpv's
-        # position can lag what it played by its queue, a whole 1 s block
-        # on TTA, so it can't bound the time either), so the file must be
-        # seen playing far enough. No audio file comes near this on 2 cores
-        # with six lanes: their slowest answers took at most 1 s.
+        # had queued. Stalls would then stand in for the file: a player
+        # stuck for 11 s, or for 4.9 s, or twice for 3 s, that then stopped
+        # 0.05 s into a 1 s file passed, and so did one whose stalled
+        # request was never answered before the app quit. Its time can't be
+        # told from the stalls' (mpv's position can lag what it played by
+        # its queue, a whole 1 s block on TTA, so it can't bound the time
+        # either), so the file must be seen playing far enough. Every stall,
+        # answered or not, adds up against STALL_BUDGET: no real audio file
+        # came near it (at most 0.89 s, on 2 busy cores with six lanes).
         r["problems"].append(
             f"played only {r['played']:.2f} of {clip['duration']:.1f} s: mpv reported the end of "
-            f"the file, but its player answered nothing for {r['slowest_answer']:.0f} s, so the "
+            f"the file, but its player answered nothing for {r['stuck']:.1f} s in all, so the "
             "time that passed doesn't show how much played")
     elif r.get("playing_time", 0.0) < limit:
         r["problems"].append(
