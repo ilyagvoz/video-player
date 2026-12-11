@@ -280,7 +280,7 @@ QString shownTransfer(MpvPlayer &player)
 // picture with when only the colours change, and its "format" filter has
 // none of the brightness options (max_cll, max_fall) that the app gives an
 // HDR10 file without colour tags (playback::untaggedHdr10Filter()), so there
-// the app's filter never shows. Ubuntu 24.04 (Linux CI) has 0.37; the
+// the app sets no such filter (playback::formatFilterTakesHdrData()). Ubuntu 24.04 (Linux CI) has 0.37; the
 // Windows and macOS builds have newer. Those tests skip there, and say why.
 bool showsColourChanges(MpvPlayer &player)
 {
@@ -4852,6 +4852,37 @@ private slots:
                        player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt()),
                  shown);
         QCOMPARE(player.videoSize(), shown);
+    }
+
+    /// libmpv before 0.38 refuses the colour filter of an untagged HDR10
+    /// file (its "format" filter has no brightness options: max-luma,
+    /// max_cll, max_fall), and mpv 0.37 then frees the refused filter's
+    /// settings twice when the next file starts: the player crashed now and
+    /// then on Next from one such file to another (seen walking a folder of
+    /// the test clips). There the app leaves the file's colours to mpv, as
+    /// they would show anyway; newer mpv gets the filter (the tests above).
+    void untaggedHdrColoursLeftToAnMpvThatRefusesThem()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        bool refused = false;
+        QObject::connect(&player, &MpvPlayer::logMessage, [&](const QString &, const QString &text) {
+            if (text.contains(QLatin1String("Creating filter 'format' failed")))
+                refused = true;
+        });
+        const bool takesFilter = showsColourChanges(player);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
+        const QString files[] = {media("hdr_pq_untagged_pixelcrop.mkv"), media("hdr_pq_untagged_wide_pixelcrop.mkv")};
+        for (int round = 0; round < 6; ++round) {
+            for (const QString &file : files) {
+                player.load(file);
+                QVERIFY(holdmpv::untilPlaying(player, file));
+                QTRY_VERIFY_WITH_TIMEOUT(!shownTransfer(player).isEmpty(), kTimeoutMs);
+                QTest::qWait(150);   // the app's colour look is over by now
+                QCOMPARE(videoFilters(player).contains(QLatin1String("format")), takesFilter);
+            }
+        }
+        QVERIFY(!refused);
     }
 
     void volumeAndMute()

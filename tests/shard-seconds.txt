@@ -67,6 +67,7 @@ tst_player playFromHeldJumpFollowsMpv 3.32
 tst_player ra144VideoKeepsItsSoundAfterASkip 3.19
 tst_player headerIsNotReadOnTheWindowsThread 3.09
 tst_player rawMotionJpegEstimateIsPutRight 2.57
+tst_player untaggedHdrColoursLeftToAnMpvThatRefusesThem 2.50
 tst_player oldRealAudioOtherSoundCantSeek 2.40
 tst_player aFailedFileIsReportedOnceTheDiskSaysWhy 2.40
 tst_player heldJumpEndsWithTheFile 2.29
