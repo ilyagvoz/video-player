@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Tests the format check's watch on the app (tests/formats/play_clips.py),
+run by ctest (Linux and macOS: the stand-in serves mpv's IPC on a Unix
+socket, as the app does there).
+
+play_clips.py asks the app's player (mpv, through its JSON IPC) where it is,
+about every 30 ms, until the app quits at the end of the file. mpv answers
+nothing while its core is busy, as when it sets up a decoder: FFV1's Vulkan
+decoder, on a machine with no graphics card and Mesa's software Vulkan,
+held every answer for over 10 s with six lanes on 2 cores. The watch used
+to give up on an answer after 10 s and take that as the app's quit; the
+clip, which then played to its end, failed as "played only 0.00 s".
+
+A stand-in for the app (written here, started by its #! line) serves mpv's
+IPC for a 1 s sound file, playing it in real time, and quits at its end
+with exit code 0, as the app does with --exit-on-end. Its options, passed
+as the app's --mpv-option, make it misbehave:
+
+- stand-in-stall=SECONDS: answers nothing for that long once asked, then
+  plays the whole file. Must pass: the file played. 11 s, longer than the
+  old limit; the slow answer is named as a warning.
+- stand-in-hang: answers nothing, ever, and never quits. Must fail: the app
+  is killed at the clip's time limit.
+- stand-in-stop=SECONDS: plays that much of the file, reports its end
+  (mpv's end-file, "eof") and quits with exit code 0. Must fail: it played
+  too little.
+- stand-in-garble: answers with a line that isn't JSON, then plays on.
+  Must fail, and say that the watch was lost, not that the file played
+  too little.
+
+With none, it plays the file and must pass.
+
+Usage: play_clips_test.py     (exit 0 when every case holds)
+"""
+
+import os
+import shutil
+import stat
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import play_clips  # noqa: E402
+
+FAILURES = []
+
+STAND_IN = r'''
+import json, socket, sys, time
+
+opts = {}
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--mpv-option" and i + 1 < len(args):
+        k, _, v = args[i + 1].partition("=")
+        opts[k] = v
+DURATION = 1.0
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(opts["input-ipc-server"])
+server.listen(1)
+conn, _ = server.accept()
+conn.settimeout(0.01)
+buf = b""
+started = None          # playback starts at the first request (mpv: once loaded)
+stalled = False
+paused_at = None
+paused_for = 0.0
+end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
+
+
+def position():
+    now = paused_at if paused_at is not None else time.monotonic()
+    return max(0.0, now - started - paused_for)
+
+
+def send(data):
+    # Like mpv, the player plays on when the client has gone ("Write error
+    # (Broken pipe)" in the app's log), and the app quits at the end.
+    global conn
+    if conn is None:
+        return
+    try:
+        conn.sendall(data)
+    except OSError:
+        print("mpv error: [ipc_0] Write error (Broken pipe)", flush=True)
+        conn = None
+
+
+while True:
+    if started is not None and position() >= end:
+        send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+        print("End of the list: every file played to its end", flush=True)
+        sys.exit(0)
+    if b"\n" not in buf:
+        data = None
+        if conn is not None:
+            try:
+                data = conn.recv(65536)
+            except socket.timeout:
+                pass
+            except OSError:
+                data = b""
+        else:
+            time.sleep(0.01)
+        if data == b"":
+            conn = None
+            if started is None:
+                started = time.monotonic()
+        elif data:
+            buf += data
+        continue
+    line, buf = buf.split(b"\n", 1)
+    req = json.loads(line)
+    if "stand-in-hang" in opts:
+        time.sleep(3600)
+    if "stand-in-stall" in opts and not stalled:
+        stalled = True
+        time.sleep(float(opts["stand-in-stall"]))
+    if started is None:
+        started = time.monotonic()
+    if "stand-in-garble" in opts:
+        opts.pop("stand-in-garble")
+        send(b"{not json\n")
+        continue
+    cmd = req["command"]
+    reply = {"request_id": req["request_id"], "error": "success"}
+    if cmd[0] == "get_property":
+        values = {"time-pos": position(), "idle-active": False, "pause": paused_at is not None,
+                  "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
+                  "audio-codec-name": "flac"}
+        if cmd[1] in values:
+            reply["data"] = values[cmd[1]]
+        else:
+            reply["error"] = "property unavailable"
+    elif cmd[:2] == ["set_property", "pause"]:
+        if cmd[2] and paused_at is None:
+            paused_at = time.monotonic()
+        elif not cmd[2] and paused_at is not None:
+            paused_for += time.monotonic() - paused_at
+            paused_at = None
+    send(json.dumps(reply).encode() + b"\n")
+'''
+
+
+def expect(name, ok, detail=""):
+    print("%-4s %s" % ("ok" if ok else "FAIL", name))
+    if not ok:
+        FAILURES.append(name)
+        print("     | " + detail.replace("\n", "\n     | "))
+
+
+def main():
+    if play_clips.IS_WINDOWS:
+        print("skipped: on Windows the app's player is reached through a named pipe")
+        return 0
+    work = tempfile.mkdtemp(prefix="vp-play-clips-test-")
+    try:
+        app = os.path.join(work, "VideoPlayer")
+        with open(app, "w", encoding="utf-8") as f:
+            f.write("#!" + sys.executable + " -I\n" + STAND_IN)
+        os.chmod(app, os.stat(app).st_mode | stat.S_IXUSR)
+        clips = os.path.join(work, "clips")
+        out = os.path.join(work, "out")
+        os.makedirs(clips)
+        for d in ("logs", "frames", "window"):
+            os.makedirs(os.path.join(out, d))
+        with open(os.path.join(clips, "song.flac"), "wb") as f:
+            f.write(b"fLaC")   # never read: the stand-in plays nothing
+        play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
+
+        def play(name, options, timeout=30.0):
+            clip = {"name": name, "file": "song.flac", "kind": "audio", "container": "flac",
+                    "video_codec": "", "audio_codec": "flac", "duration": 1.0,
+                    "display_w": 0, "display_h": 0}
+            r = play_clips.play_one(app, clip, clips, out, options, timeout, 0.75)
+            play_clips.add_warnings(r)
+            return r
+
+        def show(r):
+            return (f"passed {r['passed']}, problems {r['problems']}, warnings {r['warnings']}, "
+                    f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
+                    f"slowest answer {r.get('slowest_answer')}")
+
+        r = play("plays", [])
+        expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
+
+        r = play("stall", ["stand-in-stall=11"])
+        expect("a player that answers nothing for 11 s, then plays the whole file, passes",
+               r["passed"] and r["played"] >= 0.75, show(r))
+        expect("... and its slow answer is named as a warning",
+               any(w.startswith("slow to answer") for w in r["warnings"]), show(r))
+
+        r = play("hang", ["stand-in-hang"], timeout=4.0)
+        expect("a player that never answers, in an app that never quits, fails (killed at the limit)",
+               not r["passed"] and any("killed" in p for p in r["problems"]), show(r))
+
+        r = play("stop", ["stand-in-stop=0.4"])
+        expect("a player that stops after 0.4 s of a 1 s file, and says it ended, fails",
+               not r["passed"] and any("ended too soon" in p or "played only" in p for p in r["problems"]),
+               show(r))
+
+        r = play("garble", ["stand-in-garble"])
+        expect("an answer that isn't JSON fails, naming the lost watch",
+               not r["passed"] and any(p.startswith("lost the watch") for p in r["problems"]), show(r))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if FAILURES:
+        print(f"\n{len(FAILURES)} case(s) failed: {', '.join(FAILURES)}")
+        return 1
+    print("\nall cases hold")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

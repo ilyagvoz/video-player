@@ -230,6 +230,17 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME generate_clips_stuck_ffmpeg
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips_test.py")
     set_tests_properties(generate_clips_stuck_ffmpeg PROPERTIES TIMEOUT 60)
+    # The format check's watch on the app (tests/formats/play_clips.py) waits
+    # for its player's answer as long as the app runs: an answer 11 s late
+    # (mpv's core busy setting up a decoder) still passes a file that played,
+    # a player that never answers still fails at the clip's time limit
+    # (the app stood in; it serves mpv's IPC on a Unix socket, so not on
+    # Windows). About 18 s, almost all of it waits: started among the first.
+    if(NOT WIN32)
+        add_test(NAME play_clips_slow_answer
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_clips_test.py")
+        set_tests_properties(play_clips_slow_answer PROPERTIES TIMEOUT 90 COST 100)
+    endif()
     # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
     # sample in the format check (tests/formats/offered_clips.py), or is named
     # there as one no free encoder makes: a type added to the Open dialog
@@ -812,7 +823,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up mac_finder_open
-    generate_clips_stuck_ffmpeg offered_types_have_samples display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg play_clips_slow_answer offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list

@@ -1403,8 +1403,10 @@ void MpvPlayer::endSeek(bool landed)
     // time-pos changes that came during the seek were not passed on; this
     // is where the picture is now (it may not change again while paused).
     double pos = 0.0;
-    if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0)
+    if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0) {
         m_position = pos;
+        m_checkNextTime = true;   // mpv's report of its time may still be the seek's target
+    }
     qCDebug(lcSeek, "[%05lld] #%llu %s: target %.3f s, picture at %.3f s%s", seekLogClock(), m_seekSerial,
             landed ? "done" : "not made", m_seekTarget, m_position, m_seekPending ? ", the waiting seek goes next" : "");
     // An exact seek that landed on a later keyframe: start further back and
@@ -2154,7 +2156,21 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         applyDuration(has ? *static_cast<double *>(prop->data) : 0.0);
         break;
     case PropTimePos: {
-        const double v = has ? *static_cast<double *>(prop->data) : 0.0;
+        double v = has ? *static_cast<double *>(prop->data) : 0.0;
+        // The first report of the time after a seek ended may be one mpv
+        // took while it was seeking (see m_checkNextTime): where mpv is now
+        // goes. Paused on a song after an exact seek, that report said the
+        // target while mpv read 0.2 s short of it, until its next time came
+        // (tst_player seekEndsAtMpvsOwnTime).
+        if (m_checkNextTime) {
+            m_checkNextTime = false;
+            double now = 0.0;
+            if (has && mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &now) >= 0 && now != v) {
+                qCDebug(lcSeek, "[%05lld] mpv's report of its time, %.3f s, is from before the seek ended: it is at %.3f s",
+                        seekLogClock(), v, now);
+                v = now;
+            }
+        }
         if (v != m_position) {
             m_position = v;
             // An estimated length that playback passes was too short.

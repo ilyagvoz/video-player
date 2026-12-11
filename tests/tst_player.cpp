@@ -2503,6 +2503,57 @@ private slots:
                  qPrintable(QStringLiteral("went to %1, not %2").arg(sent).arg(target + 5)));
     }
 
+    // As a seek ends, and after, the picture's place (shownPosition()) is
+    // where mpv is. mpv sends changed properties only once its other
+    // reports are read, so its first report of the time can come after the
+    // seek's end, with the time it had while it was seeking: the target.
+    // Paused on a song, mpv reads short of an exact seek's target, so that
+    // report put the place at the target until mpv's next time, about 50 ms
+    // later, and on a busy computer much later (newFileAsPlayStartsHasItsOwnTime
+    // then failed: "not held"). Read every 2 ms from the seek's end, as a
+    // window would.
+    void seekEndsAtMpvsOwnTime()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.3, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        for (const double target : {0.9, 5.0, 2.0}) {
+            player.seek(target);
+            QElapsedTimer clock;
+            clock.start();
+            while (player.isSeeking() && clock.elapsed() < kTimeoutMs) {
+                QCoreApplication::processEvents();
+                QThread::msleep(2);
+            }
+            QVERIFY(!player.isSeeking());
+            clock.restart();
+            int reads = 0;
+            while (clock.elapsed() < 300) {
+                const double mpvTime = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+                QVERIFY2(std::abs(player.shownPosition() - mpvTime) < 0.001,
+                         qPrintable(QStringLiteral("%1 ms after the seek to %2 ended: the place is %3, mpv is at %4")
+                                        .arg(clock.elapsed()).arg(target).arg(player.shownPosition()).arg(mpvTime)));
+                ++reads;
+                QCoreApplication::processEvents();
+                QThread::msleep(2);
+            }
+            QVERIFY(reads > 10);
+            // Held: the time is the target, the picture's place mpv's.
+            QVERIFY2(target - player.shownPosition() > 0.05, "mpv's time doesn't read short here: nothing to check");
+            QCOMPARE(player.position(), target);
+        }
+    }
+
     // Played on from a held jump, a new file the moment playback starts
     // goes by its own time at once, not by the last file's target until
     // its time gets there.
