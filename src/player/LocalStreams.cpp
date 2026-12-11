@@ -185,7 +185,9 @@ double rawDiracFrameRate(const QByteArray &head)
         const quint32 next = be32(unit + 5);
         if (quint8(head[unit + 4]) == 0x00)
             break;
-        if (next < quint32(kParseInfo))
+        // Past what was read (also on a 32-bit build, where qsizetype is
+        // 32 bits): no header there to read.
+        if (next < quint32(kParseInfo) || quint64(next) >= quint64(head.size() - unit))
             return 0;
         unit += next;
         if (n == 7)

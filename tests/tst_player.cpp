@@ -3580,6 +3580,10 @@ private slots:
         QTest::newRow("not Dirac") << QByteArray::fromHex("000000186674797069736f6d") << 0.0;
         QTest::newRow("cut short") << QByteArray::fromHex("424243440000000018000000007087") << 0.0;
         QTest::newRow("next unit at 0") << QByteArray::fromHex("42424344300000000000000000") << 0.0;
+        QTest::newRow("next unit far past the end")
+            << QByteArray::fromHex("4242434430fffffff000000000"
+                                   "424243440000000018000000007087001823bf4167257ff0")
+            << 0.0;
         QTest::newRow("unknown base format")
             << QByteArray::fromHex("4242434400000000180000000070870018ff") << 0.0;
     }
