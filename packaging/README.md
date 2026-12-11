@@ -38,8 +38,9 @@ What it does:
   for everyone.
 - Start menu shortcut; desktop shortcut if ticked (off by default).
 - "Add Video Player to Open with" (on by default): the app shows up in the
-  **Open with** menu of the video and audio types listed in
-  `cmake/FileTypes.cmake` (every format the format test plays), and in
+  **Open with** menu of the types listed in `cmake/FileTypes.cmake`: the
+  Open dialog's types, each played on both the Windows and the Mac build's
+  engine, and the playlists and CUE sheets; and in
   **Settings > Apps > Default apps**. It does not make itself the default
   app for anything; people choose that (there is no installer option for
   it: Windows 10 and 11 let only the person set a default app). Several
@@ -139,18 +140,24 @@ machine.
 macOS than `--min-macos`. It reads the minimum version straight from each
 binary (`LC_BUILD_VERSION` / `minos`).
 
-The app registers for video and audio files in Finder's **Open With** menu
-(`macos/Info.plist.in`: all video and audio types, the extensions of
-`cmake/FileTypes.cmake`, and type declarations for Matroska, WebM, Ogg and
-Opus, which macOS has no name for) without becoming the default app. Files
+The app registers for the types it plays in Finder's **Open With** menu
+(`macos/Info.plist.in`: the extensions of `cmake/FileTypes.cmake`, and type
+declarations for Matroska, WebM, Ogg and Opus, which macOS has no name for)
+without becoming the default app. It doesn't claim every type macOS counts
+as a movie or a sound (`public.movie`, `public.audio`): those take in
+copy-protected iTunes music (.m4p) and Audible audiobooks (.aa, .aax),
+which the app can't play. Files
 opened in Finder or dropped on the Dock icon play in the one window. It also
 declares folders, at rank `None`, so that a folder dropped on the Dock icon
 opens as a playlist, as Open Folder does, while Finder stays every folder's
 default app.
 
 `tests/packaging/check_file_types.py` (run by `ctest` on any machine) checks
-what both installers register: every format the format test plays, no
-default taken over, and on Windows that the uninstaller removes it all.
+what both installers register: exactly the types the Open dialog offers,
+each with a record of playing on both engines, no whole family of Mac types,
+no default taken over, and on Windows that the uninstaller removes it all.
+On a Mac, the smoke test asks Launch Services itself
+([`macos/open-with-test.py`](macos/open-with-test.py)).
 
 ## Licences and third-party notices
 
@@ -183,7 +190,10 @@ PC and a real Mac:
   the app out, check its signature, its libraries (all inside the app or
   macOS) and its notices file (as on Windows), play sample files with it,
   natively (listing every library dyld loads, all of which must be inside
-  the app or macOS) and (its Intel half) under Rosetta. Then
+  the app or macOS) and (its Intel half) under Rosetta. Ask Launch Services
+  which types Finder's Open With offers the app for
+  ([`macos/open-with-test.py`](macos/open-with-test.py)): every type it
+  lists, and none of .m4p, .aa, .aax and .drc. Then
   ([`macos/finder-open-test.sh`](macos/finder-open-test.sh)) open the first
   sample in that app the way Finder does: `open -n -W -a <app> <file>`, so
   LaunchServices hands the file over as an open-documents Apple Event, not
