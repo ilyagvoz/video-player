@@ -1969,7 +1969,9 @@ private slots:
         QTRY_COMPARE(lists().size(), 1);
         QPointer<QDialog> list = lists().first();
         QVERIFY(QTest::qWaitForWindowExposed(list));
-        QPushButton *close = list->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Close);
+        auto *buttons = list->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QPushButton *close = buttons->button(QDialogButtonBox::Close);
         QVERIFY(close);
         notOn = waitForKeyboardOn(list);
         QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
