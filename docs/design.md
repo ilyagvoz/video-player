@@ -78,7 +78,7 @@ system title bar, which keeps the Fit rule simple.
 | Previous | `PreviousButton` | `previous` | Previous (B) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
-| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute. Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
+| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute; at 0 % (where it shows `volume-muted`) it brings the sound back instead, at the last level that stood, at least 25 % (50 % after a start at 0). Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
 | Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; a click jumps to the clicked level (like the seek bar); mouse wheel over it or over the video changes it by 5 % |
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
@@ -309,8 +309,8 @@ disabled. The window size does not change.
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Previous / next item |
-| Ctrl+Up / Ctrl+Down, mouse wheel | Volume up / down 5 % |
-| M | Mute on/off |
+| Ctrl+Up / Ctrl+Down, mouse wheel (over the video, the seek bar or the volume slider) | Volume up / down 5 % |
+| M | Mute on/off; at 0 % it brings the sound back, as the volume button does |
 | F, F11, Enter (Return) | Fullscreen on/off; also Alt+Enter on Windows and Linux, Ctrl+Cmd+F on macOS |
 | W | Fit window to video ("window"; F is fullscreen, as in most players) |
 | Esc | Leave fullscreen |

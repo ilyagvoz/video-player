@@ -555,6 +555,7 @@ private:
     bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
+    double m_comebackVolume = 100.0;   // the last level above 0 that stood (toggleMute())
     bool m_wasMaximized = false;
 
     // What Undo brings back after the playlist was cleared.

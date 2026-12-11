@@ -3,6 +3,7 @@
 #include <QMouseEvent>
 #include <QStyle>
 #include <QStyleOptionSlider>
+#include <QWheelEvent>
 
 JumpSlider::JumpSlider(QWidget *parent)
     : JumpSlider(Qt::Horizontal, parent)
@@ -43,4 +44,9 @@ void JumpSlider::mousePressEvent(QMouseEvent *event)
         }
     }
     QSlider::mousePressEvent(event);
+}
+
+void JumpSlider::wheelEvent(QWheelEvent *event)
+{
+    event->ignore();   // to the window: the volume, as over the video
 }
