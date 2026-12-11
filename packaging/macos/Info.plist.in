@@ -2,7 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Info.plist of Video Player.app (cmake/Packaging.cmake fills it in).
      CFBundleDocumentTypes puts the app in Finder's "Open With" menu for
-     video and audio files. LSHandlerRank "Alternate" means it never becomes
+     the video and audio types it plays: those of cmake/FileTypes.cmake,
+     which are the Open dialog's, by extension, and the types declared at
+     the end of this file. Not for every file macOS counts as a movie or a
+     sound (public.movie, public.audio): those take in copy-protected
+     iTunes music (.m4p) and Audible audiobooks (.aa, .aax), which the app
+     can't play. LSHandlerRank "Alternate" means it never becomes
      the default app by itself; people choose it with Get Info > Open with.
      Folders are declared too, so that a folder dropped on the Dock icon
      opens as a playlist (as File > Open Folder does), at LSHandlerRank
@@ -45,16 +50,13 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>Video and audio</string>
+            <string>Matroska, WebM, Ogg and Opus</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
-                <string>public.movie</string>
-                <string>public.audio</string>
-                <string>public.audiovisual-content</string>
                 <string>org.matroska.mkv</string>
                 <string>org.matroska.mka</string>
                 <string>org.webmproject.webm</string>
@@ -65,7 +67,7 @@
         </dict>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>Other media files</string>
+            <string>Video and audio</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
@@ -92,7 +94,7 @@
          audio, so Finder treats such files as media (kind, Open With) and
          the first entry above covers them. If macOS or another app declares
          one too, macOS goes by that declaration. The extension list above
-         still catches every other type by its extension. -->
+         catches each of them, and every other type, by its extension. -->
     <key>UTImportedTypeDeclarations</key>
     <array>
         <dict>

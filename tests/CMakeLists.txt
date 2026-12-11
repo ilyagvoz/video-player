@@ -151,6 +151,12 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME mac_bundle_libs
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
         set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+        # The Mac smoke test's check of Finder's Open With list
+        # (packaging/macos/open-with-test.py), with stand-ins for osascript
+        # and lsregister: passes, fails and says "not tested" when it should.
+        add_test(NAME mac_open_with_list
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/open_with_test_test.py")
+        set_tests_properties(mac_open_with_list PROPERTIES TIMEOUT 60)
     endif()
     # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
     # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
@@ -224,6 +230,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME generate_clips_stuck_ffmpeg
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips_test.py")
     set_tests_properties(generate_clips_stuck_ffmpeg PROPERTIES TIMEOUT 60)
+    # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
+    # sample in the format check (tests/formats/offered_clips.py), or is named
+    # there as one no free encoder makes: a type added to the Open dialog
+    # without a sample fails here, before the format check would miss it.
+    add_test(NAME offered_types_have_samples
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips.py" --check-offered)
+    set_tests_properties(offered_types_have_samples PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's PC shows in the PC summary as
     # "not tested", under its step, never as a pass: scripts/local/test-notes.py
     # on ctest's logs (made up, and a real ctest run's), the same lines as the
@@ -799,10 +812,10 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up mac_finder_open
-    generate_clips_stuck_ffmpeg display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
-    windows_env_merge installer_file_types mac_bundle_libs
+    windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
     mac_build_script_guards silent_drive_release_in_looks)
 get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)
 foreach(test IN LISTS vp_all_tests_so_far)
