@@ -24,6 +24,9 @@ using namespace sizing;
 Q_DECLARE_METATYPE(sizing::Screen)
 
 namespace {
+// PLANT (to be removed): Windows macro words as names must fail the Linux build.
+[[maybe_unused]] int plantedInterface() { int interface = 1; return interface; }
+[[maybe_unused]] int plantedSmall() { int small = 2; return small; }
 
 // --- Screens used throughout ------------------------------------------------
 
