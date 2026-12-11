@@ -187,14 +187,16 @@ private slots:
         m_external = nullptr;   // was the window's child
     }
 
-    // Files given at launch become the playlist in the order given, and the
-    // first plays.
-    void launchFilesPlayInOrderGiven()
+    // Several files given at launch, on one command line (files dropped on
+    // the app's shortcut: Explorer starts it once with all of them, the
+    // grabbed one first) become the playlist in a drop's order, by name,
+    // and the first of that order plays.
+    void launchFilesPlayInDropOrder()
     {
-        const QStringList files{file("c-third.mp4"), file("a-first.mp4"), file("b-second.mp4")};
-        m_external->add(files);
-        waitPlaying(file("c-third.mp4"));
-        QCOMPARE(m_window->playlist()->files(), files);
+        m_external->add({file("c-third.mp4"), file("a-first.mp4"), file("b-second.mp4")});
+        waitPlaying(file("a-first.mp4"));
+        QCOMPARE(m_window->playlist()->files(),
+                 (QStringList{file("a-first.mp4"), file("b-second.mp4"), file("c-third.mp4")}));
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
     }
 
@@ -666,16 +668,17 @@ private slots:
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
     }
 
-    // The same for a later start of the app (double-click in Explorer while
-    // the player is open), with several files in the order it gives them.
+    // The same for a later start of the app (files dropped on its shortcut
+    // while the player is open), with several files: in a drop's order, by
+    // name, whatever order it gives them in.
     void laterStartWhilePlayingPlaysNow()
     {
         m_external->add({file("a-first.mp4"), file("b-second.mp4")});
         waitPlaying(file("a-first.mp4"));
         m_external->addFromOtherStart({file("d-fourth.mp4"), file("c-third.mp4")});
-        waitPlaying(file("d-fourth.mp4"));
+        waitPlaying(file("c-third.mp4"));
         QCOMPARE(m_window->playlist()->files(),
-                 (QStringList{file("a-first.mp4"), file("d-fourth.mp4"), file("c-third.mp4"), file("b-second.mp4")}));
+                 (QStringList{file("a-first.mp4"), file("c-third.mp4"), file("d-fourth.mp4"), file("b-second.mp4")}));
     }
 
     // A double-clicked file (the start's own, alone): mpv is asked for it

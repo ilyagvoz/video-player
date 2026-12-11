@@ -21,6 +21,7 @@
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
@@ -407,11 +408,12 @@ private slots:
                                   15000);
     }
 
-    // The real app, started as Explorer's "Open with" starts it for a few
-    // selected files and a folder (paths on the command line, with the
-    // system's own separators): every one plays to its end, in order, and
-    // the app exits 0. Then a second start hands odd names to the open
-    // window, which plays them.
+    // The real app, started as Explorer starts it for a few files and a
+    // folder dropped on its shortcut (paths on one command line, with the
+    // system's own separators, the grabbed one first): every one plays to
+    // its end, in a drop's order (media::orderDroppedItems(): loose files by
+    // name, then the folder), and the app exits 0. Then a second start
+    // hands odd names to the open window, which plays them in that order.
     void commandLineAndSecondStart()
     {
         QVERIFY2(QFileInfo(kApp).isExecutable(), qPrintable(kApp));
@@ -428,7 +430,10 @@ private slots:
               qint64(played.elapsed()));
         const QString out = QString::fromLocal8Bit(app->readAll());
         QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(out));
-        QCOMPARE(loadedInMpvLog(log1), nfc(QStringList{m_inFolder[8], m_longPath, m_extra}));
+        QStringList order = media::orderDroppedItems(given);
+        QVERIFY2(order != given, "the files must come in another order than a drop's");
+        order.replace(order.indexOf(given.last()), m_extra);   // the folder: its one file
+        QCOMPARE(loadedInMpvLog(log1), nfc(order));
 
         // A second start while it plays: its odd files go to the open window.
         const QString key = QStringLiteral("vp-odd-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
@@ -447,14 +452,17 @@ private slots:
         // so it waits for the first's batch to open.
         QVERIFY2(waitForBatch(first.get(), trace, kStartMs, &why), qPrintable(why));
 
-        auto second = startApp(key, {}, {m_inFolder[9], m_inFolder[3]});
+        const QStringList handed{m_inFolder[9], m_inFolder[3]};
+        const QString firstByName = media::orderDroppedItems(handed).first();
+        QVERIFY2(firstByName != handed.first(), "the files must come in another order than a drop's");
+        auto second = startApp(key, {}, handed);
         const bool ended = second->waitForFinished(kStartMs);
         const QString secondOut = QString::fromLocal8Bit(second->readAll());
         QVERIFY2(ended, qPrintable(QStringLiteral("the second start still runs:\n") + secondOut));
         QVERIFY2(second->exitCode() == 0, qPrintable(secondOut));
         QVERIFY2(waitForLoads(first.get(), log2, 2, kStartMs, "the second start's file, in the first", &why),
                  qPrintable(why));
-        QCOMPARE(loadedInMpvLog(log2).at(1), nfc(m_inFolder[9]));   // what it was given first plays first
+        QCOMPARE(loadedInMpvLog(log2).at(1), nfc(firstByName));   // the first by name plays first
         QCOMPARE(first->state(), QProcess::Running);
         stop(first.get());
     }

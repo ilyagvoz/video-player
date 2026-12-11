@@ -19,10 +19,14 @@ class MainWindow;
 ///    media files in natural order, read in the background.
 ///
 /// What arrives within a moment forms one batch: Explorer starts the app
-/// once per selected file, and Finder sends one event per file. A batch
-/// that came as one message keeps its order (the command line's); several
-/// messages are put in the same fixed order as a drop (loose files, then
-/// folders, each by name), as they arrive in no particular order.
+/// once per selected file, and Finder sends one event per file. A batch of
+/// several items is put in the same fixed order as a drop (loose files,
+/// then folders, each by name), whether they came as several messages, in
+/// no particular order, or as one command line: Explorer starts the app
+/// once with all the files dropped on its shortcut or program file, the
+/// grabbed one first, so a season dragged by episode 5 would start there.
+/// A typed command line of several items is sorted too; one item plays as
+/// given.
 ///
 /// The moment is counted from the app's start for the files the app was
 /// started with (addAtStart(): a double-click, "Open with", and on macOS
