@@ -783,6 +783,62 @@ private slots:
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
     }
 
+    // Korean names (Hangul) before Chinese and Japanese ones (Han), as
+    // Explorer and Finder list them: Windows' sort tables and ICU's put
+    // the Chinese characters after every other letter, Hangul's too. The
+    // player went by the characters' codes before, and so put "기생충"
+    // after "三体". Each list holds only pairs on which both agree
+    // (measured with CompareStringEx under Wine and with ICU 74):
+    // kana and Hangul aren't in one list, since Windows puts kana first and
+    // ICU Hangul; nor are two blocks of Chinese characters (Windows puts
+    // the main block first, ICU sorts them together).
+    void koreanNamesComeBeforeChineseAndJapanese()
+    {
+        const QList<QStringList> lists = {
+            {
+                "(Group) \uae30\uc0dd\ucda9 - 02.mkv", "(Group) \u4e09\u4f53 - 01.mkv",
+                "[Group] \uae30\uc0dd\ucda9 - 02.mkv", "\uff3bGroup\uff3d \uae30\uc0dd\ucda9 - 10.mkv",
+                "\uff3bGroup\uff3d \u4e09\u4f53 - 01.mkv", "Apple.mkv",
+                "Show \uae30\uc0dd\ucda9.mkv", "Show \u4e09\u4f53.mkv", "Show \u7b2c1\u8a71.mkv",
+                "Zebra.mkv", "\u0395\u03bb\u03bb\u03ac\u03b4\u03b1.mkv",
+                "\u042f\u0431\u043b\u043e\u043a\u043e.mkv", "\u05e9\u05dc\u05d5\u05dd.mkv",
+                "\u0633\u0644\u0627\u0645.mkv", "\u0e20\u0e32\u0e1e\u0e22\u0e19\u0e15\u0e23\u0e4c.mkv",
+                "\ua997\ua9ae.mkv", "\uae30\uc0dd\ucda9 2.mkv", "\uae30\uc0dd\ucda9 10.mkv",
+                "\uc0ac\ub791\uc758 \ubd88\uc2dc\ucc29.mkv", "\uc624\uc9d5\uc5b4 \uac8c\uc784.mkv",
+                "\u4e09\u4f53.mkv", "\u6d41\u6d6a\u5730\u7403.mkv",
+                "\u9032\u6483\u306e\u5de8\u4eba.mkv", "\u9b3c\u6ec5\u306e\u5203.mkv",
+            },
+            {
+                "Zebra.mkv", "\u30a2\u30cb\u30e1.mkv", "\u30bf\u30a4\u30c8\u30eb.mkv",
+                "\u4e09\u4f53.mkv", "\u9b3c\u6ec5\u306e\u5203.mkv",
+            },
+            // Each block of Chinese characters, after Hangul or after a
+            // letter of Arabic's presentation forms (U+FB50), whose code is
+            // above most of them: Extension A, Extension B (outside the
+            // BMP), the compatibility block, Extension G (plane 3).
+            {"\ua997\ua9ae.mkv", "\uae30\uc0dd\ucda9.mkv", "\u3400\u3401.mkv"},
+            {"\ua997\ua9ae.mkv", "\uae30\uc0dd\ucda9.mkv", "\U00020000\U00020001.mkv"},
+            {"\ufb50.mkv", "\U00020000\U00020001.mkv"},
+            {"\ufb50.mkv", "\ufa0e.mkv"},
+            {"\ufb50.mkv", "\U00030000\U00030001.mkv"},
+            // A letter outside the BMP (Gothic) before them too.
+            {"\U00010330.mkv", "\u4e09\u4f53.mkv"},
+        };
+        for (const QStringList &expected : lists) {
+            QStringList shuffled = expected;
+            for (int round = 0; round < 20; ++round) {
+                std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+                std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+                QCOMPARE(shuffled, expected);
+            }
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            for (const QString &name : expected)
+                touch(dir.path(), name);
+            QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+        }
+    }
+
     // --- what counts as media -----------------------------------------------
 
     void mediaExtensions()
