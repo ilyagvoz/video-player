@@ -2304,8 +2304,8 @@ private slots:
 
     void naturalSortKeyGivesTheSameOrder()
     {
-        // A big folder sorts by naturalSortKey() (then the plain text), not
-        // by naturalCompare() itself: the two orders must be one. Random
+        // A big folder sorts by naturalSortKey() (then naturalTieCompare()),
+        // not by naturalCompare() itself: the two orders must be one. Random
         // names from the characters that decide it: digits (also Arabic-
         // Indic ones, which are digits too, and leading zeros), letters of
         // both cases, an accented letter as one character and as a letter
@@ -2346,6 +2346,63 @@ private slots:
                 QFAIL(qPrintable(QStringLiteral("\"%1\" and \"%2\": the key says %3, naturalCompare() %4")
                                      .arg(a, b).arg(byKey(a, b)).arg(sign(media::naturalCompare(a, b)))));
         }
+    }
+
+    void aFolderAndADropOfItPlayInOneOrder()
+    {
+        // A folder read sorts by naturalSortKey(), then naturalTieCompare();
+        // dropped files sort by naturalCompare(). Every name of one to three
+        // characters from those that decide a tie: a letter in both cases
+        // and full-width, a voicing mark (U+3099, and the half-width one)
+        // and an accent (U+0301) after a letter, before one or on their
+        // own, and a kana in its three forms. The voicing marks after a
+        // letter are where a check that broke a key tie by the plain text
+        // saw the two orders differ ("a" and "A" with U+3099); the player
+        // breaks it with naturalTieCompare() on both paths.
+        const QList<QString> alphabet = {"a", "A", "\uff21", "\u3099", "\uff9e", "\u0301",
+                                         "\u30ab", "\uff76", "\u304b", " ", "x"};
+        QStringList names;
+        for (const QString &c1 : alphabet) {
+            names.append(c1);
+            for (const QString &c2 : alphabet) {
+                names.append(c1 + c2);
+                for (const QString &c3 : alphabet)
+                    names.append(c1 + c2 + c3);
+            }
+        }
+        const auto sign = [](int v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
+        std::vector<std::u32string> keys;
+        keys.reserve(names.size());
+        for (const QString &name : std::as_const(names))
+            keys.push_back(media::naturalSortKey(name));
+        for (qsizetype i = 0; i < names.size(); ++i) {
+            for (qsizetype j = i + 1; j < names.size(); ++j) {
+                const int k = keys[i].compare(keys[j]);
+                const int byKey = sign(k != 0 ? k : media::naturalTieCompare(names[i], names[j]));
+                const int byCompare = sign(media::naturalCompare(names[i], names[j]));
+                if (byKey != byCompare)
+                    QFAIL(qPrintable(QStringLiteral("\"%1\" and \"%2\": the key says %3, naturalCompare() %4")
+                                         .arg(names[i], names[j]).arg(byKey).arg(byCompare)));
+            }
+        }
+
+        // The same names as files: the folder read and a drop of every file
+        // in it, in reverse, play in one order, naturalLess()'s. (A disk
+        // that ignores case or normalizes keeps one of a few names: the
+        // files listed are the ones it kept.)
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString &name : std::as_const(names))
+            touch(dir.path(), name + ".mkv");
+        QStringList files = QDir(dir.path()).entryList(QDir::Files);
+        QVERIFY(files.size() >= 500);
+        std::sort(files.begin(), files.end(), media::naturalLess);
+        const QStringList folder = relative(dir.path(), media::expandPaths({dir.path()}));
+        QCOMPARE(folder, files);
+        QStringList dropped;
+        for (auto it = files.crbegin(); it != files.crend(); ++it)
+            dropped.append(dir.path() + QLatin1Char('/') + *it);
+        QCOMPARE(relative(dir.path(), media::orderDroppedItems(dropped)), files);
     }
 
     void namesOfTheSameNumberKeepAFixedOrder()
