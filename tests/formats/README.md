@@ -57,8 +57,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      requests, that was 0.2–0.45 s, enough for a 1 s video stopped at 50–70%
      to pass, which is why video goes by its position alone. The playing
      time doesn't count either once the app's player was stuck, answering
-     nothing, for more than 2.5 s in all: every wait for an answer beyond
-     0.1 s adds up, also a request still unanswered when the app quit. The
+     nothing, for more than 2.5 s in all during that playing time: every
+     wait for an answer beyond 0.1 s adds up, also a request still
+     unanswered when the app quit, from the round of requests that first
+     saw a position (or from the app's start, if none was seen). Waits
+     before it, as when a file is slow to open, add nothing to the playing
+     time, so they don't count. The
      time it was stuck counted as playing: a player stuck for 11 s, 4.9 s
      or twice 3 s that then stopped 0.05 s into a 1 s file passed. Such a
      file must be seen playing 75% of its length. (On 2 cores with two CPU
