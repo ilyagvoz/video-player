@@ -216,6 +216,10 @@ private:
     QSize m_minimumWanted;      // the window's own minimum size (MainWindow's)
     QMargins m_margins;         // frame margins last measured while normal
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
+    // The part that shows, in physical pixels, measured with m_hidden at
+    // m_shownPixelsRatio (0: never measured).
+    mutable QMargins m_shownPixels{-1, -1, -1, -1};
+    mutable qreal m_shownPixelsRatio = 0;
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
     // The window's state as its last WindowStateChange event gave it. The

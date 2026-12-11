@@ -614,6 +614,12 @@ QMargins WindowSizer::hiddenFrame() const
     if (frame.isNull())
         return m_hidden;
     m_hidden = hidden;
+    // Fit keeps these physical pixels on the screen, not the whole logical
+    // ones they are rounded up to: Windows' 1 px line is 1 physical pixel at
+    // 250 %, not 2.5 (sizing::physicalOverhang()).
+    m_shownPixels = QMargins(std::max(0L, topLeft.x - bounds.left), std::max(0L, topLeft.y - bounds.top),
+                             std::max(0L, bounds.right - bottomRight.x), std::max(0L, bounds.bottom - bottomRight.y));
+    m_shownPixelsRatio = dpr;
     return hidden;
 #else
     // Linux window managers draw all of the frame they report, and macOS
@@ -719,6 +725,10 @@ sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight)
     request.frameGeometry = m_window->frameGeometry();
     request.frameMargins = marginsForFit();
     request.hiddenFrame = hiddenFrame();
+    // Measured with the hidden part (Windows), at the window's scaling: Fit
+    // uses them only on a screen of that scaling.
+    request.shownFramePixels = m_shownPixels;
+    request.shownFramePixelRatio = m_shownPixelsRatio;
     request.chrome = chrome();
     request.minimumSize = minimumClientSize(request.frameMargins);
     // On X11 the window manager's steps are moved to the size picked

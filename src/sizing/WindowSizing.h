@@ -43,13 +43,40 @@ struct Screen
     QRect available;               ///< QScreen::availableGeometry(): minus taskbar, Dock, menu bar
     qreal devicePixelRatio = 1.0;  ///< 1.5 at 150 % scaling, 2 on a Retina display
     bool primary = false;
+    /// The monitor and its available area in physical pixels, as the window
+    /// system itself reports them, where the app can ask it (Windows):
+    /// Qt's logical numbers above are these, rounded. Empty when unknown;
+    /// set them only through withNativePixels(), which checks them.
+    QRect nativeGeometry{};
+    QRect nativeAvailable{};
 };
 using Screens = QVector<Screen>;
 
-/// The screens Qt knows about now, primary one flagged. Needs a
+/// The screens Qt knows about now, primary one flagged, with their physical
+/// pixels where the window system tells them (withNativePixels()). Needs a
 /// QGuiApplication; empty without one.
 Screens currentScreens();
 Screen screenFromQt(const QScreen &screen, bool primary = false);
+
+/// `screen` as Qt reports it, with `nativeGeometry` and `nativeAvailable`,
+/// the window system's physical pixels for it (on Windows, GetMonitorInfo's
+/// rcMonitor and rcWork, from which Qt makes its own numbers). They are
+/// kept only if Qt's numbers are theirs, rounded: the same top-left corner
+/// (Qt scales a screen's size from its corner, which stays where the system
+/// has it), each size within half a logical pixel, and the available area
+/// inside the screen, its corner where Qt puts it: Qt 6.10 and 6.11 leave it
+/// in physical pixels, other versions scale its offset from the screen's
+/// corner. Then `available` becomes the free area in the logical pixels
+/// that windows are placed in (their place from the screen's corner, scaled
+/// as QHighDpi::fromNativeWindowGeometry() does), whatever Qt's version
+/// said: with a taskbar at the top or left at 150 %, Qt 6.10's corner was
+/// half again as far in as a window there is, and a window centred on it
+/// reached past the screen's bottom or right. Else `screen` comes back as
+/// it was.
+Screen withNativePixels(const Screen &screen, const QRect &nativeGeometry, const QRect &nativeAvailable);
+
+/// True when `screen` carries physical pixels that withNativePixels() kept.
+bool hasNativePixels(const Screen &screen);
 
 /// The whole window as the user sees it: its client area (`geometry`) plus
 /// the frame (title bar and borders), less `hiddenFrame`, the part of the
@@ -157,6 +184,18 @@ struct FitRequest
     /// through the size Fit picks (stepOrigin()), so any size is made there
     /// as well. True is for a window system whose steps can't be moved.
     bool logicalPixelSteps = false;
+    /// The frame that shows (visibleFrame()), side by side, in the physical
+    /// pixels the window system draws it in, where the app can measure it
+    /// (Windows: the desktop window manager's extended frame bounds): its
+    /// 1 px line is 1 physical pixel at any scaling, though Qt's margins
+    /// round it to a whole logical pixel. Negative on a side for unknown.
+    /// Counts only on a screen of `shownFramePixelRatio`, the device pixel
+    /// ratio it was measured at, and on a side only if it fits in that
+    /// side's logical margin (mostPhysical()): a larger one means the
+    /// window system's frame and Qt's disagree (under Wine the measure
+    /// takes in more than Qt's frame), and Qt's margin counts.
+    QMargins shownFramePixels{-1, -1, -1, -1};
+    qreal shownFramePixelRatio = 0;
 };
 
 struct FitResult
@@ -302,13 +341,18 @@ int mostPhysical(int logical, qreal dpr);
 
 /// How many physical pixels of the window, whose client area is `geometry`
 /// and whose frame that shows is `shownFrame` (logical; visibleFrame()),
-/// may lie past each edge of `screen`'s available area: 0 on a side where
-/// it stays inside however Qt rounded the area's numbers (the area as far
-/// in as they allow). The client area's physical pixels are Qt's own
-/// rounding of `geometry`. Of the frame, which the window system draws in
-/// physical pixels of its own, the fewest it can have count: a frame side
-/// of 1 logical pixel at 150 % is at least 1 physical pixel, not 1.5.
-QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen);
+/// lie past each edge of `screen`'s available area. The client area's
+/// physical pixels are Qt's own rounding of `geometry`.
+///
+/// Where the screen has its physical pixels (hasNativePixels()), the area's
+/// edges are those. Else they are as far in as Qt's rounded numbers allow,
+/// so a side is 0 only if the window stays inside however Qt rounded them.
+/// Of the frame, a side of `shownFramePixels` that is not negative is its
+/// physical width as measured; else the fewest physical pixels the window
+/// system can draw a side of that many logical pixels in count: a frame
+/// side of 1 logical pixel at 150 % is at least 1 physical pixel, not 1.5.
+QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen,
+                          const QMargins &shownFramePixels = QMargins(-1, -1, -1, -1));
 
 /// The window geometry for the Fit button.
 ///
@@ -319,8 +363,9 @@ QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, con
 /// available area, and the window is centred along the other.
 ///
 /// The window is kept inside that area in physical pixels too
-/// (physicalOverhang()): where Qt's rounding of the area would make it a
-/// pixel larger than the screen shows, that side is a logical pixel
+/// (physicalOverhang()): where a physical pixel of it would lie past the
+/// area (or might, where the screen's physical pixels or the frame's are
+/// unknown and Qt's rounding leaves it open), that side is a logical pixel
 /// shorter, or the window a logical pixel further in.
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens);
 

@@ -50,6 +50,8 @@ add_library(vp_core_parts OBJECT
     player/WindowsPaths.h
     sizing/BlackBars.cpp
     sizing/BlackBars.h
+    sizing/NativePixels.cpp
+    sizing/NativePixels.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp
@@ -71,8 +73,9 @@ add_library(vp_core_parts OBJECT
 target_include_directories(vp_core_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core_parts PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
 if(WIN32)
-    # SingleInstance checks which account the running player belongs to.
-    target_link_libraries(vp_core_parts PRIVATE advapi32)
+    # SingleInstance checks which account the running player belongs to;
+    # sizing asks each monitor's physical pixels (GetMonitorInfo).
+    target_link_libraries(vp_core_parts PRIVATE advapi32 user32)
 endif()
 # The screen stays on while a video plays (power/SystemKeepAwake.cpp): an
 # IOKit power assertion on macOS; on Linux the desktop's screen saver over
