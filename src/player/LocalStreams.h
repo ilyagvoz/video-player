@@ -20,7 +20,9 @@ struct mpv_handle;
 /// QuickTime and Matroska files whose container says to show only a part
 /// of the picture show that part alone (Route::crop, ContainerCrop.h). And
 /// Matroska files whose first frames come before their first cluster's time
-/// start at 0 (Route::mkvStartAtZero, MatroskaStart.h).
+/// start at 0 (Route::mkvStartAtZero, MatroskaStart.h). And raw Dirac
+/// video plays frame by frame at the rate its header states, its times
+/// ignored (Route::ignoreTimes, rawDiracFrameRate()).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -44,6 +46,13 @@ struct Route {
     /// (mpv's demuxer-mkv-probe-start-time off): a Matroska file whose first
     /// frames are shown before that (MatroskaStart.h).
     bool mkvStartAtZero = false;
+    /// Play its frames one after another at `frameRate` a second, the
+    /// times stamped on them ignored (mpv's correct-pts off): raw Dirac
+    /// (isRawDirac()), whose times FFmpeg gets wrong.
+    bool ignoreTimes = false;
+    /// The frames a second to play it at (mpv's container-fps-override);
+    /// 0: as mpv reads it.
+    double frameRate = 0;
 };
 
 /// Whether `path` is named as a raw IAMF file (.iamf: Immersive Audio Model
@@ -73,6 +82,31 @@ bool isMotionJpegFileName(const QString &path);
 /// An AVI, QuickTime or multipart (camera stream) file named .mjpeg starts
 /// otherwise and keeps FFmpeg's own guess. Reads the file's first bytes.
 bool isRawMotionJpeg(const QString &path);
+
+/// Whether `path` is named as raw Dirac video (.drc: Dirac or SMPTE VC-2
+/// pictures one after another, with nothing around them, as the BBC's
+/// Dirac tools and FFmpeg's VC-2 encoder write them).
+bool isRawDiracFileName(const QString &path);
+
+/// Whether the file at `path` is raw Dirac: it starts with a Dirac parse
+/// unit ("BBCD"), as FFmpeg reads it as raw Dirac. FFmpeg stamps each of
+/// its pictures with the picture's number, but counts them in
+/// 1/1,200,000 s (its raw video reader's clock), so every picture falls
+/// within the first 0.1 ms: mpv dropped them all and ended the file at
+/// once, on every mpv the app ships (11 December 2026). Played with
+/// those times ignored, one picture after another at the rate the
+/// header states (rawDiracFrameRate()), it plays whole on every mpv.
+/// Like the other raw streams, it has no length and no seek
+/// (MediaLength.h). Reads the file's first bytes; `frameRate`, if
+/// given, gets the header's rate, or 0 if it can't be read.
+bool isRawDirac(const QString &path, double *frameRate = nullptr);
+
+/// The frames a second that a raw Dirac stream's sequence header states
+/// (Dirac specification 2.2.3, section 10: the base video format's rate,
+/// or the one the header sets), from the stream's first bytes `head`.
+/// 0 if `head` holds no sequence header that can be read, or its rate is
+/// not one a video can have.
+double rawDiracFrameRate(const QByteArray &head);
 
 /// Whether the file at `path` is an id RoQ file (.roq, the game video
 /// format) with sound alone: its first chunks are all sound, with no

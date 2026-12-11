@@ -195,7 +195,10 @@ exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 
 Some formats have no index and no timestamps to find a place by, and
 FFmpeg can't seek in them at all, though mpv calls every local file
-seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac,
+seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac
+(.drc, which plays frame by frame at the rate its header states, the times
+FFmpeg stamps on it ignored: `localstreams::isRawDirac`; a seek past its
+start ended playback on mpv 0.37 and on the Windows build's libmpv),
 MJPEG under another name than .mjpeg/.mjpg (FFmpeg's guess, "jpeg_pipe";
 see above for those two), Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
 files that start ".ra" 0xfd: 14.4 sound with no packets, an older format
