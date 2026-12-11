@@ -26,6 +26,8 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <string>
+#include <vector>
 
 #ifdef Q_OS_LINUX
 #include <ctime>
@@ -865,6 +867,71 @@ private slots:
             QCOMPARE(media::naturalSortKey(sign + "x"), media::naturalSortKey("x"));
             QVERIFY(media::naturalLess(sign + "x", "xx"));
         }
+    }
+
+    // A sign that counts for nothing, or an accent, may stand anywhere in a
+    // name, at its end too (a folder has no extension). Over every name of
+    // up to three characters from a few that sort apart, together or not at
+    // all, the order must stay one order: never a < b and b < a, never
+    // a < b < c < a, and always the key's order (which std::sort and a
+    // folder read rely on alike).
+    void namesWithSkippedSignsSortOneWay()
+    {
+        const QString alphabet = QStringLiteral("xX൘൶a 1́");
+        QStringList names;
+        for (const QChar c1 : alphabet) {
+            names << QString(c1);
+            for (const QChar c2 : alphabet) {
+                names << QString(c1) + c2;
+                for (const QChar c3 : alphabet)
+                    names << QString(c1) + c2 + c3;
+            }
+        }
+        const qsizetype n = names.size();
+        std::vector<std::u32string> keys;
+        for (const QString &name : names)
+            keys.push_back(media::naturalSortKey(name));
+        std::vector<signed char> order(size_t(n * n));
+        const auto at = [&](qsizetype a, qsizetype b) -> signed char & {
+            return order[size_t(a * n + b)];
+        };
+        for (qsizetype a = 0; a < n; ++a) {
+            for (qsizetype b = 0; b < n; ++b) {
+                const int r = media::naturalCompare(names.at(a), names.at(b));
+                at(a, b) = r < 0 ? -1 : (r > 0 ? 1 : 0);
+                const int byKey = keys[size_t(a)].compare(keys[size_t(b)]);
+                const int k = byKey != 0 ? byKey : names.at(a).compare(names.at(b));
+                QVERIFY2(at(a, b) == (k < 0 ? -1 : (k > 0 ? 1 : 0)),
+                         qPrintable(QStringLiteral("key and compare differ: [%1] [%2]")
+                                        .arg(names.at(a), names.at(b))));
+            }
+        }
+        for (qsizetype a = 0; a < n; ++a) {
+            for (qsizetype b = 0; b < n; ++b) {
+                QVERIFY2(at(a, b) == -at(b, a),
+                         qPrintable(QStringLiteral("both ways: [%1] [%2]")
+                                        .arg(names.at(a), names.at(b))));
+                if (at(a, b) >= 0)
+                    continue;
+                for (qsizetype c = 0; c < n; ++c) {
+                    if (at(b, c) < 0 && at(a, c) >= 0)
+                        QFAIL(qPrintable(QStringLiteral("a cycle: [%1] < [%2] < [%3]")
+                                             .arg(names.at(a), names.at(b), names.at(c))));
+                }
+            }
+        }
+        // The three names that went round in a circle, sorted from every
+        // order they can come in.
+        QStringList three = {"xx", "Xx൘", "X൘x"};
+        std::sort(three.begin(), three.end());
+        QStringList first;
+        do {
+            QStringList sorted = three;
+            std::sort(sorted.begin(), sorted.end(), media::naturalLess);
+            if (first.isEmpty())
+                first = sorted;
+            QCOMPARE(sorted, first);
+        } while (std::next_permutation(three.begin(), three.end()));
     }
 
     // Each such sign followed by "x", in Explorer's order (Windows' sort

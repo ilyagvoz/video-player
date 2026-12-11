@@ -1002,6 +1002,25 @@ bool isMark(QChar c)
     return c.category() == QChar::Mark_NonSpacing;
 }
 
+// Malayalam's fraction signs, from 1/160 to 3/16 ("൘" ... "൞", "൶" ... "൸"),
+// count for nothing in the order, as Windows passes over them ("൘ Part"
+// before "( Part", "൘x" with "x"). ICU puts them first among the number
+// signs. Any place among the units breaks some pair the two agree on;
+// passing over them breaks the fewest (none with a space or a letter after
+// the sign).
+bool isIgnoredSign(QChar c)
+{
+    const char16_t u = c.unicode();
+    return (u >= 0x0d58 && u <= 0x0d5e) || (u >= 0x0d76 && u <= 0x0d78);
+}
+
+// What naturalCompare() passes over at the end of a name, as the key gives
+// it no unit: a mark or an ignored sign ("x" and "X൘" differ only in text).
+bool countsForNothing(QChar c)
+{
+    return isMark(c) || isIgnoredSign(c);
+}
+
 // The letter that `c` sorts as, the way Explorer and Finder sort names: a
 // letter with accents sorts with its plain letter ("Élan" between "Echo"
 // and "Fall", not after "Zoo"), case aside. Only accents come off: a
@@ -1495,13 +1514,8 @@ qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
             out[0] = kNumberSignUnit + rank;
             return 1;
         }
-        // Malayalam's fraction signs, from 1/160 to 3/16 ("൘" ... "൞",
-        // "൶" ... "൸"): no unit, as Windows passes over them ("൘ Part"
-        // before "( Part", "൘x" with "x"). ICU puts them first among the
-        // number signs. Any place among the units breaks some pair the
-        // two agree on; passing over them breaks the fewest (none with a
-        // space or a letter after the sign).
-        if ((u >= 0x0d58 && u <= 0x0d5e) || (u >= 0x0d76 && u <= 0x0d78))
+        // Malayalam's fraction signs: no unit (see isIgnoredSign()).
+        if (isIgnoredSign(c))
             return 0;
     }
     const QChar plain = plainForm(c, symbol);
@@ -1583,9 +1597,12 @@ int naturalCompare(const QString &a, const QString &b)
         ++i;
         ++j;
     }
-    while (i < a.size() && isMark(a.at(i)))
+    // What is left of the longer name counts only if the key gives it a
+    // unit: an accent or an ignored sign at the end doesn't ("X൘" and "x"
+    // differ only in text, as their keys are the same).
+    while (i < a.size() && countsForNothing(a.at(i)))
         ++i;
-    while (j < b.size() && isMark(b.at(j)))
+    while (j < b.size() && countsForNothing(b.at(j)))
         ++j;
     if (i < a.size())
         return 1;
