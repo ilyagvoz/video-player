@@ -28,7 +28,8 @@ skipped.
 Both run on pushes to `main` and by hand (Actions tab → the workflow →
 **Run workflow**). On a pull request CI always runs; the format check only
 when the pull request changes what decides how a file of some format plays:
-`src/player/`, `src/main.cpp`, `src/ui/MainWindow.*`, `src/third_party/`,
+`src/player/`, `src/main.cpp`, `src/playlist/MediaFiles.cpp` (the types the
+app offers), `src/ui/MainWindow.*`, `src/third_party/`,
 the CMake files, `tests/formats/`, `formats.yml` or
 `scripts/ci/apt-install.sh` (the list is in `formats.yml`). A change
 elsewhere that stops files playing at all fails CI's own whole-app tests

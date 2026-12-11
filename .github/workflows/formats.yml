@@ -41,6 +41,8 @@ on:
     paths:
       - 'src/player/**'
       - 'src/main.cpp'
+      # the types the app offers: each needs a sample that plays (offered_clips.py)
+      - 'src/playlist/MediaFiles.cpp'
       - 'src/ui/MainWindow.*'
       - 'src/third_party/**'
       - 'src/CMakeLists.txt'
