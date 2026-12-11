@@ -416,9 +416,10 @@ if(VP_UI_TESTS)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names tst_access
                  tst_mixed_folder tst_hdr_colour tst_vanished_files)
         add_executable(${name} ${name}.cpp)
-        # tst_open_files holds back a step of mpv's to force a race of a
-        # busy computer (MpvPlayer's test-only hooks, src/CMakeLists.txt).
-        if(name STREQUAL "tst_open_files")
+        # tst_open_files and tst_seek hold back a step of mpv's to force a
+        # race of a busy computer (MpvPlayer's test-only hooks,
+        # src/CMakeLists.txt).
+        if(name MATCHES "^(tst_open_files|tst_seek)$")
             set(core vp_core_test_hooks)
         else()
             set(core vp_core)
