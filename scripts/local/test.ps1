@@ -35,7 +35,7 @@ $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $Build) { $Build = "$root\build" }
 $started = Get-Date
 
-$liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop', 'tst_single_instance'
+$liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop', 'tst_single_instance', 'tst_startup_trace'
 # No window: Qt's offscreen platform, as in tests\CMakeLists.txt.
 $noWindow   = $liteTests + 'tst_player', 'tst_keep_awake'
 # These press keys or look at what is on screen, so nothing may cover them;

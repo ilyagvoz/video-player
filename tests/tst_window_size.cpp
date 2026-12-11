@@ -380,7 +380,10 @@ private slots:
         const QRect available = m_window->screen()->availableGeometry();
         if (available.width() >= 1000 && available.height() >= 700)
             QCOMPARE(m_window->size(), WindowSizer::kDefaultSize);
-        QVERIFY2(available.contains(visiblePart(m_window.get())), "the new window is on screen");
+        QVERIFY2(available.contains(visiblePart(m_window.get())),
+                 qPrintable(QStringLiteral("the new window is on screen: it shows at %1 (client area %2), free area %3")
+                                .arg(describe(visiblePart(m_window.get())), describe(m_window->geometry()),
+                                     describe(available))));
     }
 
     // As the app starts (MainWindow::useAppDefaults()): each video is fitted
@@ -1048,7 +1051,14 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
-        QCOMPARE(m_window->geometry(), fit.geometry);
+        // On a busy machine the window manager's own news of the old size
+        // (openbox, leaving full screen or maximised) can reach Qt after the
+        // Fit asked for its size, and for a moment the window reads as the
+        // old size; the Fit's own size follows. Waited for here, but only
+        // while the program's own check (kVerifyDelayMs) still waits, so
+        // what is tested below is that check.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, WindowSizer::kVerifyDelayMs - 100);
+        QCOMPARE(fitted.count(), 1);
 
         m_window->setGeometry(normalBefore);   // as the system would, late
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), normalBefore.size(), WindowSizer::kVerifyDelayMs);
@@ -1643,7 +1653,13 @@ private slots:
         m_window->fitWindowToVideo();
         QVERIFY(m_window->sizer()->fitWaitsForTrim());
         QVERIFY(slowdrive::waitUntilHeld());
-        const QSize mine = sizing::steppedMinimum(QSize(700, 450), m_window->devicePixelRatioF(), sizeStep());
+        // A size on the window manager's steps (X11 at 150 % and 175 %),
+        // which go through the window's first size (WindowSizer's base
+        // size), so it is made as asked. At 175 % on a 1600 x 1000 or
+        // 1920 x 1080 screen that first size is an odd number of physical
+        // pixels wide: steps counted from 0 gave a size cut by a pixel.
+        const QSize mine =
+            sizing::alignedSize(QSize(700, 450), m_window->baseSize(), m_window->devicePixelRatioF(), sizeStep());
         m_window->resize(mine);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
         slowdrive::letGo();
@@ -2167,12 +2183,14 @@ private:
         if (fit.frameMargins.isNull()) {
             // No window manager (a bare virtual display): the window had no
             // title bar to measure, and a start-up without one assumes a
-            // title bar (docs/sizing.md, rule 3), so a window filling the
-            // screen's height comes back that much smaller. It keeps the
-            // fitted shape. Real desktops always have a frame.
+            // title bar and borders (docs/sizing.md, rule 3), so a window
+            // filling the screen's height comes back that much smaller. It
+            // keeps the fitted shape. Real desktops always have a frame.
             qInfo("No window frame here: checking the shape only (%dx%d after %dx%d)", restored.width(),
                   restored.height(), fit.geometry.width(), fit.geometry.height());
-            QVERIFY(restored.height() >= fit.geometry.height() - sizing::kAssumedTitleBarHeight);
+            QVERIFY2(restored.height()
+                         >= fit.geometry.height() - sizing::kAssumedTitleBarHeight - sizing::kAssumedBorder,
+                     qPrintable(QStringLiteral("%1 after %2").arg(describe(restored), describe(fit.geometry))));
             QVERIFY(qAbs(double(restored.width()) / restored.height()
                          - double(fit.geometry.width()) / fit.geometry.height()) < 0.01);
         } else if (runsUnderWine()
@@ -2386,6 +2404,21 @@ private:
             stop();
         QVERIFY2(faded, "the controls did not fade");
         QTest::qWait(400);   // the fade itself
+        // The client area on the screen's own pixels, as Qt rounds its corner
+        // and size on their way to the window system: a row past the
+        // screen's edge isn't shown, and the grab below reads it as black.
+        // (Fit on a 1600 x 1000 screen at 150 %, which Qt shows as 1067 x 667
+        // logical pixels, made the window a physical pixel too large.)
+        QScreen *const on = m_window->screen();
+        const QSize screenPixels = on->grabWindow(0).size();
+        const qreal dpr = on->devicePixelRatio();
+        const QPoint corner = m_window->geometry().topLeft() - on->geometry().topLeft();
+        const QRect physical(QPoint(qRound(corner.x() * dpr), qRound(corner.y() * dpr)), m_window->size() * dpr);
+        if (!QRect(QPoint(0, 0), screenPixels).contains(physical))
+            stop();
+        QVERIFY2(QRect(QPoint(0, 0), screenPixels).contains(physical),
+                 qPrintable(QStringLiteral("the window is at %1 physical px, past the screen's %2x%3")
+                                .arg(describe(physical)).arg(screenPixels.width()).arg(screenPixels.height())));
         QImage img;
         EdgeBars bars;
         const bool clean = QTest::qWaitFor([&] {
