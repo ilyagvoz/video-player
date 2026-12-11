@@ -161,7 +161,7 @@ int main(int argc, char *argv[])
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addPositionalArgument(QStringLiteral("files"),
-                                 QStringLiteral("Files or folders to play, in order."),
+                                 QStringLiteral("Files or folders to play. Several play as a drop does: files by name, then folders."),
                                  QStringLiteral("[files...]"));
     const QCommandLineOption exitOnEnd(
         QStringLiteral("exit-on-end"),
@@ -226,8 +226,9 @@ int main(int argc, char *argv[])
         MainWindow window;
         startuptrace::mark("window made (mpv started)");
         window.setExitOnEnd(parser.isSet(exitOnEnd));
-        // VP_PLAIN_OPEN: what is opened plays as given (tests of the hand-off
-        // from one start to another, whose files must keep their order).
+        // VP_PLAIN_OPEN: what is opened plays without the app's defaults, such
+        // as the rest of a video's folder (tests of the hand-off from one
+        // start to another, which name every file that plays).
         if (qEnvironmentVariableIsEmpty("VP_PLAIN_OPEN"))
             window.useAppDefaults();
         if (parser.isSet(testHooks))
@@ -255,7 +256,12 @@ int main(int argc, char *argv[])
             // the wait for theirs counts from this start (ExternalOpen.h).
             external->addAtStart(files, sinceStart.elapsed());
         } else {
-            window.openFiles(files);   // waits for the video surface if needed
+            // Waits for the video surface if needed. Several items in a
+            // drop's order, as with the window above (ExternalOpen.h).
+            if (files.size() > 1)
+                window.openDropped(files);
+            else
+                window.openFiles(files);
         }
 
         code = app.exec();

@@ -119,8 +119,9 @@ public:
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file
-    /// dialog or one batch from Finder hands over: played in the fixed order
-    /// of media::orderDroppedItems(), whatever order they came in.
+    /// dialog, one batch from Finder or a command line of several items hands
+    /// over: played in the fixed order of media::orderDroppedItems(),
+    /// whatever order they came in.
     void openDropped(const QStringList &paths);
     void addDropped(const QStringList &paths);
 
