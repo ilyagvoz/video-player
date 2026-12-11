@@ -69,6 +69,7 @@
 
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -450,6 +451,87 @@ void activateAsAClickDoes(QWidget *window)
     }
 #endif
     window->windowHandle()->requestActivate();
+}
+
+/// Whether `upper` stands in front of `lower`, by the system's own stacking
+/// order: on Linux the X server's (the root window's children, bottom to
+/// top: each window itself, or the frame a window manager put around it).
+/// Says in `seen` what it found. No answer where the test can't ask the
+/// system (not X11).
+std::optional<bool> stackedInFront(QWidget *upper, QWidget *lower, QString *seen)
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        const auto topLevel = [c](xcb_window_t w) {
+            for (;;) {
+                xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, w), nullptr);
+                if (!tree)
+                    return xcb_window_t(XCB_NONE);
+                const xcb_window_t parent = tree->parent;
+                const xcb_window_t root = tree->root;
+                free(tree);
+                if (parent == root || parent == XCB_NONE)
+                    return w;
+                w = parent;
+            }
+        };
+        const xcb_window_t up = topLevel(xcb_window_t(upper->winId()));
+        const xcb_window_t low = topLevel(xcb_window_t(lower->winId()));
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, root), nullptr);
+        int upAt = -1;
+        int lowAt = -1;
+        if (tree) {
+            const xcb_window_t *kids = xcb_query_tree_children(tree);
+            const int count = xcb_query_tree_children_length(tree);
+            for (int i = 0; i < count; ++i) {
+                if (kids[i] == up)
+                    upAt = i;
+                if (kids[i] == low)
+                    lowAt = i;
+            }
+            free(tree);
+        }
+        *seen = QStringLiteral("X stacking, bottom to top: %1 at %2, %3 at %4")
+                    .arg(upper->objectName())
+                    .arg(upAt)
+                    .arg(lower->objectName().isEmpty() ? QString::fromLatin1(lower->metaObject()->className())
+                                                       : lower->objectName())
+                    .arg(lowAt);
+        if (upAt < 0 || lowAt < 0)
+            return false;
+        return upAt > lowAt;
+    }
+#endif
+    Q_UNUSED(upper);
+    Q_UNUSED(lower);
+    *seen = QStringLiteral("no stacking order to read here");
+    return std::nullopt;
+}
+
+/// Whether a window manager runs on this X display (it names its own
+/// window in _NET_SUPPORTING_WM_CHECK on the root). False off X11.
+bool windowManagerRuns()
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        static const char name[] = "_NET_SUPPORTING_WM_CHECK";
+        xcb_intern_atom_reply_t *atom =
+            xcb_intern_atom_reply(c, xcb_intern_atom(c, 1, uint16_t(sizeof name - 1), name), nullptr);
+        if (!atom)
+            return false;
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        xcb_get_property_reply_t *prop = xcb_get_property_reply(
+            c, xcb_get_property(c, 0, root, atom->atom, XCB_ATOM_WINDOW, 0, 1), nullptr);
+        free(atom);
+        const bool runs = prop && xcb_get_property_value_length(prop) >= 4;
+        free(prop);
+        return runs;
+    }
+#endif
+    return false;
 }
 
 /// Presses and lets go of `key` (F1, Return, keypad Enter or Esc) the way a
@@ -2071,6 +2153,16 @@ private slots:
         // window that the system gives the keyboard (not straight at Close),
         // and ctest runs this with a window manager and without (tst_window's
         // own shares and tst_window_keys_1366x768_1.25x_no_wm have none).
+        //
+        // A list left open behind the player comes to the front when asked
+        // for again, by the system's stacking order, not only Qt's word: on
+        // a Mac only raise() brings a window forward (activateWindow() there
+        // makes it take the keys wherever it stands), and a click on the
+        // player can put the player in front of the list. A bare X display
+        // is like a Mac here: nothing but raise() restacks the list, so the
+        // order is read from the X server (with openbox, which keeps a
+        // dialog in front of its window, it holds anyway). So too a list
+        // that was minimized.
 
         // Which window has the keyboard, by Qt and by the system (on Linux
         // the X server's input focus); empty if `window` has it by both.
@@ -2094,12 +2186,22 @@ private slots:
             QTest::qWaitFor([&] { return keyboardNotOn(window).isEmpty(); }, 3000);
             return keyboardNotOn(window);
         };
-        // The player in front with the keyboard, as a click on it does.
-        // (Asked of its QWindow: QWidget::activateWindow() does nothing
-        // while the list, its own dialog, has the keyboard.)
+        // The player in front with the keyboard, as a click on it does:
+        // on top too, as on a Mac. (Asked of its QWindow:
+        // QWidget::activateWindow() does nothing while the list, its own
+        // dialog, has the keyboard.)
         const auto playerInFront = [&] {
             activateAsAClickDoes(m_window.get());
+            m_window->windowHandle()->raise();
             return waitForKeyboardOn(m_window.get());
+        };
+        // The list in front of the player by the system's stacking order,
+        // where the test can read it; empty if so.
+        const auto listNotInFront = [this](QWidget *list) -> QString {
+            QString seen;
+            const bool inFront =
+                QTest::qWaitFor([&] { return stackedInFront(list, m_window.get(), &seen).value_or(true); }, 3000);
+            return inFront ? QString() : seen;
         };
         // F1 (Cmd+? on a Mac): on Linux pressed as the keyboard does too.
         const auto pressF1 = [this] {
@@ -2125,6 +2227,8 @@ private slots:
         notOn = waitForKeyboardOn(list);
         QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
         QCOMPARE(QApplication::focusWidget(), close);
+        notOn = listNotInFront(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list opened behind the player: ") + notOn));
 
         // Return, as the keyboard sends it: the list closes, the player
         // stays as it was.
@@ -2149,15 +2253,60 @@ private slots:
         notOn = playerInFront();
         QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
         QVERIFY(list && list->isVisible());
+        // With no window manager the click's raise put the player in front:
+        // the list is hidden behind it now, so the check below means
+        // something.
+        QString seen;
+        const std::optional<bool> listOnTop = stackedInFront(list, m_window.get(), &seen);
+        qInfo("Before F1 again: %s", qPrintable(seen));
+        if (listOnTop && !windowManagerRuns())
+            QVERIFY2(!*listOnTop, qPrintable(QStringLiteral("the player didn't come in front of the list: ") + seen));
         pressF1();
         notOn = waitForKeyboardOn(list);
         QVERIFY2(notOn.isEmpty(),
                  qPrintable(QStringLiteral("F1 left the open list behind the player: ") + notOn));
+        notOn = listNotInFront(list);
+        QVERIFY2(notOn.isEmpty(),
+                 qPrintable(QStringLiteral("F1 gave the list the keys but left it behind the player: ") + notOn));
         QCOMPARE(lists().size(), 1);
         QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Enter, &where), qPrintable(where));
         qInfo("keypad Enter went to %s", qPrintable(where));
         QTRY_VERIFY2(!list, "keypad Enter left the list open");
         QVERIFY2(!m_window->isFullScreen(), "keypad Enter reached the player behind the list");
+
+        // Minimized (in the Dock or taskbar), then asked for again: the
+        // same list comes back, in front, with the keyboard; Esc closes it.
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        pressF1();
+        QTRY_COMPARE(lists().size(), 1);
+        list = lists().first();
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
+        list->showMinimized();
+        QTRY_VERIFY(list->isMinimized());
+        // openbox minimizes the player with its dialog: back it comes, as
+        // from its taskbar button (and the list with it there; without a
+        // window manager, as on a Mac or Windows, the list stays minimized).
+        if (windowManagerRuns() && QTest::qWaitFor([this] { return m_window->isMinimized(); }, 1000)) {
+            qInfo("The window manager minimized the player with the list");
+            m_window->showNormal();
+            QTRY_VERIFY(!m_window->isMinimized());
+        }
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        pressF1();
+        QTRY_VERIFY2(list && !list->isMinimized(), "F1 left the list minimized");
+        QVERIFY(list->isVisible());
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(),
+                 qPrintable(QStringLiteral("F1 didn't give the minimized list the keyboard: ") + notOn));
+        notOn = listNotInFront(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("F1 left the minimized list behind the player: ") + notOn));
+        QCOMPARE(lists().size(), 1);
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Escape, &where), qPrintable(where));
+        QTRY_VERIFY2(!list, "Esc left the list open");
+        QVERIFY2(!m_window->isFullScreen(), "Esc reached the player behind the list");
     }
 
     void unplayableFileIsMarkedInThePlaylist()
