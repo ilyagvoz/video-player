@@ -23,7 +23,9 @@ A clip passes when all of these hold:
     that far, or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the first
     position seen to the app's quit), and its player was stuck, answering
-    nothing, for no more than 2.5 s in all (STALL_BUDGET),
+    nothing, for no more than 2.5 s in all over that time (STALL_BUDGET:
+    from the round of requests that first saw a position, or from the
+    app's start if none was seen),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -101,7 +103,11 @@ ANSWER_FLOOR = 0.1
 # may hold: more, and the file must be seen playing far enough (see the
 # verdict in play_one). Shorter stalls add up: two of 3 s each, or one of
 # 4.9 s, that then stopped 0.05 s into a 1 s file, passed with the 5 s rule
-# alone. On 2 cores with two CPU hogs and six lanes, the most of any audio
+# alone. Only stalls within the playing time count: from the round of
+# requests that first saw a position (that round's start is where the
+# playing time starts), or, with no position seen, from the app's start. A
+# stall before that adds nothing to the playing time, so a file that is
+# slow to open, then plays, can't fail for it. On 2 cores with two CPU hogs and six lanes, the most of any audio
 # file was 0.89 s (TTA, one 0.99 s answer; WavPack 0.43 s; every other file
 # under 0.1 s): 2.5 s leaves room for slower machines.
 STALL_BUDGET = 2.5
@@ -425,6 +431,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
         ipc = None
         first_pos = None      # (when asked, position): the first position seen
+        stuck_at_round = 0.0  # ipc.stuck at the start of this round of requests
+        stuck_before = 0.0    # ipc.stuck before the playing time began (see STALL_BUDGET)
         paused = 0.0          # seconds this script held the clip paused
         ended_at = None       # when the app closed its player's connection
         shot_taken = False
@@ -436,6 +444,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             ipc = connect_ipc(ipc_path, proc, start + timeout)
             while True:
                 asked = time.monotonic()
+                if first_pos is None:
+                    # Until a position is seen: this round may be the one
+                    # that sees it, where the playing time starts (asked).
+                    stuck_at_round = ipc.stuck
                 # One-frame clip, once its picture was checked: is the
                 # player idle, that is, has the file ended and nothing is
                 # loaded? Then the picture is gone and the app only has to
@@ -463,6 +475,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     r["played"] = max(r["played"], float(pos))
                     if first_pos is None:
                         first_pos = (asked, float(pos))
+                        stuck_before = stuck_at_round
                 if r["decoder_video"] is None and want_video:
                     r["decoder_video"] = ipc.get("video-format")
                 if want_video and not hw_settled:
@@ -536,7 +549,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         finally:
             if ipc:
                 r["slowest_answer"] = round(ipc.slowest, 2)
-                r["stuck"] = round(ipc.stuck, 2)
+                # Stuck within the playing time, the one judged; with no
+                # position seen, all of it (stuck_before stays 0).
+                r["stuck"] = round(ipc.stuck - stuck_before, 2)
+                r["stuck_before_playing"] = round(stuck_before, 2)
                 r["unanswered"] = round(ipc.unanswered, 2)
                 r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
@@ -641,9 +657,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # request was never answered before the app quit. Its time can't be
         # told from the stalls' (mpv's position can lag what it played by
         # its queue, a whole 1 s block on TTA, so it can't bound the time
-        # either), so the file must be seen playing far enough. Every stall,
-        # answered or not, adds up against STALL_BUDGET: no real audio file
-        # came near it (at most 0.89 s, on 2 busy cores with six lanes).
+        # either), so the file must be seen playing far enough. Every stall
+        # within the playing time, answered or not, adds up against
+        # STALL_BUDGET: no real audio file came near it (at most 0.89 s, on
+        # 2 busy cores with six lanes). Stalls before it (a file slow to
+        # open) can't stand in for the file, and don't count.
         r["problems"].append(
             f"played only {r['played']:.2f} of {clip['duration']:.1f} s: mpv reported the end of "
             f"the file, but its player answered nothing for {r['stuck']:.1f} s in all, so the "

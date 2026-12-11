@@ -53,6 +53,24 @@ as the app's --mpv-option, make it misbehave:
   WavPack). With stand-in-lag=0.5 and stand-in-stall=2, a file that is
   slow to answer once and never seen past half its length. Must pass: it
   played to its end, and one short stall is no reason to doubt it.
+- stand-in-no-pos=COUNT: the first COUNT requests for the position are
+  answered "property unavailable", as mpv's are before a file has loaded.
+  Stalls before the first position is seen add nothing to the playing time
+  (it starts in the round of requests that first sees one), so they don't
+  count against the stall budget; from that round on, and with no position
+  ever seen, they do:
+  - with stand-in-stall=3 and stand-in-lag=0.5: a file slow to open (3 s
+    before any position), then played whole, never seen past half its
+    length. Must pass.
+  - with stand-in-stall=3 and stand-in-stop=0.05: slow to open, then stops
+    0.05 s into the file. Must fail: the stall before is no playing time.
+  - with stand-in-stall=3,0,0,3 and stand-in-stop=0.05: slow to open, then
+    stuck 3 s on the request that first sees a position (the fourth: the
+    first round asks for the position, then the sound decoder twice), then
+    stops 0.05 s in. Must fail: that round is in the playing time.
+  - with stand-in-no-pos=999 and stand-in-stall=3: never shows a position,
+    and plays the whole file after a 3 s stall. Must fail: with no position
+    seen, the playing time runs from the app's start and every stall counts.
 
 With none, it plays the file and must pass.
 
@@ -92,6 +110,7 @@ started = None          # playback starts at the first request (mpv: once loaded
 # One stall (answering nothing) on each of the first requests.
 stalls = [float(t) for t in opts.get("stand-in-stall", "").split(",") if t]
 LAG = float(opts.get("stand-in-lag", 0))
+no_pos = int(opts.get("stand-in-no-pos", 0))   # position requests answered "unavailable"
 answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered before them
 paused_at = None
 paused_for = 0.0
@@ -175,7 +194,10 @@ while True:
         values = {"time-pos": max(0.0, position() - LAG), "idle-active": False, "pause": paused_at is not None,
                   "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
                   "audio-codec-name": "flac"}
-        if cmd[1] in values:
+        if cmd[1] == "time-pos" and no_pos > 0:
+            no_pos -= 1
+            reply["error"] = "property unavailable"
+        elif cmd[1] in values:
             reply["data"] = values[cmd[1]]
         else:
             reply["error"] = "property unavailable"
@@ -226,7 +248,8 @@ def main():
         def show(r):
             return (f"passed {r['passed']}, problems {r['problems']}, warnings {r['warnings']}, "
                     f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
-                    f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')}, "
+                    f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')} "
+                    f"(before playing {r.get('stuck_before_playing')}), "
                     f"waits {r.get('long_waits')}")
 
         # Every case at once: they are almost all waiting (two of them 11 s
@@ -243,6 +266,11 @@ def main():
                  "unanswered-stall-stop": (["stand-in-stall=11", "stand-in-stall-after=3", "stand-in-no-reply",
                                             "stand-in-stop=0.05"], 30.0),
                  "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
+                 "slow-open-lag": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-lag=0.5"], 30.0),
+                 "slow-open-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-stop=0.05"], 30.0),
+                 "slow-open-3s-stall-stop": (["stand-in-no-pos=1", "stand-in-stall=3,0,0,3",
+                                              "stand-in-stop=0.05"], 30.0),
+                 "no-pos-stall": (["stand-in-no-pos=999", "stand-in-stall=3"], 30.0),
                  "drain": (["stand-in-drain=0.75"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
@@ -298,6 +326,26 @@ def main():
         expect("a player whose position lags 0.5 s, and that answers nothing for 2 s once, "
                "then plays the whole file, passes",
                r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["slow-open-lag"]
+        expect("a player that answers nothing for 3 s before any position, then plays the whole "
+               "file with its position lagging 0.5 s, passes (the stall before playing doesn't count)",
+               r["passed"] and r["played"] < 0.75 and r.get("stuck_before_playing", 0) > play_clips.STALL_BUDGET
+               and r.get("stuck", 99) < 0.5, show(r))
+
+        r = res["slow-open-stop"]
+        expect("... but one that then stops 0.05 s into the file fails: the stall before is no playing time",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
+
+        r = res["slow-open-3s-stall-stop"]
+        expect("... and one that then answers nothing for 3 s on the request that first sees a position, "
+               "then stops 0.05 s in, fails (that round is in the playing time)",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["no-pos-stall"]
+        expect("a player that never shows a position, answers nothing for 3 s, then plays the whole file, "
+               "fails: every stall counts from the app's start",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
 
         r = res["drain"]
         expect("a player that plays out the last 0.75 s without answering, and quits, passes",
