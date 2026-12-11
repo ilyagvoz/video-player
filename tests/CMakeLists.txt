@@ -199,6 +199,18 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME local_build_not_tested
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/not_tested_summary_test.py")
     set_tests_properties(local_build_not_tested PROPERTIES TIMEOUT 60)
+    # The Windows checks under Wine (scripts/wine/check-wine.py and
+    # check-upgrade.py) log a FAIL when a resize or activate by xdotool's
+    # --sync didn't happen (xdotool gives up after 15 s and returns success):
+    # their own helpers, run with stand-in xdotool and xwininfo. Not on
+    # Windows: the stand-ins start by their #! line. About 20 s, almost all
+    # of it waits, with little CPU: started among the first, so it doesn't end
+    # after the window tests.
+    if(NOT WIN32)
+        add_test(NAME wine_checks_sync_give_up
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_sync_checks_test.py")
+        set_tests_properties(wine_checks_sync_give_up PROPERTIES TIMEOUT 90 COST 100)
+    endif()
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict

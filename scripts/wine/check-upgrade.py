@@ -132,6 +132,75 @@ def sh(*a):
         return ""
 
 
+# xdotool's windowsize --sync and windowactivate --sync wait for the window
+# manager at most about 15 s (500 tries 30 ms apart, 15.1 s measured), then
+# return success as if it had done what was asked. That is well within
+# SH_TIMEOUT, so a resize the window manager refused, or an activate that
+# never landed (and the key press after it went elsewhere), was silent, and
+# the checks after it could pass without testing anything. So the two
+# helpers below look at what happened instead: the window's size after a
+# resize, the active window after an activate. One that didn't happen is a
+# FAIL, so the run fails. A window already at the asked size passes: xdotool
+# skips it then. (windowmove --sync has no such limit: it waits until the
+# window moves, and SH_TIMEOUT catches one that never does.)
+SYNC_GIVE_UP = 14.0   # s: a --sync call this slow was xdotool giving up
+SETTLE = 3.0          # s to wait, after xdotool returned, for the asked state
+
+
+def timed_sh(*a):
+    """sh(*a), and the seconds it took (SH_TIMEOUT or more: it was ended,
+    and sh has logged that as a FAIL already)."""
+    t0 = time.monotonic()
+    out = sh(*a)
+    return out, time.monotonic() - t0
+
+
+def resize(w, width, height):
+    """xdotool windowsize --sync, checked: the window must take the asked
+    size (the client area, as xwininfo gives it). Returns its geometry
+    afterwards."""
+    want = (int(width), int(height))
+    before = geom(w)
+    _, secs = timed_sh("xdotool", "windowsize", "--sync", w, str(want[0]), str(want[1]))
+    if (before[2], before[3]) == want or secs >= SH_TIMEOUT:
+        return geom(w)
+    end = time.monotonic() + SETTLE
+    g = geom(w)
+    while (g[2], g[3]) != want and time.monotonic() < end:
+        time.sleep(0.1)
+        g = geom(w)
+    if (g[2], g[3]) != want:
+        log(False, f"xdotool windowsize {w} {want[0]} {want[1]}: the window took that size",
+            f"{before[2]}x{before[3]} before, {g[2]}x{g[3]} after; xdotool returned after {secs:.1f} s"
+            + (" (it gives up after about 15 s and returns as if it had resized)" if secs >= SYNC_GIVE_UP else "")
+            + ". The checks after it in this scenario may not test what they say")
+    return g
+
+
+def active_window():
+    return sh("xdotool", "getactivewindow")
+
+
+def activate(w):
+    """xdotool windowactivate --sync, checked: the window must be the active
+    one afterwards, so that a key press goes to it. Returns whether it is."""
+    _, secs = timed_sh("xdotool", "windowactivate", "--sync", w)
+    if secs >= SH_TIMEOUT:
+        return False
+    end = time.monotonic() + SETTLE
+    now = active_window()
+    while now != w and time.monotonic() < end:
+        time.sleep(0.1)
+        now = active_window()
+    if now != w:
+        log(False, f"xdotool windowactivate {w}: the window became the active one",
+            f"active window {now or 'none'}; xdotool returned after {secs:.1f} s"
+            + (" (it gives up after about 15 s and returns as if it had activated it)" if secs >= SYNC_GIVE_UP else "")
+            + f". A key press after it went elsewhere, so the checks after it in this scenario may not test what they say")
+        return False
+    return True
+
+
 def reg_query(key, value=None, recurse=False):
     args = ["wine", "reg", "query", key, "/reg:64"]
     if value == "":
@@ -252,7 +321,7 @@ def geom(w):
 
 
 def key(w, k):
-    sh("xdotool", "windowactivate", "--sync", w)
+    activate(w)
     time.sleep(0.15)
     sh("xdotool", "key", k)
 
@@ -380,7 +449,7 @@ def scenario(a, name, old_setup):
         p.kill()
         return
     time.sleep(2.0)
-    sh("xdotool", "windowsize", "--sync", w, "701", "433")
+    resize(w, 701, 433)
     sh("xdotool", "windowmove", "--sync", w, "143", "121")
     time.sleep(1.0)
     # Quieter by the mouse wheel, over the picture: every build takes it.
