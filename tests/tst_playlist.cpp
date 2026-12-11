@@ -2546,6 +2546,44 @@ private slots:
         QCOMPARE(relative(dir.path(), media::orderDroppedItems(dropped)), files);
     }
 
+    void aRareSignBeforeAKanaKeepsTheFolderOrderInADrop()
+    {
+        // A form of several characters ("‼", "™") or a sign that counts for
+        // nothing ("൘") sends naturalCompare() to compare the two names'
+        // keys whole, and a tie there is naturalTieCompare()'s, as on a
+        // folder read. Plain text would put "‼が" (U+304C) before "‼カ"
+        // (U+30AB); the voicing puts it after. The alphabet of the test
+        // above has none of these signs, so this guards that branch with a
+        // few names: each sign at the start and after a letter, before a
+        // kana voiced and not, in its three forms.
+        const QList<QString> signs = {"‼", "™", "൘"};
+        const QList<QString> kana = {"カ", "が", "ｶ", "か", "ガ"};
+        QStringList names;
+        for (const QString &sign : signs) {
+            for (const QString &k : kana) {
+                names.append(sign + k);
+                names.append("x" + sign + k);
+            }
+        }
+        QVERIFY(media::naturalCompare("‼カ", "‼が") < 0);
+        QVERIFY(media::naturalCompare("™カ", "™が") < 0);
+        QVERIFY(media::naturalCompare("൘カ", "൘が") < 0);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString &name : std::as_const(names))
+            touch(dir.path(), name + ".mkv");
+        QStringList files = QDir(dir.path()).entryList(QDir::Files);
+        QCOMPARE(files.size(), names.size());
+        const QStringList folder = relative(dir.path(), media::expandPaths({dir.path()}));
+        QStringList dropped;
+        for (auto it = folder.crbegin(); it != folder.crend(); ++it)
+            dropped.append(dir.path() + QLatin1Char('/') + *it);
+        QCOMPARE(relative(dir.path(), media::orderDroppedItems(dropped)), folder);
+        // The folder plays them by voicing first: "‼カ" before "‼が".
+        QVERIFY(folder.indexOf("‼カ.mkv") < folder.indexOf("‼が.mkv"));
+    }
+
     void namesOfTheSameNumberKeepAFixedOrder()
     {
         // "Track 1", "Track 01" and "Track 001" are the same number and the
