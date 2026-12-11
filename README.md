@@ -64,7 +64,9 @@ in the dialog's file-type list.
   or a folder on the Dock icon, or give them on the command line. There is one window: a
   file opened while the player is open plays there at once: a video from another
   folder starts a new playlist with that folder's videos, and several files opened together become one
-  playlist. `--new-instance` opens a separate window.
+  playlist, sorted as a drop on the window is (also files dropped on the
+  player's desktop shortcut, which arrive as one command line); if any of
+  them is from another folder, they start a new playlist. `--new-instance` opens a separate window.
 - **Every video as large as it fits.** As a video starts, the window takes the
   largest size with no black bars, as if you pressed Fit. Turn it off with
   "Fit Every Video Automatically" in the right-click menu: then loading a file
