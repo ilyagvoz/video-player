@@ -58,6 +58,14 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWheelEvent>
+#include <QWindow>
+
+#ifdef VP_HAVE_XCB
+#include <QtGui/qguiapplication_platform.h>
+#include <xcb/xcb.h>
+
+#include <cstdlib>
+#endif
 
 #include <cmath>
 #include <memory>
@@ -383,6 +391,168 @@ void pressKey(QWidget *window, Qt::Key code)
 {
     QTest::sendKeyEvent(QTest::Press, window, code, QString(), Qt::NoModifier);
     QTest::sendKeyEvent(QTest::Release, window, code, QString(), Qt::NoModifier);
+}
+
+#ifdef VP_HAVE_XCB
+/// The X server's time now, as a real key press carries it: read from a
+/// property change on a window of a connection of its own. Qt asks the
+/// window manager or the X server to activate a window with the time of the
+/// last X event it saw; the server ignores a request older than the last
+/// focus change, so a key that carries no time can leave Qt asking with a
+/// stale one, as a keyboard's own key never does.
+xcb_timestamp_t serverTime()
+{
+    xcb_connection_t *c = xcb_connect(nullptr, nullptr);
+    xcb_timestamp_t time = XCB_CURRENT_TIME;
+    if (c && !xcb_connection_has_error(c)) {
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        const xcb_window_t w = xcb_generate_id(c);
+        const uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_create_window(c, XCB_COPY_FROM_PARENT, w, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
+                          XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
+        xcb_change_property(c, XCB_PROP_MODE_APPEND, w, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, 0, nullptr);
+        xcb_flush(c);
+        while (xcb_generic_event_t *event = xcb_wait_for_event(c)) {
+            const bool property = (event->response_type & ~0x80) == XCB_PROPERTY_NOTIFY;
+            if (property)
+                time = reinterpret_cast<xcb_property_notify_event_t *>(event)->time;
+            free(event);
+            if (property)
+                break;
+        }
+    }
+    if (c)
+        xcb_disconnect(c);
+    return time;
+}
+#endif
+
+/// Brings `window` to the front with the keyboard, as a click on it does: a
+/// click carries the X server's time, which the window manager weighs
+/// against the time of the window in front (openbox refuses an older
+/// request), so Qt first sees an X event of now on that window (an empty
+/// property change) and asks with that time.
+void activateAsAClickDoes(QWidget *window)
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        static const char name[] = "_VP_TEST_NOW";
+        xcb_intern_atom_reply_t *atom =
+            xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, uint16_t(sizeof name - 1), name), nullptr);
+        if (atom) {
+            xcb_change_property(c, XCB_PROP_MODE_APPEND, xcb_window_t(window->winId()), atom->atom,
+                                XCB_ATOM_STRING, 8, 0, nullptr);
+            xcb_flush(c);
+            free(atom);
+            QTest::qWait(50);   // Qt reads the change, and its time
+        }
+    }
+#endif
+    window->windowHandle()->requestActivate();
+}
+
+/// Presses and lets go of `key` (F1, Return, keypad Enter or Esc) the way a
+/// keyboard's own key arrives: at the window that the system gives the
+/// keyboard to, not at a widget the test picks. On Linux that window is the
+/// X server's: the key goes to the X input focus window as an X key event
+/// with the server's time, through Qt's X11 support like a real one (a
+/// keyboard's key that the X server delivers there, as an event of its own
+/// sent from this program). Elsewhere it goes to the window Qt says the
+/// system gave the keyboard (QGuiApplication::focusWindow()). Says in
+/// `where` which window took it. False if the system gives the keyboard to
+/// no window of this program.
+///
+/// systemKeyboardWindow() is that window (null if none of this program's),
+/// and says in `where` which it is.
+QWindow *systemKeyboardWindow(QString *where)
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+        if (!x11) {
+            *where = QStringLiteral("no X11 connection");
+            return nullptr;
+        }
+        xcb_connection_t *c = x11->connection();
+        xcb_get_input_focus_reply_t *focus = xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+        const xcb_window_t focused = focus ? focus->focus : xcb_window_t(XCB_NONE);
+        free(focus);
+        for (QWindow *w : QGuiApplication::allWindows()) {
+            if (w->handle() && xcb_window_t(w->winId()) == focused) {
+                *where = QStringLiteral("X input focus: %1 (0x%2)").arg(w->objectName()).arg(focused, 0, 16);
+                return w;
+            }
+        }
+        *where = QStringLiteral("X input focus: 0x%1, no window of this program").arg(focused, 0, 16);
+        return nullptr;
+    }
+#endif
+    QWindow *w = QGuiApplication::focusWindow();
+    *where = w ? QStringLiteral("the system's focus window: ") + w->objectName()
+               : QStringLiteral("no window of this program has the keyboard");
+    return w;
+}
+
+bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
+{
+    QWindow *target = systemKeyboardWindow(where);
+    if (!target)
+        return false;
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        const xcb_window_t focused = xcb_window_t(target->winId());
+        // The key's code in the X server's keyboard map.
+        uint32_t keysym = 0;
+        switch (key) {
+        case Qt::Key_Return: keysym = 0xff0d; break;   // XK_Return
+        case Qt::Key_Enter: keysym = 0xff8d; break;    // XK_KP_Enter
+        case Qt::Key_Escape: keysym = 0xff1b; break;   // XK_Escape
+        case Qt::Key_F1: keysym = 0xffbe; break;       // XK_F1
+        default: *where = QStringLiteral("a key this helper doesn't know"); return false;
+        }
+        const xcb_setup_t *setup = xcb_get_setup(c);
+        const uint8_t first = setup->min_keycode;
+        xcb_get_keyboard_mapping_reply_t *map = xcb_get_keyboard_mapping_reply(
+            c, xcb_get_keyboard_mapping(c, first, uint8_t(setup->max_keycode - first + 1)), nullptr);
+        xcb_keycode_t code = 0;
+        if (map) {
+            const xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(map);
+            const int per = map->keysyms_per_keycode;
+            const int count = xcb_get_keyboard_mapping_keysyms_length(map);
+            for (int i = 0; i < count && !code; ++i) {
+                if (syms[i] == keysym)
+                    code = xcb_keycode_t(first + i / per);
+            }
+            free(map);
+        }
+        if (!code) {
+            *where += QStringLiteral(", but the key isn't on the X server's keyboard");
+            return false;
+        }
+        const xcb_window_t root = xcb_setup_roots_iterator(setup).data->root;
+        const xcb_timestamp_t time = serverTime();
+        for (const uint8_t type : {uint8_t(XCB_KEY_PRESS), uint8_t(XCB_KEY_RELEASE)}) {
+            xcb_key_press_event_t event{};
+            event.response_type = type;
+            event.detail = code;
+            event.time = time;
+            event.root = root;
+            event.event = focused;
+            event.child = XCB_NONE;
+            event.same_screen = 1;
+            xcb_send_event(c, 0, focused,
+                           type == XCB_KEY_PRESS ? XCB_EVENT_MASK_KEY_PRESS : XCB_EVENT_MASK_KEY_RELEASE,
+                           reinterpret_cast<const char *>(&event));
+        }
+        xcb_flush(c);
+        return true;
+    }
+#endif
+    QTest::sendKeyEvent(QTest::Press, target, key, QString(), Qt::NoModifier);
+    QTest::sendKeyEvent(QTest::Release, target, key, QString(), Qt::NoModifier);
+    return true;
 }
 
 } // namespace
@@ -1738,6 +1908,107 @@ private slots:
         QTest::keyClick(close, Qt::Key_Return);
         QVERIFY(!m_window->isFullScreen());
         QTRY_VERIFY(!m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")));
+    }
+
+    void keyboardShortcutsListTakesTheKeys()
+    {
+        // The list opens in front of the player and takes the keyboard, so
+        // Return, keypad Enter and Esc close it, and never reach the player
+        // behind it, where Return and Enter are Fullscreen. A window manager
+        // gives a new window the keyboard by itself; without one (the check
+        // of #256: a bare X display) only the list's own raise and activate
+        // do, and with them left out Return went to the player while every
+        // test passed. So keys are pressed here as a keyboard's are, at the
+        // window that the system gives the keyboard (not straight at Close),
+        // and ctest runs this with a window manager and without (tst_window's
+        // own shares and tst_window_keys_1366x768_1.25x_no_wm have none).
+
+        // Which window has the keyboard, by Qt and by the system (on Linux
+        // the X server's input focus); empty if `window` has it by both.
+        const auto keyboardNotOn = [](QWidget *window) -> QString {
+            const auto name = [](const QObject *o) {
+                return o ? (o->objectName().isEmpty() ? QString::fromLatin1(o->metaObject()->className())
+                                                      : o->objectName())
+                         : QStringLiteral("none");
+            };
+            QStringList seen;
+            if (QApplication::activeWindow() != window)
+                seen << QStringLiteral("Qt's active window: ") + name(QApplication::activeWindow());
+            if (QGuiApplication::focusWindow() != window->windowHandle())
+                seen << QStringLiteral("Qt's focus window: ") + name(QGuiApplication::focusWindow());
+            QString where;
+            if (systemKeyboardWindow(&where) != window->windowHandle())
+                seen << where;
+            return seen.join(QStringLiteral(", "));
+        };
+        const auto waitForKeyboardOn = [&](QWidget *window) {
+            QTest::qWaitFor([&] { return keyboardNotOn(window).isEmpty(); }, 3000);
+            return keyboardNotOn(window);
+        };
+        // The player in front with the keyboard, as a click on it does.
+        // (Asked of its QWindow: QWidget::activateWindow() does nothing
+        // while the list, its own dialog, has the keyboard.)
+        const auto playerInFront = [&] {
+            activateAsAClickDoes(m_window.get());
+            return waitForKeyboardOn(m_window.get());
+        };
+        // F1 (Cmd+? on a Mac): on Linux pressed as the keyboard does too.
+        const auto pressF1 = [this] {
+            QString where;
+            if (QKeySequence(QKeySequence::HelpContents) != QKeySequence(Qt::Key_F1)
+                || !pressAsTheKeyboardDoes(Qt::Key_F1, &where))
+                QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+        };
+        const auto lists = [this] { return m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")); };
+
+        QString notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the player has no keyboard to start with: ") + notOn));
+
+        // F1: the list is the active window, with the keyboard on Close.
+        pressF1();
+        QTRY_COMPARE(lists().size(), 1);
+        QPointer<QDialog> list = lists().first();
+        QVERIFY(QTest::qWaitForWindowExposed(list));
+        auto *buttons = list->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QPushButton *close = buttons->button(QDialogButtonBox::Close);
+        QVERIFY(close);
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
+        QCOMPARE(QApplication::focusWidget(), close);
+
+        // Return, as the keyboard sends it: the list closes, the player
+        // stays as it was.
+        QString where;
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Return, &where), qPrintable(where));
+        qInfo("Return went to %s", qPrintable(where));
+        QTRY_VERIFY2(!list, "Return left the list open");
+        QVERIFY2(!m_window->isFullScreen(), "Return reached the player behind the list");
+
+        // Open again, then the player back in front, the list left open
+        // behind it: F1 brings the same list to the front, with the
+        // keyboard, and keypad Enter closes it. (With no window manager
+        // nothing gives the player the keyboard back once the list is gone:
+        // the test does, as a click would.)
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        pressF1();
+        QTRY_COMPARE(lists().size(), 1);
+        list = lists().first();
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        QVERIFY(list && list->isVisible());
+        pressF1();
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(),
+                 qPrintable(QStringLiteral("F1 left the open list behind the player: ") + notOn));
+        QCOMPARE(lists().size(), 1);
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Enter, &where), qPrintable(where));
+        qInfo("keypad Enter went to %s", qPrintable(where));
+        QTRY_VERIFY2(!list, "keypad Enter left the list open");
+        QVERIFY2(!m_window->isFullScreen(), "keypad Enter reached the player behind the list");
     }
 
     void unplayableFileIsMarkedInThePlaylist()

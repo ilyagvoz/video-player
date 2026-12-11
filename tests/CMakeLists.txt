@@ -603,18 +603,29 @@ if(VP_UI_TESTS)
         # 1366x768 at 125 % (614 logical px tall, where the check of #252
         # saw its Close button fall off the bottom), and on a 1920x1080 one
         # at 100 %, under a window manager that frames it: all of it on the
-        # screen, every row in view, Close in reach. About 2 s each.
-        foreach(case "1366x768:1.25" "1920x1080:1")
+        # screen, every row in view, Close in reach; and it takes the
+        # keyboard, so Return closes it and never reaches the player. About
+        # 3 s each. The small laptop once more with no window manager
+        # (_no_wm): there nothing but the list's own raise and activate
+        # gives it the keyboard (the check of #256 found Return reaching the
+        # player's Fullscreen without them, with every test passing).
+        foreach(case "1366x768:1.25:openbox" "1920x1080:1:openbox" "1366x768:1.25:none")
             string(REPLACE ":" ";" parts "${case}")
             list(GET parts 0 screen)
             list(GET parts 1 scale)
-            set(test "tst_window_keys_${screen}_${scale}x")
+            list(GET parts 2 wm)
+            set(suffix "")
+            if(wm STREQUAL "none")
+                set(wm "")
+                set(suffix "_no_wm")
+            endif()
+            set(test "tst_window_keys_${screen}_${scale}x${suffix}")
             add_test(NAME ${test}
                      COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
                              $<TARGET_FILE:tst_window> keyboardShortcutsListFitsTheScreen
-                             keyboardShortcutsListEveryKey)
+                             keyboardShortcutsListEveryKey keyboardShortcutsListTakesTheKeys)
             set_tests_properties(${test} PROPERTIES
-                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=${screen}x24"
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=${wm};VP_XVFB_SCREEN=${screen}x24"
                 TIMEOUT 120)
         endforeach()
     endif()
@@ -680,6 +691,10 @@ if(VP_UI_TESTS)
         if(VP_XCB_FOUND)
             target_link_libraries(tst_screens PRIVATE PkgConfig::VP_XCB)
             target_compile_definitions(tst_screens PRIVATE VP_HAVE_XCB=1)
+            # tst_window presses keys as the X server routes a keyboard's:
+            # to its input focus window (keyboardShortcutsListTakesTheKeys).
+            target_link_libraries(tst_window PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_window PRIVATE VP_HAVE_XCB=1)
         endif()
     endif()
 
