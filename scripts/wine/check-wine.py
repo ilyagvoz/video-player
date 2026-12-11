@@ -293,6 +293,48 @@ def app_env(extra=None):
 REG_ROOT = "HKCU"   # where "Open with" lands: HKCU for a per-user install, HKLM for all users
 
 
+def registered_file_types():
+    """The types cmake/FileTypes.cmake has the installer offer itself for."""
+    text = open(os.path.join(REPO, "cmake", "FileTypes.cmake"), encoding="utf-8").read()
+    exts = set()
+    for name in ("VP_VIDEO_EXTENSIONS", "VP_AUDIO_EXTENSIONS", "VP_PLAYLIST_EXTENSIONS"):
+        m = re.search(r"^set\(" + name + r"\s(.*?)\)", text, re.S | re.M)
+        exts |= set(m.group(1).split()) if m else set()
+    return exts
+
+
+def open_with_types(work):
+    """The types whose "Open with" list (Software\\Classes\\.<type>\\OpenWithProgids)
+    holds Video Player, read from one export of Software\\Classes, and the
+    types listed under the app's SupportedTypes and its Default apps
+    Capabilities: (open_with, supported, capabilities), or Nones if the
+    export failed."""
+    path = os.path.join(work, "classes-export.reg")
+    if os.path.exists(path):
+        os.remove(path)
+    rc, out, _ = run(["wine", "reg", "export", REG_ROOT + r"\Software\Classes", winpath(path), "/reg:64", "/y"],
+                     timeout=180)
+    if rc != 0 or not os.path.isfile(path):
+        note(f"reg export failed: exit {rc}: {out.strip()[-300:]}")
+        return None, None, None
+    raw = open(path, "rb").read()
+    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "replace")
+    open_with, key = set(), None
+    for line in text.splitlines():
+        m = re.fullmatch(r"\[HKEY_[A-Z_]+\\Software\\Classes\\\.([^\\\]]+)\\OpenWithProgids\]", line.strip(), re.I)
+        if line.startswith("["):
+            key = m.group(1).lower() if m else None
+        elif key and line.startswith('"VideoPlayer.media"='):
+            open_with.add(key)
+
+    def values(subkey):
+        ok, out = reg_query(REG_ROOT + subkey)
+        return {v.lower()[1:] for v in re.findall(r"^\s+(\.\S+)\s+REG_", out, re.M)} if ok else set()
+
+    return (open_with, values(r"\Software\Classes\Applications\VideoPlayer.exe\SupportedTypes"),
+            values(r"\Software\VideoPlayer.App\Capabilities\FileAssociations"))
+
+
 def install(a, mode, work):
     flag = "/CURRENTUSER" if mode == "currentuser" else "/ALLUSERS"
     logpath = os.path.join(work, f"install-{mode}.log")
@@ -350,6 +392,22 @@ def phase_install(a):
 
     ok, out = reg_query(REG_ROOT + r"\Software\Classes\.mp4\OpenWithProgids", "VideoPlayer.media")
     log(ok, '.mp4 lists Video Player under "Open with"')
+    # Every type of cmake/FileTypes.cmake, and none other: those the Open
+    # dialog offers, each played on both shipped engines.
+    want = registered_file_types()
+    open_with, supported, caps = open_with_types(work)
+    for what, got in (('"Open with" (OpenWithProgids)', open_with), ("SupportedTypes", supported),
+                      ("Default apps (Capabilities)", caps)):
+        if got is None:
+            log(False, f"every type of cmake/FileTypes.cmake, and no other, is in {what}", "couldn't read the registry")
+            continue
+        missing, extra = sorted(want - got), sorted(got - want)
+        log(want and not missing and not extra,
+            f"every type of cmake/FileTypes.cmake ({len(want)}), and no other, is in {what}",
+            "; ".join(x for x in ("missing: " + " ".join(missing) if missing else "",
+                                  "not in the list: " + " ".join(extra) if extra else "") if x)
+            or f"{len(got)} types, among them .mp+ .dvr-ms .m3u8 .cue: "
+               + ", ".join(e for e in ("mp+", "dvr-ms", "m3u8", "cue") if e in got))
     ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
     log(ok and "VideoPlayer.exe" in out and INSTALL_DIR_WIN.lower() in out.lower(),
         "the open command points at the installed app", out.strip().splitlines()[-1].strip() if ok else "")
@@ -1435,6 +1493,11 @@ def phase_uninstall(a):
                            ('Capabilities', ok5), ('RegisteredApplications value', ok6), ('.mkv entry', ok7)) if k]
     log(not left, 'uninstall removes the "Open with" and Default apps entries and the uninstall entry',
         f"left: {', '.join(left) or 'none'}")
+    open_with, _, _ = open_with_types(a.out)
+    log(open_with is not None and not open_with,
+        'uninstall removes Video Player from every type\'s "Open with" list',
+        "couldn't read the registry" if open_with is None else
+        (f"still listed for: {' '.join(sorted(open_with))}" if open_with else "none left"))
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,

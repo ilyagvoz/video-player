@@ -13,26 +13,37 @@
 # people choose that themselves (Settings > Apps > Default apps on Windows,
 # Get Info > Open with > Change All on a Mac).
 
-# Every format the format test plays (tests/formats/generate_clips.py) is
-# here, and each of these is one the app plays from a folder too
-# (src/playlist/MediaFiles.cpp). MIDI music (.mid .midi .kar .rmi) is here
-# too: it holds notes, not sound, and the app plays them with its own
-# synthesizer (src/player/MidiStream.h). So is tracker music (.mod .xm .it
-# .s3m), which libmpv plays through libopenmpt on both systems.
+# Exactly the types the Open dialog offers and folders are read for
+# (src/playlist/MediaFiles.cpp: mediaExtensions(), the playlists and .cue),
+# and each of them plays on both engines the app ships: the Windows build's
+# libmpv and the Mac's. None more: a type is offered under "Open with" only
+# once a sample of it has played on both, and a type no shipped engine plays
+# (raw Dirac, .drc) is offered nowhere. tests/packaging/check_file_types.py
+# keeps these lists, the dialog's and the record of what played in step.
+#
+# MIDI music (.mid .midi .kar .rmi) holds notes, not sound: the app plays
+# it with its own synthesizer (src/player/MidiStream.h). Tracker music
+# (.mod .xm .it .s3m) plays through libopenmpt on both systems. Playlists
+# (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they name.
 set(VP_VIDEO_EXTENSIONS
-    3g2 3gp asf avi divx dv f4v flv h264 h265 hevc m2t m2ts m2v m4v mk3d mkv
-    mov mp4 mpe mpeg mpg mts mxf ogm ogv qt rm rmvb ts vob webm wmv y4m)
+    3g2 3gp 3gp2 3gpp amv asf av1 avi bik divx dv dvr-ms evo f4v flv h264
+    h265 hevc ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv mov mp2v mp4
+    mp4v mpe mpeg mpg mpv mts mxf nsv nut obu ogm ogv qt rm rmvb roq svi tod
+    trp ts tts vob vp8 vp9 vro webm wmv wtv y4m)
 set(VP_AUDIO_EXTENSIONS
-    aac ac3 aif aifc aiff alac amr ape au caf dts eac3 flac m4a m4b mka mp2
-    mp3 mpa oga ogg opus ra spx tta voc w64 wav weba wma wv
+    3ga aac ac3 adts aif aifc aiff alac amr ape au caf dff dsf dts dtshd
+    eac3 flac gsm m4a m4b m4r mka mlp mp+ mp1 mp2 mp3 mpa mpc mpp oga ogg
+    opus ra shn snd spx tak thd tta voc w64 wav weba wma wv
     mid midi kar rmi
     mod xm it s3m)
+set(VP_PLAYLIST_EXTENSIONS
+    m3u m3u8 pls cue)
 
 # Writes the Inno Setup script for this version to <out_file>.
 function(vp_write_iss out_file source_dir version)
     set(PROJECT_VERSION "${version}")
     set(VP_ISS_FILE_TYPES "")
-    foreach(ext IN LISTS VP_VIDEO_EXTENSIONS VP_AUDIO_EXTENSIONS)
+    foreach(ext IN LISTS VP_VIDEO_EXTENSIONS VP_AUDIO_EXTENSIONS VP_PLAYLIST_EXTENSIONS)
         # The ProgID offers itself for the type ("Open with"); the
         # Applications key and the Capabilities list it for Default apps.
         # None of these writes the type's own default value, so the app
@@ -56,7 +67,7 @@ endfunction()
 function(vp_write_info_plist out_file source_dir min_macos)
     set(VP_MIN_MACOS "${min_macos}")
     set(VP_PLIST_EXTENSIONS "")
-    foreach(ext IN LISTS VP_VIDEO_EXTENSIONS VP_AUDIO_EXTENSIONS)
+    foreach(ext IN LISTS VP_VIDEO_EXTENSIONS VP_AUDIO_EXTENSIONS VP_PLAYLIST_EXTENSIONS)
         string(APPEND VP_PLIST_EXTENSIONS "                <string>${ext}</string>\n")
     endforeach()
     string(STRIP "${VP_PLIST_EXTENSIONS}" VP_PLIST_EXTENSIONS)
