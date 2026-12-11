@@ -704,6 +704,30 @@ if(VP_UI_TESTS)
     set_tests_properties(tst_launch PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
         TIMEOUT 300)
+
+    # tst_shipped: the app program as the owner gets it, with its shipped
+    # defaults on (MainWindow::useAppDefaults(): biggest file first, a video
+    # brings its folder, every video fitted), which most other tests turn
+    # off. A folder, one video, a command line of several files; each video
+    # fitted with no bar and on screen; the person's size kept with the
+    # automatic Fit off; and the W key's Fit. It sees the window from
+    # outside: the app's log, mpv's IPC socket and the X server (libxcb), on
+    # a smaller screen under openbox, as a desktop would. About 15 s, beside
+    # the other tests.
+    add_executable(tst_shipped tst_shipped.cpp)
+    find_package(Qt6 REQUIRED COMPONENTS Network)
+    target_link_libraries(tst_shipped PRIVATE Qt6::Core Qt6::Network Qt6::Test ${VP_CRASH_REPORT})
+    if(VP_XCB_FOUND)
+        target_link_libraries(tst_shipped PRIVATE PkgConfig::VP_XCB)
+        target_compile_definitions(tst_shipped PRIVATE VP_HAVE_XCB=1)
+    endif()
+    add_dependencies(tst_shipped VideoPlayer)
+    target_compile_definitions(tst_shipped PRIVATE
+        VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
+    add_test(NAME tst_shipped COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_shipped>)
+    set_tests_properties(tst_shipped PROPERTIES
+        ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1280x800x24"
+        TIMEOUT 180 COST 50)
 endif()
 
 # The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must
