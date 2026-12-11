@@ -138,8 +138,11 @@ bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
 /// connects first: its work would land inside the time left out, and a
 /// 300 ms freeze there would pass unseen. So would one on aboutToCompose()
 /// connected after the meter's. composingShared() says when either has
-/// another receiver (looked at on every tick), and the checks fail then:
-/// time such a slot some other way before giving the app one.
+/// another receiver (looked at on every tick, and as each composing starts:
+/// a single-shot slot connected after the meter's and fired by an immediate
+/// repaint() is gone before the next tick, but still connected while the
+/// meter's own slot runs), and the checks fail then: time such a slot some
+/// other way before giving the app one.
 class StallMeter : public QObject
 {
 public:
@@ -175,6 +178,9 @@ public:
         if (runQueueWaitNs() < 0)
             return;
         connect(video, &QOpenGLWidget::aboutToCompose, this, [this] {
+            // First, before any later slot of this signal runs (and a
+            // single-shot one disconnects itself): see the class's note.
+            lookForOtherReceivers();
             if (m_composing)
                 return;
             m_composing = true;
