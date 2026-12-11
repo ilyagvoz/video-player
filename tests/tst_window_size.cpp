@@ -2283,6 +2283,41 @@ private slots:
         STEP(checkPanelRestored(true));
         QCOMPARE(m_window->geometry(), chosen);
         QCOMPARE(m_video->size(), picture);
+        // Keep my size with the panel back open too: a film of a shape far
+        // from the picture's part of the window (narrower than tall there)
+        // is scaled into it, and nothing fits the window to it. A restore
+        // that turned on the automatic Fit would fit it.
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+            QTest::qWait(300);
+            QCOMPARE(fitted.count(), 0);
+        }
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), picture);
+
+        // A window under twice the panel's width, the panel open (half of
+        // the window there): Fit places the panel itself, at the full width
+        // it has in the fitted window, and only does that right when the
+        // size logic knows the panel is open. Measured on screen alone, the
+        // narrower panel would leave the fitted picture too wide for its
+        // part once the panel grows back, with bars. So after a restart in
+        // that window, Fit makes the picture's part bar-free beside the
+        // panel at its full width.
+        STEP(setUserGeometry(QPoint(70, 80), QSize(2 * MainWindow::kPanelWidth - 80, 400)));
+        const QRect narrow = m_window->geometry();
+        QVERIFY2(narrow.width() < 2 * MainWindow::kPanelWidth, qPrintable(describe(narrow)));
+        QTRY_VERIFY(m_window->playlistPanel()->width() < MainWindow::kPanelWidth);
+        cleanupWindow();   // quit (closing saves the size)
+
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(true));
+        QCOMPARE(m_window->geometry(), narrow);
+        QVERIFY(m_window->playlistPanel()->width() < MainWindow::kPanelWidth);
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        STEP(fitAndCheckNoBars({3840, 2160}));
+        QVERIFY2(m_window->width() >= 2 * MainWindow::kPanelWidth, qPrintable(describe(m_window->geometry())));
+        STEP(checkPanelRestored(true));   // the panel at its full width beside it
 
         // A plain window (tests of the window alone) keeps the panel closed,
         // whatever the app's last start left.
@@ -2536,6 +2571,14 @@ private:
         }
         QCOMPARE(m_video->height(), m_window->height());
         QCOMPARE(m_window->focusWidget(), m_window->centralWidget());
+        // The size logic told of the panel (Fit places it beside the
+        // picture), and the automatic Fit left as the person set it: off,
+        // as the menu shows, unless they ticked it.
+        QCOMPARE(m_window->sizer()->sidePanel(), open ? MainWindow::kPanelWidth : 0);
+        QAction *autoFit = autoFitAction();
+        QVERIFY(autoFit);
+        QCOMPARE(m_window->sizer()->autoFit(), autoFit->isChecked());
+        QCOMPARE(autoFit->isChecked(), QSettings().value(QStringLiteral("view/autoFit"), false).toBool());
     }
 
     /// The setting as the menu's "Fit Every Video Automatically" leaves it
