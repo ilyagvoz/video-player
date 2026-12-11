@@ -89,8 +89,10 @@ public:
 
     /// How the app starts, and tests of the plain window don't: the
     /// automatic Fit as the person last chose it in the menu (off until
-    /// they turn it on: a new video keeps the window's size),
-    /// setFillFromFolder() and setBiggestFirst().
+    /// they turn it on: a new video keeps the window's size), the playlist
+    /// open or closed as they left it (closed at a first start; from then
+    /// on each opening and closing is remembered), setFillFromFolder() and
+    /// setBiggestFirst(). Call before showRestored().
     void useAppDefaults();
     /// Opening one video into an empty (or replaced) playlist also adds the
     /// other videos of its folder. Never with setExitOnEnd().
@@ -250,6 +252,13 @@ private:
     /// Greys out the Mac's Close Window and Minimize when they can't act.
     void updateWindowItems();
     void layoutOverlays();
+    /// Opens or closes the playlist panel, with its button, menu item and
+    /// the picture's part of the window; setPlaylistVisible() also
+    /// remembers it, and moves the keyboard and the controls as a person's
+    /// opening or closing does.
+    void applyPlaylistVisible(bool visible);
+    /// The panel is open (also before the window is first shown).
+    bool panelOpen() const;
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
     /// nothing plays, the first added file starts. A few files are added at
@@ -472,6 +481,8 @@ private:
     int m_wheelAccum = 0;
     bool m_fillFromFolder = false;
     bool m_biggestFirst = false;
+    // useAppDefaults(): the playlist's open or closed state is remembered.
+    bool m_rememberPanel = false;
     QString m_noVideoReason;    // set if no picture can be shown at all
 
     QAction *m_actFit = nullptr;
