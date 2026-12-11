@@ -6,7 +6,8 @@ The stand-in osascript answers as NSWorkspace would, from a scenario: the
 app copy offered for every type it lists and for none of .m4p .aa .aax
 (passes), offered for .m4p too (fails), not offered for .mp4 (fails),
 not known to Launch Services (not tested), another copy listed in its
-place (not tested), another copy listed in its place for some types only
+place (not tested; fails still when this copy is offered for .m4p),
+another copy listed in its place for some types only
 (passes for the others, those not tested; fails still for .m4p), and
 osascript failing (not tested). lsregister failing doesn't decide: the
 check goes by whether Launch Services knows the copy (passes when it does,
@@ -51,8 +52,10 @@ for path in args[1:]:
         apps.append(other + "=" + bid)
     elif scenario == "some-other-copy-m4p" and ext == "m4p":
         apps.append(app + "=" + bid)
-    elif scenario == "other-copy":
+    elif scenario in ("other-copy", "other-copy-m4p"):
         apps.append(other + "=" + bid)
+        if scenario == "other-copy-m4p" and ext == "m4p":
+            apps.append(app + "=" + bid)
     elif mine:
         apps.append(app + "=" + bid)
     lines.append(path + "\t" + "|".join(apps))
@@ -102,6 +105,7 @@ def main():
             ("unknown", 0, "not tested: Finder's Open With list: the whole check (Launch Services doesn't know"),
             ("other-copy", 0, "not tested: Finder's Open With list: the whole check (Launch Services lists "
                               "another copy"),
+            ("other-copy-m4p", 1, "error: Finder offers Video Player for types it can't play: .m4p"),
             ("fails", 0, "not tested: Finder's Open With list: the whole check (osascript exited 1"),
             ("some-other-copy", 0, "ok: Finder offers this copy of Video Player for 5 of its 7 types"),
             ("some-other-copy", 0, "not tested: Finder's Open With list: 2 of its 7 types (Launch Services lists "
