@@ -14,6 +14,12 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=5:duration=30" \
        -c:v libx264 -preset veryslow -crf 45 -g 5 -pix_fmt yuv420p -an \
        -movflags +faststart clip_30s.mp4
 
+# 211 frames at 30 fps, video only: 7.0333 s, not a whole number of
+# milliseconds, as most films (tst_window: the seek bar's right end is the end)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=30" -frames:v 211 \
+       -c:v libx264 -preset veryslow -crf 45 -g 30 -pix_fmt yuv420p -an \
+       -movflags +faststart clip_211f_30fps.mp4
+
 # 120 s, 640x360, 10 fps, a keyframe only every 20 s (tst_seek: a small
 # stand-in for big files whose keyframes are far apart; about 540 KB)
 ffmpeg -f lavfi -i "testsrc2=size=640x360:rate=10:duration=120" \
@@ -206,6 +212,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 |---|---|
 | clip_160x90.mp4 | H.264 160x90 + AAC mono, 2 s, a keyframe every 0.2 s |
 | clip_30s.mp4 | H.264 160x90, no audio, 30 s, a keyframe every 1 s |
+| clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
