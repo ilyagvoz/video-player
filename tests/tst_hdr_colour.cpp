@@ -398,8 +398,10 @@ private slots:
         if (file == QLatin1String("hdr_dv5.mp4"))
             STEP(skipIfNoDolbyVisionRenderer());
         STEP(openWindow());
-        if (file == QLatin1String("hdr_pq_untagged.mkv"))
+        if (file == QLatin1String("hdr_pq_untagged.mkv")) {
             STEP(skipIfColoursStayAsFirstShown());
+            STEP(skipIfNoHdrDataFilter());
+        }
         STEP(playAndCheck(file));
     }
 
@@ -410,13 +412,20 @@ private slots:
         STEP(openWindow());
         STEP(skipIfColoursStayAsFirstShown());
         // The HDR10 file without tags gets its colours for itself alone: the
-        // SDR files after it, tagged or not, are shown as SDR again.
+        // SDR files after it, tagged or not, are shown as SDR again. An mpv
+        // that refuses its colour filter (before 0.41) plays the rest.
+        const bool untaggedHdr = !mpvBefore(41);
+        if (!untaggedHdr)
+            qInfo("mpv before 0.41 refuses the colour filter for HDR10 without tags: that clip is left out");
         for (const QString &file : {QStringLiteral("hdr_hlg.mov"), QStringLiteral("hdr_pq.mp4"),
                                     QStringLiteral("hdr_dv84.mp4"), QStringLiteral("hdr_sdr_control.mp4"),
                                     QStringLiteral("hdr_pq.mp4"), QStringLiteral("hdr_hlg.mov"),
                                     QStringLiteral("hdr_pq_untagged.mkv"), QStringLiteral("hdr_sdr_control.mp4"),
-                                    QStringLiteral("hdr_pq_untagged.mkv"), QStringLiteral("hdr_sdr10_untagged.mkv")})
+                                    QStringLiteral("hdr_pq_untagged.mkv"), QStringLiteral("hdr_sdr10_untagged.mkv")}) {
+            if (file == QLatin1String("hdr_pq_untagged.mkv") && !untaggedHdr)
+                continue;
             STEP(playAndCheck(file));
+        }
     }
 
 private:
@@ -452,13 +461,35 @@ private:
         }
     }
 
-    void skipIfColoursStayAsFirstShown()
+    /// Whether the window's libmpv is a 0.x older than 0.`minor` (an
+    /// unknown version is taken as new, as the app does).
+    bool mpvBefore(int minor) const
     {
         const QString version = m_window->player()->getMpvProperty(QStringLiteral("mpv-version")).toString();
         const QRegularExpressionMatch v = QRegularExpression(QStringLiteral("(\\d+)\\.(\\d+)")).match(version);
-        if (v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 38) {
-            const QByteArray why = version.toUtf8() + " keeps the colours it first showed when only they change "
-                                                      "(fixed in mpv 0.38)";
+        return v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < minor;
+    }
+
+    void skipIfColoursStayAsFirstShown()
+    {
+        if (mpvBefore(38)) {
+            const QByteArray why = m_window->player()->getMpvProperty(QStringLiteral("mpv-version")).toString().toUtf8()
+                                   + " keeps the colours it first showed when only they change (fixed in mpv 0.38)";
+            stop();   // ends the test function too (STEP)
+            VP_SKIP(why.constData());
+        }
+    }
+
+    /// mpv's "format" filter takes the HDR data that the app gives an HDR10
+    /// file without colour tags (min-luma, max-luma, max_cll, max_fall) from
+    /// 0.41 on; older mpv refuses the filter, so the app sets none
+    /// (playback::formatFilterTakesHdrData()) and mpv shows its SDR guess.
+    void skipIfNoHdrDataFilter()
+    {
+        if (mpvBefore(41)) {
+            const QByteArray why = m_window->player()->getMpvProperty(QStringLiteral("mpv-version")).toString().toUtf8()
+                                   + " refuses the colour filter for HDR10 without tags (its HDR data options came "
+                                     "with mpv 0.41)";
             stop();   // ends the test function too (STEP)
             VP_SKIP(why.constData());
         }
