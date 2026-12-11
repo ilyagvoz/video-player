@@ -1,5 +1,7 @@
 #include "WindowSizing.h"
 
+#include "NativePixels.h"
+
 #include <QGuiApplication>
 #include <QScreen>
 
@@ -14,6 +16,52 @@ namespace sizing {
 // Screens
 // ---------------------------------------------------------------------------
 
+Screen withNativePixels(const Screen &screen, const QRect &nativeGeometry, const QRect &nativeAvailable)
+{
+    const qreal dpr = screen.devicePixelRatio;
+    if (!(dpr > 0) || nativeGeometry.isEmpty() || nativeAvailable.isEmpty()
+        || !nativeGeometry.contains(nativeAvailable) || nativeGeometry.topLeft() != screen.geometry.topLeft())
+        return screen;
+    // Qt's logical size of a side is the physical one scaled and rounded.
+    const auto roundsTo = [dpr](int physical, int logical) {
+        return std::abs(physical / dpr - logical) <= 0.5 + 1e-9;
+    };
+    if (!roundsTo(nativeGeometry.width(), screen.geometry.width())
+        || !roundsTo(nativeGeometry.height(), screen.geometry.height())
+        || !roundsTo(nativeAvailable.width(), screen.available.width())
+        || !roundsTo(nativeAvailable.height(), screen.available.height()))
+        return screen;
+    // The free area's corner as a window's place is scaled: from the
+    // screen's corner (QHighDpi::scale()).
+    const QPoint origin = nativeGeometry.topLeft();
+    const QPoint corner = origin + (nativeAvailable.topLeft() - origin) * (qreal(1) / dpr);
+    if (screen.available.topLeft() != corner && screen.available.topLeft() != nativeAvailable.topLeft())
+        return screen;
+    Screen out = screen;
+    out.nativeGeometry = nativeGeometry;
+    out.nativeAvailable = nativeAvailable;
+    out.available = QRect(corner, screen.available.size());
+    return out;
+}
+
+bool hasNativePixels(const Screen &screen)
+{
+    return !screen.nativeGeometry.isEmpty() && !screen.nativeAvailable.isEmpty();
+}
+
+namespace {
+
+// The window system's physical pixels for the screen, where it tells them.
+Screen addNativePixels(const Screen &screen)
+{
+    QRect monitor, workArea;
+    if (!native::monitorPixels(screen.geometry.topLeft(), &monitor, &workArea))
+        return screen;
+    return withNativePixels(screen, monitor, workArea);
+}
+
+} // namespace
+
 Screen screenFromQt(const QScreen &screen, bool primary)
 {
     Screen s;
@@ -22,7 +70,7 @@ Screen screenFromQt(const QScreen &screen, bool primary)
     s.available = screen.availableGeometry();
     s.devicePixelRatio = screen.devicePixelRatio();
     s.primary = primary;
-    return s;
+    return addNativePixels(s);
 }
 
 Screens currentScreens()
@@ -358,7 +406,8 @@ int mostPhysical(int logical, qreal dpr)
     return int(std::ceil((logical + 0.5) * dpr - kHair)) - 1;
 }
 
-QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen)
+QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen,
+                          const QMargins &shownFramePixels)
 {
     const qreal dpr = screen.devicePixelRatio > 0 ? screen.devicePixelRatio : 1.0;
     // From the screen's corner, where Qt's scaling starts.
@@ -370,17 +419,31 @@ QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, con
     const int top = qRound((geometry.y() - origin.y()) * dpr);
     const int right = left + qRound(geometry.width() * dpr);
     const int bottom = top + qRound(geometry.height() * dpr);
-    // The available area, as far in as Qt's numbers for it allow. One that
-    // starts at the screen's own edge starts there.
-    const auto inFrom = [dpr](int offset) { return offset == 0 ? 0 : mostPhysical(offset, dpr); };
-    const int availLeft = inFrom(a.x() - origin.x());
-    const int availTop = inFrom(a.y() - origin.y());
-    const int availRight = fewestPhysical(a.x() - origin.x(), dpr) + fewestPhysical(a.width(), dpr);
-    const int availBottom = fewestPhysical(a.y() - origin.y(), dpr) + fewestPhysical(a.height(), dpr);
-    return QMargins(std::max(0, availLeft - (left - fewestPhysical(shownFrame.left(), dpr))),
-                    std::max(0, availTop - (top - fewestPhysical(shownFrame.top(), dpr))),
-                    std::max(0, right + fewestPhysical(shownFrame.right(), dpr) - availRight),
-                    std::max(0, bottom + fewestPhysical(shownFrame.bottom(), dpr) - availBottom));
+    int availLeft, availTop, availRight, availBottom;
+    if (hasNativePixels(screen)) {
+        // The available area as the window system has it. (The screen's
+        // corner is the same in physical and logical pixels.)
+        const QRect &n = screen.nativeAvailable;
+        availLeft = n.x() - origin.x();
+        availTop = n.y() - origin.y();
+        availRight = availLeft + n.width();
+        availBottom = availTop + n.height();
+    } else {
+        // As far in as Qt's numbers for it allow. One that starts at the
+        // screen's own edge starts there.
+        const auto inFrom = [dpr](int offset) { return offset == 0 ? 0 : mostPhysical(offset, dpr); };
+        availLeft = inFrom(a.x() - origin.x());
+        availTop = inFrom(a.y() - origin.y());
+        availRight = fewestPhysical(a.x() - origin.x(), dpr) + fewestPhysical(a.width(), dpr);
+        availBottom = fewestPhysical(a.y() - origin.y(), dpr) + fewestPhysical(a.height(), dpr);
+    }
+    // The frame's physical pixels: as measured, else the fewest its logical
+    // margins stand for.
+    const auto frame = [dpr](int logical, int pixels) { return pixels >= 0 ? pixels : fewestPhysical(logical, dpr); };
+    return QMargins(std::max(0, availLeft - (left - frame(shownFrame.left(), shownFramePixels.left()))),
+                    std::max(0, availTop - (top - frame(shownFrame.top(), shownFramePixels.top()))),
+                    std::max(0, right + frame(shownFrame.right(), shownFramePixels.right()) - availRight),
+                    std::max(0, bottom + frame(shownFrame.bottom(), shownFramePixels.bottom()) - availBottom));
 }
 
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
@@ -400,6 +463,19 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     // The window as it shows, frame included, lies on the available area;
     // only an invisible border may reach past it (visiblePart()).
     const QMargins shown = visibleFrame(frame, request.hiddenFrame);
+    // Its physical pixels, if measured at this screen's scaling, on each
+    // side where they fit in the logical margin: more would mean the window
+    // system's frame and Qt's disagree (Wine's, for one), and Qt's margins
+    // count, as without a measure.
+    QMargins shownPixels(-1, -1, -1, -1);
+    if (request.shownFramePixelRatio > 0 && qFuzzyCompare(request.shownFramePixelRatio, dpr)) {
+        const auto side = [dpr](int pixels, int logical) {
+            return pixels >= 0 && pixels <= mostPhysical(logical, dpr) ? pixels : -1;
+        };
+        const QMargins &m = request.shownFramePixels;
+        shownPixels = QMargins(side(m.left(), shown.left()), side(m.top(), shown.top()),
+                               side(m.right(), shown.right()), side(m.bottom(), shown.bottom()));
+    }
 
     const QSize maxArea(avail.width() - shown.left() - shown.right() - chrome.left() - chrome.right(),
                         avail.height() - shown.top() - shown.bottom() - chrome.top() - chrome.bottom());
@@ -480,7 +556,7 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
         if (round == kRounds || visibleSize.width() > avail.width() || visibleSize.height() > avail.height())
             break;
         const QMargins over =
-            physicalOverhang(QRect(QPoint(x + shown.left(), y + shown.top()), client), shown, screen);
+            physicalOverhang(QRect(QPoint(x + shown.left(), y + shown.top()), client), shown, screen, shownPixels);
         if (over.isNull())
             break;
         // The window moves a logical pixel away from the edge it passes, if

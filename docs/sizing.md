@@ -108,10 +108,26 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   past the screen (2560 x 1600 at 150 % and a 2880 x 1800 laptop's free area
   at 175 % round up the same way). Fit checks the window in physical pixels
   too (`physicalOverhang()`): the client area as Qt rounds it for the window
-  system, against the free area as far in as Qt's numbers for it allow.
-  Where it would reach past, a side that spans the free area is a logical
-  pixel shorter, or the window moves a logical pixel in. At whole scalings
-  (100 %, 200 %, a Mac's points) nothing is rounded and nothing changes.
+  system, against the free area. Where it would reach past, a side that
+  spans the free area is a logical pixel shorter, or the window moves a
+  logical pixel in. At whole scalings (100 %, 200 %, a Mac's points) nothing
+  is rounded and nothing changes.
+- **Which real pixels:** on Windows Fit asks the system itself for each
+  monitor's physical pixels (`GetMonitorInfo`, where Qt gets its own
+  numbers) and measures the frame that shows in physical pixels (the
+  desktop window manager's frame bounds), so it trims only where a physical
+  pixel really reaches past: a 16:9 film on a 4K laptop at 250 % fits
+  1394 x 784, not 1389 x 781 as when the 1 px border line had to be taken
+  for 2 physical pixels and the free area for a pixel smaller than it is.
+  The monitor's numbers count only if Qt's are theirs, rounded
+  (`withNativePixels()`). Then the free area is also taken where windows
+  are placed: Qt 6.10 and 6.11 leave its corner in physical pixels (Qt
+  6.12 scales it again), so with the taskbar at the top or left at 150 %
+  Qt's free area started half again as far in as a window there, and a
+  window centred on it reached up to 36 physical pixels past the bottom of
+  a 1080p screen. Elsewhere (Linux, Wine, or numbers that don't match) Fit
+  assumes the free area is as small, and a frame side as thin, as Qt's
+  numbers allow, as before.
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
   The button is greyed out while an audio file without cover art plays. With
