@@ -524,7 +524,9 @@ private:
     // sends changed properties only once all its other reports are read,
     // and so after the seek's playback-restart; mpv's next time follows
     // about 50 ms later, on a busy computer much later. So the time in that
-    // report is checked against mpv's time now.
+    // report is checked against mpv's time now. Not across files
+    // (resetSeeking()): the next file's first time would be read while mpv
+    // starts its decoders, and that read waits for them.
     bool m_checkNextTime = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())

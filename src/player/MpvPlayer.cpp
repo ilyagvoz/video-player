@@ -1743,6 +1743,7 @@ void MpvPlayer::resetSeeking()
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;
+    m_checkNextTime = false;
     m_seekWaitsForFirstPicture = false;
 }
 
