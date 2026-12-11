@@ -152,6 +152,36 @@ QPersistentModelIndex placeAfter(const std::deque<QPersistentModelIndex> &recent
     return {};
 }
 
+// Brings a window of the app that is open already (the player, when another
+// copy hands it files; the Keyboard Shortcuts list, asked for again) to the
+// front with the keyboard, on Windows, macOS and Linux alike, the way Qt has
+// it done. Each step does a part that no other one does:
+// - Out of the Dock or taskbar, if minimized: show() leaves a minimized
+//   window there (on a Mac, a double-click on a title bar can minimize the
+//   list too, by a system setting). Qt's Mac support deminiaturizes it.
+// - raise(): to the top of the stack. On a Mac nothing else brings it
+//   forward: Qt's Cocoa support orders the window front (NSWindow
+//   orderFront:) and makes the app the active one, while activateWindow()
+//   only makes it the key window (makeKeyWindow) wherever it stands, so a
+//   list behind the player would take the keys and stay hidden. And on a
+//   Mac a click on the player can put it in front of the list (Qt doesn't
+//   tie the list to it as a child window); Windows and window managers such
+//   as openbox keep a dialog in front of its own window. On Linux with no
+//   window manager raise() is the only thing that stacks it either, which
+//   tst_window's keyboardShortcutsListTakesTheKeys checks.
+// - activateWindow(): the keyboard, so Return and Esc reach it.
+// (From Qt 6.10's qcocoawindow.mm: raise(), requestActivateWindow(), and
+// the panel a dialog becomes there, which moves to the Space in view, so
+// it should come over the player in full screen too: unchecked on a Mac.)
+void bringForward(QWidget *window)
+{
+    if (window->isMinimized())
+        window->setWindowState((window->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -627,9 +657,9 @@ void MainWindow::createActions()
 void MainWindow::showKeyboardShortcuts()
 {
     if (m_keysBox) {
-        m_keysBox->show();
-        m_keysBox->raise();
-        m_keysBox->activateWindow();
+        // Open already, maybe behind the player or minimized: the same list
+        // comes to the front.
+        bringForward(m_keysBox);
         return;
     }
     // Media keys (a keyboard's own play and next keys) need no list.
@@ -776,11 +806,9 @@ void MainWindow::showKeyboardShortcuts()
         size.rheight() += scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
     box->resize(size.boundedTo(room));
     m_keysBox = box;
-    box->show();
     // In front, with the keyboard, so Return and Esc reach it and not the
     // player behind (where Return is Fullscreen).
-    box->raise();
-    box->activateWindow();
+    bringForward(box);
     close->setFocus();
 }
 
@@ -1053,11 +1081,7 @@ void MainWindow::bringToFront()
 {
     if (!isVisible())
         return;   // not shown yet: it comes up in front anyway
-    if (isMinimized())
-        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
-    show();
-    raise();
-    activateWindow();
+    bringForward(this);
 }
 
 void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
