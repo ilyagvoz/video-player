@@ -602,6 +602,35 @@ if(VP_UI_TESTS)
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1600x1000x24"
             TIMEOUT 120 COST 50)
 
+        # Fit with the playlist open on a short screen, 480 logical px tall:
+        # a phone video's picture is narrower than the panel there, so the
+        # panel is half the window, as wide as the picture. Only here does
+        # the real window rest on fitWindowToVideo()'s rule that a window
+        # with the panel at its full width is at least twice the panel
+        # across: without it Fit made a window too narrow for the full
+        # panel, the panel shrank, and the picture came out wider than Fit
+        # had sized it (285 px for 270), with bars. On 1600 x 1000 the
+        # picture is wider than the panel and never meets the rule. At
+        # 100 % with no window manager, and at 150 % under openbox (its
+        # frame and resize steps, Qt's rounded logical pixels). About 3 s
+        # each, beside the others.
+        foreach(case "1024x480:1:none" "1536x720:1.5:openbox")
+            string(REPLACE ":" ";" parts "${case}")
+            list(GET parts 0 screen)
+            list(GET parts 1 scale)
+            list(GET parts 2 wm)
+            if(wm STREQUAL "none")
+                set(wm "")
+            endif()
+            set(test "tst_window_size_short_${scale}x")
+            add_test(NAME ${test}
+                     COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                             $<TARGET_FILE:tst_window_size> "fitWithThePlaylistOpen:portrait phone video")
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=${wm};VP_XVFB_SCREEN=${screen}x24"
+                TIMEOUT 120)
+        endforeach()
+
         # The Keyboard Shortcuts list (F1) on a small laptop's screen,
         # 1366x768 at 125 % (614 logical px tall, where the check of #252
         # saw its Close button fall off the bottom), and on a 1920x1080 one
