@@ -706,8 +706,8 @@ def make_clip(c, args, run):
             if callable(step):
                 try:
                     step(out, tmp)
-                except (OSError, ValueError) as e:
-                    p = subprocess.CompletedProcess([], 1, f"{c['name']}: {e}")
+                except Exception as e:  # noqa: BLE001 -- any fault skips this clip alone
+                    p = subprocess.CompletedProcess([], 1, f"{c['name']}: {type(e).__name__}: {e}")
             else:
                 cmd = [x.replace("{out}", out).replace("{tmp}", tmp) for x in step]
                 if cmd[0] == "ffmpeg":
@@ -783,16 +783,28 @@ def app_offers():
     with open(os.path.join(HERE, "..", "..", "src", "playlist", "MediaFiles.cpp"), encoding="utf-8") as f:
         text = f.read()
     block = text[text.index("mediaExtensions(bool"):text.index("nonMediaExtensions()")]
-    return set(re.findall(r'"([a-z0-9+\-]+)"', block))
+    quoted = re.findall(r'"([^"\n]*)"', block)
+    odd = [q for q in quoted if not re.fullmatch(r"[a-z0-9+\-]+", q)]
+    found = set(quoted)
+    # A list read wrong would let every check below pass: so few types, or
+    # one in a form this reading doesn't expect, is a fault of its own.
+    if odd or len(found) < 80:
+        raise ValueError(f"MediaFiles.cpp's mediaExtensions() read as {len(found)} types"
+                         + (f", with unexpected entries {odd[:5]}" if odd else "")
+                         + ": the reading in generate_clips.py needs updating")
+    return found
 
 
 def check_offered(clips, mod):
     """Every type the app offers has a sample (or is named in NO_SAMPLE).
     Returns the lines to print and whether it holds."""
     have = {c["file"].rsplit(".", 1)[1].lower() for c in clips if c.get("expect") != "refused"}
-    offered = app_offers()
+    try:
+        offered = app_offers()
+    except ValueError as e:
+        return [f"error: {e}"], False
     missing = sorted(offered - have - set(mod.NO_SAMPLE))
-    stale = sorted(set(mod.NO_SAMPLE) & have)
+    stale = sorted(set(mod.NO_SAMPLE) & have | set(mod.NO_SAMPLE) - offered)
     lines = [f"the app offers {len(offered)} file types; {len(offered & have)} have a sample here, "
              f"{len(offered & set(mod.NO_SAMPLE))} have none ("
              + ", ".join(f".{e} ({mod.NO_SAMPLE[e]})" for e in sorted(offered & set(mod.NO_SAMPLE))) + ")"]
@@ -800,7 +812,8 @@ def check_offered(clips, mod):
         lines.append("error: offered, with no sample: " + " ".join("." + e for e in missing)
                      + " (add one to tests/formats/offered_clips.py, or name it in NO_SAMPLE there)")
     if stale:
-        lines.append("error: named in NO_SAMPLE but sampled: " + " ".join("." + e for e in stale))
+        lines.append("error: named in NO_SAMPLE but sampled, or no longer offered: "
+                     + " ".join("." + e for e in stale))
     return lines, not missing and not stale
 
 def main():
@@ -857,7 +870,15 @@ def main():
         made = [None] * len(todo)
 
         def one(i):
-            made[i] = make_clip(todo[i], args, run)
+            try:
+                made[i] = make_clip(todo[i], args, run)
+            except Exception as e:  # noqa: BLE001
+                # A fault in Python (a data function, a full disk): this clip
+                # is skipped, with why, and the run fails as for any skip,
+                # instead of a traceback after the other clips.
+                reason = f"{type(e).__name__}: {e}"
+                print(f"SKIP {todo[i]['name']}: {reason}")
+                made[i] = ("skip", {"name": todo[i]["name"], "reason": reason})
 
         if args.jobs > 1:
             # Threads: each clip is a separate FFmpeg (or tool) process; the

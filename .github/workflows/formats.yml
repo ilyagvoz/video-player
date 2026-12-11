@@ -158,8 +158,9 @@ jobs:
       # sixth of the clips each, every lane on a display of its own; their
       # results are joined into one results.json (one Linux column below),
       # and the step fails unless every clip has exactly one result. Six
-      # lanes took as long for ~190 clips as four did for ~120 (61 s on
-      # 4 cores, 82 s on 2, every clip passing; 11 December 2026).
+      # lanes took as long for ~190 clips as four did for ~120 (61 s in
+      # Ubuntu 26.04 Docker on 4 cores, 82 s held to 2, every clip passing;
+      # 11 December 2026).
       - name: Play every clip in the app
         run: |
           python3 tests/formats/play_lanes.py --lanes 6 --clips clips \

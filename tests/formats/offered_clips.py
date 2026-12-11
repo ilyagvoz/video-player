@@ -17,7 +17,8 @@ the owner's PC and Mac runs don't have. The same flag fails the run when an
 offered type has no sample here or in the main list and is not named in
 NO_SAMPLE (--check-offered checks only that, without making anything).
 
-Each sample is 1-2 s, small (320x180, or the size its format fixes), and made
+Each sample is 1-2 s, small (320x180, or a size its format needs, 160x120
+for uncompressed .y4m), and made
 here with FFmpeg, sox, mpcenc, or written byte by byte; nothing is
 downloaded. The entries have the main list's fields (generate_clips.py), plus
 "steps" for a file that takes more than one command:
@@ -40,9 +41,6 @@ NO_SAMPLE = {
     "shn": "Shorten",
     "tak": "TAK",
 }
-
-PLAYLISTS = {"m3u", "m3u8", "pls", "cue"}   # tst_playlist and tst_open_files open these
-
 
 # ---- tracker music: XM, S3M, IT, written byte by byte -------------------------
 # One looped sine sample; a note every 8 rows on one channel; 16 rows at speed
@@ -189,6 +187,8 @@ def mp1_file(seconds=1.0):
 def wrap_dtshd(out, tmp):
     with open(tmp, "rb") as f:
         data = f.read()
+    if not data:
+        raise ValueError("FFmpeg wrote no DTS frames")
     hdr = bytes(16)
     with open(out, "wb") as f:
         f.write(b"DTSHDHDR" + struct.pack(">Q", len(hdr)) + hdr
@@ -249,7 +249,7 @@ def offered(g):
         # Old Windows
         dict(name="off_asf", file="off_asf.asf", container="ASF (1990s Windows Media)", vc="MS MPEG-4 v2", ac="WMA 1",
              size=(320, 180), args=v() + a(44100) + ["-c:v", "msmpeg4v2", "-b:v", "400k", "-c:a", "wmav1", "-b:a", "64k", "-f", "asf"]),
-        dict(name="off_dvr_ms", file="off_dvr_ms.dvr-ms", container="ASF, Media Center's .dvr-ms name", vc="MPEG-2", ac="MPEG Layer II",
+        dict(name="off_dvr_ms", file="off_dvr_ms.dvr-ms", container="plain ASF, named .dvr-ms", vc="MPEG-2", ac="MPEG Layer II",
              size=(320, 180), args=v() + a() + MPEG2 + MP2 + ["-f", "asf"]),
         dict(name="off_wtv", file="off_wtv.wtv", container="Windows Media Center recording (.wtv)", vc="MPEG-2", ac="AC-3",
              size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "wtv"]),
@@ -268,7 +268,7 @@ def offered(g):
              size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
         dict(name="off_vro", file="off_vro.vro", container="DVD recorder .VRO (MPEG-2 program stream)", vc="MPEG-2", ac="AC-3",
              size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
-        dict(name="off_evo", file="off_evo.evo", container="HD DVD .evo (MPEG program stream)", vc="MPEG-2", ac="AC-3",
+        dict(name="off_evo", file="off_evo.evo", container="MPEG-2 program stream, named .evo (not HD DVD's codecs)", vc="MPEG-2", ac="AC-3",
              size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
         # MPEG transport streams: camcorders, recorders, TV boxes
         dict(name="off_m2t", file="off_m2t.m2t", container="MPEG-TS, named .m2t (HDV camcorders)", vc="MPEG-2", ac="MPEG Layer II",
@@ -319,7 +319,7 @@ def offered(g):
         # Other containers
         dict(name="off_nut", file="off_nut.nut", container="NUT", vc="MPEG-4 Part 2", ac="MP3",
              size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k", "-f", "nut"]),
-        dict(name="off_ogm", file="off_ogm.ogm", container="Ogg video, named .ogm", vc="Theora", ac="Vorbis",
+        dict(name="off_ogm", file="off_ogm.ogm", container="plain Ogg, named .ogm (no OGM stream headers)", vc="Theora", ac="Vorbis",
              size=(320, 180), args=v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2", "-f", "ogg"]),
         dict(name="off_rmvb", file="off_rmvb.rmvb", container="RealMedia, named .rmvb", vc="RealVideo 2 (rv20)", ac="RealAudio 14.4",
              size=(320, 180), args=v() + a(8000, "mono") + ["-c:v", "rv20", "-b:v", "300k", "-c:a", "real_144", "-f", "rm"],
@@ -350,7 +350,7 @@ def offered(g):
              args=a(11025, "mono") + ["-c:a", "pcm_u8", "-f", "voc"]),
         dict(name="off_gsm", file="off_gsm.gsm", container="raw GSM 06.10", ac="GSM full rate",
              args=a(8000, "mono") + ["-c:a", "libgsm", "-f", "gsm"]),
-        dict(name="off_ra", file="off_ra.ra", container="RealAudio .ra", ac="RealAudio 14.4",
+        dict(name="off_ra", file="off_ra.ra", container="RealMedia file named .ra (as RealPlayer 5 on wrote them)", ac="RealAudio 14.4",
              args=a(8000, "mono") + ["-c:a", "real_144", "-f", "rm"]),
         dict(name="off_mlp", file="off_mlp.mlp", container="raw MLP (DVD-Audio)", ac="MLP lossless",
              args=a() + ["-c:a", "mlp", "-strict", "-2", "-f", "mlp"]),

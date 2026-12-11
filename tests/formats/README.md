@@ -147,12 +147,12 @@ fails if an offered type has no sample and isn't named in `NO_SAMPLE` there.
 
 | Video | Audio-only |
 |---|---|
-| 3GPP/3GPP2 (.3g2 .3gp2 .3gpp), MP4 under other names (.m4v .svi .f4v .qt), .mk3d | .3ga, .adts, .aif, AIFF-C (.aifc), .alac, .m4r, .mpa, MPEG layer I (.mp1, written bit by bit) |
-| ASF (MS-MPEG4 v2/WMA 1), .dvr-ms, Media Center .wtv, .divx, AMV | Ogg FLAC (.oga), .snd, Creative .voc, GSM (.gsm), RealAudio (.ra) |
-| Program streams: .mpeg .mpe .m2p .vro .evo | MLP (.mlp), TrueHD (.thd), DTS-HD file (.dtshd, a DTS core) |
+| 3GPP/3GPP2 (.3g2 .3gp2 .3gpp), MP4 under other names (.m4v .svi .f4v), QuickTime as .qt, .mk3d | .3ga, .adts, .aif, AIFF-C (.aifc), .alac, .m4r, .mpa, MPEG layer I (.mp1, written bit by bit) |
+| ASF (MS-MPEG4 v2/WMA 1), plain ASF as .dvr-ms, Media Center .wtv, .divx, AMV | Ogg FLAC (.oga), .snd, Creative .voc, GSM (.gsm), RealAudio 14.4 in a RealMedia file as .ra |
+| Program streams: .mpeg .mpe .m2p .vro, and .evo (MPEG-2, not HD DVD's VC-1 or H.264) | MLP (.mlp), TrueHD (.thd), DTS-HD file (.dtshd, a DTS core) |
 | Transport streams: .m2t .mts .tts .tod .trp | AMR-NB (.amr, made with sox) |
 | Raw streams, no sound: .h264 .h265 .hevc .m1v .m2v .mp2v .mpv .mp4v .mjpeg .mjpg .y4m, IVF (.ivf .vp8 .vp9), AV1 OBU (.obu .av1), id RoQ (.roq) | Musepack SV8 (.mpc .mpp .mp+, made with mpcenc: Ubuntu's tools no longer write the SV7 of old .mp+ files) |
-| NUT (.nut), Ogg under .ogm, RealMedia under .rmvb (RealVideo 2) | MIDI under .midi .kar, RIFF MIDI (.rmi); tracker music .xm .s3m .it (written byte by byte) |
+| NUT (.nut), plain Ogg under .ogm (no OGM stream headers), RealMedia under .rmvb (RealVideo 2) | MIDI under .midi .kar, RIFF MIDI (.rmi); tracker music .xm .s3m .it (written byte by byte) |
 
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), Nullsoft video (.nsv), Shorten (.shn), TAK (.tak).
