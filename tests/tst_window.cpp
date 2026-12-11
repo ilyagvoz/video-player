@@ -868,10 +868,14 @@ private slots:
                                                  .arg(player->position())),
                                   3000);
         QVERIFY(player->isPaused());
+        // Forward again has nowhere to go: no seek, the end stays.
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(), "forward at the end made a seek");
         drop(m_window.get(), {data("clip_160x90.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
         QTRY_VERIFY(!player->isPaused());
+        QVERIFY(!player->isAtEnd());   // the new file plays from its start
 
         // Paused a second short of the last file's end: not finished.
         m_window->openFiles({data("clip_30s.mp4")});

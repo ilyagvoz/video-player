@@ -487,8 +487,8 @@ private:
     // Paused, with the end held (setHoldAtEnd()), an exact seek to the
     // file's end landed: mpv stops on the last frame without calling it the
     // end (eof-reached stays off until it plays again), but there is nothing
-    // left to play, as at the end it holds. Until the next seek, file, or
-    // Play.
+    // left to play, as at the end it holds. Until the next seek or file
+    // (resetSeeking()); Play there starts the file again (MainWindow).
     bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;

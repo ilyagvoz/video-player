@@ -2071,7 +2071,6 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // idle, or held at the end of the one before, and a file added in
         // that moment would take over instead of joining the list.
         m_atEnd = false;
-        m_endBySeek = false;
         if (m_idle) {
             m_idle = false;
             emit idleChanged(false);
@@ -2194,10 +2193,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 m_seekHeld = false;
                 m_resumeHeld = true;
             }
-            // Playing again from the last frame a seek stopped on: mpv
-            // plays to its end, and says so (eof-reached).
-            if (!v)
-                m_endBySeek = false;
+
             emit pausedChanged(v);
         }
         break;
