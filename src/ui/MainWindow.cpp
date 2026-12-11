@@ -93,6 +93,20 @@ QStringList localPaths(const QMimeData *mime)
 constexpr qsizetype kQuickItems = 64;
 constexpr int kLookWaitMs = 100;
 
+// File names compare as the system's file names do.
+#ifdef Q_OS_WIN
+constexpr Qt::CaseSensitivity kPathCase = Qt::CaseInsensitive;
+#else
+constexpr Qt::CaseSensitivity kPathCase = Qt::CaseSensitive;
+#endif
+
+// A path as the list keeps it: no file URL, '/' between folders, no "..".
+QString listPath(const QString &item)
+{
+    const QUrl url(item);
+    return QDir::cleanPath(QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : item));
+}
+
 // How long closing the window waits for folder reads and looks to end
 // (~MainWindow). A stopped one ends at its next entry, in a few ms on a
 // healthy drive; this is a moment more, so the close stays well under a
@@ -708,24 +722,15 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
     const int current = m_playlist->currentIndex();
     bool elsewhere = false;   // in another folder than what plays
     if (m_fillFromFolder && !m_exitOnEnd && !empty) {
-        const auto clean = [](const QString &item) {
-            const QUrl url(item);
-            return QDir::cleanPath(QDir::fromNativeSeparators(url.isLocalFile() ? url.toLocalFile() : item));
-        };
-#ifdef Q_OS_WIN
-        constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
-#else
-        constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
-#endif
+        constexpr Qt::CaseSensitivity cs = kPathCase;
+        const auto clean = listPath;
         // One file that is in the list already (its folder came with the
         // first): play it there rather than list it twice.
         if (paths.size() == 1) {
-            const QString path = clean(paths.first());
-            for (int row = 0; row < m_playlist->count(); ++row) {
-                if (m_playlist->fileAt(row).compare(path, cs) == 0) {
-                    playRow(row);
-                    return;
-                }
+            const int row = listedRow(paths.first());
+            if (row >= 0) {
+                playRow(row);
+                return;
             }
         }
         // A video of another folder, or a folder: a new list. By the names
@@ -742,12 +747,46 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
             return !media::hasMediaExtension(path) || here.compare(folderOf(path), cs) != 0;
         });
     }
-    if (empty || elsewhere)
+    if (empty || elsewhere) {
         addPaths(paths, true, -1, false, order);
-    else if (current >= 0)
-        addPaths(paths, false, current + 1, true, order);
-    else
-        addPaths(paths, false, -1, true, order);
+        return;
+    }
+    // Files of the playing folder join the list, but not a second time:
+    // its folder came with the first file, so most are in it already
+    // (Explorer or Finder opened on a few of them again). Which one starts
+    // is only known once the batch is sorted, after a look at the disk
+    // (runQuick()). Too many to look at at once are read in the
+    // background: those in the list are left out by their names, and if
+    // that leaves none, the first of them in the list plays.
+    const bool skipListed = m_fillFromFolder && !m_exitOnEnd;
+    if (skipListed && paths.size() > kQuickItems) {
+        QStringList fresh;
+        int firstListed = -1;
+        for (const QString &path : paths) {
+            const int row = listedRow(path);
+            if (row < 0)
+                fresh.append(path);
+            else if (firstListed < 0 || row < firstListed)
+                firstListed = row;
+        }
+        if (fresh.isEmpty()) {
+            playRow(firstListed);
+            return;
+        }
+        addPaths(fresh, false, current >= 0 ? current + 1 : -1, true, order);
+        return;
+    }
+    addPaths(paths, false, current >= 0 ? current + 1 : -1, true, order, skipListed);
+}
+
+int MainWindow::listedRow(const QString &file) const
+{
+    const QString path = listPath(file);
+    for (int row = 0; row < m_playlist->count(); ++row) {
+        if (m_playlist->fileAt(row).compare(path, kPathCase) == 0)
+            return row;
+    }
+    return -1;
 }
 
 void MainWindow::setFilesOnTheWay(bool onTheWay)
@@ -799,7 +838,7 @@ void MainWindow::bringToFront()
 }
 
 void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
-                          FolderScan::Order order)
+                          FolderScan::Order order, bool skipListed)
 {
     if (paths.isEmpty())
         return;
@@ -822,6 +861,7 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
     request.order = order;
     request.replace = replace;
     request.playNow = playNow;
+    request.skipListed = skipListed && !replace;
     if (!replace && insertRow >= 0 && insertRow < m_playlist->count())
         request.before = QPersistentModelIndex(m_playlist->index(insertRow));
     if (replace)
@@ -964,10 +1004,40 @@ void MainWindow::runRequest(const AddRequest &request)
 
 void MainWindow::runQuick(const AddRequest &request, size_t ahead)
 {
-    const QStringList &files = request.files;
+    QStringList files = request.files;
     if (files.isEmpty()) {
         reportNothingToPlay(request.paths, false);   // a folder is no quick request
         return;
+    }
+    int start = request.start;
+    bool playNow = request.playNow;
+    // Files in the list already are left out; if the one to start is among
+    // them, it plays where it is, and the others join the list.
+    QPersistentModelIndex playThere;
+    if (request.skipListed) {
+        QStringList fresh;
+        int freshStart = 0;
+        for (int i = 0; i < files.size(); ++i) {
+            const QString &file = files.at(i);
+            const int row = listedRow(file);
+            const int inBatch = row < 0 ? int(fresh.indexOf(file)) : -1;
+            if (i == start) {
+                if (row >= 0)
+                    playThere = QPersistentModelIndex(m_playlist->index(row));
+                freshStart = inBatch >= 0 ? inBatch : int(fresh.size());
+            }
+            if (row < 0 && inBatch < 0)
+                fresh.append(file);
+        }
+        if (fresh.isEmpty()) {
+            if (playNow && playThere.isValid())
+                playRow(playThere.row());
+            return;
+        }
+        files = fresh;
+        start = playThere.isValid() ? 0 : freshStart;
+        if (playThere.isValid())
+            playNow = false;
     }
     ahead = std::min(ahead, m_queue.size());
     // Its place, or before files added there after it while its look at
@@ -979,14 +1049,18 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // end of the list otherwise).
     const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
-    const int first = addFound(files, request.replace, row, request.playNow, true, &started, !earlierFirst,
-                               request.start);
+    const int first = addFound(files, request.replace, row, playNow, true, &started,
+                               !earlierFirst && !playThere.isValid(), start);
+    if (playThere.isValid() && request.playNow) {
+        playRow(playThere.row());
+        started = true;
+    }
     // The start waits for what was opened before (playHeldStart()). A late
     // look at the disk may answer after one opened later (fewer files to
     // look at), so each held start keeps when it was opened, and the first
     // opened plays.
     if (!started && earlierFirst && nothingLoaded())
-        m_heldStarts.push_back({QPersistentModelIndex(m_playlist->index(first + request.start)), request.open});
+        m_heldStarts.push_back({QPersistentModelIndex(m_playlist->index(first + start)), request.open});
     // "Play now" goes right after the playing file, ahead of anything still
     // to come, as it does once a folder's first files show.
     if (request.replace || request.playNow) {
