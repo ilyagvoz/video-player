@@ -374,7 +374,7 @@ void sortByName(std::vector<std::pair<QString, QString>> &entries)
         order[i] = quint32(i);
     std::sort(order.begin(), order.end(), [&](quint32 a, quint32 b) {
         const int byKey = keys[a].compare(keys[b]);
-        return byKey != 0 ? byKey < 0 : entries[a].first.compare(entries[b].first) < 0;   // naturalCompare()'s tie-break
+        return byKey != 0 ? byKey < 0 : naturalTieCompare(entries[a].first, entries[b].first) < 0;
     });
     std::vector<std::pair<QString, QString>> sorted;
     sorted.reserve(entries.size());
@@ -997,9 +997,13 @@ bool isKnownNonMedia(const QString &fileName)
 
 namespace {
 
+// An accent or other mark written as a character of its own: it doesn't
+// decide the order. So too the half-width kana's voiced and semi-voiced
+// marks ("ｶﾞ" is "ガ"), which Unicode counts as letters but Explorer and
+// Finder both read as the marks they are.
 bool isMark(QChar c)
 {
-    return c.category() == QChar::Mark_NonSpacing;
+    return c.category() == QChar::Mark_NonSpacing || c.unicode() == 0xff9e || c.unicode() == 0xff9f;
 }
 
 // Malayalam's fraction signs, from 1/160 to 3/16 ("൘" ... "൞", "൶" ... "൸"),
@@ -1077,10 +1081,113 @@ bool isHan(char16_t u)
            || (u >= 0xf900 && u <= 0xfaff); // compatibility characters that don't fold
 }
 
+// Japanese kana sort as one set of sounds, as Explorer and Finder list
+// them: katakana with hiragana ("アニメ" before "ひらがな"), a small kana with
+// its full-size one ("ッ" with "ツ"), and the half-width forms, which
+// plainForm() makes katakana, with them too. A voiced kana ("が", "ガ")
+// sorts with its plain one already: sortLetter() takes the mark off, and
+// isMark() passes over a half-width one ("ｶﾞ"). Which name comes first when
+// they tie on that is naturalTieCompare()'s to say.
+//
+// The iteration marks "ゝ" and "ヽ" and the prolonged sound mark "ー" sort
+// just before every kana, "ゝ", then "ー", then "ヽ": Windows' tables read
+// each as the kana before it (or that kana's vowel), and ICU's put them
+// before all letters, in that order, so both put "ラーメン" before "ラメ"
+// and "コヽロ" before "コサメ". The digraphs "ゟ" and "ヿ" sort as the kana
+// they stand for, "より" and "コト" (sortUnits()), as ICU's tables do;
+// Windows' put them first, so both put "ゟ" before "ら".
+// (Measured with both: Windows' tables under Wine, ICU 74; see
+// kanaNamesSortAsOneSetOfSounds in tst_playlist.)
+constexpr char16_t kKatakanaToHiragana = 0x30a1 - 0x3041;
+// Codes no letter sorts as: "〽", "〾" and "〿" are symbols, U+3040 is no
+// character. They sit just below "ぁ".
+constexpr char16_t kIterationMark = 0x303e;          // ゝ ゞ
+constexpr char16_t kProlongedSoundMark = 0x303f;     // ー
+constexpr char16_t kKatakanaIterationMark = 0x3040;  // ヽ ヾ
+
+// The full-size hiragana that a hiragana or katakana sorts as ("ッ": "つ"),
+// or the place of a mark above; any other character as it is.
+char16_t kanaLetter(char16_t u)
+{
+    // The small katakana of the phonetic extensions block: ku, shi, su,
+    // to, nu, ha, hi, fu, he, ho, mu, ra, ri, ru, re, ro.
+    static constexpr char16_t kSmallExtension[16] = {
+        0x304f, 0x3057, 0x3059, 0x3068, 0x306c, 0x306f, 0x3072, 0x3075,
+        0x3078, 0x307b, 0x3080, 0x3089, 0x308a, 0x308b, 0x308c, 0x308d};
+    if (u >= 0x31f0 && u <= 0x31ff)
+        return kSmallExtension[u - 0x31f0];
+    switch (u) {
+    case 0x309d: case 0x309e: return kIterationMark;
+    case 0x30fc: return kProlongedSoundMark;
+    case 0x30fd: case 0x30fe: return kKatakanaIterationMark;
+    default: break;
+    }
+    if (u >= 0x30a1 && u <= 0x30f6)
+        u = char16_t(u - kKatakanaToHiragana);
+    else if (u < 0x3041 || u > 0x3096)
+        return u;
+    switch (u) {
+    case 0x3041: case 0x3043: case 0x3045: case 0x3047: case 0x3049:   // ぁ ぃ ぅ ぇ ぉ
+    case 0x3063: case 0x3083: case 0x3085: case 0x3087: case 0x308e:   // っ ゃ ゅ ょ ゎ
+        return char16_t(u + 1);   // each one's code is one below its full-size kana's
+    case 0x3095: return 0x304b;   // ゕ: か
+    case 0x3096: return 0x3051;   // ゖ: け
+    default: return u;
+    }
+}
+
+// The katakana that a half-width kana is ("ｶ" is "カ"); any other
+// character as it is.
+char16_t halfWidthKana(char16_t u)
+{
+    if (u < 0xff66 || u > 0xff9d)
+        return u;
+    const QString plain = QChar(u).decomposition();
+    return plain.size() == 1 ? plain.front().unicode() : u;
+}
+
+// How voiced a voicing mark is: 1 for U+3099 and the half-width "ﾞ", 2
+// for U+309A and "ﾟ", 0 for any other character.
+int markVoicing(char16_t u)
+{
+    if (u == 0x3099 || u == 0xff9e)
+        return 1;
+    return u == 0x309a || u == 0xff9f ? 2 : 0;
+}
+
+// Whether `u`, made katakana if half-width, is a kana or a kana mark that
+// kanaLetter() places, or else a voicing mark.
+bool isKanaOrVoicing(char16_t u)
+{
+    return (u >= 0x3041 && u <= 0x3096) || (u >= 0x3099 && u <= 0x309a) || (u >= 0x309d && u <= 0x309f)
+           || (u >= 0x30a1 && u <= 0x30fa) || (u >= 0x30fc && u <= 0x30ff) || (u >= 0x31f0 && u <= 0x31ff)
+           || u == 0xff9e || u == 0xff9f;
+}
+
+// How voiced the kana at s[i] is, with the voicing marks written after
+// it: 0 plain ("か"), 1 voiced ("が", or "ｶﾞ", or "か" and U+3099), 2
+// semi-voiced ("ぱ"). A voicing mark after no kana counts on its own.
+// Moves i past the kana and its marks.
+int kanaVoicing(const QString &s, qsizetype &i)
+{
+    const char16_t u = s.at(i).unicode();
+    int voicing = markVoicing(u);
+    if (voicing == 0) {
+        const QString parts = QChar(u).decomposition();
+        if (parts.size() == 2)
+            voicing = markVoicing(parts.at(1).unicode());
+    }
+    for (++i; i < s.size() && markVoicing(s.at(i).unicode()) != 0; ++i)
+        voicing = markVoicing(s.at(i).unicode());
+    return voicing;
+}
+
 // The unit of a letter (or other character) that isn't ASCII.
 char32_t letterUnit(char16_t u)
 {
-    return isHan(u) ? kHanUnit + u : kLetterUnit + u;
+    if (isHan(u))
+        return kHanUnit + u;
+    return kLetterUnit + kanaLetter(u);
 }
 
 // The symbols of ASCII and those common in names, in an order that keeps
@@ -1509,6 +1616,12 @@ qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
         out[0] = symbol ? kSymbolUnit + symbolRank(u) : letterUnit(u);
         return 1;
     }
+    if (u == 0x309f || u == 0x30ff) {   // ゟ, ヿ: as "より", "コト"
+        const QString parts = c.decomposition();
+        out[0] = letterUnit(parts.at(0).unicode());
+        out[1] = letterUnit(parts.at(1).unicode());
+        return 2;
+    }
     if (!symbol) {
         if (const char32_t rank = numberSignRank(u)) {
             out[0] = kNumberSignUnit + rank;
@@ -1590,7 +1703,7 @@ int naturalCompare(const QString &a, const QString &b)
             // counts for nothing ("൘"): rare enough to compare the two
             // names' keys whole.
             const int byKey = naturalSortKey(a).compare(naturalSortKey(b));
-            return byKey != 0 ? (byKey < 0 ? -1 : 1) : a.compare(b);
+            return byKey != 0 ? (byKey < 0 ? -1 : 1) : naturalTieCompare(a, b);
         }
         if (ua[0] != ub[0])
             return ua[0] < ub[0] ? -1 : 1;
@@ -1610,7 +1723,36 @@ int naturalCompare(const QString &a, const QString &b)
         return -1;
     // Same "natural" value ("ep01" and "ep1", "A" and "a"): fall back to the
     // exact text so the order stays total.
-    return a.compare(b);
+    return naturalTieCompare(a, b);
+}
+
+int naturalTieCompare(const QString &a, const QString &b)
+{
+    // A voiced kana decides before the kind or size of kana does, as both
+    // Explorer and Finder have it: "カッコウ" before "がっこう", "ボク"
+    // before "ぽく", "ｶｶﾞ" before "がか". So the kana of the two names are
+    // compared first by how voiced they are, in turn, then the text
+    // decides. Where only the kind or size of kana differs, the code
+    // decides: "あ" before "ア", as ICU's tables have it (Windows' put
+    // katakana first). Names with no kana compare as plain text.
+    qsizetype i = 0;
+    qsizetype j = 0;
+    for (;;) {
+        while (i < a.size() && !isKanaOrVoicing(halfWidthKana(a.at(i).unicode())))
+            ++i;
+        while (j < b.size() && !isKanaOrVoicing(halfWidthKana(b.at(j).unicode())))
+            ++j;
+        if (i == a.size() && j == b.size())
+            break;
+        // Only a voicing mark after no kana ("aﾞ" against "a") can be
+        // left over: the name with it is the more voiced.
+        const int va = i < a.size() ? kanaVoicing(a, i) : 0;
+        const int vb = j < b.size() ? kanaVoicing(b, j) : 0;
+        if (va != vb)
+            return va < vb ? -1 : 1;
+    }
+    const int byText = a.compare(b);
+    return byText != 0 ? (byText < 0 ? -1 : 1) : 0;
 }
 
 bool naturalLess(const QString &a, const QString &b)
