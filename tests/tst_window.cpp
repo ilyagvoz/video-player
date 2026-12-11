@@ -618,6 +618,9 @@ private slots:
     {
         m_window.reset();
         QApplication::setPalette(m_systemPalette);
+        // A window as the app starts (useAppDefaults()) remembers its
+        // playlist open or closed: the next test's starts closed.
+        QSettings().remove(QStringLiteral("view/playlistOpen"));
     }
 
     void emptyWindowInvitesToOpen()

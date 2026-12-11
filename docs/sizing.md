@@ -484,6 +484,20 @@ scaling and top-left corner, and whether it was maximised. At start-up,
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
 
+**The playlist comes back as it was left.** The open panel takes its part
+of the window beside the picture (rule 2, "With the playlist open"), so the
+picture's size depends on it as much as on the window's. Each opening and
+closing is remembered in the setting `view/playlistOpen`, and the app's
+start (`MainWindow::useAppDefaults()`) opens or closes the panel before the
+window shows. The window comes back at its remembered size as above, and the
+picture at the part of it the panel leaves, as it was: after a Fit with the
+playlist open, the film comes back whole beside the panel with no bar.
+Bringing the panel back only moves where the picture ends: nothing resizes
+or fits the window, and the keyboard rests on the video, not in the list. A
+first start, or a setting that was never written, keeps it closed. The
+panel's width is fixed (300 px, half of a narrower window), so there is no
+width to remember.
+
 **While the player runs**, a monitor can go too (a laptop unplugged from its
 big screen, a resolution lowered, the screens rearranged). Windows and macOS
 move windows off a monitor that is gone; X11 window managers may not. So

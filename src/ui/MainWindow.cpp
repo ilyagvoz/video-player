@@ -77,6 +77,9 @@ constexpr int kCantSeekMessageMs = 2500;
 constexpr int kGoneLookAheadMs = 250;
 const char kVolumeKey[] = "playback/volume";
 const char kAutoFitKey[] = "view/autoFit";
+/// Whether the playlist panel was open when the person last opened or
+/// closed it (MainWindow::useAppDefaults(), setPlaylistVisible()).
+const char kPlaylistOpenKey[] = "view/playlistOpen";
 /// The owner chose "keep my size": no automatic Fit until the person turns it on.
 constexpr bool kAutoFitByDefault = false;
 constexpr int kMinWidth = 200;   // the window's smallest size
@@ -419,7 +422,7 @@ MainWindow::MainWindow(QWidget *parent)
     // The sizer measures what is around the video widget: the open playlist
     // beside it counts (setSidePanel()).
     m_sizer = new WindowSizer(this, m_video, m_player);
-    m_sizer->setSidePanel(m_panel->isVisible() ? kPanelWidth : 0);
+    m_sizer->setSidePanel(panelOpen() ? kPanelWidth : 0);
     m_sizer->restore();
     updatePictureState();
     updateNavigation();
@@ -892,6 +895,16 @@ void MainWindow::useAppDefaults()
     const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), kAutoFitByDefault).toBool();
     m_actAutoFit->setChecked(autoFit);
     m_sizer->setAutoFit(autoFit);
+    // The playlist open or closed as the person left it (closed at a first
+    // start). The open panel takes its part of the window beside the
+    // picture, so with it back as it was, the window's remembered size
+    // (WindowSizer::restore()) gives the picture its size of last time too.
+    // Only where the picture ends changes: nothing resizes or fits the
+    // window, and the keyboard stays on the video.
+    m_rememberPanel = true;
+    const bool open = QSettings().value(QLatin1String(kPlaylistOpenKey), false).toBool();
+    if (open != panelOpen())
+        applyPlaylistVisible(open);
 }
 
 void MainWindow::openFiles(const QStringList &paths)
@@ -1851,12 +1864,10 @@ void MainWindow::leaveFullscreen()
 void MainWindow::setPlaylistVisible(bool visible)
 {
     const bool hadFocus = m_panel->isAncestorOf(QApplication::focusWidget());
-    m_panel->setVisible(visible);
-    if (m_sizer)
-        m_sizer->setSidePanel(visible ? kPanelWidth : 0);
-    m_controls->setPlaylistVisible(visible);
-    m_actPlaylist->setChecked(visible);
-    layoutOverlays();
+    applyPlaylistVisible(visible);
+    // Remembered for the next start, as the app starts (useAppDefaults()).
+    if (m_rememberPanel)
+        QSettings().setValue(QLatin1String(kPlaylistOpenKey), visible);
     if (visible)
         m_panel->revealCurrent();
     else if (hadFocus)
@@ -1864,9 +1875,27 @@ void MainWindow::setPlaylistVisible(bool visible)
     showControls();
 }
 
+void MainWindow::applyPlaylistVisible(bool visible)
+{
+    m_panel->setVisible(visible);
+    if (m_sizer)
+        m_sizer->setSidePanel(visible ? kPanelWidth : 0);
+    m_controls->setPlaylistVisible(visible);
+    m_actPlaylist->setChecked(visible);
+    layoutOverlays();
+}
+
+bool MainWindow::panelOpen() const
+{
+    // Not isVisible(): before the window is first shown nothing in it is
+    // visible, and the panel restored open (useAppDefaults()) must take its
+    // part from the first layout on.
+    return !m_panel->isHidden();
+}
+
 void MainWindow::togglePlaylist()
 {
-    setPlaylistVisible(!m_panel->isVisible());
+    setPlaylistVisible(!panelOpen());
 }
 
 void MainWindow::clearPlaylist()
@@ -2437,13 +2466,13 @@ void MainWindow::layoutOverlays()
     // widget ends where the panel starts, so the whole picture shows, and
     // Fit sizes the picture's part of the window to the video
     // (WindowSizer::setSidePanel()).
-    const int panelWidth = m_panel->isVisible() ? sizing::sidePanelWidth(r.width(), kPanelWidth) : 0;
+    const int panelWidth = panelOpen() ? sizing::sidePanelWidth(r.width(), kPanelWidth) : 0;
     m_video->setGeometry(0, 0, r.width() - panelWidth, r.height());
     const int barHeight = m_controls->sizeHint().height();
     // In a narrow window the controls keep the full width, and the panel
     // stops above them, so play, previous and next stay in reach.
     const bool barUnderPanel = r.width() - panelWidth < m_controls->essentialWidth();
-    if (m_panel->isVisible())
+    if (panelOpen())
         m_panel->setGeometry(r.width() - panelWidth, 0, panelWidth,
                              barUnderPanel ? std::max(0, r.height() - barHeight) : r.height());
     m_controls->setGeometry(0, r.height() - barHeight, barUnderPanel ? r.width() : r.width() - panelWidth, barHeight);

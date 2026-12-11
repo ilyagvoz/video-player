@@ -374,6 +374,7 @@ private slots:
         m_alone.reset();
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
         QSettings().remove(QStringLiteral("view/autoFit"));   // a test that turned it on and failed
+        QSettings().remove(QStringLiteral("view/playlistOpen"));   // a window as the app starts left it
     }
 
     void firstStartGetsTheDefaultSize()
@@ -2194,6 +2195,102 @@ private slots:
         STEP(checkRestoredAfterFit(fit, m_window->geometry(), true));
     }
 
+    // The playlist comes back open or closed as the person left it, as the
+    // app starts (useAppDefaults()). The open panel takes its part of the
+    // window beside the picture, so with the window back at its size, the
+    // picture is back at its size too: a window fitted with the playlist
+    // open comes back with the picture bar-free beside it, and one closed
+    // comes back with the picture filling the window. Bringing the panel
+    // back resizes and fits nothing, and the keyboard stays on the video.
+    // Closed at a first start.
+    void playlistComesBackAsLeft()
+    {
+        // A first start: closed, the picture the whole window.
+        STEP(openWindow(true));
+        QVERIFY2(!m_window->playlistPanel()->isVisible(), "closed at a first start");
+        QCOMPARE(m_video->size(), m_window->size());
+
+        // Opened, and the window fitted to a film beside it.
+        STEP(setUserGeometry());
+        STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+        m_window->togglePlaylist();
+        QVERIFY(m_window->playlistPanel()->isVisible());
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            m_window->fitWindowToVideo();
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        }
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QTRY_COMPARE(m_video->size(), fit.videoArea);
+        m_window->sizer()->flush();
+        cleanupWindow();   // quit
+
+        // Back open, the window at the fitted size, the picture's part of it
+        // the size Fit gave it, and no bar round the film.
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(true));
+        const QRect restored = m_window->geometry();
+        STEP(checkRestoredAfterFit(fit, restored));
+        const bool exact = restored == fit.geometry;   // (not under Wine's window manager)
+        if (exact)
+            QCOMPARE(m_video->size(), fit.videoArea);
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+            QTest::qWait(150);
+            QCOMPARE(fitted.count(), 0);   // Keep my size: nothing fitted it
+        }
+        QCOMPARE(m_window->geometry(), restored);
+        STEP(checkPanelRestored(true));
+        if (exact) {
+            QCOMPARE(m_video->size(), fit.videoArea);
+            checkNoBarsDrawn({1920, 804}, fit.framebuffer);
+            if (QTest::currentTestFailed())
+                return;
+        }
+
+        // Closed, at a size the person gave it: back closed, at that size,
+        // the picture the whole window.
+        m_window->togglePlaylist();
+        QVERIFY(!m_window->playlistPanel()->isVisible());
+        STEP(setUserGeometry(QPoint(70, 80), QSize(720, 450)));
+        const QRect chosen = m_window->geometry();
+        cleanupWindow();   // quit (closing saves the size)
+
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(false));
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), chosen.size());
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+            QTest::qWait(150);
+            QCOMPARE(fitted.count(), 0);
+        }
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), chosen.size());
+
+        // Opened again at that size, and quit: back open, the picture's part
+        // as it was.
+        m_window->togglePlaylist();
+        QTRY_COMPARE(m_video->width(), chosen.width() - MainWindow::kPanelWidth);
+        const QSize picture = m_video->size();
+        cleanupWindow();
+
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(true));
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), picture);
+
+        // A plain window (tests of the window alone) keeps the panel closed,
+        // whatever the app's last start left.
+        cleanupWindow();
+        STEP(openWindow());
+        QVERIFY(!m_window->playlistPanel()->isVisible());
+    }
+
 private:
     /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
     /// test function too.
@@ -2412,6 +2509,33 @@ private:
         } else {
             QCOMPARE(restored, fit.geometry);
         }
+    }
+
+    /// Just after a start: the playlist panel is open (`open`) or closed,
+    /// with its menu item ticked to match; the picture takes the window
+    /// less the open panel, side by side; and the keyboard rests on the
+    /// video, not in the list.
+    void checkPanelRestored(bool open)
+    {
+        PlaylistPanel *panel = m_window->playlistPanel();
+        QVERIFY2(panel->isVisible() == open, open ? "the playlist comes back open" : "the playlist comes back closed");
+        QAction *item = nullptr;
+        for (QAction *action : m_window->findChildren<QAction *>()) {
+            if (action->text() == QLatin1String("Show Playlist"))
+                item = action;
+        }
+        QVERIFY(item);
+        QCOMPARE(item->isChecked(), open);
+        if (open) {
+            if (m_window->width() >= 2 * MainWindow::kPanelWidth)
+                QCOMPARE(panel->width(), MainWindow::kPanelWidth);
+            QCOMPARE(m_video->width() + panel->width(), m_window->width());
+            QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        } else {
+            QCOMPARE(m_video->size(), m_window->size());
+        }
+        QCOMPARE(m_video->height(), m_window->height());
+        QCOMPARE(m_window->focusWidget(), m_window->centralWidget());
     }
 
     /// The setting as the menu's "Fit Every Video Automatically" leaves it
