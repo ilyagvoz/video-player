@@ -28,7 +28,9 @@ build does (cmake/FileTypes.cmake in script mode), then checks:
     - each type the file declares is video or audio and is listed.
   Both
     - each registered extension is one the app plays from a folder too
-      (src/playlist/MediaFiles.cpp).
+      (src/playlist/MediaFiles.cpp);
+    - no type the shipped engines can't play (ENGINES_CANT_PLAY) is offered
+      by the installers, the Open dialog or folder reading.
 
 Exit code 0 if all hold. Run by ctest (installer_file_types) on Linux:
 
@@ -68,6 +70,18 @@ def app_extensions():
     text = open(os.path.join(REPO, "src", "playlist", "MediaFiles.cpp"), encoding="utf-8").read()
     block = text[text.index("mediaExtensions()"):text.index("nonMediaExtensions()")]
     return set(re.findall(r'"([a-z0-9-]+)"', block))
+
+
+# File types the engines the app ships can't play: offered nowhere (Open
+# dialog, folder reading, "Open with"). Found on 11 December 2026 by playing
+# a sample of every offered type with the Windows build under Wine
+# (scripts/wine/check-wine.py) and with the Mac's engine pins
+# (packaging/macos/build-libmpv.sh) built on Linux.
+ENGINES_CANT_PLAY = {
+    # raw Dirac: FFmpeg decodes its frames, but mpv (0.37 to 0.42 and later)
+    # gives them no times, drops them all and ends the file at once
+    "drc": "raw Dirac video",
+}
 
 
 # ------------------------------------------------------------------ Windows --
@@ -226,6 +240,10 @@ def main():
         odd = sorted(registered - playable)
         check(not odd, f"{label}: every registered type is one the app plays from a folder too",
               "not in MediaFiles.cpp: " + " ".join(odd))
+    for label, offered in (("Open dialog and folders", playable), ("Windows", win_exts), ("macOS", mac_exts)):
+        bad = sorted(offered & set(ENGINES_CANT_PLAY))
+        check(not bad, f"{label}: no type the shipped engines can't play is offered",
+              "; ".join(f".{e} ({ENGINES_CANT_PLAY[e]})" for e in bad))
 
     print(f"{'FAILED' if failures else 'OK'}: {len(failures)} failed")
     return 1 if failures else 0
