@@ -784,22 +784,23 @@ private slots:
     }
 
     // A name led by a number written as one sign (a fraction, a superscript,
-    // a circled or parenthesised number) comes after the numbers and before
-    // the letters, as both Explorer and Finder list it: "10 Ten", "¼
-    // Quarter", "½ Time", "② Second", then "Apple". A Roman numeral sign
-    // ("Ⅱ") is its letters ("II"), as in Finder: after "Apple" (Explorer
-    // puts it before; the player kept "Apple" first before, and keeps it),
-    // before "Show" (both). Before, every such name came after "Zoo".
-    // Among themselves by value ("¼" "½" "¹" "②" "⑩"), as Windows lists
-    // them (ICU reads "⑩" as "1" "0", before "¹").
+    // a circled or parenthesised number, a Roman numeral) comes after the
+    // numbers and before the letters, as both Explorer and Finder list it:
+    // "10 Ten", "¼ Quarter", "½ Time", "② Second", then "Apple". Before,
+    // every such name came after "Zoo". Among themselves by value ("¼" "½"
+    // "¹" "②" "⑩", then the Roman "Ⅱ" "Ⅲ"), as Windows lists them: this
+    // list is Explorer's order (Windows' sort tables under Wine). Finder
+    // (ICU) puts 9 of its 171 pairs the other way round: it reads "½" as
+    // "1⁄2" (after "¹"), "⑩" as "1" "0" (before "②") and "Ⅱ" as the
+    // letters "II" (after "Apple").
     void numberSignsSortAfterNumbersBeforeLetters()
     {
         const QStringList expected = {
             "10 Ten.mp4",   "\u00bc Quarter.mp4", "\u00bd Time.mp4", "\u00b9 First.mp4",
-            "\u2461 Second.mp4", "\u2469 Tenth.mp4", "Apple.mp4", "\u2161 Part.mp4",
-            "\u2162 Part.mp4",   "Movie 10.mkv", "Movie \u00bd.mkv", "Movie \u00b2.mkv",
-            "Movie A.mkv",  "Movie II.mkv", "Movie \u2161.mkv", "Movie III.mkv",
-            "Movie \u2162.mkv",  "Show.mp4",     "Zoo.mp4",
+            "\u2461 Second.mp4", "\u2469 Tenth.mp4", "\u2161 Part.mp4", "\u2162 Part.mp4",
+            "Apple.mp4",    "Movie 10.mkv", "Movie \u00bd.mkv", "Movie \u00b2.mkv",
+            "Movie \u2161.mkv",  "Movie \u2162.mkv", "Movie A.mkv", "Movie II.mkv",
+            "Movie III.mkv", "Show.mp4",    "Zoo.mp4",
         };
         QStringList shuffled = expected;
         for (int round = 0; round < 20; ++round) {
@@ -812,10 +813,58 @@ private slots:
         for (const QString &name : expected)
             touch(dir.path(), name);
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
-        // A Roman numeral sign sorts as its letters, the text breaking the
-        // tie.
-        QCOMPARE(media::naturalSortKey("\u216b Part"), media::naturalSortKey("XII Part"));
-        QCOMPARE(media::naturalSortKey("\u217b part"), media::naturalSortKey("xii part"));
+    }
+
+    // A series numbered with such signs plays in order: "Episode Ⅰ" to
+    // "Episode Ⅻ" (Ⅸ ninth, not fifth, as reading it as the letters "IX"
+    // would put it), "ⅰ" to "ⅻ", "Ⅰ" "Ⅴ" "Ⅹ" "Ⅼ" "Ⅽ" "Ⅾ" "Ⅿ" and the signs
+    // for 1,000 to 100,000 ("ↀ" ... "ↈ"), "①" to "⑳", "¹" to "⁹" (by
+    // code "²" and "³" came before "¹"). As Explorer lists them. Finder
+    // (ICU) reads "Ⅸ" as the letters "IX", before "Ⅴ", and "⑩" as "1" "0",
+    // before "②", and puts "ↀ" ... "ↈ" first.
+    void seriesNumberedWithSignsPlayInOrder()
+    {
+        const QStringList series = {
+            QStringLiteral("\u2160\u2161\u2162\u2163\u2164\u2165\u2166\u2167\u2168\u2169\u216a\u216b"),
+            QStringLiteral("\u2170\u2171\u2172\u2173\u2174\u2175\u2176\u2177\u2178\u2179\u217a\u217b"),
+            QStringLiteral("\u2160\u2164\u2169\u216c\u216d\u216e\u216f\u2180\u2181\u2182\u2187\u2188"),
+            QStringLiteral("\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468\u2469"
+                           "\u246a\u246b\u246c\u246d\u246e\u246f\u2470\u2471\u2472\u2473"),
+            QStringLiteral("\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"),
+        };
+        for (const QString &signs : series) {
+            for (const char *form : {"Episode %1.mkv", "%1 Part.mkv"}) {
+                QStringList expected;
+                for (const QChar c : signs)
+                    expected.append(QString::fromLatin1(form).arg(c));
+                QStringList shuffled = expected;
+                for (int round = 0; round < 10; ++round) {
+                    std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+                    std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+                    QCOMPARE(shuffled, expected);
+                }
+                QTemporaryDir dir;
+                QVERIFY(dir.isValid());
+                for (const QString &name : expected)
+                    touch(dir.path(), name);
+                QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+            }
+        }
+    }
+
+    // Malayalam's fraction signs ("൘", 1/160) count for nothing, as in
+    // Windows: "൘ Part" comes before "½ Part" and "Apple Part", as both
+    // Explorer and Finder list it (it came after them before), and "൘x"
+    // with "x".
+    void malayalamFractionSignsCountForNothing()
+    {
+        for (const QChar c : QStringLiteral("\u0d58\u0d5b\u0d5e\u0d76\u0d78")) {
+            const QString sign(c);
+            QVERIFY(media::naturalLess(sign + " Part.mkv", "\u00bd Part.mkv"));
+            QVERIFY(media::naturalLess(sign + " Part.mkv", "Apple Part.mkv"));
+            QCOMPARE(media::naturalSortKey(sign + "x"), media::naturalSortKey("x"));
+            QVERIFY(media::naturalLess(sign + "x", "xx"));
+        }
     }
 
     // Each such sign followed by "x", in Explorer's order (Windows' sort

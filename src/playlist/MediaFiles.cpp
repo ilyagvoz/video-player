@@ -1282,18 +1282,23 @@ char32_t unitOf(QChar c, bool symbol)
 // "⑨"; ICU, reading "⑴" as "(1)" and "⑩" as "1" "0", the other way
 // round), it goes by value, as Windows does.
 //
+// Roman numerals written as one sign ("Ⅰ" ... "Ⅻ") too, by value, as
+// Windows lists them: "Episode Ⅰ" to "Episode Ⅻ" play in order. ICU
+// reads "Ⅸ" as the letters "IX", before "Ⅴ" and after "Apple"; the two
+// agree only that "Ⅱ Part" comes before "Show".
+//
 // Not every number sign: those that Explorer or Finder file with the
 // letters of their script stay letters, as before ("ᛮ", a runic numeral,
 // "㊀", a circled CJK one; "〸", Hangzhou thirty, and Bamum and Khmer
-// numerals, where the two differ), and Roman numerals ("Ⅱ") are their
-// letters (sortUnits()).
+// numerals, where the two differ). Malayalam's fraction signs ("൘", 1/160)
+// count for nothing, as in Windows (sortUnits()).
 //
 // The value of a sign whose value Qt doesn't give (digitValue() is the
 // value of a single digit alone, and "⑩" decomposes to "10" but "❿" to
 // nothing), from Unicode's tables. `late` puts a sign after the others of
 // the same value (Tibetan's half digits, as in Windows); `tier` after all
 // signs of a lower one, as Windows lists them: the Bengali currency
-// numerators, then "⅟", then the Roman numerals for 1,000 and up ("ↀ").
+// numerators, then "⅟", then the Roman numerals ("Ⅰ" ... "Ⅿ", "ↀ").
 struct SignRun
 {
     char16_t first;
@@ -1323,6 +1328,16 @@ constexpr SignRun kSignValues[] = {
     {0x1372, 0x137a, 10, 1, 10},           // ፲ - ፺ Ethiopic 10 - 90
     {0x137b, 0x137b, 100, 1, 0},           // ፻ ፼ Ethiopic 100 10000
     {0x137c, 0x137c, 10000, 1, 0},
+    {0x2160, 0x216b, 1, 1, 1, 0, 3},       // Ⅰ - Ⅻ Roman 1 - 12
+    {0x216c, 0x216c, 50, 1, 0, 0, 3},      // Ⅼ Ⅽ Ⅾ Ⅿ Roman 50 100 500 1000
+    {0x216d, 0x216d, 100, 1, 0, 0, 3},
+    {0x216e, 0x216e, 500, 1, 0, 0, 3},
+    {0x216f, 0x216f, 1000, 1, 0, 0, 3},
+    {0x2170, 0x217b, 1, 1, 1, 0, 3},       // ⅰ - ⅻ
+    {0x217c, 0x217c, 50, 1, 0, 0, 3},      // ⅼ ⅽ ⅾ ⅿ
+    {0x217d, 0x217d, 100, 1, 0, 0, 3},
+    {0x217e, 0x217e, 500, 1, 0, 0, 3},
+    {0x217f, 0x217f, 1000, 1, 0, 0, 3},
     {0x2180, 0x2180, 1000, 1, 0, 0, 3},    // ↀ ↁ ↂ Roman 1000 5000 10000
     {0x2181, 0x2181, 5000, 1, 0, 0, 3},
     {0x2182, 0x2182, 10000, 1, 0, 0, 3},
@@ -1432,29 +1447,10 @@ char32_t numberSignRank(char16_t u)
     return it != ranks.cend() && it->first == u ? it->second : 0;
 }
 
-// A Roman numeral written as one sign ("Ⅱ", "ⅻ"): the letters it stands
-// for ("II", "xii"), as Finder sorts it, and as letters both Explorer and
-// Finder list it after the numbers and number signs. (Explorer lists
-// every one before all letters, "Ⅱ Part" before "Apple"; Finder, as
-// letters, after "Apple" and before "Show". The player kept "Apple"
-// first before, and keeps it.) Empty for any other character.
-QString romanLetters(QChar c)
-{
-    if (c.category() != QChar::Number_Letter || c.decompositionTag() != QChar::Compat)
-        return {};
-    const QString parts = c.decomposition();
-    if (parts.size() > kMaxUnits)
-        return {};
-    for (const QChar p : parts) {
-        if (p.unicode() >= 0x80 || !p.isLetter())
-            return {};
-    }
-    return parts;
-}
-
 // The units that s[i], neither a digit nor a mark, sorts as, written to
 // `out`: one, or one for each character of a compatibility form of
-// several ("‼"). Returns how many.
+// several ("‼"), or none for a sign that counts for nothing. Returns how
+// many.
 qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
 {
     const QChar c = s.at(i);
@@ -1473,12 +1469,14 @@ qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
             out[0] = kNumberSignUnit + rank;
             return 1;
         }
-        const QString letters = romanLetters(c);
-        if (!letters.isEmpty()) {
-            for (qsizetype k = 0; k < letters.size(); ++k)
-                out[k] = asciiUnit(letters.at(k).unicode());
-            return letters.size();
-        }
+        // Malayalam's fraction signs, from 1/160 to 3/16 ("൘" ... "൞",
+        // "൶" ... "൸"): no unit, as Windows passes over them ("൘ Part"
+        // before "( Part", "൘x" with "x"). ICU puts them first among the
+        // number signs. Any place among the units breaks some pair the
+        // two agree on; passing over them breaks the fewest (none with a
+        // space or a letter after the sign).
+        if ((u >= 0x0d58 && u <= 0x0d5e) || (u >= 0x0d76 && u <= 0x0d78))
+            return 0;
     }
     const QChar plain = plainForm(c, symbol);
     if (symbol) {
@@ -1548,8 +1546,9 @@ int naturalCompare(const QString &a, const QString &b)
         const qsizetype na = da ? 1 : sortUnits(a, i, ua);
         const qsizetype nb = db ? 1 : sortUnits(b, j, ub);
         if (na != 1 || nb != 1) {
-            // A form of several characters ("‼", "™"): rare enough to
-            // compare the two names' keys whole.
+            // A form of several characters ("‼", "™"), or a sign that
+            // counts for nothing ("൘"): rare enough to compare the two
+            // names' keys whole.
             const int byKey = naturalSortKey(a).compare(naturalSortKey(b));
             return byKey != 0 ? (byKey < 0 ? -1 : 1) : a.compare(b);
         }
