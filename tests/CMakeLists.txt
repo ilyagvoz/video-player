@@ -230,6 +230,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME generate_clips_stuck_ffmpeg
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips_test.py")
     set_tests_properties(generate_clips_stuck_ffmpeg PROPERTIES TIMEOUT 60)
+    # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
+    # sample in the format check (tests/formats/offered_clips.py), or is named
+    # there as one no free encoder makes: a type added to the Open dialog
+    # without a sample fails here, before the format check would miss it.
+    add_test(NAME offered_types_have_samples
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips.py" --check-offered)
+    set_tests_properties(offered_types_have_samples PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's PC shows in the PC summary as
     # "not tested", under its step, never as a pass: scripts/local/test-notes.py
     # on ctest's logs (made up, and a real ctest run's), the same lines as the
@@ -805,7 +812,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up mac_finder_open
-    generate_clips_stuck_ffmpeg display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
