@@ -658,6 +658,20 @@ QMargins WindowSizer::chrome() const
                     std::max(0, client.height() - topLeft.y() - m_videoArea->height()));
 }
 
+QMargins WindowSizer::fitChrome() const
+{
+    // Without the side panel, which Fit places itself (FitRequest::
+    // sidePanel) at the width it has in the fitted window, not the one it
+    // has now: in a narrow window it is half the window, and a Fit that
+    // counted that would leave the picture wider than fitted once the
+    // panel grows back, with bars above and below. It stands in for all
+    // there is on the video area's right.
+    QMargins margins = chrome();
+    if (m_sidePanel > 0)
+        margins.setRight(0);
+    return margins;
+}
+
 QSize WindowSizer::ownMinimum() const
 {
     // The window's own minimum, not the one moved onto the window manager's
@@ -671,7 +685,11 @@ QSize WindowSizer::ownMinimum() const
 
 QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
 {
-    QSize min = ownMinimum().expandedTo(kMinimumVideoArea.grownBy(chrome()));
+    // With a side panel, the picture beside it at least the smallest video
+    // area, and as wide as the panel: at its full width the panel is half
+    // the window at most, and a narrower one is as wide as the picture.
+    const int panel = m_sidePanel > 0 ? kMinimumVideoArea.width() : 0;
+    QSize min = ownMinimum().expandedTo(kMinimumVideoArea.grownBy(fitChrome() + QMargins(0, 0, panel, 0)));
 #ifdef Q_OS_WIN
     // Windows makes no window smaller than its minimum tracking size (about
     // the width of the title bar's buttons); asked for less, it would widen
@@ -729,7 +747,8 @@ sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight)
     // uses them only on a screen of that scaling.
     request.shownFramePixels = m_shownPixels;
     request.shownFramePixelRatio = m_shownPixelsRatio;
-    request.chrome = chrome();
+    request.chrome = fitChrome();
+    request.sidePanel = m_sidePanel;
     request.minimumSize = minimumClientSize(request.frameMargins);
     // On X11 the window manager's steps are moved to the size picked
     // (alignSizeSteps()), so any size is made exactly, as on Windows and

@@ -26,6 +26,7 @@
 #include "ui/ControlBar.h"
 #include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
+#include "ui/PlaylistPanel.h"
 #include "ui/WindowSizer.h"
 
 #include <QAbstractButton>
@@ -762,6 +763,153 @@ private slots:
     // A very thin strip of video still gets a usable window, one the window
     // system accepts (Windows refuses windows narrower than its title bar's
     // buttons); the picture then has bars at the sides.
+    // With the playlist open, Fit sizes the picture's part of the window,
+    // beside the panel, to the video: the whole picture shows, none of it
+    // under the panel, with no bar. (Before, Fit sized the whole window to
+    // the video and the panel covered about a sixth of a 16:9 picture.) The
+    // panel has its full width at the fitted size, also when the window was
+    // too narrow for it before; the window, panel included, stays on the
+    // screen's free area, and is as large as that allows.
+    void fitWithThePlaylistOpen_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("video");
+        QTest::addColumn<QSize>("start");
+        QTest::newRow("4K 16:9, larger than the screen") << "color_3840x2160.mp4" << QSize(3840, 2160) << kUserSize;
+        QTest::newRow("2.39:1 film") << "color_1920x804.mp4" << QSize(1920, 804) << kUserSize;
+        QTest::newRow("portrait phone video") << "color_720x1280.mp4" << QSize(720, 1280) << kUserSize;
+        QTest::newRow("tiny 16:9, enlarged") << "color_160x90.mp4" << QSize(160, 90) << kUserSize;
+        QTest::newRow("16:9 from a narrow window, half of it panel")
+            << "color_3840x2160.mp4" << QSize(3840, 2160) << QSize(420, 300);
+        QTest::newRow("2.39:1 from a narrow window") << "color_1920x804.mp4" << QSize(1920, 804) << QSize(420, 300);
+    }
+
+    void fitWithThePlaylistOpen()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, video);
+        QFETCH(QSize, start);
+        STEP(openWindow());
+        STEP(setUserGeometry(QPoint(40, 60), start));
+        STEP(play(file, video));
+        m_window->setPlaylistVisible(true);
+        PlaylistPanel *panel = m_window->playlistPanel();
+        QVERIFY(panel->isVisible());
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 1);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid);
+        QVERIFY(fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        // openbox may nudge a window by a pixel: a second Fit puts it right
+        // and changes nothing else.
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 2);
+        QCOMPARE(m_window->sizer()->lastFit().geometry, fit.geometry);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+
+        // The picture's part is the video area Fit made, and the panel takes
+        // the rest: side by side, not on top. The panel has its full width,
+        // or, beside a picture narrower than that (a tall video on a small
+        // screen), is half the window, as wide as the picture.
+        if (m_video->width() >= MainWindow::kPanelWidth)
+            QCOMPARE(panel->width(), MainWindow::kPanelWidth);
+        else
+            QVERIFY2(panel->width() == m_video->width() || panel->width() == m_video->width() - 1,
+                     qPrintable(QStringLiteral("panel %1 px beside a picture %2 px across")
+                                    .arg(panel->width()).arg(m_video->width())));
+        QCOMPARE(m_video->size(), fit.videoArea);
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY2(!m_video->geometry().intersects(panel->geometry()),
+                 qPrintable(QStringLiteral("picture %1 under the panel %2")
+                                .arg(describe(m_video->geometry()), describe(panel->geometry()))));
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        QCOMPARE(fb, fit.framebuffer);
+        QVERIFY(sizing::mpvFillsFramebuffer(video, fb, m_window->player()->videoSourceHeight()));
+
+        // On the screen, as large as it allows.
+        const QRect available = m_window->screen()->availableGeometry();
+        const QRect visible = visiblePart(m_window.get());
+        QVERIFY2(available.contains(visible), qPrintable(QStringLiteral("window %1 not inside the free area %2")
+                                                             .arg(describe(visible), describe(available))));
+        const int slackW = available.width() - visible.width();
+        const int slackH = available.height() - visible.height();
+        QVERIFY2(std::min(slackW, slackH) <= sizing::fitSearchRange(m_window->devicePixelRatio()),
+                 qPrintable(QStringLiteral("not as large as the screen allows: %1 px spare across, %2 down")
+                                .arg(slackW).arg(slackH)));
+
+        // And in the pixels mpv drew: no black row or column at any edge.
+        checkNoBarsDrawn(video, fb);
+        if (QTest::currentTestFailed())
+            return;
+
+        // Closing the panel leaves the window as it is (rule 1): the
+        // picture gets the whole window again, with bars at its sides.
+        const QRect fittedGeometry = m_window->geometry();
+        m_window->setPlaylistVisible(false);
+        QTest::qWait(100);
+        QCOMPARE(m_window->geometry(), fittedGeometry);
+        QCOMPARE(m_video->size(), m_window->size());
+
+        // Fit with it closed is the plain Fit, as it was before the panel.
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 3);
+        const sizing::FitResult closed = m_window->sizer()->lastFit();
+        QVERIFY(closed.valid && closed.exact);
+        QCOMPARE(m_window->sizer()->lastFitRequest().chrome, QMargins());
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), closed.geometry, 5000);
+        QCOMPARE(m_video->size(), m_window->size());
+        QCOMPARE(m_video->size(), closed.videoArea);
+    }
+
+    // The automatic Fit, turned on, with the playlist open: each video gets
+    // the picture's part beside the panel in its shape, as the Fit button
+    // gives it.
+    void automaticFitWithThePlaylistOpen()
+    {
+        turnAutoFitOnAsThePersonDid();
+        STEP(openWindow(true));
+        STEP(setUserGeometry());
+        m_window->setPlaylistVisible(true);
+        PlaylistPanel *panel = m_window->playlistPanel();
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        STEP(playAlone("color_1920x804.mp4", {1920, 804}));
+        STEP(checkFittedAutomatically(fitted, 1, {1920, 804}));
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        STEP(playAlone("color_3840x2160.mp4", {3840, 2160}));
+        STEP(checkFittedAutomatically(fitted, 2, {3840, 2160}));
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+    }
+
+    // Keep my size with the playlist open: a new file keeps the window, and
+    // its picture keeps to the part beside the panel, scaled to fit there,
+    // none of it under the panel.
+    void keepSizeWithThePlaylistOpen()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        m_window->setPlaylistVisible(true);
+        PlaylistPanel *panel = m_window->playlistPanel();
+        const QRect before = m_window->geometry();
+        QTRY_COMPARE(m_video->width(), m_window->width() - panel->width());
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        QTest::qWait(150);
+        QCOMPARE(m_window->geometry(), before);
+        QCOMPARE(m_video->geometry(), QRect(0, 0, m_window->width() - panel->width(), m_window->height()));
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        if (!m_rendering)
+            return;
+        // The tall picture is centred in the part beside the panel: its
+        // middle column has the picture's colour, not black.
+        const QImage img = grabPicture();
+        QVERIFY(!isBlack(img.pixel(img.width() / 2, img.height() / 2)));
+    }
+
     void fitKeepsAUsableWindowForAStrip()
     {
         STEP(openWindow());
@@ -2478,8 +2626,13 @@ private:
                                 .arg(describe(physical)).arg(screenPixels.width()).arg(screenPixels.height())));
         QImage img;
         EdgeBars bars;
+        // With the playlist open the picture is the window's left part, as
+        // wide as its framebuffer; the panel takes the rest.
+        const bool besidePanel = m_window->playlistPanel()->isVisible();
         const bool clean = QTest::qWaitFor([&] {
             img = m_window->screen()->grabWindow(m_window->winId()).toImage().convertToFormat(QImage::Format_RGB32);
+            if (besidePanel && img.width() > framebuffer.width())
+                img = img.copy(0, 0, framebuffer.width(), img.height());
             bars = blackEdges(img, seam);
             return img.size() == framebuffer && bars.total() == 0;
         }, 3000);

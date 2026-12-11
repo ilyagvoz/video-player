@@ -184,6 +184,9 @@ private slots:
     void fitMacRetina();
     void fitTwoMonitors();
     void fitWithChrome();
+    void fitBesideASidePanel_data();
+    void fitBesideASidePanel();
+    void fitBesideASidePanelRandom();
     void fitKeepCenter();
     void fitMinimumSizeGivesBars();
     void fitKeepsTheWholeFrameOnScreen();
@@ -633,6 +636,170 @@ void TestSizing::fitWithChrome()
     QVERIFY(r.exact);
     QCOMPARE(r.videoArea, QSize(1669, 939));
     QCOMPARE(r.geometry, QRect(125, 31, 1669, 1008));
+}
+
+// fit() with a side panel `panel` wide beside the video area on the right
+// (FitRequest::sidePanel), the window's minimum `minimumSize`.
+FitResult fitBeside(const Screens &screens, const QSize &video, const QMargins &frame, int panel,
+                    const QSize &minimumSize = QSize(), const QMargins &chrome = QMargins())
+{
+    FitRequest r;
+    r.video = video;
+    r.frameGeometry = kSomewhere;
+    r.frameMargins = frame;
+    r.hiddenFrame = hiddenFor(frame);
+    r.chrome = chrome;
+    r.minimumSize = minimumSize;
+    r.sidePanel = panel;
+    return fitWindowToVideo(r, screens);
+}
+
+// What a Fit beside a side panel must hold, else why not: fitProblems() with
+// the panel, at the width it has in the fitted window, as chrome, and the
+// picture beside it with no bar.
+QString sidePanelProblems(const FitResult &r, const Screens &screens, const QSize &video, const QMargins &frame,
+                          int panel, const QMargins &chrome = QMargins())
+{
+    if (!r.valid)
+        return QStringLiteral("not valid");
+    const int shown = sidePanelWidth(r.geometry.width(), panel);
+    const QString problems = fitProblems(r, screens, video, frame, chrome + QMargins(0, 0, shown, 0));
+    if (!problems.isEmpty())
+        return problems + QStringLiteral(" (panel %1 px)").arg(shown);
+    if (!r.exact)
+        return QStringLiteral("bars beside the panel: video area %1x%2, panel %3")
+            .arg(r.videoArea.width()).arg(r.videoArea.height()).arg(shown);
+    return QString();
+}
+
+void TestSizing::fitBesideASidePanel_data()
+{
+    QTest::addColumn<Screen>("screen");
+    QTest::addColumn<QMargins>("frame");
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<int>("panelShown");   // the panel's width in the fitted window
+    QTest::addColumn<QSize>("videoArea");  // 0 x 0: not checked
+    // On 1080p a 16:9 picture as tall as the free area allows and the
+    // panel beside it are wider than the screen: the width limits it.
+    QTest::newRow("16:9 on 1080p") << windows1080p() << kWindowsFrame << QSize(1920, 1080) << 300 << QSize(0, 0);
+    QTest::newRow("2.39:1 on 1080p") << windows1080p() << kWindowsFrame << QSize(1920, 804) << 300 << QSize(0, 0);
+    QTest::newRow("phone video on 1080p") << windows1080p() << kWindowsFrame << QSize(720, 1280) << 300 << QSize(0, 0);
+    QTest::newRow("16:9 on a Retina Mac") << macRetina() << kMacFrame << QSize(3840, 2160) << 300 << QSize(0, 0);
+    QTest::newRow("16:9 at 150 %") << windows1440pAt150() << kWindowsFrame << QSize(1920, 1080) << 300 << QSize(0, 0);
+    // A very wide film on a narrow screen: 1024 x 768, the picture 1024 - 2
+    // - 300 = 722 across at most.
+    const Screen narrow{QStringLiteral("N"), QRect(0, 0, 1024, 768), QRect(0, 0, 1024, 728), 1.0, true};
+    QTest::newRow("4:1 on a narrow screen") << narrow << kWindowsFrame << QSize(4000, 1000) << 300 << QSize(0, 0);
+    QTest::newRow("2.39:1 on a narrow screen") << narrow << kDrawnFrame << QSize(1920, 804) << 300 << QSize(0, 0);
+    // A tall video on a short screen: 9:16 in 800 x 500 logical (a 1600 x
+    // 1000 screen at 200 %) is 266 or so across, narrower than the panel: the
+    // panel is half the window, as wide as the picture (or a pixel less).
+    const Screen small{QStringLiteral("S"), QRect(0, 0, 800, 500), QRect(0, 0, 800, 500), 2.0, true};
+    QTest::newRow("9:16 on a small screen at 200 %") << small << kDrawnFrame << QSize(720, 1280) << -1 << QSize(0, 0);
+    QTest::newRow("9:16 on a short 100 % screen") << Screen{QStringLiteral("T"), QRect(0, 0, 1280, 480),
+                                                             QRect(0, 0, 1280, 450), 1.0, true}
+                                                   << kWindowsFrame << QSize(1080, 1920) << -1 << QSize(0, 0);
+}
+
+void TestSizing::fitBesideASidePanel()
+{
+    QFETCH(Screen, screen);
+    QFETCH(QMargins, frame);
+    QFETCH(QSize, video);
+    QFETCH(int, panelShown);
+    const int panel = 300;
+    const Screens screens{screen};
+    const FitResult r = fitBeside(screens, video, frame, panel, QSize(200, 150));
+    QCOMPARE(sidePanelProblems(r, screens, video, frame, panel), QString());
+    const int shown = sidePanelWidth(r.geometry.width(), panel);
+    if (panelShown > 0) {
+        QCOMPARE(shown, panelShown);
+    } else {
+        // Half the window: as wide as the picture, or a pixel narrower.
+        QVERIFY2(shown < panel && (shown == r.videoArea.width() || shown == r.videoArea.width() - 1),
+                 qPrintable(QStringLiteral("panel %1, picture %2").arg(shown).arg(r.videoArea.width())));
+    }
+    // As large as the screen allows: the picture alone, with the panel's
+    // room taken off the free area, is no larger.
+    FitRequest without;
+    without.video = video;
+    without.frameGeometry = kSomewhere;
+    without.frameMargins = frame;
+    without.hiddenFrame = hiddenFor(frame);
+    without.chrome = QMargins(0, 0, shown, 0);
+    without.minimumSize = QSize(200, 150);
+    const FitResult plain = fitWindowToVideo(without, screens);
+    QCOMPARE(r.videoArea, plain.videoArea);
+    QCOMPARE(r.geometry, plain.geometry);
+
+    // No panel: the plain Fit, as before there was one.
+    FitRequest none = without;
+    none.chrome = QMargins();
+    const FitResult closed = fitBeside(screens, video, frame, 0, QSize(200, 150));
+    const FitResult before = fitWindowToVideo(none, screens);
+    QCOMPARE(closed.geometry, before.geometry);
+    QCOMPARE(closed.videoArea, before.videoArea);
+    QCOMPARE(closed.exact, before.exact);
+}
+
+void TestSizing::fitBesideASidePanelRandom()
+{
+    // Shapes from 1:4 to 6:1 on screens of all sizes and scalings: the
+    // picture beside the panel has no bar, the window stays on the free
+    // area, and the panel has the width it has in that window.
+    QRandomGenerator g(300);
+    const qreal ratios[] = {1.0, 1.25, 1.5, 1.75, 2.0};
+    int checked = 0, half = 0, barred = 0;
+    for (int i = 0; i < 3000; ++i) {
+        const qreal dpr = ratios[g.bounded(5)];
+        const QSize logical(g.bounded(700, 2600), g.bounded(420, 1500));
+        const Screen screen{QStringLiteral("R"), QRect(QPoint(0, 0), logical),
+                            QRect(0, 0, logical.width(), logical.height() - g.bounded(0, 60)), dpr, true};
+        const QSize video(g.bounded(200, 4000), g.bounded(200, 4000));
+        const double aspect = double(video.width()) / video.height();
+        if (aspect < 0.25 || aspect > 6)
+            continue;
+        const QMargins frame = g.bounded(2) ? kWindowsFrame : kDrawnFrame;
+        const Screens screens{screen};
+        const FitResult r = fitBeside(screens, video, frame, 300, QSize(200, 150));
+        ++checked;
+        const QString problems = sidePanelProblems(r, screens, video, frame, 300);
+        if (!r.exact && r.valid && problems.startsWith(QLatin1String("bars"))) {
+            // A thin bar only where the plain Fit would have one too, with
+            // the panel's room taken off the free area: no bar-free size in
+            // reach (fitSearchRange()), or the window's minimum height (a
+            // very wide film on a narrow screen: the panel leaves it less
+            // width, so less height). The panel never adds a bar itself.
+            FitRequest plain;
+            plain.video = video;
+            plain.frameGeometry = kSomewhere;
+            plain.frameMargins = frame;
+            plain.hiddenFrame = hiddenFor(frame);
+            plain.chrome = QMargins(0, 0, sidePanelWidth(r.geometry.width(), 300), 0);
+            plain.minimumSize = QSize(200, 150);
+            const FitResult p = fitWindowToVideo(plain, screens);
+            // Or a picture so narrow that it and a panel as wide are less
+            // than the window's minimum width: the panel is half the window.
+            plain.chrome = QMargins();
+            plain.minimumSize = QSize();
+            const bool belowMinimum = 2 * fitWindowToVideo(plain, screens).videoArea.width() < 200;
+            QVERIFY2(!p.exact || r.videoArea.height() == 150 || belowMinimum,
+                     qPrintable(QStringLiteral("%1x%2 on %3x%4 at %5: a bar the plain Fit doesn't have (%6)")
+                                    .arg(video.width()).arg(video.height())
+                                    .arg(logical.width()).arg(logical.height()).arg(dpr).arg(problems)));
+            ++barred;
+            continue;
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(QStringLiteral("%1x%2 on %3x%4 at %5: %6")
+                                                    .arg(video.width()).arg(video.height())
+                                                    .arg(logical.width()).arg(logical.height()).arg(dpr)
+                                                    .arg(problems)));
+        if (sidePanelWidth(r.geometry.width(), 300) < 300)
+            ++half;
+    }
+    qInfo("%d fits beside the panel, %d with the panel half the window, %d with a thin bar", checked, half, barred);
+    QVERIFY(half > 0);
+    QVERIFY(barred * 50 <= checked);
 }
 
 void TestSizing::fitKeepCenter()

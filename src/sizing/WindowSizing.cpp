@@ -459,7 +459,9 @@ QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, con
                     std::max(0, bottom + frame(shownFrame.bottom(), shownFramePixels.bottom()) - availBottom));
 }
 
-FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
+namespace {
+
+FitResult fitArea(const FitRequest &request, const Screens &screens)
 {
     FitResult out;
     out.frameMargins = request.frameMargins;
@@ -612,6 +614,71 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     out.screenOrigin = screen.geometry.topLeft();
     out.devicePixelRatio = dpr;
     return out;
+}
+
+/// `request` with a side panel `panel` wide counted as chrome on the right,
+/// and no side panel left to place.
+FitRequest withPanel(const FitRequest &request, int panel)
+{
+    FitRequest r = request;
+    r.sidePanel = 0;
+    r.chrome.setRight(r.chrome.right() + panel);
+    return r;
+}
+
+} // namespace
+
+int sidePanelWidth(int clientWidth, int panel)
+{
+    return panel > 0 ? std::max(0, std::min(panel, clientWidth / 2)) : 0;
+}
+
+FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
+{
+    const int panel = request.sidePanel;
+    if (panel <= 0)
+        return fitArea(request, screens);
+
+    // The panel at its full width, in a window at least twice as wide, so
+    // that it keeps that width there.
+    FitRequest wide = withPanel(request, panel);
+    wide.minimumSize.setWidth(std::max(request.minimumSize.width(), 2 * panel));
+    const FitResult full = fitArea(wide, screens);
+    if (!full.valid || full.exact)
+        return full;
+
+    // A picture narrower than the panel (a tall video on a small screen):
+    // that window would be wider than the picture and panel need, with bars
+    // beside the picture. In a window under twice the panel's width the
+    // panel is half of it: as wide as the picture and the other chrome
+    // across, or a pixel narrower (an odd width). Try both, from the
+    // picture the screen allows without the panel (and without the
+    // window's minimum, which the panel helps to fill); the picture's width
+    // depends on the screen's height then, not on the panel.
+    const QMargins &chrome = request.chrome;
+    const int across = chrome.left() + chrome.right();
+    FitRequest bare = request;
+    bare.sidePanel = 0;
+    bare.minimumSize = QSize();
+    const FitResult alone = fitArea(bare, screens);
+    if (!alone.valid)
+        return full;
+    for (int width = alone.videoArea.width() + across, tries = 0; tries < 4; ++tries) {
+        for (const int p : {width, width - 1}) {
+            if (p < 1 || p >= panel)
+                continue;
+            const FitResult half = fitArea(withPanel(request, p), screens);
+            if (half.valid && half.exact && sidePanelWidth(half.geometry.width(), panel) == p)
+                return half;
+        }
+        // The picture came out another width beside the panel (its own
+        // height limited by the frame or minimum): try that one.
+        const FitResult again = fitArea(withPanel(request, width), screens);
+        if (!again.valid || again.videoArea.width() + across == width)
+            break;
+        width = again.videoArea.width() + across;
+    }
+    return full;
 }
 
 bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect &now, const QMargins &nowFrame)

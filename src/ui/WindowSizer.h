@@ -3,6 +3,7 @@
 #include "sizing/WindowMemory.h"
 
 #include <QElapsedTimer>
+#include <algorithm>
 #include <QMargins>
 #include <QObject>
 #include <QSize>
@@ -54,7 +55,8 @@ class WindowSizer : public QObject
     Q_OBJECT
 public:
     /// `window` is the top-level window, `videoArea` the widget the picture
-    /// fills (anything around it inside the window counts as chrome for Fit).
+    /// fills (anything around it inside the window counts as chrome for Fit;
+    /// see setSidePanel() for a panel beside it).
     WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player);
 
     /// Client size on the very first start.
@@ -130,6 +132,17 @@ public:
     void setAutoFit(bool on);
     bool autoFit() const { return m_autoFit; }
 
+    /// A panel beside the video area on its right (the playlist), `width`
+    /// logical pixels wide in a window at least twice as wide, and half the
+    /// window in a narrower one; 0 when there is none. Fit counts it as
+    /// chrome at its full width and makes the window at least twice as
+    /// wide, so the panel has that width at the fitted size, whatever it
+    /// has now: the picture's part of the window gets the video's shape,
+    /// with no bars. It stands in for whatever the video area has on its
+    /// right now.
+    void setSidePanel(int width) { m_sidePanel = std::max(0, width); }
+    int sidePanel() const { return m_sidePanel; }
+
     /// True while a state change the program asked for waits for the window
     /// system (or for kStateChangeTimeoutMs), while the check after a Fit
     /// from full screen or maximised waits for kVerifyDelayMs, and while a
@@ -199,6 +212,7 @@ private:
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
+    QMargins fitChrome() const;
     QSize minimumClientSize(const QMargins &frameMargins) const;
     bool isNormal() const;
     bool isSizeFromBeforeFit() const;
@@ -237,6 +251,7 @@ private:
     QRect m_restoredGeometry;
     bool m_maximizedBeforeFullScreen = false;
     bool m_autoFit = false;
+    int m_sidePanel = 0;             // setSidePanel()
     bool m_autoFitWaiting = false;   // for the end of full screen or minimised
     bool m_videoShowing = false;     // the picture settled last is a video, not cover art
     bool m_fitPending = false;

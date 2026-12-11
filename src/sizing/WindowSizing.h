@@ -174,6 +174,14 @@ struct FitRequest
     /// that large and the picture gets bars (FitResult::exact is false).
     QSize minimumSize;
     FitPlacement placement = FitPlacement::CenterOnScreen;
+    /// A panel inside the window on the video area's right (the open
+    /// playlist), beside the picture rather than over it: this many logical
+    /// pixels wide in a client area at least twice as wide, else half of it
+    /// (sidePanelWidth()). 0 for none. It comes on top of `chrome`, and Fit
+    /// sizes the video area, not the window, to the video: at the panel's
+    /// full width, or, for a picture narrower than that (a tall video on a
+    /// small screen), with the panel as wide as the picture.
+    int sidePanel = 0;
     /// The window system makes only client areas whose physical size is a
     /// whole number of logical pixels' worth: a multiple of qRound(dpr) on
     /// each side (sizeStepFor()). True on Linux with X11, where Qt asks the
@@ -367,6 +375,11 @@ int mostFramePhysical(int logical, qreal dpr);
 QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen,
                           const QMargins &shownFramePixels = QMargins(-1, -1, -1, -1));
 
+/// The width of a side panel `panel` wide (FitRequest::sidePanel) in a
+/// client area `clientWidth` wide: all of it in one at least twice as wide,
+/// else half of it, rounded down. 0 for no panel.
+int sidePanelWidth(int clientWidth, int panel);
+
 /// The window geometry for the Fit button.
 ///
 /// The video area gets the largest size, within the available area of the
@@ -380,6 +393,10 @@ QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, con
 /// area (or might, where the screen's physical pixels or the frame's are
 /// unknown and Qt's rounding leaves it open), that side is a logical pixel
 /// shorter, or the window a logical pixel further in.
+///
+/// With a side panel (FitRequest::sidePanel) the video area beside it is
+/// what gets the video's shape; the window is that plus the panel, at the
+/// width the panel has in a window of that size.
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens);
 
 } // namespace sizing

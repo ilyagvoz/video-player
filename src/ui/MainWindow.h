@@ -32,10 +32,14 @@ class KeepAwake;
 
 /// The player window (docs/design.md, 3).
 ///
-/// The video fills the window. The controls, the playlist panel and the
-/// empty-screen hint float over it, so showing or hiding them never changes
-/// the size of the window or of the video. The controls fade out after 2 s
-/// without mouse movement, and the pointer hides with them.
+/// The video fills the window. The controls and the empty-screen hint float
+/// over it, so showing or hiding them never changes the size of the window
+/// or of the video. The playlist panel, when open, stands beside the
+/// picture on the right: the picture keeps to the rest of the window, so
+/// none of it is under the panel, and Fit sizes that part to the video
+/// (docs/sizing.md). Opening or closing the panel never resizes the window.
+/// The controls fade out after 2 s without mouse movement, and the pointer
+/// hides with them.
 ///
 /// Window size rules (owner's request, docs/sizing.md): in the app each video
 /// that starts gets the largest window with no black bars, as if the Fit
@@ -99,6 +103,10 @@ public:
     /// Seconds the previous button/key rewinds within before it goes to the
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
+
+    /// The playlist panel's width beside the picture, logical pixels; half
+    /// the window in a window narrower than twice that.
+    static constexpr int kPanelWidth = 300;
 
     /// The Open and Add dialogs' filters: "Video and audio files" (the
     /// folder reader's extensions) first, then "All files".
