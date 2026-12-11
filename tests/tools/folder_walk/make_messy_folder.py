@@ -15,6 +15,10 @@ by repeating a minute of picture without re-encoding it).
 quick check. Writes OUT_DIR/manifest.json: every file, with what it is
 ("media", "bad" or "other") and its size.
 
+OUT_DIR must be new, empty, or made by an earlier run (it holds the marker
+file .made-by-make_messy_folder): such a folder is deleted and made again.
+Any other folder is left alone, and the tool stops with an error.
+
 Needs ffmpeg. Takes about a minute and a half on 4 cores, most of it the big
 film.
 """
@@ -116,6 +120,33 @@ def windows_shortcut():
     return head + b"\x9b\x00\x08\x00\x20\x00\x00\x00" + bytes(200)
 
 
+# Written into OUT_DIR first, so a later run knows the folder is its own and
+# may wipe it: a mistyped OUT_DIR (a real Videos folder, a home folder) is
+# never deleted.
+MARKER = ".made-by-make_messy_folder"
+MARKER_TEXT = "Made by tests/tools/folder_walk/make_messy_folder.py; a new run deletes this folder.\n"
+
+
+def refuse_to_replace(out):
+    """Why OUT_DIR must be left alone, or None: it may be missing, an empty
+    folder, or a folder with this tool's marker in it."""
+    if os.path.islink(out):
+        return "is a link"
+    if not os.path.exists(out):
+        return None
+    if not os.path.isdir(out):
+        return "is not a folder"
+    if not os.listdir(out):
+        return None
+    marker = os.path.join(out, MARKER)
+    if os.path.islink(marker) or not os.path.isfile(marker):
+        return "is not empty, and this tool didn't make it"
+    with open(marker, encoding="utf-8", errors="replace") as f:
+        if f.read() != MARKER_TEXT:
+            return "is not empty, and this tool didn't make it"
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -124,9 +155,14 @@ def main():
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     args = ap.parse_args()
     out = os.path.abspath(args.out)
-    if os.path.exists(out):
-        shutil.rmtree(out)
-    os.makedirs(out)
+    why = refuse_to_replace(out)
+    if why:
+        sys.exit("make_messy_folder.py: %s: %s; give a new or empty folder, or one this tool made" % (out, why))
+    if os.path.isdir(out) and os.listdir(out):
+        shutil.rmtree(out)   # one this tool made (refuse_to_replace)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, MARKER), "w", encoding="utf-8") as f:
+        f.write(MARKER_TEXT)
     rnd = random.Random(20261211)
     jobs = []      # (path, command)
     kinds = {}     # relative path -> "media" | "bad" | "other"

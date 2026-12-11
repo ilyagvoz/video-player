@@ -29,6 +29,10 @@ constexpr int kGapAfterTime = 8;
 // hiding its least needed controls for that moment (the volume slider, then
 // the time), so a message reads in a narrow window too.
 constexpr int kMessageRoom = 260;
+// The volume slider's width; held on a bar narrowed under the hand, it
+// shrinks to the room left, down to this (fitControlsToWidth).
+constexpr int kVolumeWidth = 84;
+constexpr int kHeldVolumeMinWidth = 48;
 // The volume pop-up of a narrow window: its height (less in a window too low
 // for it), and how long it stays after the pointer has left it, so a path
 // from the button that strays a little doesn't close it.
@@ -138,10 +142,16 @@ ControlBar::ControlBar(QWidget *parent)
     m_volume->setRange(0, 100);
     m_volume->setSingleStep(5);
     m_volume->setPageStep(10);
-    m_volume->setFixedWidth(84);
+    m_volume->setFixedWidth(kVolumeWidth);
     // A click jumps to the clicked level, like the seek bar (JumpSlider).
     connect(m_volume, &QSlider::valueChanged, this, [this](int value) {
         emit volumeRequested(value);
+    });
+    // Held, the slider stays through a message that leaves it no room
+    // (fitControlsToWidth); let go, the row makes room as it would have.
+    connect(m_volume, &QSlider::sliderReleased, this, [this] {
+        fitControlsToWidth();
+        m_buttons->activate();
     });
 
     // The volume pop-up, for a window too narrow for the slider: the same
@@ -682,7 +692,13 @@ int ControlBar::essentialWidth() const
         QLayoutItem *item = m_buttons->itemAt(i);
         if (item->spacerItem() || (item->widget() && optional.contains(item->widget())))
             continue;
-        row += item->minimumSize().width();
+        // Previous and next count also while a held volume slider has them
+        // aside (fitControlsToWidth): the window keeps their room.
+        QWidget *w = item->widget();
+        if ((w == m_previous || w == m_next) && w->isHidden())
+            row += w->sizeHint().expandedTo(w->minimumSize()).boundedTo(w->maximumSize()).width();
+        else
+            row += item->minimumSize().width();
         ++items;
     }
     row += std::max(0, items - 1) * std::max(0, m_buttons->spacing()) + kGapAfterNext;
@@ -698,6 +714,14 @@ void ControlBar::fitControlsToWidth()
     // The volume button is not among them: it always shows, and opens the
     // volume pop-up when the slider is hidden.
     const QList<QWidget *> optional = {m_fullscreen, m_playlist, m_fit, m_time, m_volume};
+    // A held slider squeezed onto a narrow bar (at the end) is weighed at its
+    // full width again, with previous and next back: the bar may have
+    // widened, or the slider been let go.
+    const bool held = m_volume->isSliderDown() && m_volume->isVisibleTo(this);
+    m_volume->setFixedWidth(kVolumeWidth);
+    m_previous->setVisible(true);
+    m_next->setVisible(true);
+    m_gapAfterNext->changeSize(kGapAfterNext, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
     const auto updateGaps = [this] {
         m_gapAfterVolume->changeSize(m_time->isVisibleTo(this) ? kGapAfterVolume : 0, 0,
                                      QSizePolicy::Fixed, QSizePolicy::Minimum);
@@ -723,18 +747,67 @@ void ControlBar::fitControlsToWidth()
         m_labelNeed = readableRoom(m_nowPlaying->fontMetrics(), m_nowPlayingText, m_nowPlayingName);
     }
     const int labelRoom = m_messageRoom > 0 ? 0 : m_labelNeed;
-    for (QWidget *w : optional)
-        w->setVisible(false);
-    for (QWidget *w : optional) {
+    // A control that stays is never hidden and shown again on the way:
+    // hiding the volume slider let go of the pointer, so a message or a new
+    // file's label arriving mid-drag ended the drag where it was. So, from
+    // what shows now: the last shown goes while the row is too wide, then
+    // the next one comes while it fits (each fits, or doesn't, the same
+    // with fewer or more shown before it, so the outcome is the same as
+    // trying them all from none).
+    // While the volume slider is dragged it is the most needed: it stays,
+    // and the others make room for a message around it; let go, the row is
+    // fitted again (in the constructor).
+    QList<QWidget *> order = optional;
+    if (held)
+        order.move(order.indexOf(m_volume), 0);
+    const auto fits = [&](QWidget *w) {
+        const int extra = m_messageRoom + (w == m_volume ? labelRoom : 0);
+        return layout()->minimumSize().width() + extra <= width();
+    };
+    // What shows is the first few, the rest hidden (a dragged slider let go
+    // may leave a gap before it).
+    qsizetype shown = 0;
+    while (shown < order.size() && order.at(shown)->isVisibleTo(this))
+        ++shown;
+    for (qsizetype i = shown; i < order.size(); ++i)
+        order.at(i)->setVisible(false);
+    updateGaps();
+    const qsizetype kept = order.first() == m_volume ? 1 : 0;   // a dragged slider
+    while (shown > kept && !fits(order.at(shown - 1))) {
+        order.at(--shown)->setVisible(false);
+        updateGaps();
+    }
+    while (shown < order.size()) {
+        QWidget *w = order.at(shown);
         w->setVisible(true);
         updateGaps();
-        const int extra = m_messageRoom + (w == m_volume ? labelRoom : 0);
-        if (layout()->minimumSize().width() + extra > width()) {
+        if (!fits(w)) {
             w->setVisible(false);
+            updateGaps();
             break;
         }
+        ++shown;
     }
-    updateGaps();
+    // Held, the slider stays whole and in use also on a bar that narrows
+    // mid-drag (auto-fit to a narrow video, the playlist open):
+    // it shrinks to the room left, and where even kHeldVolumeMinWidth
+    // doesn't fit, previous and next step aside until it is let go (the
+    // pointer is busy on the slider, and B and N still work). JumpSlider
+    // goes on from the level it has, so the sound doesn't jump.
+    if (held) {
+        const auto over = [this] { return layout()->minimumSize().width() - width(); };
+        if (kVolumeWidth - over() < kHeldVolumeMinWidth) {
+            m_previous->setVisible(false);
+            m_next->setVisible(false);
+            m_gapAfterNext->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+            updateGaps();
+        }
+        const int squeeze = std::clamp(over(), 0, kVolumeWidth - kHeldVolumeMinWidth);
+        if (squeeze > 0) {
+            m_volume->setFixedWidth(kVolumeWidth - squeeze);
+            updateGaps();
+        }
+    }
     // The slider is back (a message ended, or the window widened): no
     // pop-up beside it, unless its slider is being dragged; it closes when
     // let go. Still hidden: the pop-up follows the button.

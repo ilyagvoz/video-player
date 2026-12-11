@@ -287,16 +287,20 @@ private slots:
         QCOMPARE(untaggedHdr10Filter(params, dolbyVision), filter);
     }
 
-    // mpv's format filter takes the HDR data from 0.38 on; older mpv
-    // refuses the colour filter, and 0.37 crashed after it.
+    // mpv's format filter takes the HDR data from 0.41 on; older mpv
+    // refuses the colour filter (0.38-0.40 with an error line per file),
+    // and 0.37 crashed after it.
     void formatFilterTakesHdrData_data()
     {
         QTest::addColumn<QString>("version");
         QTest::addColumn<bool>("takes");
         QTest::newRow("Ubuntu 24.04") << QStringLiteral("mpv 0.37.0") << false;
         QTest::newRow("older") << QStringLiteral("mpv 0.34.1") << false;
-        QTest::newRow("0.38") << QStringLiteral("mpv v0.38.0") << true;
-        QTest::newRow("a git build") << QStringLiteral("mpv v0.40.0-123-gabcdef12") << true;
+        QTest::newRow("0.38") << QStringLiteral("mpv v0.38.0") << false;
+        QTest::newRow("0.40") << QStringLiteral("mpv 0.40.0") << false;
+        QTest::newRow("a 0.40 git build") << QStringLiteral("mpv v0.40.0-123-gabcdef12") << false;
+        QTest::newRow("0.41") << QStringLiteral("mpv v0.41.0") << true;
+        QTest::newRow("the Windows and macOS builds") << QStringLiteral("mpv v0.42.0-248-g97f1d5071") << true;
         QTest::newRow("a later 1.x") << QStringLiteral("mpv 1.2.0") << true;
         QTest::newRow("unknown") << QString() << true;
     }

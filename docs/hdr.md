@@ -96,14 +96,16 @@ The filter also repeats the file's HDR metadata (`min-luma`, `max-luma`,
 `max_cll`, `max_fall`): mpv drops it when a filter changes the transfer, and
 without it the Windows build's tone mapping assumed the brightest possible
 master and showed the clip too dark (white at L* 68 against 86 for the
-tagged file, colour difference 12.2, under Wine). `max_cll` and `max_fall`
-are new in libmpv 0.38, the first version that shows the change at all;
-older libmpv refuses the filter, which changes nothing on screen, and 0.37
-(Ubuntu 24.04) then freed the refused filter's settings twice when the next
-file started: the player crashed on Next from one such file to another. So
-the app sets no filter there (`playback::formatFilterTakesHdrData()`, from
-`mpv-version`; `tst_player`'s `untaggedHdrColoursLeftToAnMpvThatRefusesThem`
-plays such files one after another).
+tagged file, colour difference 12.2, under Wine). mpv's `format` filter
+takes these four options from libmpv 0.41 on (`video/filter/vf_format.c`
+has none of them up to 0.40). Older libmpv refuses the filter, which
+changes nothing on screen: 0.38 to 0.40 log an error line for each such
+file, and 0.37 (Ubuntu 24.04) then freed the refused filter's settings
+twice when the next file started: the player crashed on Next from one such
+file to another. So the app sets no filter before 0.41
+(`playback::formatFilterTakesHdrData()`, from `mpv-version`; `tst_player`'s
+`untaggedHdrColoursLeftToAnMpvThatRefusesThem` plays such files one after
+another, and fails on any refusal).
 
 The filter is set when the decoder's first report arrives, so the first
 picture or two may show the guessed colours. The app first asks mpv whether
@@ -125,10 +127,11 @@ So in those cases the filter also states the shape (`dw`, `dh`:
 stream's). Everything the decision needs is asked of mpv at once, so the
 answers describe one moment of one file. A trim of burnt-in bars works on
 screen (`video-crop`), after all filters, and needs nothing. Brightness values past 10000 nits, which the
-filter refuses, are capped. With libmpv before 0.38 the
-change never reaches the screen (the same "colours only" limit as above),
-so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have
-newer libmpv. A file with no tags and no HDR metadata can't be told from
+filter refuses, are capped. With libmpv before 0.41 the app sets no
+filter (above), and before 0.38 the change would not reach the screen
+anyway (the same "colours only" limit as above), so `tst_hdr_colour` skips
+that clip there, and `tst_player`'s tests of the filter skip; the Windows
+and macOS builds have newer libmpv. A file with no tags and no HDR metadata can't be told from
 SDR, and stays as mpv guesses.
 
 Not covered here: hardware decoders (CI machines have none).
