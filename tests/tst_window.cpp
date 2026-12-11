@@ -2453,6 +2453,43 @@ private slots:
         m_window.reset();
     }
 
+    // As the app starts it (useAppDefaults()): a folder dropped while one
+    // plays is read by the folder reader, not handed over as files. Its
+    // files of the playing size take their place among them by folder and
+    // name, as if both folders had been opened together: "Season 1" goes
+    // before "Season 2", which plays on.
+    void droppedFolderTakesItsPlaceByName()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("Season 1") && QDir(dir.path()).mkpath("Season 2"));
+        const auto make = [&](const char *name) {
+            return QFile::copy(data("clip_30s.mp4"), dir.filePath(QLatin1String(name)));
+        };
+        QVERIFY(make("Season 2/Ep 1.mp4") && make("Season 2/Ep 2.mp4") && make("Season 2/Ep 10.mp4")
+                && make("Season 1/Ep 1.mp4") && make("Season 1/Ep 2.mp4"));
+        const auto listed = [&] {
+            QStringList out;
+            for (const QString &f : m_window->playlist()->files())
+                out.append(QDir(dir.path()).relativeFilePath(f));
+            return out;
+        };
+        MpvPlayer *player = m_window->player();
+        m_window->useAppDefaults();
+        m_window->openFiles({dir.filePath("Season 2")});
+        QTRY_COMPARE_WITH_TIMEOUT(listed(), QStringList({"Season 2/Ep 1.mp4", "Season 2/Ep 2.mp4", "Season 2/Ep 10.mp4"}),
+                                  10000);
+        QTRY_COMPARE_WITH_TIMEOUT(player->currentFile(), dir.filePath("Season 2/Ep 1.mp4"), 10000);
+        drop(m_window.get(), {dir.filePath("Season 1")});
+        QTRY_COMPARE_WITH_TIMEOUT(listed(),
+                                  QStringList({"Season 1/Ep 1.mp4", "Season 1/Ep 2.mp4", "Season 2/Ep 1.mp4",
+                                               "Season 2/Ep 2.mp4", "Season 2/Ep 10.mp4"}),
+                                  10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QCOMPARE(player->currentFile(), dir.filePath("Season 2/Ep 1.mp4"));
+        player->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
     // As the app starts it: a file dropped on a row of the playlist panel
     // stays where it was dropped, also when files dropped on the window
     // later are sorted in by name around it.
