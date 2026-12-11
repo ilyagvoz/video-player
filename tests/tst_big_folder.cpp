@@ -115,6 +115,21 @@ bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
 ///
 /// longestOwnWork() tells how much of longest() the thread ran on a CPU: a
 /// failure says whether the window worked or waited.
+///
+/// With leaveOutComposing(), the time the window spends putting its
+/// picture together with the tests' software OpenGL is left out too, like
+/// the waits for a CPU: from QOpenGLWidget::aboutToCompose() to
+/// frameSwapped(), Mesa's llvmpipe draws the whole window (its widgets and
+/// the video) on the CPU, about 8-10 ms a time for a 960 x 600 window on an
+/// idle machine, and hands the picture to the X server. A graphics card does
+/// that in a moment. On a busy machine that drawing slows down most of all
+/// (it reads and writes the whole window, against every other program's
+/// memory traffic): a stall of 0.1 s waiting for a slow drive, by design,
+/// and some 30 ms of the window's own work on an idle machine came to 154 ms
+/// of "own work" on GitHub once, and failed the bar for the drive (256 ms).
+/// Everything else the window does still counts: the app's own handlers,
+/// waiting for a drive, a folder or a lock, and painting its widgets
+/// (QPainter, before the composing starts).
 class StallMeter : public QObject
 {
 public:
@@ -129,11 +144,45 @@ public:
         m_longest = 0;
         m_longestOwnWork = -1;
         m_longestWall = 0;
+        m_longestComposing = 0;
         m_clock.start();
         m_last = 0;
         m_lastWaitNs = runQueueWaitNs(&m_lastCpuNs);
+        m_composing = false;
+        m_composedNs = 0;
+        m_composedCpuNs = 0;
+        m_lastComposedNs = 0;
+        m_lastComposedCpuNs = 0;
         m_timer.start();
         startWatching();
+    }
+    /// Leaves out the time `video`'s window spends composing its picture
+    /// with the software OpenGL of the tests (see the class's note). Only
+    /// where the run-queue waits can be told apart (Linux): elsewhere the
+    /// meter stays as it was.
+    void leaveOutComposing(QOpenGLWidget *video)
+    {
+        if (runQueueWaitNs() < 0)
+            return;
+        connect(video, &QOpenGLWidget::aboutToCompose, this, [this] {
+            if (m_composing)
+                return;
+            m_composing = true;
+            m_composeStartNs = m_clock.nsecsElapsed();
+            m_composeStartWaitNs = runQueueWaitNs(&m_composeStartCpuNs);
+        });
+        connect(video, &QOpenGLWidget::frameSwapped, this, [this] {
+            if (!m_composing)
+                return;
+            m_composing = false;
+            qint64 cpuNs = -1;
+            const qint64 waitNs = runQueueWaitNs(&cpuNs);
+            const qint64 wallNs = m_clock.nsecsElapsed() - m_composeStartNs;
+            // Its waits for a CPU are left out already (tick()).
+            m_composedNs += std::max<qint64>(0, wallNs - (waitNs - m_composeStartWaitNs));
+            if (cpuNs >= 0 && m_composeStartCpuNs >= 0)
+                m_composedCpuNs += cpuNs - m_composeStartCpuNs;
+        });
     }
     /// Counts the time since the last tick too (a call that has just
     /// returned without letting the loop run).
@@ -144,16 +193,23 @@ public:
         qint64 own = wall;
         qint64 cpuNs = -1;
         const qint64 waitNs = runQueueWaitNs(&cpuNs);
+        const qint64 composed = (m_composedNs - m_lastComposedNs) / 1000000;
+        const qint64 composedCpu = (m_composedCpuNs - m_lastComposedCpuNs) / 1000000;
         if (waitNs >= 0 && m_lastWaitNs >= 0)
-            own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000);
+            own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000 - composed);
         if (own > m_longest) {
             m_longest = own;
-            m_longestOwnWork = cpuNs >= 0 && m_lastCpuNs >= 0 ? (cpuNs - m_lastCpuNs) / 1000000 : -1;
+            m_longestOwnWork = cpuNs >= 0 && m_lastCpuNs >= 0
+                                   ? std::max<qint64>(0, (cpuNs - m_lastCpuNs) / 1000000 - composedCpu)
+                                   : -1;
+            m_longestComposing = composed;
         }
         m_longestWall = std::max(m_longestWall, wall);
         m_last = now;
         m_lastWaitNs = waitNs;
         m_lastCpuNs = cpuNs;
+        m_lastComposedNs = m_composedNs;
+        m_lastComposedCpuNs = m_composedCpuNs;
     }
     /// The longest stall, waits for a CPU left out where they can be told.
     qint64 longest() const { return m_longest; }
@@ -162,6 +218,9 @@ public:
     qint64 longestOwnWork() const { return m_longestOwnWork; }
     /// The same, as the wall clock saw it.
     qint64 longestWall() const { return m_longestWall; }
+    /// The software OpenGL's composing left out of longest(), in ms
+    /// (leaveOutComposing()).
+    qint64 longestComposing() const { return m_longestComposing; }
     /// The window's thread's longest single wait, in ms, or -1 where it
     /// can't be watched (not Linux). Read it after stop().
     qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
@@ -287,6 +346,17 @@ private:
     qint64 m_longest = 0;
     qint64 m_longestOwnWork = -1;
     qint64 m_longestWall = 0;
+    qint64 m_longestComposing = 0;
+    // The software OpenGL's composing (leaveOutComposing()), in ns: all of
+    // it but its waits for a CPU, and its time on a CPU.
+    bool m_composing = false;
+    qint64 m_composeStartNs = 0;
+    qint64 m_composeStartWaitNs = -1;
+    qint64 m_composeStartCpuNs = -1;
+    qint64 m_composedNs = 0;
+    qint64 m_composedCpuNs = 0;
+    qint64 m_lastComposedNs = 0;
+    qint64 m_lastComposedCpuNs = 0;
     std::thread m_watcher;
     std::atomic<bool> m_watching{false};
     std::atomic<qint64> m_longestWaitNs{0};
@@ -433,6 +503,7 @@ struct Times
     qint64 longestStall = -1;      // waits for a CPU left out (see StallMeter)
     qint64 longestStallWork = -1;  // the window's own work in it
     qint64 longestStallWall = -1;  // as the wall clock saw it
+    qint64 longestStallComposing = -1;  // software OpenGL's composing left out of it
 };
 
 } // namespace
@@ -1509,6 +1580,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->openFiles({film});
         stall.tick();
@@ -1575,6 +1647,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->playNext();
         stall.tick();
@@ -2015,6 +2088,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::hold(share.path(), kHeldLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         dropAt({e2, e1}, 0.75);   // right half: "Add to playlist"; handled on the next turn of the loop
         QTRY_VERIFY(slowdrive::waitUntilHeld(0));
@@ -2053,6 +2127,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::hold(share.path(), kHeldLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->openFromOutside({film}, FolderScan::Order::AsGiven);
         stall.tick();
@@ -2093,6 +2168,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         dropAt({subtitles, film}, 0.25);   // left half: "Play now"
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->requestedFile(), film, 20000);
@@ -2155,6 +2231,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->openFiles({folder});
         stall.tick();
@@ -2671,6 +2748,7 @@ private:
         Playlist *list = m_window->playlist();
         MpvPlayer *player = m_window->player();
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         QElapsedTimer clock;
         bool loaded = false;
         auto conn = connect(player, &MpvPlayer::fileLoaded, this, [&] {
@@ -2710,6 +2788,7 @@ private:
         t.longestStall = stall.longest();
         t.longestStallWork = stall.longestOwnWork();
         t.longestStallWall = stall.longestWall();
+        t.longestStallComposing = stall.longestComposing();
         disconnect(conn);
         disconnect(rows);
         disconnect(reset);
@@ -2722,9 +2801,10 @@ private:
     {
         report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6 ms, "
                               "longest the window stopped answering %7 ms (its own work %8 ms; %9 ms with waits for "
-                              "a CPU)")
+                              "a CPU, and %10 ms of software OpenGL composing left out)")
                    .arg(how).arg(t.call).arg(t.firstRow).arg(expected.size()).arg(t.allRows)
-                   .arg(t.playing).arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall));
+                   .arg(t.playing).arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall)
+                   .arg(t.longestStallComposing));
         // The whole list, in natural order, and the first file plays.
         QCOMPARE(m_window->playlist()->files(), expected);
         QVERIFY2(t.playing >= 0, "the first file never played");
@@ -2748,8 +2828,10 @@ private:
                  qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
         QVERIFY2(t.longestStall < kStallMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (its own work %2 ms; %3 ms with "
-                                           "waits for a CPU) while the folder was read or just after (%4)")
-                                .arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall).arg(how)));
+                                           "waits for a CPU and %4 ms of software OpenGL composing, both left out) "
+                                           "while the folder was read or just after (%5)")
+                                .arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall)
+                                .arg(t.longestStallComposing).arg(how)));
         QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
     }
 
@@ -2776,9 +2858,10 @@ private:
     static void checkNetworkStall(const StallMeter &stall)
     {
         report(QStringLiteral("slow drive: the longest single wait %1 ms, the window stopped answering for %2 ms "
-                              "(its own work %3 ms; %4 ms with waits for a CPU)")
+                              "(its own work %3 ms; %4 ms with waits for a CPU, and %5 ms of the software OpenGL "
+                              "composing the window left out)")
                    .arg(stall.longestWait()).arg(stall.longest()).arg(stall.longestOwnWork())
-                   .arg(stall.longestWall()));
+                   .arg(stall.longestWall()).arg(stall.longestComposing()));
 #ifdef Q_OS_LINUX
         QVERIFY2(stall.longestWait() >= 0, "the window's thread could not be watched");
 #endif
@@ -2787,8 +2870,10 @@ private:
                                            "something else)").arg(stall.longestWait())));
         QVERIFY2(stall.longest() < kNetworkBusyMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (its own work %2 ms, blocked the "
-                                           "rest; %3 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestOwnWork()).arg(stall.longestWall())));
+                                           "rest; %3 ms with waits for a CPU and %4 ms of software OpenGL "
+                                           "composing, both left out)")
+                                .arg(stall.longest()).arg(stall.longestOwnWork()).arg(stall.longestWall())
+                                .arg(stall.longestComposing())));
     }
 
     static void report(const QString &line)
