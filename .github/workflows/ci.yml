@@ -129,12 +129,16 @@ jobs:
       # draws nothing.
       #
       # The tests run side by side (ctest -j): each window test on a virtual
-      # display of its own (VP_TEST_OWN_DISPLAY), and the three long ones,
-      # mostly real-time waits, as three processes each that share out their
-      # test functions (VP_TEST_SHARDS=3; in two, their longest shares took
-      # 80-110 s and the rest of the run waited for them). Every test
-      # function still runs. The longest tests start first (COST, from CI's
-      # own times: tests/CMakeLists.txt).
+      # display of its own (VP_TEST_OWN_DISPLAY), and the long ones, mostly
+      # real-time waits, as three processes each that share out their test
+      # functions by their seconds (VP_TEST_SHARDS=3,
+      # tests/shard-seconds.txt; in two, their longest shares took 80-110 s
+      # and the rest of the run waited for them). Every test function still
+      # runs. The longest tests start first (COST, from CI's own times:
+      # tests/CMakeLists.txt). 16 at once: with 12, all 12 were taken until
+      # the timing tests at the end (the tests' seconds over 12 was the busy
+      # part's length), and on 4 cores 16 ended the run about 10 s sooner
+      # with every test passing.
       # tst_window_size_at_*x run a few of its cases at 125-200 % display
       # scaling under openbox (a window manager, with its resize steps).
       # sound_follows_output plays a film against a PulseAudio server of its
@@ -143,7 +147,7 @@ jobs:
         env:
           VP_REQUIRE_PIXELS: '1'
           VP_BIG_FOLDER_REPORT: '1'
-        run: ctest --test-dir build --output-on-failure -j 12
+        run: ctest --test-dir build --output-on-failure -j 16
 
       # How close the big-folder and slow-drive cases came to their bars
       # (the window's longest stop, what it was made of), passed or not:

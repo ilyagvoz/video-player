@@ -61,11 +61,15 @@ tests. A build with optimisation (`-O1`), fewer llvmpipe threads
 made no difference to the time, measured locally on 4 cores. On CI the end
 was set by a few long window tests, not by the cores: on 11 December the
 longest shares (`tst_window_size_2of2`, `tst_big_folder_2of2`,
-`tst_window_1of2`) took 63-110 s each and ended last.
+`tst_window_1of2`) took 63-110 s each and ended last. In three shares of
+every N-th function they still came out uneven (78 s against 38 s), and
+then every one of the 12 slots was taken until the timing tests at the end:
+the busy part lasted the tests' seconds over 12. Shares of even seconds and
+16 slots took the local run from 96 s to 89-91 s.
 
 How the time is kept down, all inside the one job:
 
-- **CI tests run side by side** (`ctest -j 12`). Every test that opens a
+- **CI tests run side by side** (`ctest -j 16`). Every test that opens a
   window gets a virtual display of its own (`tests/tools/with-xvfb.sh`,
   `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
   error output and starts it once more before the test fails (when both
@@ -74,7 +78,11 @@ How the time is kept down, all inside the one job:
   mostly real-time waits, run as three processes each that share out their
   test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=3`), each
   with its own home folder so saved settings stay apart; together they run
-  every function. `tst_seek` is split the same way, in two at most. `tst_player` (about
+  every function. The shares get about the same seconds each, by how long
+  each function took in a whole run (`tests/shard-seconds.txt`, written by
+  `tests/tools/shard_seconds.py`; a new function counts as its program's
+  average until the file is written again). `tst_seek` is split the same
+  way. `tst_player` (about
   85 s one function after another, headless) runs as three: in two, its
   functions fell 55 s and 30 s, and the 55 s share was the last busy test
   to end. The timing-sensitive tests

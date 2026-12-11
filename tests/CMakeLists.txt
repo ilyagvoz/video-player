@@ -22,10 +22,11 @@ set(VP_DISPLAY_LAUNCHER "")
 if(VP_TEST_OWN_DISPLAY)
     set(VP_DISPLAY_LAUNCHER "${CMAKE_CURRENT_SOURCE_DIR}/tools/with-xvfb.sh")
 endif()
-# Linux CI: the two longest window tests (about 50 s each, mostly real-time
-# waits for timers and playback) run as this many processes each, every one
-# taking every N-th test function (tests/tools/qtest-shard.sh), so together
-# they still run every function. 1 (the default) runs each as one process.
+# Linux CI: the longest window tests (mostly real-time waits for timers and
+# playback) run as this many processes each, every one taking a share of the
+# test functions of about the same seconds (tests/tools/qtest-shard.sh,
+# tests/shard-seconds.txt), so together they still run every function.
+# 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
 # A stand-in for a network share whose server went silent: from a given
@@ -435,23 +436,21 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run.
-        # tst_seek too (about 19 s alone): its shares run beside each other,
+        # tst_seek too (about 35 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
         # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
         # most of it waiting for a slow drive's stand-in or for playback).
-        # tst_seek stays at two shares at most: its shares run in the quiet
-        # part of the run, where every process more is load on the others.
-        set(shards ${VP_TEST_SHARDS})
-        if(name STREQUAL "tst_seek" AND shards GREATER 2)
-            set(shards 2)
-        endif()
-        if(shards GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
-            foreach(i RANGE 1 ${shards})
-                set(test "${name}_${i}of${shards}")
+        # tst_seek's shares run in the quiet part of the run, at its end:
+        # with its tests of taps during a slow seek (about 35 s alone), two
+        # shares took 16 and 21 s there and three 12-15 s (4 cores, ctest
+        # -j 16), and the timing tests beside them still passed.
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
+            foreach(i RANGE 1 ${VP_TEST_SHARDS})
+                set(test "${name}_${i}of${VP_TEST_SHARDS}")
                 add_test(NAME ${test}
                          COMMAND ${VP_DISPLAY_LAUNCHER}
                                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
-                                 ${i} ${shards} $<TARGET_FILE:${name}>)
+                                 ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
                 set_tests_properties(${test} PROPERTIES
                     ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
                     TIMEOUT 300 COST 100)
@@ -816,12 +815,8 @@ endforeach()
 set(vp_quiet_tests tst_playlist)
 if(VP_UI_TESTS)
     if(VP_TEST_SHARDS GREATER 1)
-        set(shards ${VP_TEST_SHARDS})
-        if(shards GREATER 2)
-            set(shards 2)   # as tst_seek's shares above
-        endif()
-        foreach(i RANGE 1 ${shards})
-            list(APPEND vp_quiet_tests "tst_seek_${i}of${shards}")
+        foreach(i RANGE 1 ${VP_TEST_SHARDS})
+            list(APPEND vp_quiet_tests "tst_seek_${i}of${VP_TEST_SHARDS}")
         endforeach()
     else()
         list(APPEND vp_quiet_tests tst_seek)
