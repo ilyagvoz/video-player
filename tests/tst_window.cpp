@@ -4147,6 +4147,188 @@ private slots:
         QCOMPARE(volumeAsked.last().first().toDouble(), double(volume->value()));
     }
 
+    void heldSliderStaysWholeOnANarrowingBar()
+    {
+        // The bar narrows while the volume slider is held (auto-fit to a
+        // narrow video with the playlist open): the slider stays whole and
+        // in use down to the narrowest bar the window allows. It shrinks to
+        // the room left; where even that is too little, previous and next
+        // step aside until it is let go. The sound never jumps when the
+        // slider changes under the hand: each move turns it by as much as
+        // the hand moved. Let go, the bar is as a fresh one would be.
+        // (The review of #275: under about 290 px the held slider was cut
+        // off at the bar's right edge.)
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const int barHeight = bar->sizeHint().height();
+        const auto place = [&](ControlBar *b, int width) {
+            b->setGeometry(0, host.height() - barHeight, width, barHeight);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(bar, 1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        const QString playing = QStringLiteral("2 of 7 · Day 2 - Phone.mp4");
+        const QString name = QStringLiteral("Day 2 - Phone.mp4");
+        bar->setNowPlaying(playing, name);
+        bar->setVolume(50);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(volume);
+        const int fullWidth = volume->width();
+        const int essential = bar->essentialWidth();
+        const QList<QWidget *> row = {bar->findChild<QWidget *>(QStringLiteral("PreviousButton")),
+                                      bar->findChild<QWidget *>(QStringLiteral("PlayPauseButton")),
+                                      bar->findChild<QWidget *>(QStringLiteral("NextButton")),
+                                      bar->findChild<QWidget *>(QStringLiteral("MuteButton"))};
+        QVERIFY(!row.contains(nullptr));
+
+        // A fresh bar with the same text at `width`: which controls it shows.
+        const auto shownBy = [&](ControlBar *b) {
+            QStringList shown;
+            for (QWidget *w : b->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) {
+                if (w->isVisibleTo(b))
+                    shown << w->objectName() + QLatin1Char(':') + QString::number(w->width());
+            }
+            shown.sort();
+            return shown;
+        };
+        const auto sameAsFresh = [&](int width, const QByteArray &what) {
+            ControlBar fresh(&host);
+            fresh.setNowPlaying(playing, name);
+            fresh.show();
+            place(&fresh, width);
+            QCOMPARE(shownBy(bar), shownBy(&fresh));
+            QVERIFY2(!QTest::currentTestFailed(), what.constData());
+        };
+
+        // Pressed in its middle, through the window as the system's mouse
+        // comes (only so does Qt keep the grab Qt gives a pressed slider).
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = volume->mapTo(&host, QPoint(volume->width() / 2, volume->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        // The hand moves 4 px; the level follows by about as much, in the
+        // same direction, wherever the slider is now: never a jump.
+        int step = 4;
+        const auto moveAndCheck = [&](const QByteArray &where) {
+            const int before = volume->value();
+            if (before > 80)
+                step = -4;
+            else if (before < 20)
+                step = 4;
+            hand.rx() += step;
+            QTest::mouseMove(window, hand);
+            const int moved = volume->value() - before;
+            // A pixel's worth is under 3 % on the smallest slider; 4 px
+            // turn it by no more than 4 of those, give or take one.
+            QVERIFY2(step > 0 ? moved > 0 && moved <= 14 : moved < 0 && moved >= -14,
+                     qPrintable(QString::fromUtf8(where) + QStringLiteral(": the hand moved %1 px, the level %2 (from %3)")
+                                                               .arg(step).arg(moved).arg(before)));
+        };
+
+        for (int width = 640; width >= essential; width -= 3) {
+            place(bar, width);
+            const QByteArray at = "at " + QByteArray::number(width) + " px";
+            QVERIFY2(volume->isVisible() && volume->isSliderDown(), at.constData());
+            // Whole: inside the bar, as wide as the smallest usable slider,
+            // and over none of the buttons beside it.
+            QVERIFY2(bar->rect().contains(volume->geometry()), qPrintable(at + ": cut off at the bar's edge"));
+            QVERIFY2(volume->width() >= 48, at.constData());
+            for (QWidget *w : row) {
+                QVERIFY2(!w->isVisible() || !w->geometry().intersects(volume->geometry()),
+                         qPrintable(at + ": over " + w->objectName().toUtf8()));
+            }
+            // Play and the volume button stay, and so does the window's
+            // room for previous and next.
+            QVERIFY2(row.at(1)->isVisible() && row.at(3)->isVisible(), at.constData());
+            QVERIFY2(bar->essentialWidth() == essential, at.constData());
+            moveAndCheck(at);
+        }
+        // Wider again, still held: the slider grows back to its own width
+        // and previous and next return.
+        place(bar, 900);
+        QVERIFY(volume->isSliderDown());
+        QCOMPARE(volume->width(), fullWidth);
+        QVERIFY(row.at(0)->isVisible() && row.at(2)->isVisible());
+        moveAndCheck("widened again");
+        // And narrow once more, then let go there: the bar is as a fresh one.
+        place(bar, essential);
+        moveAndCheck("narrowest again");
+        const int level = volume->value();
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!volume->isSliderDown());
+        QCOMPARE(volume->value(), level);
+        QVERIFY(!volume->isVisible());   // no room: the volume button's pop-up stands in
+        QVERIFY(row.at(0)->isVisible() && row.at(2)->isVisible());
+        sameAsFresh(essential, "let go at the narrowest");
+        place(bar, 1000);
+        QVERIFY(volume->isVisible());
+        QCOMPARE(volume->width(), fullWidth);
+        sameAsFresh(1000, "widened after letting go");
+    }
+
+    void heldSliderStaysThroughANarrowingWithAMessage()
+    {
+        // The safeguard that keeps a held slider when it no longer leaves a
+        // message its room: the bar narrows mid-drag while a message shows.
+        // At 420 px the slider still fits whole beside the volume button,
+        // but not with the message's room too, which hides it without a
+        // drag. Held, it stays, at its own width, and follows the hand; let
+        // go, it makes room.
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const int barHeight = bar->sizeHint().height();
+        const auto place = [&](int width) {
+            bar->setGeometry(0, host.height() - barHeight, width, barHeight);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setNowPlaying(QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setVolume(50);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(volume);
+        const int fullWidth = volume->width();
+        const QString longMessage =
+            QStringLiteral("Couldn't play \"A rather long file name that wants a lot of room in the bar.mkv\"");
+
+        // Without a drag, 420 px and the message leave no room for the slider.
+        place(420);
+        bar->showMessage(longMessage);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY(!volume->isVisible());
+        bar->showMessage(QString(), 0);
+        place(1000);
+        QVERIFY(volume->isVisible());
+
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = volume->mapTo(&host, QPoint(volume->width() / 2, volume->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        bar->showMessage(longMessage);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        for (int width : {900, 700, 560, 480, 420}) {
+            place(width);
+            const QByteArray at = "at " + QByteArray::number(width) + " px";
+            QVERIFY2(volume->isVisible() && volume->isSliderDown(), at.constData());
+            QVERIFY2(volume->width() == fullWidth, at.constData());   // not squeezed: room enough
+            QVERIFY2(bar->rect().contains(volume->geometry()), at.constData());
+            const int before = volume->value();
+            hand.rx() += 6;
+            QTest::mouseMove(window, hand);
+            QVERIFY2(volume->value() > before, qPrintable(at + ": the level didn't follow the hand"));
+        }
+        QVERIFY(!bar->shownMessage().isEmpty());
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!volume->isSliderDown());
+        QTRY_VERIFY2(!volume->isVisible(), "the slider kept after the drag, with no room for it");
+    }
+
     void nowPlayingReadsAtEveryWidth()
     {
         // The review of the third first-use walk: about 590-620 px wide the
