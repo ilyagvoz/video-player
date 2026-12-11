@@ -399,6 +399,8 @@ private:
     void finishFailure(const Failure &failure, const FileLook &look);
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
+    /// mpv holds the file at its end now (its eof-reached, read at once).
+    bool mpvHoldsTheEnd() const;
     void checkLength();
     void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).

@@ -1330,7 +1330,33 @@ void MpvPlayer::startSeek(double target, bool exact)
         m_seekWatchdog->stop();
         return;
     }
+    // The end, asked for while mpv holds the file there (the list's last
+    // file stops on its last frame, setHoldAtEnd()): there is nothing to
+    // do, and the seek would undo the end. mpv pauses at an end it holds, and
+    // a seek while paused stops on the last frame without mpv calling it the
+    // end: the list would no longer count as finished, so a file added then
+    // would wait instead of playing, and Previous would not go back a file.
+    // Forward, once held at the end, came to this; and so did one seek past
+    // the end on a busy computer: a key that comes during a seek goes to a
+    // keyframe first, which lands on the last keyframe and plays on to the
+    // end, and the exact seek that follows (finishSeek()) went once the
+    // window read that landing, after mpv had played to the end
+    // (tst_window seekingPastTheEndHolds). mpv is read at once: its report
+    // that it reached the end comes after the landing.
+    // Only with no seek running: one that mpv hasn't made yet leaves the end.
+    if (!m_seeking && m_duration > 0 && !m_durationEstimated && target >= m_duration && mpvHoldsTheEnd()) {
+        qCDebug(lcSeek, "[%05lld] seek to %.3f s not made: mpv holds the file at its end", seekLogClock(), target);
+        m_seekWatchdog->stop();
+        m_lastSeekWasKeyframe = false;   // nothing to finish (finishSeek())
+        return;
+    }
     sendSeek(target, exact);
+}
+
+bool MpvPlayer::mpvHoldsTheEnd() const
+{
+    int eof = 0;
+    return mpv_get_property(m_mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0 && eof;
 }
 
 void MpvPlayer::sendSeek(double target, bool exact)

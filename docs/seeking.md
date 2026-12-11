@@ -202,6 +202,25 @@ at once when mpv's log says so, and otherwise a second after mpv took the
 seek, once mpv is no longer seeking (`MpvPlayer::checkSeekIgnored`; a long
 exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 
+## Past the end
+
+The list's last file stops on its last frame (`MpvPlayer::setHoldAtEnd`),
+and mpv pauses there. A seek while paused stops on the last frame without
+mpv calling it the end, so a seek to the end of a file mpv holds there would
+undo the end: the list would no longer count as finished (a file added then
+waits instead of playing, and Previous restarts the file instead of going
+back one). So a seek to the end is not made while mpv holds the file there
+and no other seek runs (`MpvPlayer::startSeek`). Forward at the held end
+came to this every time. So did one Shift+Right on a busy machine: a press
+during a seek goes to a keyframe first, the last one, from which mpv plays on
+to the end, and the exact seek that follows went only once the window read
+that landing; if mpv was at the end by then, the file was no longer held
+(CI failed `tst_window seekingPastTheEndHolds` so, with that test first in
+its share). mpv's own `eof-reached` is read at once for this: its report of
+reaching the end comes after the landing. A seek that is still running
+leaves the end, so a seek to the end asked for meanwhile is made: back, then
+at once forward past the end, ends on the last frame, paused.
+
 ## Files no seek works in
 
 Some formats have no index and no timestamps to find a place by, and
