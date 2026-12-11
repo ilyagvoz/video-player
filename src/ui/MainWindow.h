@@ -5,6 +5,7 @@
 #include "playlist/MissingFiles.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QMainWindow>
 #include <QPersistentModelIndex>
 #include <QPoint>
@@ -131,6 +132,8 @@ public:
     /// right after the current file, the rest of the list staying. With
     /// "fill from folder" on, any item from another folder than the playing
     /// file's (or a folder) makes them a new list instead, whatever their order.
+    /// Files of the playing folder that are in the list already are not
+    /// listed twice: the one the batch would start plays where it is.
     void openFromOutside(const QStringList &paths, FolderScan::Order order);
     /// Brings the window to the front: out of the Dock or taskbar if it was
     /// minimised, as it was (fullscreen stays fullscreen).
@@ -237,8 +240,15 @@ private:
     /// classify()); folders, or many files, are read in the background
     /// (FolderScan) and join the list as they are found, the first file
     /// starting as soon as it is known.
+    /// `skipListed`: files in the list already are not listed again; if
+    /// the one that would start is among them, it plays where it is.
     void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false,
-                  FolderScan::Order order = FolderScan::Order::AsGiven);
+                  FolderScan::Order order = FolderScan::Order::AsGiven, bool skipListed = false);
+    /// The row of `file` in the list (by its name: no look at the disk), or -1.
+    int listedRow(const QString &file) const;
+    /// The list's files, each with its row, to look many files up at once
+    /// (listedKey() of each name).
+    QHash<QString, int> listedRows() const;
     /// Puts `files` (all of one open or drop, or the first of a folder still
     /// being read) in place of the list or at `insertRow` (-1: the end),
     /// and starts the first if asked to or if nothing plays. Returns the row
@@ -272,6 +282,8 @@ private:
         FolderScan::Order order = FolderScan::Order::AsGiven;
         bool replace = false;
         bool playNow = false;
+        // Files in the list already are left out (opened again from outside).
+        bool skipListed = false;
         QPersistentModelIndex before;   // insert before this entry; none: at the end
         // Files added at the same place after it, while it was still to
         // come, newest last: it goes before the first of them still there.

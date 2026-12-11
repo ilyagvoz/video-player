@@ -2330,16 +2330,22 @@ private slots:
     // another (Explorer's search results; a typed command line): a new list
     // whichever of them comes first, as their order is only set once they
     // are sorted. Before, the first one handed over decided: from this
-    // folder, they played now inside the old list.
+    // folder, they played now inside the old list. A folder handed over
+    // with them, even one inside this folder, makes a new list too, also
+    // when it isn't the first.
     void filesFromTwoFoldersMakeANewListInAnyOrder_data()
     {
+        QTest::addColumn<QString>("other");
         QTest::addColumn<bool>("hereFirst");
-        QTest::newRow("this folder's first") << true;
-        QTest::newRow("the other's first") << false;
+        QTest::newRow("this folder's first") << QStringLiteral("other/x.mp4") << true;
+        QTest::newRow("the other's first") << QStringLiteral("other/x.mp4") << false;
+        QTest::newRow("this folder's, then a sub-folder") << QStringLiteral("other") << true;
+        QTest::newRow("a sub-folder, then this folder's") << QStringLiteral("other") << false;
     }
 
     void filesFromTwoFoldersMakeANewListInAnyOrder()
     {
+        QFETCH(QString, other);
         QFETCH(bool, hereFirst);
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("other")));
@@ -2353,7 +2359,8 @@ private slots:
 
         const QString here = dir.filePath("c.mp4");
         const QString there = dir.filePath("other/x.mp4");
-        m_window->openFromOutside(hereFirst ? QStringList{here, there} : QStringList{there, here},
+        const QString given = dir.filePath(other);
+        m_window->openFromOutside(hereFirst ? QStringList{here, given} : QStringList{given, here},
                                   FolderScan::Order::AsDrop);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
         QStringList listed = m_window->playlist()->files();
@@ -2361,6 +2368,97 @@ private slots:
         QCOMPARE(listed, (QStringList{here, there}));
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
+    // Files of the playing folder opened again from outside (Explorer or
+    // Finder) while one of it plays: its folder came with it, so they are
+    // in the list already, and are not listed a second time. The one the
+    // batch starts with (biggest first) plays where it is; new ones join
+    // the list. Before, each was inserted again after the playing file.
+    void filesInTheListAlreadyAreNotListedTwice()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name, qint64 extra) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile::copy(data("clip_30s.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(make("a small.mp4", 0) && make("b big.mp4", 3 << 20) && make("c middle.mp4", 1 << 20));
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        const auto open = [&](const char *first, const char *second) {
+            m_window->openFromOutside({QDir::toNativeSeparators(dir.filePath(QLatin1String(first))),
+                                       QDir::toNativeSeparators(dir.filePath(QLatin1String(second)))},
+                                      FolderScan::Order::AsDrop);
+        };
+        m_window->setBiggestFirst(true);
+        m_window->setFillFromFolder(true);
+        m_window->openFiles({dir.filePath("a small.mp4")});
+        const QStringList sorted = {"b big.mp4", "c middle.mp4", "a small.mp4"};
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), sorted, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("a small.mp4"), 10000);
+
+        // Both in the list: the bigger plays where it is.
+        open("c middle.mp4", "b big.mp4");
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("b big.mp4"), 10000);
+        QCOMPARE(names(m_window->playlist()), sorted);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+
+        // A new one, the bigger: it joins the list and plays; the other
+        // stays where it is, once.
+        QVERIFY(make("d new.mp4", 2 << 20));
+        open("a small.mp4", "d new.mp4");
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("d new.mp4"), 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"b big.mp4", "d new.mp4", "c middle.mp4", "a small.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+
+        // A new one, the smaller: it joins the list; the bigger, in the
+        // list already, plays where it is.
+        QVERIFY(make("e newer.mp4", 1 << 19));
+        open("e newer.mp4", "c middle.mp4");
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("c middle.mp4"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"b big.mp4", "d new.mp4", "c middle.mp4", "e newer.mp4", "a small.mp4"}),
+                                  10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
+    // More files of the playing folder than are looked at at once (read in
+    // the background): those in the list already are left out by name.
+    void manyFilesInTheListAlreadyAreNotListedTwice()
+    {
+        QTemporaryDir dir;
+        QStringList all;
+        for (int i = 0; i < 70; ++i) {
+            const QString path = dir.filePath(QStringLiteral("v%1.mp4").arg(i, 2, 10, QLatin1Char('0')));
+            QVERIFY(QFile::copy(data("color_160x90.mp4"), path));
+            all.append(path);
+        }
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->setFillFromFolder(true);
+        m_window->openFiles({all.at(5)});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 70, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("v05.mp4"), 10000);
+
+        // All in the list: the first of them in it plays, nothing is added.
+        m_window->openFromOutside(all.mid(3), FolderScan::Order::AsDrop);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("v03.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->count(), 70);
+
+        // One new among them: only it joins the list, and plays.
+        const QString added = dir.filePath(QStringLiteral("w.mp4"));
+        QVERIFY(QFile::copy(data("color_160x90.mp4"), added));
+        m_window->openFromOutside(all + QStringList{added}, FolderScan::Order::AsDrop);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("w.mp4"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 71, 10000);
+        QTest::qWait(300);   // nothing more comes
+        QCOMPARE(m_window->playlist()->count(), 71);
+        m_window->player()->stop();
         m_window.reset();
     }
 

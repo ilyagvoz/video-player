@@ -66,7 +66,10 @@ in the dialog's file-type list.
   folder starts a new playlist with that folder's videos, and several files opened together become one
   playlist, sorted as a drop on the window is (also files dropped on the
   player's desktop shortcut, which arrive as one command line); if any of
-  them is from another folder, they start a new playlist. `--new-instance` opens a separate window.
+  them is from another folder, they start a new playlist. Files of the
+  playing folder that are in the playlist already aren't listed twice: the
+  one that would play first plays where it is. `--new-instance` opens a
+  separate window.
 - **Every video as large as it fits.** As a video starts, the window takes the
   largest size with no black bars, as if you pressed Fit. Turn it off with
   "Fit Every Video Automatically" in the right-click menu: then loading a file
