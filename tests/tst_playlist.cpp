@@ -1196,6 +1196,75 @@ private slots:
         }
     }
 
+    void kanaNamesSortAsOneSetOfSounds()
+    {
+        // Explorer and Finder sort hiragana and katakana as one set of
+        // sounds, with small and half-width kana among them, and a voiced
+        // kana with its plain one: "アニメ" (a-ni-me) before "ひらがな"
+        // (hi-ra-ga-na). In each list every pair is in the order that both
+        // Windows' sort tables (CompareStringEx, under Wine) and ICU's
+        // give it.
+        const QList<QStringList> lists = {
+            {
+                "Zebra.mkv", "\u30a2\u30cb\u30e1 01.mkv", "\u30a2\u30cb\u30e1 2.mkv",
+                "\u3042\u306b\u3081 10.mkv", "\uff71\uff86\uff92 11.mkv",
+                "\u304a\u304a\u304b\u307f\u3053\u3069\u3082\u306e\u96e8\u3068\u96ea.mkv",
+                "\u30ab\u30a6\u30dc\u30fc\u30a4\u30d3\u30d0\u30c3\u30d7 01.mkv",
+                "\u30ab\u30c3\u30b3\u30a6.mkv", "\u304c\u3063\u3053\u3046.mkv",
+                "\u304c\u3063\u3053\u3046\u3050\u3089\u3057\uff01 01.mkv",
+                "\u304d\u3084\u3059\u3081.mkv", "\u30ad\u30e3\u30f3\u30d7.mkv",
+                "\u3051\u3044\u304a\u3093\uff01 01.mkv",
+                "\u30b2\u30b2\u30b2\u306e\u9b3c\u592a\u90ce 01.mkv",
+                "\u3059\u305a\u3081\u306e\u6238\u7de0\u307e\u308a.mkv",
+                "\u30b9\u30e9\u30e0\u30c0\u30f3\u30af 01.mkv",
+                "\u30c1\u30e7\u30b3\u30ec\u30fc\u30c8.mkv", "\u3061\u3087\u3063\u3068.mkv",
+                "\u3068\u306a\u308a\u306e\u30c8\u30c8\u30ed.mkv",
+                "\u30c9\u30e9\u30b4\u30f3\u30dc\u30fc\u30eb 001.mkv",
+                "\u30cf\u30a6\u30eb\u306e\u52d5\u304f\u57ce.mkv", "\u30cf\u30cf.mkv",
+                "\u3070\u3070.mkv", "\u30d1\u30d1.mkv", "\u30d1\u30d7\u30ea\u30ab.mkv",
+                "\u3070\u3089\u304b\u3082\u3093 01.mkv", "\u3072\u3089\u304c\u306a.mkv",
+                "\u30dd\u30b1\u30c3\u30c8\u30e2\u30f3\u30b9\u30bf\u30fc 01.mkv",
+                "\u307b\u3057\u306e\u3053\u3048.mkv", "\u30e9\u30fc\u30e1\u30f3.mkv",
+                "\u3089\u304d\u2606\u3059\u305f 01.mkv", "\u30e9\u30e1.mkv",
+                "\u30ef\u30f3\u30d4\u30fc\u30b9 01.mkv", "\u4e09\u4f53.mkv",
+            },
+            // Half-width kana and their voiced marks ("\uff84\uff9e" is "\u30c9").
+            {"\u3068\u3089\u3053\u3093.mkv", "\uff84\uff9e\uff97\uff7a\uff9e\uff9d.mkv",
+             "\u30c9\u30e9\u30b4\u30f3\u30dc\u30fc\u30eb 001.mkv"},
+            // An iteration mark before every kana; the digraphs "\u30ff"
+            // and "\u309f" as "\u30b3\u30c8" and "\u3088\u308a"; small kana
+            // of the extensions block and "\u3096" with their full-size kana.
+            {"\u3053\u309d\u308d.mkv", "\u3053\u3055\u3081.mkv"},
+            {"\u30b3\u30fd\u30ed.mkv", "\u30b3\u30b5\u30e1.mkv"},
+            {"\u30ff.mkv", "\u30b9\u30e9\u30e0\u30c0\u30f3\u30af 01.mkv"},
+            {"\u309f.mkv", "\u3089\u304d\u2606\u3059\u305f 01.mkv"},
+            {"\u31f0.mkv", "\u30b1.mkv"},
+            {"\u3096.mkv", "\u30b3.mkv"},
+            // Where names differ only in their kana's marks, a voiced kana
+            // comes before a semi-voiced one, whatever their kind, the
+            // first kana that differs deciding ("\u30ab\u30c3\u30b3\u30a6"
+            // before "\u304c\u3063\u3053\u3046" above).
+            {"\u30dc\u30af.mkv", "\u307d\u304f.mkv"},
+            {"\uff76\uff76\uff9e.mkv", "\u304c\u304b.mkv"},
+            // A voicing mark after no kana makes a name more voiced.
+            {"\uff68 Part.mkv", "\u3099\u30a4 Part.mkv"},
+            {"\uff21.mkv", "a\uff9e.mkv"},
+        };
+        for (const QStringList &expected : lists) {
+            QStringList shuffled = expected;
+            for (int round = 0; round < 20; ++round) {
+                std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+                std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+                QCOMPARE(shuffled, expected);
+            }
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            for (const QString &name : expected)
+                touch(dir.path(), name);
+            QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+        }
+    }
+
     // --- what counts as media -----------------------------------------------
 
     void mediaExtensions()
@@ -2389,6 +2458,10 @@ private slots:
             "(", "[", "+", "=", "'", "$", "\u2013", "\u2728", "\u2260", "\U0001D400", "\u037e",
             "\uff01", "\uff08", "\u3010", "\u300c", "\u3001", "\u00a0", "\uff21", "\u203c", "\u2122",
             "\u2033", "\u2026", "\u2190", "\u20a9",
+            // Kana: hiragana, katakana, voiced, small and half-width ones, a
+            // voiced mark of its own, the prolonged sound and iteration marks.
+            "\u3042", "\u30a2", "\u304b", "\u304c", "\u30ab", "\u30ac", "\u3063", "\u30c4",
+            "\u31f0", "\uff76", "\u3099", "\u30fc", "\u309d",
         };
         QRandomGenerator random(20261209);
         const auto name = [&] {
@@ -2401,7 +2474,7 @@ private slots:
         const auto sign = [](int v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
         const auto byKey = [&](const QString &a, const QString &b) {
             const int k = media::naturalSortKey(a).compare(media::naturalSortKey(b));
-            return sign(k != 0 ? k : a.compare(b));
+            return sign(k != 0 ? k : media::naturalTieCompare(a, b));
         };
         for (int round = 0; round < 50000; ++round) {
             const QString a = name();
