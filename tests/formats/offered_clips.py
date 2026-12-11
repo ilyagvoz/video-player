@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""A short sample of every file type the app offers that the main format list
+(generate_clips.py) has no sample of.
+
+The Open dialog and folder reading take every type in mediaExtensions()
+(src/playlist/MediaFiles.cpp), about 117 of them; the installers' "Open with"
+lists take fewer (cmake/FileTypes.cmake). The main list samples the formats
+people have most, and check_file_types.py holds the installers to it. This
+list adds one sample of each remaining offered type, so the format check also
+plays .m2p, .vp9, .tod, .mpc and the rest: a type that the app offers but no
+engine plays (raw Dirac .drc was one, until 11 December 2026) then fails the
+check instead of reaching people.
+
+generate_clips.py makes these only with --offered (the Linux format check
+does): some need tools besides FFmpeg (sox for AMR, mpcenc for Musepack) that
+the owner's PC and Mac runs don't have. The same flag fails the run when an
+offered type has no sample here or in the main list and is not named in
+NO_SAMPLE (--check-offered checks only that, without making anything).
+
+Each sample is 1-2 s, small (320x180, or the size its format fixes), and made
+here with FFmpeg, sox, mpcenc, or written byte by byte; nothing is
+downloaded. The entries have the main list's fields (generate_clips.py), plus
+"steps" for a file that takes more than one command:
+
+    steps: a list of commands, run in order; "ffmpeg" as a command's first
+           word is FFmpeg as generate_clips.py runs it, and {out} and {tmp}
+           are the clip's file and a scratch file beside it (removed after).
+           A step may also be a Python function, called with (out, tmp).
+"""
+
+import math
+import struct
+
+# Offered types no free encoder in Ubuntu's packages makes, and no sample of
+# which is downloaded: both engines carry their decoders by name, untested.
+NO_SAMPLE = {
+    "ape": "Monkey's Audio",
+    "bik": "Bink video",
+    "nsv": "Nullsoft video",
+    "shn": "Shorten",
+    "tak": "TAK",
+}
+
+PLAYLISTS = {"m3u", "m3u8", "pls", "cue"}   # tst_playlist and tst_open_files open these
+
+
+# ---- tracker music: XM, S3M, IT, written byte by byte -------------------------
+# One looped sine sample; a note every 8 rows on one channel; 16 rows at speed
+# 6, 125 BPM: 16 * 6 * 2.5 / 125 = 1.92 s. Each ends with a pattern break to
+# no further order, so the song ends rather than loops. (ProTracker .mod is in
+# the main list.)
+ROWS = 16
+TRACKER_SECONDS = ROWS * 6 * 2.5 / 125
+NOTES = [0, 2, 4, 5]          # C D E F
+SINE8 = bytes((int(100 * math.sin(2 * math.pi * i / 32)) & 0xFF) for i in range(32))   # signed 8-bit
+
+
+def xm_file():
+    hdr = (b"Extended Module: " + b"offered type test".ljust(20, b"\0") + b"\x1a"
+           + b"video player check".ljust(20, b"\0") + struct.pack("<H", 0x0104))
+    order = bytes([0]) + bytes(255)
+    # header size, song length 1, restart 0, 2 channels, 1 pattern, 1 instrument,
+    # linear frequencies, speed 6, 125 BPM
+    body = struct.pack("<IHHHHHHHH", 276, 1, 0, 2, 1, 1, 1, 6, 125) + order
+    pat = bytearray()
+    for row in range(ROWS):
+        for ch in range(2):
+            if ch == 0 and row % 8 == 0:
+                pat += bytes([49 + NOTES[row // 8], 1, 0, 0, 0])   # C-4.. on instrument 1
+            elif ch == 1 and row == ROWS - 1:
+                pat += bytes([0, 0, 0, 0x0D, 0])                   # D00: pattern break
+            else:
+                pat += bytes(5)
+    pattern = struct.pack("<IBHH", 9, 0, ROWS, len(pat)) + bytes(pat)
+    delta, prev = bytearray(), 0
+    for b in SINE8:
+        v = b - 256 if b > 127 else b
+        delta.append((v - prev) & 0xFF)
+        prev = v
+    ins_rest = (struct.pack("<I", 40) + bytes(96) + bytes(48) + bytes(48)
+                + bytes(14) + struct.pack("<HH", 0, 0) + bytes(20))
+    ins_head = b"sine".ljust(22, b"\0") + bytes([0]) + struct.pack("<H", 1)
+    ins = struct.pack("<I", 4 + len(ins_head) + len(ins_rest)) + ins_head + ins_rest
+    smp_hdr = struct.pack("<IIIBbBBbB", len(SINE8), 0, len(SINE8), 64, 0, 1, 128, 0, 0) + b"sine".ljust(22, b"\0")
+    return hdr + body + pattern + ins + smp_hdr + bytes(delta)
+
+
+def _para(buf):
+    while len(buf) % 16:
+        buf.append(0)
+    return len(buf) // 16
+
+
+def s3m_file():
+    ordnum, insnum, patnum = 2, 1, 1
+    head = bytearray(b"offered type test".ljust(28, b"\0") + bytes([0x1A, 16, 0, 0]))
+    head += struct.pack("<HHHHHH", ordnum, insnum, patnum, 0, 0x1320, 2)
+    head += b"SCRM" + bytes([64, 6, 125, 0xB0, 0, 0]) + bytes(8) + struct.pack("<H", 0)
+    head += bytes([0, 8] + [255] * 30)
+    head += bytes([0, 255])                                   # orders: pattern 0, end
+    ptr_at = len(head)
+    head += bytes(2 * insnum + 2 * patnum)
+    ins_para = _para(head)
+    ins_at = len(head)
+    head += bytes(80)
+    pat_para = _para(head)
+    pat = bytearray()
+    for row in range(64):                                     # S3M patterns are 64 rows
+        if row < ROWS and row % 8 == 0:
+            pat += bytes([0x20 | 0, (4 << 4) | NOTES[row // 8], 1])
+        if row == ROWS - 1:
+            pat += bytes([0x80 | 0, 3, 0])                    # C00: pattern break
+        pat += b"\0"
+    head += struct.pack("<H", len(pat) + 2) + pat
+    smp_para = _para(head)
+    head += bytes((b + 128) & 0xFF for b in SINE8)            # unsigned samples
+    struct.pack_into("<HH", head, ptr_at, ins_para, pat_para)
+    ins = bytearray([1]) + b"SINE.SMP".ljust(12, b"\0")
+    ins += bytes([(smp_para >> 16) & 0xFF]) + struct.pack("<H", smp_para & 0xFFFF)
+    ins += struct.pack("<III", len(SINE8), 0, len(SINE8)) + bytes([64, 0, 0, 1])
+    ins += struct.pack("<I", 8363) + bytes(12) + b"sine".ljust(28, b"\0") + b"SCRS"
+    head[ins_at:ins_at + 80] = ins
+    return bytes(head)
+
+
+def it_file():
+    ordnum, insnum, smpnum, patnum = 2, 0, 1, 1
+    h = bytearray(b"IMPM" + b"offered type test".ljust(26, b"\0"))
+    h += struct.pack("<HHHHHHHHH", 0x1004, ordnum, insnum, smpnum, patnum, 0x0214, 0x0214, 1, 0)
+    h += bytes([128, 48, 6, 125, 128, 0]) + struct.pack("<HII", 0, 0, 0)
+    h += bytes([32] + [32 | 128] * 63) + bytes([64] * 64)
+    h += bytes([0, 255])
+    ptr_at = len(h)
+    h += bytes(4 * (smpnum + patnum))
+    smp_at = len(h)
+    h += bytes(80)
+    pat_at = len(h)
+    pat = bytearray()
+    for row in range(ROWS):
+        if row % 8 == 0:
+            pat += bytes([0x81, 0x03, 60 + NOTES[row // 8], 1])   # channel 1: note + sample
+        if row == ROWS - 1:
+            pat += bytes([0x81, 0x08, 3, 0])                     # C00: pattern break
+        pat += b"\0"
+    h += struct.pack("<HH", len(pat), ROWS) + bytes(4) + pat
+    data_at = len(h)
+    h += SINE8
+    struct.pack_into("<II", h, ptr_at, smp_at, pat_at)
+    s = bytearray(b"IMPS" + b"SINE.SMP".ljust(12, b"\0") + bytes([0, 64, 0x01 | 0x10, 64]))
+    s += b"sine".ljust(26, b"\0") + bytes([1, 0])
+    s += struct.pack("<IIIIIII", len(SINE8), 0, len(SINE8), 8363, 0, 0, data_at) + bytes(4)
+    h[smp_at:smp_at + 80] = s
+    return bytes(h)
+
+
+# ---- MPEG audio layer I (.mp1), written bit by bit ----------------------------
+# No free encoder in Ubuntu writes layer I. 48 kHz mono, 192 kbit/s, a tone in
+# the lowest subbands.
+def mp1_file(seconds=1.0):
+    frame_bytes = 12 * 192000 // 48000 * 4          # 192 bytes, no padding at 48 kHz
+    out = bytearray()
+    for f in range(int(seconds * 48000 / 384)):
+        v, n = 0, 0
+
+        def put(val, bits):
+            nonlocal v, n
+            v = (v << bits) | (val & ((1 << bits) - 1))
+            n += bits
+        # sync, MPEG-1, layer I, no CRC; 192 kbit/s, 48 kHz, no padding, mono
+        for val, bits in ((0xFFF, 12), (1, 1), (0b11, 2), (1, 1), (6, 4), (0b01, 2), (0, 1), (0, 1),
+                          (0b11, 2), (0, 2), (0, 1), (1, 1), (0, 2)):
+            put(val, bits)
+        alloc = [4] * 4 + [0] * 28                # 5-bit samples in subbands 0-3
+        for a in alloc:
+            put(a, 4)
+        for sb, a in enumerate(alloc):
+            if a:
+                put(10 + sb * 4, 6)               # scale factor: loudest in subband 0
+        for s in range(12):
+            for sb, a in enumerate(alloc):
+                if a:
+                    t = f * 12 + s
+                    put(max(0, min(30, int(15.5 + 14 * math.sin(2 * math.pi * t / (12 + 6 * sb))))), a + 1)
+        out += (v << (frame_bytes * 8 - n)).to_bytes(frame_bytes, "big")
+    return bytes(out)
+
+
+# ---- DTS-HD file (.dtshd): FFmpeg's DTS core inside the DTSHDHDR chunks --------
+def wrap_dtshd(out, tmp):
+    with open(tmp, "rb") as f:
+        data = f.read()
+    hdr = bytes(16)
+    with open(out, "wb") as f:
+        f.write(b"DTSHDHDR" + struct.pack(">Q", len(hdr)) + hdr
+                + b"STRMDATA" + struct.pack(">Q", len(data)) + data)
+
+
+def rmi_file(smf):
+    """RIFF MIDI (.rmi): a standard MIDI file inside a RIFF RMID chunk."""
+    data = b"data" + struct.pack("<I", len(smf)) + smf + (b"\0" if len(smf) % 2 else b"")
+    return b"RIFF" + struct.pack("<I", 4 + len(data)) + b"RMID" + data
+
+
+def offered(g):
+    """The clips, in generate_clips.py's form. g: the generate_clips module
+    (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
+    vsrc, asrc, X264, X265, AAC = g.vsrc, g.asrc, g.X264, g.X265, g.AAC
+    midi = next(c["data"] for c in g.CLIPS if c["name"] == "audio_midi")
+
+    def v(w=320, h=180, rate=25):
+        return vsrc(w, h, rate=rate, dur=1.0)
+
+    def a(rate=48000, layout="stereo"):
+        return asrc(rate=rate, dur=1.0, layout=layout)
+
+    MPEG2 = ["-c:v", "mpeg2video", "-q:v", "6"]
+    AC3 = ["-c:a", "ac3", "-b:a", "128k"]
+    MP2 = ["-c:a", "mp2", "-b:a", "128k"]
+    H263 = ["-c:v", "h263", "-q:v", "8", "-c:a", "aac", "-b:a", "32k"]
+    QCIF = (176, 144)
+
+    def wav_step(rate=44100, layout="stereo"):
+        return ["ffmpeg"] + asrc(rate=rate, dur=1.0, layout=layout) + ["-c:a", "pcm_s16le", "-f", "wav", "{tmp}"]
+
+    def mpc(name, ext, note):
+        return dict(name=name, dur=1.0, file=f"{name}.{ext}", container=f"Musepack, named .{ext}",
+                    ac="Musepack SV8 (mpcenc)", kind="audio", note=note,
+                    steps=[wav_step(), ["mpcenc", "--silent", "--overwrite", "{tmp}", "{out}"]])
+
+    video = [
+        # Phones: 3GPP and 3GPP2 under their other names
+        dict(name="off_3g2", file="off_3g2.3g2", container="3GPP2 (CDMA phones)", vc="H.263", ac="AAC mono",
+             size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + H263 + ["-f", "3g2"]),
+        dict(name="off_3gp2", file="off_3gp2.3gp2", container="3GPP2, named .3gp2", vc="H.263", ac="AAC mono",
+             size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + H263 + ["-f", "3g2"]),
+        dict(name="off_3gpp", file="off_3gpp.3gpp", container="3GPP, named .3gpp", vc="H.263", ac="AAC mono",
+             size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + H263 + ["-f", "3gp"]),
+        # MP4 and QuickTime under other names
+        dict(name="off_m4v", file="off_m4v.m4v", container="iTunes M4V (MP4)", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "mp4"]),
+        dict(name="off_svi", file="off_svi.svi", container="Samsung .svi (MP4)", vc="MPEG-4 Part 2", ac="AAC",
+             size=(320, 180), args=v() + a() + ["-c:v", "mpeg4", "-q:v", "6"] + AAC + ["-f", "mp4"]),
+        dict(name="off_f4v", file="off_f4v.f4v", container="Adobe F4V", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "f4v"]),
+        dict(name="off_qt", file="off_qt.qt", container="QuickTime, named .qt", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "mov"]),
+        dict(name="off_mk3d", file="off_mk3d.mk3d", container="Matroska 3D name (.mk3d)", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "matroska"]),
+        # Old Windows
+        dict(name="off_asf", file="off_asf.asf", container="ASF (1990s Windows Media)", vc="MS MPEG-4 v2", ac="WMA 1",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "msmpeg4v2", "-b:v", "400k", "-c:a", "wmav1", "-b:a", "64k", "-f", "asf"]),
+        dict(name="off_dvr_ms", file="off_dvr_ms.dvr-ms", container="ASF, Media Center's .dvr-ms name", vc="MPEG-2", ac="MPEG Layer II",
+             size=(320, 180), args=v() + a() + MPEG2 + MP2 + ["-f", "asf"]),
+        dict(name="off_wtv", file="off_wtv.wtv", container="Windows Media Center recording (.wtv)", vc="MPEG-2", ac="AC-3",
+             size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "wtv"]),
+        dict(name="off_divx", file="off_divx.divx", container="AVI, named .divx", vc="MPEG-4 Part 2 (DX50 tag)", ac="MP3",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-vtag", "DX50", "-c:a", "libmp3lame", "-b:a", "96k", "-f", "avi"]),
+        dict(name="off_amv", file="off_amv.amv", container="AMV (cheap MP4 players)", vc="AMV (Motion JPEG variant)", ac="IMA ADPCM (AMV)",
+             size=(160, 120), args=v(160, 120, rate=15) + a(22050, "mono") + [
+                 "-c:v", "amv", "-pix_fmt", "yuvj420p", "-c:a", "adpcm_ima_amv", "-block_size", "1470",
+                 "-strict", "-1", "-f", "amv"]),
+        # MPEG program streams: DVD, HD DVD, DVD recorders
+        dict(name="off_mpeg", file="off_mpeg.mpeg", container="MPEG-1 system stream, named .mpeg", vc="MPEG-1", ac="MPEG Layer II",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg1video", "-q:v", "6"] + MP2 + ["-f", "mpeg"]),
+        dict(name="off_mpe", file="off_mpe.mpe", container="MPEG-2 program stream, named .mpe", vc="MPEG-2", ac="MPEG Layer II",
+             size=(320, 180), args=v() + a() + MPEG2 + MP2 + ["-f", "vob"]),
+        dict(name="off_m2p", file="off_m2p.m2p", container="MPEG-2 program stream (.m2p)", vc="MPEG-2", ac="AC-3",
+             size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
+        dict(name="off_vro", file="off_vro.vro", container="DVD recorder .VRO (MPEG-2 program stream)", vc="MPEG-2", ac="AC-3",
+             size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
+        dict(name="off_evo", file="off_evo.evo", container="HD DVD .evo (MPEG program stream)", vc="MPEG-2", ac="AC-3",
+             size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
+        # MPEG transport streams: camcorders, recorders, TV boxes
+        dict(name="off_m2t", file="off_m2t.m2t", container="MPEG-TS, named .m2t (HDV camcorders)", vc="MPEG-2", ac="MPEG Layer II",
+             size=(320, 180), args=v() + a() + MPEG2 + MP2 + ["-f", "mpegts"]),
+        dict(name="off_mts", file="off_mts.mts", container="AVCHD .mts (192-byte packets)", vc="H.264", ac="AC-3",
+             size=(320, 180), args=v() + a() + X264 + AC3 + ["-mpegts_m2ts_mode", "1", "-f", "mpegts"]),
+        dict(name="off_tts", file="off_tts.tts", container="MPEG-TS with timestamps (.tts)", vc="H.264", ac="AC-3",
+             size=(320, 180), args=v() + a() + X264 + AC3 + ["-mpegts_m2ts_mode", "1", "-f", "mpegts"]),
+        dict(name="off_tod", file="off_tod.tod", container="JVC camcorder .TOD (MPEG-TS)", vc="MPEG-2", ac="AC-3",
+             size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "mpegts"]),
+        dict(name="off_trp", file="off_trp.trp", container="MPEG-TS, Topfield's .trp", vc="H.264", ac="MPEG Layer II",
+             size=(320, 180), args=v() + a() + X264 + MP2 + ["-f", "mpegts"]),
+        # Raw video streams (no sound)
+        dict(name="off_h264", file="off_h264.h264", container="raw H.264 (Annex B)", vc="H.264", ac="(none)",
+             size=(320, 180), args=v() + X264 + ["-an", "-f", "h264"]),
+        dict(name="off_h265", file="off_h265.h265", container="raw HEVC, named .h265", vc="HEVC", ac="(none)",
+             size=(320, 180), args=v() + X265 + ["-an", "-f", "hevc"]),
+        dict(name="off_hevc", file="off_hevc.hevc", container="raw HEVC", vc="HEVC", ac="(none)",
+             size=(320, 180), args=v() + X265 + ["-an", "-f", "hevc"]),
+        dict(name="off_m1v", file="off_m1v.m1v", container="raw MPEG-1 video", vc="MPEG-1", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "mpeg1video", "-q:v", "4", "-an", "-f", "mpeg1video"]),
+        dict(name="off_m2v", file="off_m2v.m2v", container="raw MPEG-2 video", vc="MPEG-2", ac="(none)",
+             size=(320, 180), args=v() + MPEG2 + ["-an", "-f", "mpeg2video"]),
+        dict(name="off_mp2v", file="off_mp2v.mp2v", container="raw MPEG-2 video, named .mp2v", vc="MPEG-2", ac="(none)",
+             size=(320, 180), args=v() + MPEG2 + ["-an", "-f", "mpeg2video"]),
+        dict(name="off_mpv", file="off_mpv.mpv", container="raw MPEG video, named .mpv", vc="MPEG-2", ac="(none)",
+             size=(320, 180), args=v() + MPEG2 + ["-an", "-f", "mpeg2video"]),
+        dict(name="off_mp4v", file="off_mp4v.mp4v", container="raw MPEG-4 Part 2 video", vc="MPEG-4 Part 2", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "mpeg4", "-q:v", "4", "-an", "-f", "m4v"]),
+        dict(name="off_mjpeg", file="off_mjpeg.mjpeg", container="raw Motion JPEG", vc="Motion JPEG", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", "-an", "-f", "mjpeg"]),
+        dict(name="off_mjpg", file="off_mjpg.mjpg", container="raw Motion JPEG, named .mjpg", vc="Motion JPEG", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", "-an", "-f", "mjpeg"]),
+        dict(name="off_y4m", file="off_y4m.y4m", container="YUV4MPEG2 (uncompressed)", vc="raw 4:2:0", ac="(none)",
+             size=(160, 120), args=v(160, 120) + ["-pix_fmt", "yuv420p", "-an", "-f", "yuv4mpegpipe"]),
+        dict(name="off_ivf", file="off_ivf.ivf", container="IVF", vc="VP8", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-an", "-f", "ivf"]),
+        dict(name="off_vp8", file="off_vp8.vp8", container="IVF, named .vp8", vc="VP8", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-an", "-f", "ivf"]),
+        dict(name="off_vp9", file="off_vp9.vp9", container="IVF, named .vp9", vc="VP9", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-an", "-f", "ivf"]),
+        dict(name="off_obu", file="off_obu.obu", container="raw AV1 (OBU stream)", vc="AV1", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p", "-an", "-f", "obu"]),
+        dict(name="off_av1", file="off_av1.av1", container="raw AV1 (OBU stream), named .av1", vc="AV1", ac="(none)",
+             size=(320, 180), args=v() + ["-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p", "-an", "-f", "obu"]),
+        dict(name="off_roq", file="off_roq.roq", container="id RoQ (game cut-scenes)", vc="RoQ", ac="(none)",
+             size=(256, 256), args=v(256, 256, rate=30) + ["-c:v", "roqvideo", "-an", "-f", "roq"]),
+        # Other containers
+        dict(name="off_nut", file="off_nut.nut", container="NUT", vc="MPEG-4 Part 2", ac="MP3",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k", "-f", "nut"]),
+        dict(name="off_ogm", file="off_ogm.ogm", container="Ogg video, named .ogm", vc="Theora", ac="Vorbis",
+             size=(320, 180), args=v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2", "-f", "ogg"]),
+        dict(name="off_rmvb", file="off_rmvb.rmvb", container="RealMedia, named .rmvb", vc="RealVideo 2 (rv20)", ac="RealAudio 14.4",
+             size=(320, 180), args=v() + a(8000, "mono") + ["-c:v", "rv20", "-b:v", "300k", "-c:a", "real_144", "-f", "rm"],
+             note="RealVideo 2: no free encoder makes the RealVideo 4 that real .rmvb files hold"),
+    ]
+    audio = [
+        dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
+             args=a(16000, "mono") + ["-c:a", "aac", "-b:a", "32k", "-f", "3gp"]),
+        dict(name="off_adts", file="off_adts.adts", container="raw AAC (ADTS), named .adts", ac="AAC",
+             args=a() + AAC + ["-f", "adts"]),
+        dict(name="off_aif", file="off_aif.aif", container="AIFF, named .aif", ac="PCM 16-bit big-endian",
+             args=a(44100) + ["-c:a", "pcm_s16be", "-f", "aiff"]),
+        dict(name="off_aifc", file="off_aifc.aifc", container="AIFF-C", ac="PCM 16-bit little-endian (sowt)",
+             args=a(44100) + ["-c:a", "pcm_s16le", "-f", "aiff"]),
+        dict(name="off_alac", file="off_alac.alac", container="MPEG-4 audio, named .alac", ac="Apple Lossless (ALAC)",
+             args=a(44100) + ["-c:a", "alac", "-f", "ipod"]),
+        dict(name="off_m4r", file="off_m4r.m4r", container="iPhone ringtone .m4r", ac="AAC",
+             args=a(44100) + AAC + ["-f", "ipod"]),
+        dict(name="off_mpa", file="off_mpa.mpa", container="MPEG audio, named .mpa", ac="MPEG Layer II",
+             args=a() + MP2 + ["-f", "mp2"]),
+        dict(name="off_mp1", file="off_mp1.mp1", container="MPEG audio layer I", ac="MP1, 48 kHz mono (written bit by bit)",
+             data=mp1_file),
+        dict(name="off_oga", file="off_oga.oga", container="Ogg FLAC (.oga)", ac="FLAC",
+             args=a() + ["-c:a", "flac", "-f", "ogg"]),
+        dict(name="off_snd", file="off_snd.snd", container="Sun audio, named .snd", ac="µ-law 8 kHz",
+             args=a(8000, "mono") + ["-c:a", "pcm_mulaw", "-f", "au"]),
+        dict(name="off_voc", file="off_voc.voc", container="Creative Voice (DOS games)", ac="PCM 8-bit",
+             args=a(11025, "mono") + ["-c:a", "pcm_u8", "-f", "voc"]),
+        dict(name="off_gsm", file="off_gsm.gsm", container="raw GSM 06.10", ac="GSM full rate",
+             args=a(8000, "mono") + ["-c:a", "libgsm", "-f", "gsm"]),
+        dict(name="off_ra", file="off_ra.ra", container="RealAudio .ra", ac="RealAudio 14.4",
+             args=a(8000, "mono") + ["-c:a", "real_144", "-f", "rm"]),
+        dict(name="off_mlp", file="off_mlp.mlp", container="raw MLP (DVD-Audio)", ac="MLP lossless",
+             args=a() + ["-c:a", "mlp", "-strict", "-2", "-f", "mlp"]),
+        dict(name="off_thd", file="off_thd.thd", container="raw Dolby TrueHD", ac="TrueHD",
+             args=a() + ["-c:a", "truehd", "-strict", "-2", "-f", "truehd"]),
+        dict(name="off_dtshd", file="off_dtshd.dtshd", container="DTS-HD file (DTSHDHDR, STRMDATA)", ac="DTS core",
+             steps=[["ffmpeg"] + a() + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k", "-f", "dts", "{tmp}"], wrap_dtshd]),
+        dict(name="off_amr", file="off_amr.amr", container="AMR-NB (phone voice memo)", ac="AMR narrowband (sox)",
+             steps=[wav_step(8000, "mono"), ["sox", "-q", "{tmp}", "-r", "8000", "-c", "1", "-t", "amr-nb", "{out}"]],
+             note="AMR-NB only: no free encoder makes AMR-WB here"),
+        mpc("off_mpc", "mpc", ""),
+        mpc("off_mpp", "mpp", ""),
+        mpc("off_mp_plus", "mp+", "SV8 under SV7's old name: Ubuntu's Musepack tools no longer write SV7"),
+        # MIDI under its other names: the app plays the notes with its own synthesizer
+        dict(name="off_midi", dur=1.5, file="off_midi.midi", container="Standard MIDI file, named .midi",
+             ac="MIDI (the app's synthesizer)", data=midi),
+        dict(name="off_kar", dur=1.5, file="off_kar.kar", container="Standard MIDI file, karaoke's .kar",
+             ac="MIDI (the app's synthesizer)", data=midi),
+        dict(name="off_rmi", dur=1.5, file="off_rmi.rmi", container="RIFF MIDI (RMID)",
+             ac="MIDI (the app's synthesizer)", data=rmi_file(midi)),
+        # Tracker music through libopenmpt
+        dict(name="off_xm", dur=TRACKER_SECONDS, file="off_xm.xm", container="FastTracker 2 module (.xm)",
+             ac="tracker music (libopenmpt)", data=xm_file),
+        dict(name="off_s3m", dur=TRACKER_SECONDS, file="off_s3m.s3m", container="Scream Tracker 3 module (.s3m)",
+             ac="tracker music (libopenmpt)", data=s3m_file),
+        dict(name="off_it", dur=TRACKER_SECONDS, file="off_it.it", container="Impulse Tracker module (.it)",
+             ac="tracker music (libopenmpt)", data=it_file),
+    ]
+    for c in audio:
+        c.setdefault("dur", 1.0)
+        c["kind"] = "audio"
+    for c in video:
+        c["dur"] = 1.0
+    return [dict(c, rare=True, offered=True) for c in video + audio]

@@ -7,7 +7,8 @@ and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
 1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 111
-   sample files, 1–2 seconds each (about 20 MB in all), and copies 10
+   sample files, 1–2 seconds each (about 20 MB in all), plus on CI one of
+   every other type the app offers (69 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
    `samples/README.md`): video in many containers and codecs, audio-only
    files, and the rarer and damaged files that commonly trip players up (see
@@ -134,9 +135,34 @@ about 15 s of the run):
 | HEVC with alpha (Apple), MV-HEVC spatial video (iPhone), both ready-made | LC3 (Bluetooth LE Audio, ready-made): refused, as no shipped FFmpeg decodes it, and the app doesn't offer .lc3 |
 | HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
 
+Every other file type the app offers (`offered_clips.py`, made only with
+`--offered`, as the Linux CI check does; 1–2 s each, 69 files, about 25 s of
+the run): the Open dialog and folder reading take every type in
+`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 117, and the list
+above samples only some of them. So a type the app offers but no engine
+plays fails here, as raw Dirac (.drc) would have (it was offered until
+11 December 2026: mpv drops all its frames). With `--offered`, or alone as
+`--check-offered` (ctest's `offered_types_have_samples`), the generator also
+fails if an offered type has no sample and isn't named in `NO_SAMPLE` there.
+
+| Video | Audio-only |
+|---|---|
+| 3GPP/3GPP2 (.3g2 .3gp2 .3gpp), MP4 under other names (.m4v .svi .f4v .qt), .mk3d | .3ga, .adts, .aif, AIFF-C (.aifc), .alac, .m4r, .mpa, MPEG layer I (.mp1, written bit by bit) |
+| ASF (MS-MPEG4 v2/WMA 1), .dvr-ms, Media Center .wtv, .divx, AMV | Ogg FLAC (.oga), .snd, Creative .voc, GSM (.gsm), RealAudio (.ra) |
+| Program streams: .mpeg .mpe .m2p .vro .evo | MLP (.mlp), TrueHD (.thd), DTS-HD file (.dtshd, a DTS core) |
+| Transport streams: .m2t .mts .tts .tod .trp | AMR-NB (.amr, made with sox) |
+| Raw streams, no sound: .h264 .h265 .hevc .m1v .m2v .mp2v .mpv .mp4v .mjpeg .mjpg .y4m, IVF (.ivf .vp8 .vp9), AV1 OBU (.obu .av1), id RoQ (.roq) | Musepack SV8 (.mpc .mpp .mp+, made with mpcenc: Ubuntu's tools no longer write the SV7 of old .mp+ files) |
+| NUT (.nut), Ogg under .ogm, RealMedia under .rmvb (RealVideo 2) | MIDI under .midi .kar, RIFF MIDI (.rmi); tracker music .xm .s3m .it (written byte by byte) |
+
+Offered, with no sample, as no free encoder makes them: Monkey's Audio
+(.ape), Bink (.bik), Nullsoft video (.nsv), Shorten (.shn), TAK (.tak).
+The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
+.cue) are files that name media, not media: `tst_playlist` reads them; this
+check doesn't play them.
+
 Not covered, because FFmpeg can't make them (no encoder) and no sample
 files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
-(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack, AMR, WMA
+(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack SV7, AMR-WB, WMA
 Pro/Lossless, image subtitles (PGS, VobSub), DTS-HD MA, TrueHD's and
 E-AC-3's Atmos parts (their core plays, as Dolby TrueHD 7.1 and E-AC-3 5.1
 above), AC-4 and MPEG-H 3D Audio (no shipped FFmpeg decodes them). Also not
@@ -150,6 +176,8 @@ libmpv doesn't have: the app plays MIDI notes with its own
 ```sh
 python3 tests/formats/generate_clips.py --check-encoders      # does this ffmpeg have every encoder?
 python3 tests/formats/generate_clips.py /tmp/clips            # needs ffmpeg
+#   --offered: every offered type too (needs sox and mpcenc: Ubuntu's sox,
+#   musepack-tools); --jobs 4: four clips at a time
 #   macOS: Homebrew's plain ffmpeg has no Vorbis, Theora or Speex encoder;
 #   use ffmpeg-full:  --ffmpeg "$(brew --prefix ffmpeg-full)/bin/ffmpeg"
 #   (scripts/local/build-macos.sh finds, installs or builds one by itself)
