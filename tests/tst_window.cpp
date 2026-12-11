@@ -56,9 +56,11 @@
 #include <QTextLayout>
 #include <QTest>
 #include <QTimer>
+#include <QtTest/qtestspontaneevent.h>
 #include <QUrl>
 #include <QWheelEvent>
 #include <QWindow>
+#include <QScopeGuard>
 
 #ifdef VP_HAVE_XCB
 #include <QtGui/qguiapplication_platform.h>
@@ -202,6 +204,20 @@ public:
     QuickerMessages(const QuickerMessages &) = delete;
     QuickerMessages &operator=(const QuickerMessages &) = delete;
 };
+
+/// One notch of the mouse wheel over the middle of `w`, as the system hands
+/// it over: spontaneous, so Qt passes it on to the parents while the widget
+/// under the pointer leaves it, up to the window (QTest has no wheel, and a
+/// plain sendEvent stops at the widget it is sent to). The way QTest itself
+/// sends its key presses.
+void systemWheel(QWidget *w, int dy)
+{
+    const QPointF at(w->width() / 2.0, w->height() / 2.0);
+    QWheelEvent e(at, w->mapToGlobal(at), QPoint(), QPoint(0, dy), Qt::NoButton, Qt::NoModifier,
+                  Qt::NoScrollPhase, false);
+    QSpontaneKeyEvent::setSpontaneous(&e);
+    QApplication::instance()->notify(w, &e);
+}
 
 /// Plays at `speed` times normal speed, for checks that wait for a file to
 /// play to its end: mpv gets there sooner, and the end, the next file and
@@ -2865,6 +2881,147 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // The wheel over the volume slider, the seek bar and a narrow window's
+    // volume pop-up turns the volume as over the video, 5 % a notch, and
+    // says the level. The walk of 11 December found the slider taking it
+    // itself: 10 % a notch, the level unsaid, unlike everywhere else.
+    void wheelOverTheControlsTurnsTheVolumeAsOverTheVideo()
+    {
+        m_window->openFiles({data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(15);   // mid-film, so the bar could move either way
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking()
+                                     && std::abs(player->position() - 15) < 0.5, 5000);
+        m_window->setVolumeLevel(50);
+        m_window->showControls();
+        auto *volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(volume && seek);
+        QTRY_VERIFY(volume->isVisible() && seek->isVisible());
+        QTRY_VERIFY(std::abs(seek->value() - 15000) < 500);
+
+        systemWheel(volume, 120);   // away from you: louder
+        QCOMPARE(volume->value(), 55);
+        QTRY_COMPARE(player->volume(), 55.0);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 55 %"));
+        systemWheel(volume, -120);
+        systemWheel(volume, -120);
+        QCOMPARE(volume->value(), 45);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
+        // Over the seek bar too, and the film stays where it is.
+        const int at = seek->value();
+        systemWheel(seek, -120);
+        QCOMPARE(volume->value(), 40);
+        QCOMPARE(seek->value(), at);
+        QTest::qWait(100);
+        QVERIFY(std::abs(player->position() - 15) < 0.5);
+
+        // A window too narrow for the slider: the pop-up's upright slider.
+        // (Its size is remembered: the next test's window gets the old one.)
+        const QSize wide = m_window->size();
+        const auto widen = qScopeGuard([&] { m_window->resize(wide); });
+        m_window->resize(560, m_window->height());
+        QTRY_VERIFY(!volume->isVisible());
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = m_window->findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = m_window->findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(button && popup && upright);
+        QCursor::setPos(button->mapToGlobal(button->rect().center()));
+        const QPointF mid(button->width() / 2.0, button->height() / 2.0);
+        QEnterEvent enter(mid, mid, button->mapToGlobal(mid));
+        QApplication::sendEvent(button, &enter);
+        QTRY_VERIFY(popup->isVisible());
+        QCursor::setPos(upright->mapToGlobal(upright->rect().center()));
+        systemWheel(upright, 120);
+        QCOMPARE(upright->value(), 45);
+        QTRY_COMPARE(player->volume(), 45.0);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
+        m_window->setVolumeLevel(100);
+    }
+
+    // At 0 the volume button shows a muted speaker, but muting or unmuting
+    // left the volume at 0: the walk of 11 December pressed it, and M, again
+    // and again, and the sound never came back, nor the speaker's look. Now
+    // both bring back the level that stood before (not one passed on the
+    // way down to 0), and never less than 25 %, and unmute; a start at 0
+    // comes back at 50 %. At any other level they mute and unmute as ever.
+    void muteAtZeroBringsTheSoundBack()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->showControls();
+        auto *volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        QAction *muteAction = nullptr;
+        for (QAction *a : m_window->findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Mute"))
+                muteAction = a;
+        QVERIFY(volume && button && muteAction);
+        QTRY_VERIFY(volume->isVisible() && button->isVisible());
+        m_window->setVolumeLevel(70);
+        QTest::qWait(700);   // it stands: longer than the wait before it is saved
+
+        // Dragged down to 0, past every low level on the way.
+        const int y = volume->height() / 2;
+        QTest::mousePress(volume, Qt::LeftButton, {}, QPoint(volume->width() * 7 / 10, y));
+        for (int x = volume->width() * 6 / 10; x > -20; x -= volume->width() / 10)
+            QTest::mouseMove(volume, QPoint(x, y));
+        QTest::mouseRelease(volume, Qt::LeftButton, {}, QPoint(-20, y));
+        QCOMPARE(volume->value(), 0);
+        QTRY_COMPARE(player->volume(), 0.0);
+        QTest::mouseClick(button, Qt::LeftButton);
+        QCOMPARE(volume->value(), 70);
+        QTRY_COMPARE(player->volume(), 70.0);
+        QVERIFY(!player->isMuted());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 70 %"));
+        // From there the button mutes and unmutes, the level kept.
+        QTest::mouseClick(button, Qt::LeftButton);
+        QTRY_VERIFY(player->isMuted());
+        QCOMPARE(volume->value(), 70);
+        QTest::mouseClick(button, Qt::LeftButton);
+        QTRY_VERIFY(!player->isMuted());
+
+        // Muted, then down to 0: M brings the sound back, unmuted, and the
+        // menu's Mute isn't left ticked.
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QTRY_VERIFY(player->isMuted());
+        QTRY_VERIFY(muteAction->isChecked());
+        m_window->setVolumeLevel(0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 70);
+        QTRY_VERIFY(!player->isMuted());
+        QTRY_COMPARE(player->volume(), 70.0);
+        QVERIFY(!muteAction->isChecked());
+        // At 0 and not muted, M too, and its tick stays off.
+        m_window->setVolumeLevel(0);
+        QTRY_COMPARE(player->volume(), 0.0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 70);
+        QTest::qWait(100);   // mpv's word that it isn't muted would come by now
+        QVERIFY(!muteAction->isChecked());
+        QVERIFY(!player->isMuted());
+
+        // A low level that stood: it comes back at 25 %, to be heard.
+        m_window->setVolumeLevel(10);
+        QTest::qWait(700);
+        m_window->setVolumeLevel(0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 25);
+
+        // Left at 0 when the player closed: the next start comes back at 50 %.
+        m_window->setVolumeLevel(0);
+        m_window.reset();
+        init();
+        volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        QCOMPARE(volume->value(), 0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 50);
+        m_window->setVolumeLevel(100);
+    }
+
     void seekBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});
@@ -3772,13 +3929,18 @@ private slots:
         QTest::mouseMove(upright, QPoint(upright->width() / 2, upright->height() * 8 / 10));
         QTest::mouseRelease(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() * 8 / 10));
         QVERIFY2(requested.last().first().toDouble() <= 35, qPrintable(QString::number(upright->value())));
+        // The wheel over it is left to the window, which turns the volume
+        // by 5 % a notch, as over the video (the window's own test,
+        // wheelOverTheControlsTurnsTheVolumeAsOverTheVideo).
         const int before = upright->value();
+        const qsizetype asked = requested.size();
         QWheelEvent wheel(QPointF(upright->width() / 2.0, upright->height() / 2.0),
                           upright->mapToGlobal(QPointF(upright->width() / 2.0, upright->height() / 2.0)), QPoint(),
                           QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         QApplication::sendEvent(upright, &wheel);
-        QVERIFY2(upright->value() > before, qPrintable(QString::number(upright->value())));
-        QCOMPARE(requested.last().first().toDouble(), double(upright->value()));
+        QVERIFY(!wheel.isAccepted());
+        QCOMPARE(upright->value(), before);
+        QCOMPARE(requested.size(), asked);
         // The level set elsewhere (keys, the wheel over the video) shows in it.
         bar->setVolume(70);
         QCOMPARE(upright->value(), 70);

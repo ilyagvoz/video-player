@@ -62,6 +62,12 @@ constexpr int kHideDelayMs = 2000;
 constexpr int kFadeInMs = 120;
 constexpr int kFadeOutMs = 250;
 constexpr double kVolumeStep = 5.0;
+// Mute (button or M) at a volume of 0 brings the sound back at the level
+// last left standing, and never below this (on mpv's cubic scale 25 % is
+// quiet, but heard): a level passed on the way down to 0 can be 1 %.
+constexpr double kComebackFloor = 25.0;
+// With no level known to come back to (a start at 0): about half as loud.
+constexpr double kComebackDefault = 50.0;
 constexpr double kShortSeek = 5.0;
 constexpr double kLongSeek = 30.0;
 // Seek keys closer together than this are one burst (a key held down
@@ -443,6 +449,7 @@ MainWindow::MainWindow(QWidget *parent)
     // The volume the user last chose.
     const double volume = std::clamp(QSettings().value(QLatin1String(kVolumeKey), 100.0).toDouble(), 0.0, 100.0);
     m_volume = volume;
+    m_comebackVolume = volume > 0 ? volume : kComebackDefault;
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
 
@@ -1846,6 +1853,10 @@ void MainWindow::setVolumeLevel(double volume)
 void MainWindow::saveVolume()
 {
     QSettings().setValue(QLatin1String(kVolumeKey), m_volume);
+    // A level that stood (the save waits for the slider to settle), not one
+    // passed on the way down to 0: Mute brings it back from 0.
+    if (m_volume > 0)
+        m_comebackVolume = m_volume;
 }
 
 void MainWindow::changeVolume(double delta)
@@ -1859,6 +1870,18 @@ void MainWindow::changeVolume(double delta)
 
 void MainWindow::toggleMute()
 {
+    if (m_volume <= 0) {
+        // At 0 the button shows a muted speaker, and muting or unmuting
+        // alone left it silent and unchanged, however often it was pressed:
+        // it brings the sound back instead, as a speaker that shows muted
+        // promises (and unmutes, if mpv was muted too). The menu's Mute,
+        // ticked by this press, goes back to mpv's word: not muted.
+        setVolumeLevel(std::max(m_comebackVolume, kComebackFloor));
+        m_actMute->setChecked(false);
+        m_controls->showMessage(tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
+        showControls();
+        return;
+    }
     const bool mute = !m_player->isMuted();
     m_player->setMuted(mute);
     m_controls->showMessage(mute ? tr("Muted") : tr("Volume %1 %").arg(std::lround(m_volume)), 1000);

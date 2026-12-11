@@ -179,6 +179,7 @@ tst_window clockThatStandsStillShowsUnknown 2.00
 tst_window previousAtTheEndOfTheListPlaysTheFileBefore 1.85
 tst_window addedMessageKeepsItsWordsInANarrowBar 1.83
 tst_window ctrlZStillUndoesLateInTheOffer 1.81
+tst_window muteAtZeroBringsTheSoundBack 1.72
 tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.70
 tst_window mediaPlayAtTheEndOfTheListStartsTheLastFileAgain 1.64
 tst_window volumeInReachAtEveryWidth 1.64
@@ -207,6 +208,7 @@ tst_window addToPlaylistWindowAddsAfterWhatIsThere 0.69
 tst_window playNearTheEndOfAFileThatIsNotLastPlaysOn 0.67
 tst_window manyFilesInTheListAlreadyAreNotListedTwice 0.66
 tst_window undoStaysWhileOtherMessagesShow 0.64
+tst_window wheelOverTheControlsTurnsTheVolumeAsOverTheVideo 0.64
 tst_window emptyWindowInvitesToOpen 0.62
 tst_window keyboardShortcutsListTakesTheKeys 0.62
 tst_window draggingSeveralFilesAboveThePlayingOne 0.60

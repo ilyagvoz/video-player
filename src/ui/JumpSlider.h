@@ -4,6 +4,9 @@
 
 /// A slider where a click jumps straight to the clicked value, and the
 /// handle is then under the pointer, so a drag from there goes on smoothly.
+/// The mouse wheel over it is left to the window, which turns the volume by
+/// 5 % a notch and says the level, wherever the pointer is: a plain QSlider
+/// took it itself, 10 % a notch on the volume slider, with no level shown.
 /// A plain QSlider instead steps a page toward the click on Windows and
 /// Linux. Used by the seek bar and the volume (horizontal), and the volume
 /// pop-up of a narrow window (vertical).
@@ -20,4 +23,5 @@ public:
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 };

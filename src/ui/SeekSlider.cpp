@@ -51,8 +51,3 @@ void SeekSlider::mouseMoveEvent(QMouseEvent *event)
         QToolTip::showText(event->globalPosition().toPoint(), ControlBar::formatTime(value / 1000.0), this);
     }
 }
-
-void SeekSlider::wheelEvent(QWheelEvent *event)
-{
-    event->ignore();   // let the window use it for the volume
-}
