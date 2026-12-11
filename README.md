@@ -31,7 +31,7 @@ in the dialog's file-type list.
   name: "Ep 1" before "Ep 2" and "Ep 10"); files dropped on a
   row of the playlist stay where you drop them. The
   playlist panel (**P**) shows each file with its size, and what is playing; double-click to jump, drag to
-  reorder, **Delete** to remove. A file that can't be played stays in the
+  reorder, **Delete** (or right-click the file > **Remove from Playlist**) to remove. A file that can't be played stays in the
   list, dimmed with a warning mark; hold the pointer over it to see why.
 - **MIDI music too.** MIDI files (.mid, .midi, .kar, .rmi) hold notes, not
   sound; the player plays them with its own synthesizer and built-in General
@@ -51,7 +51,8 @@ in the dialog's file-type list.
   its first 3 seconds: the previous file) · P playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
-  Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it. Tab walks every control (Space or Return presses it), and
+  Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it ·
+  F1 (Cmd+? on a Mac), or right-click > **Keyboard Shortcuts**, lists every key. Tab walks every control (Space or Return presses it), and
   screen readers name each one. The volume is remembered. On Windows the keyboard's own
   play/pause, next and previous keys work too, while the player's window
   is in front (a Mac keeps those keys for its own media controls).

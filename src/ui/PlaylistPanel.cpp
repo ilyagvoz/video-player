@@ -4,6 +4,7 @@
 #include "ui/Accessibility.h"
 #include "ui/Icons.h"
 
+#include <QContextMenuEvent>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QFileInfo>
@@ -11,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
@@ -280,6 +282,48 @@ void PlaylistView::keyPressEvent(QKeyEvent *event)
     }
 }
 
+void PlaylistView::contextMenuEvent(QContextMenuEvent *event)
+{
+    // A right-click on a row offers what can be done to that file: the
+    // first-use walk of 11 December right-clicked a row to remove it and got
+    // the window's menu, with nothing about the row. Off the rows (below the
+    // last), the window's menu still opens.
+    QModelIndex row;
+    if (event->reason() == QContextMenuEvent::Mouse) {
+        row = indexAt(event->pos());   // the viewport hands its own position on
+        if (row.isValid() && !selectionModel()->isSelected(row))
+            selectionModel()->setCurrentIndex(row, QItemSelectionModel::ClearAndSelect);
+    } else {
+        // The Menu key: the chosen rows.
+        row = currentIndex();
+    }
+    const QList<int> rows = selectedRows();
+    if (!row.isValid() || rows.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("PlaylistRowMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const int playRow = row.row();
+    QAction *play = menu->addAction(tr("Play"), this, [this, playRow] { emit playRequested(playRow); });
+    play->setObjectName(QStringLiteral("PlaylistRowPlay"));
+    QAction *remove = menu->addAction(rows.size() == 1 ? tr("Remove from Playlist")
+                                                       : tr("Remove %1 Files from Playlist").arg(rows.size()),
+                                      this, [this, rows] { emit removeRequested(rows); });
+    remove->setObjectName(QStringLiteral("PlaylistRowRemove"));
+    // The key that does the same, as the window's menu shows its keys: the
+    // Mac's delete key is Backspace.
+#ifdef Q_OS_MACOS
+    remove->setShortcut(QKeySequence(Qt::Key_Backspace));
+#else
+    remove->setShortcut(QKeySequence(Qt::Key_Delete));
+#endif
+    remove->setShortcutVisibleInContextMenu(true);
+    menu->popup(event->globalPos());
+    event->accept();
+}
+
 void PlaylistView::startDrag(Qt::DropActions /*supportedActions*/)
 {
     const QModelIndexList indexes = selectionModel()->selectedRows();
@@ -485,7 +529,8 @@ void PlaylistPanel::updateCount()
     // Two lines, and a "·" never starts one: it is glued to the word before
     // it (a no-break space), wherever the panel's width wraps the text.
     m_hint->setText(n == 0 ? tr("Drop files or folders here")
-                           : tr("Drop files or folders here to add\nDrag to reorder\u00A0· Delete removes"));
+                           : tr("Drop files or folders here to add\nDouble-click plays\u00A0· Drag to reorder\n"
+                                "Right-click or Delete removes"));
 }
 
 void PlaylistPanel::dragEnterEvent(QDragEnterEvent *event)

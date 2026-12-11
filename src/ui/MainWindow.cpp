@@ -490,6 +490,11 @@ void MainWindow::createActions()
     m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
     m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
     QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
+    // How the list of keys names them (showKeyboardShortcuts): Previous and
+    // Next alone would hide that Up and B do different things.
+    m_actPrevious->setProperty("keysLabel", tr("Back to the start, or the previous file"));
+    m_actNext->setProperty("keysLabel", tr("Next file"));
+    previousItem->setProperty("keysLabel", tr("Previous file"));
     // Holding the key down must not race through the list.
     m_actNext->setAutoRepeat(false);
     previousItem->setAutoRepeat(false);
@@ -550,6 +555,13 @@ void MainWindow::createActions()
     // NoRole keeps it in the Help menu on macOS, where Qt otherwise guesses
     // from the text whether an item belongs in the application menu.
     m_actNotices->setMenuRole(QAction::NoRole);
+    // The keys were in no window of the player but a Mac's menu bar: the
+    // first-use walk of 11 December pressed Up for louder and got the next
+    // file, and found no list that says Up and Down change the file and
+    // Ctrl+Up and Ctrl+Down the volume.
+    m_actKeys = make(tr("&Keyboard Shortcuts"), &MainWindow::showKeyboardShortcuts,
+                     {QKeySequence::HelpContents});
+    m_actKeys->setMenuRole(QAction::NoRole);
 
     // The Mac's own window commands (Apple's menu conventions): Close Window
     // (Cmd+W) in the File menu, as a window's close button does, and
@@ -596,6 +608,70 @@ void MainWindow::createActions()
 #endif
 }
 
+void MainWindow::showKeyboardShortcuts()
+{
+    if (m_keysBox) {
+        m_keysBox->show();
+        m_keysBox->raise();
+        m_keysBox->activateWindow();
+        return;
+    }
+    // Media keys (a keyboard's own play and next keys) need no list.
+    const auto isMediaKey = [](const QKeySequence &key) {
+        switch (key[0].key()) {
+        case Qt::Key_MediaTogglePlayPause:
+        case Qt::Key_MediaPlay:
+        case Qt::Key_MediaPause:
+        case Qt::Key_MediaPrevious:
+        case Qt::Key_MediaNext:
+            return true;
+        default:
+            return false;
+        }
+    };
+    QString rows;
+    const auto row = [&rows](const QString &what, const QString &keys) {
+        rows += QStringLiteral("<tr><td style=\"padding-right:18px\">%1</td><td><b>%2</b></td></tr>")
+                    .arg(what.toHtmlEscaped(), keys.toHtmlEscaped());
+    };
+    // Every command of the window that has a key, in the order they were
+    // made (open, play, seek, volume, view), Quit last.
+    QList<QAction *> commands = actions();
+    const QAction *quit = m_fileActions.last();
+    commands.removeAll(const_cast<QAction *>(quit));
+    commands.append(const_cast<QAction *>(quit));
+    for (const QAction *action : std::as_const(commands)) {
+        QStringList keys;
+        for (const QKeySequence &key : action->shortcuts()) {
+            if (!key.isEmpty() && !isMediaKey(key))
+                keys.append(key.toString(QKeySequence::NativeText));
+        }
+        if (keys.isEmpty())
+            continue;
+        QString what = action->property("keysLabel").toString();
+        if (what.isEmpty()) {
+            what = action->text();
+            what.remove(QLatin1Char('&'));
+            what.remove(QChar(0x2026));   // "…"
+        }
+        row(what, keys.join(QStringLiteral(", ")));
+    }
+    // What the mouse does over the video.
+    row(tr("Click the video"), tr("Play/Pause"));
+    row(tr("Double-click the video"), tr("Fullscreen"));
+    row(tr("Mouse wheel over the video"), tr("Volume"));
+
+    auto *box = new QMessageBox(QMessageBox::NoIcon, tr("Keyboard Shortcuts"),
+                                QStringLiteral("<table>%1</table>").arg(rows), QMessageBox::Close, this);
+    box->setObjectName(QStringLiteral("KeyboardShortcuts"));
+    box->setTextFormat(Qt::RichText);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    // Not modal: the player goes on taking clicks and keys with the list open.
+    box->setWindowModality(Qt::NonModal);
+    m_keysBox = box;
+    box->show();
+}
+
 QWidget *MainWindow::windowInFront() const
 {
     // A minimized window isn't in front, whatever Qt still calls active.
@@ -638,6 +714,7 @@ void MainWindow::fillMenuBar(QMenuBar *bar)
     fill(bar->addMenu(tr("&View")), m_viewActions);
     bar->addMenu(tr("&Window"))->addAction(m_actMinimize);
     QMenu *help = bar->addMenu(tr("&Help"));
+    help->addAction(m_actKeys);
     help->addAction(m_actAbout);
     help->addAction(m_actNotices);
 }
@@ -655,6 +732,7 @@ QMenu *MainWindow::buildContextMenu()
     for (QAction *a : m_viewActions)
         menu->addAction(a);
     menu->addSeparator();
+    menu->addAction(m_actKeys);
     menu->addAction(m_actAbout);
     menu->addAction(m_actNotices);
 #ifndef Q_OS_MACOS
