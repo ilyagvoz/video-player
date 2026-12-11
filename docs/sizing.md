@@ -2,9 +2,10 @@
 
 The player has two unusual sizing features, asked for by its owner:
 
-1. **Every video is fitted as it starts**, as if Fit were pressed. With that
-   turned off (right-click menu), **the window keeps the size you give it**:
-   opening another file never resizes it; the picture is scaled to fill it.
+1. **The window keeps the size you give it**: opening another file never
+   resizes it; the picture is scaled to fill it. This is how the app starts.
+   Turned on in the right-click menu ("Fit Every Video Automatically"),
+   every video is fitted as it starts instead, as if Fit were pressed.
 2. **One Fit button** resizes the window so the video fills as much of the
    screen as possible with no black bars at all.
 
@@ -35,8 +36,13 @@ title bar on screen: a window the user snapped half off the edge stays there.)
 
 ## Rule 1: the automatic Fit, and keep-size
 
-The app starts with the automatic Fit on (`WindowSizer::setAutoFit()`, kept in
-the setting `view/autoFit`): each video is fitted (rule 2) once its size is
+The app starts with the automatic Fit off: keep-size, below, is the default,
+as the owner chose. The person turns it on with "Fit Every Video
+Automatically" in the right-click menu (`WindowSizer::setAutoFit()`), which
+is remembered in the setting `view/autoFit`. Only that menu item writes the
+setting, so a saved value is always the person's own choice: one saved by a
+build that had it on by default was ticked or unticked by hand, and is kept.
+With it on, each video is fitted (rule 2) once its size is
 known. Not an audio file's cover art; a window that already has the fitted
 size stays where it is; full screen and minimised stay, and the video is
 fitted when the window leaves them. It fits the picture as stored: it never
@@ -46,7 +52,7 @@ bars, the next file whose frames have the same size (the next episode) shows
 untrimmed; a window the person has moved since stays where they put it, as a
 window of the fitted size would.
 
-With it off, and for everything it doesn't fit, keep-size applies:
+With it off (the default), and for everything it doesn't fit, keep-size applies:
 
 - Loading a file, or moving to the next one, never changes the window.
 - The picture is the largest rectangle with the video's shape that fits in the

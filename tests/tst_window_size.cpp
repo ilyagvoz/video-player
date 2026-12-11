@@ -386,8 +386,8 @@ private slots:
                                      describe(available))));
     }
 
-    // As the app starts (MainWindow::useAppDefaults()): each video is fitted
-    // as it starts; audio, and a full-screen window, are left alone.
+    // With the automatic Fit on (the menu item): each video is fitted as it
+    // starts; audio, and a full-screen window, are left alone.
     void automaticFit()
     {
         STEP(openWindow());
@@ -1674,26 +1674,48 @@ private slots:
     }
 
     // ---------------------------------------------------------------------
-    // The automatic Fit as the app starts: on, unless the person turned it
-    // off (docs/sizing.md, rule 1). The tests above that don't turn it on
-    // run as with it off.
+    // The automatic Fit as the app starts: off, so a new video keeps the
+    // window's size, until the person turns it on in the menu, which is
+    // remembered (docs/sizing.md, rule 1). The tests below that want it on
+    // save it as that menu item does (turnAutoFitOnAsThePersonDid()).
 
-    // A first start: the automatic Fit is on and ticked in the menu, and a
-    // video of another shape than the window is fitted: no bar on any side,
-    // the whole window on the screen.
-    void automaticFitIsOnAtFirstStart()
+    // A first start, nothing saved: the automatic Fit is off and not ticked
+    // in the menu. The person gives the window a size; videos of other
+    // shapes, a huge one and a tiny one, keep it, and the picture is scaled
+    // into it. Ticked in the menu, the video showing is fitted at once.
+    void windowKeepsItsSizeAtFirstStart()
     {
         STEP(openWindow(true));
-        QVERIFY2(m_window->sizer()->autoFit(), "the automatic Fit is on at a first start");
+        QVERIFY2(!m_window->sizer()->autoFit(), "the automatic Fit is off at a first start");
         QAction *menu = autoFitAction();
         QVERIFY(menu);
-        QVERIFY(menu->isChecked());
+        QVERIFY2(!menu->isChecked(), "the menu shows it off");
+        QVERIFY2(!QSettings().contains(QStringLiteral("view/autoFit")), "a start alone saves no choice");
         STEP(setUserGeometry());
+        const QRect mine = m_window->geometry();
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        STEP(playAlone(QStringLiteral("color_720x1280.mp4"), {720, 1280}));
-        STEP(checkFittedAutomatically(fitted, 1, {720, 1280}));
-        STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
-        STEP(checkFittedAutomatically(fitted, 2, {1920, 804}));
+        struct Clip { const char *file; QSize video; };
+        for (const Clip &clip : {Clip{"color_720x1280.mp4", {720, 1280}}, Clip{"color_3840x2160.mp4", {3840, 2160}},
+                                 Clip{"color_1920x804.mp4", {1920, 804}}, Clip{"color_160x90.mp4", {160, 90}}}) {
+            STEP(playAlone(QLatin1String(clip.file), clip.video));
+            QTest::qWait(500);   // an automatic Fit would have come by now
+            QVERIFY2(m_window->geometry() == mine,
+                     qPrintable(QStringLiteral("%1: the window kept the size the person gave it: now %2, given %3")
+                                    .arg(QLatin1String(clip.file), describe(m_window->geometry()), describe(mine))));
+            QCOMPARE(fitted.count(), 0);
+            const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+            if (m_rendering)
+                STEP(checkPictureDrawnAt(
+                    sizing::mpvPictureRect(clip.video, fb, m_window->player()->videoSourceHeight()), fb));
+        }
+        QVERIFY(!QSettings().contains(QStringLiteral("view/autoFit")));
+
+        // Ticked in the menu: on, saved, and the video showing is fitted.
+        menu->trigger();
+        QVERIFY(m_window->sizer()->autoFit());
+        QVERIFY(menu->isChecked());
+        QCOMPARE(QSettings().value(QStringLiteral("view/autoFit")).toBool(), true);
+        STEP(checkFittedAutomatically(fitted, 1, {160, 90}));   // the last one opened
     }
 
     // Each shape as it opens, with the automatic Fit on: the window fitted
@@ -1716,6 +1738,7 @@ private slots:
     {
         QFETCH(QString, file);
         QFETCH(QSize, video);
+        turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
@@ -1735,7 +1758,9 @@ private slots:
         STEP(fitAndCheckNoBars(video));
     }
 
-    // Restarts: the automatic Fit stays on, and the window comes back at
+    // Restarts: off at a first start, a video keeps the window's size, and
+    // it stays off after a restart. Turned on in the menu, it fits the
+    // video showing, and stays on after a restart: the window comes back at
     // the size the last video was fitted to, so the next one of that shape
     // keeps it; one of another shape is fitted. Turned off in the menu, it
     // stays off after a restart: the window comes back at the size the
@@ -1744,11 +1769,33 @@ private slots:
     void automaticFitAcrossRestarts()
     {
         STEP(openWindow(true));
+        QVERIFY2(!m_window->sizer()->autoFit(), "off at a first start");
         STEP(setUserGeometry());
+        const QRect given = m_window->geometry();
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+            QTest::qWait(500);
+            QCOMPARE(m_window->geometry(), given);
+            QCOMPARE(fitted.count(), 0);
+        }
+        cleanupWindow();   // quit
+
+        STEP(openWindow(true));
+        QVERIFY2(!m_window->sizer()->autoFit(), "still off after a restart, never turned on");
+        QVERIFY(!autoFitAction()->isChecked());
+        QCOMPARE(m_window->geometry(), given);
         sizing::FitResult fit;
         {
             QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
             STEP(playAlone(QStringLiteral("color_720x1280.mp4"), {720, 1280}));
+            QTest::qWait(500);
+            QCOMPARE(m_window->geometry(), given);
+            QCOMPARE(fitted.count(), 0);
+            // On, in the menu: the video showing is fitted at once.
+            autoFitAction()->trigger();
+            QVERIFY(m_window->sizer()->autoFit());
+            QVERIFY(autoFitAction()->isChecked());
             STEP(checkFittedAutomatically(fitted, 1, {720, 1280}));
             fit = m_window->sizer()->lastFit();
         }
@@ -1816,6 +1863,7 @@ private slots:
     // and the picture is scaled into it.
     void automaticFitTurnedOffKeepsTheSize()
     {
+        turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
@@ -1853,6 +1901,7 @@ private slots:
     // fitted.
     void automaticFitThroughAPlaylist()
     {
+        turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
@@ -2056,8 +2105,8 @@ private:
     }
 
     /// `asApp`: with the app's own defaults, as main.cpp starts it (the
-    /// automatic Fit as its setting says, on unless turned off; a file
-    /// opened alone brings its folder's files).
+    /// automatic Fit as its setting says, off until the person turns it on;
+    /// a file opened alone brings its folder's files).
     void openWindow(bool asApp = false)
     {
         m_window = std::make_unique<MainWindow>();
@@ -2208,6 +2257,14 @@ private:
         } else {
             QCOMPARE(restored, fit.geometry);
         }
+    }
+
+    /// The setting as the menu's "Fit Every Video Automatically" leaves it
+    /// when the person ticks it (MainWindow::setAutoFit()), for a test that
+    /// starts with it on.
+    static void turnAutoFitOnAsThePersonDid()
+    {
+        QSettings().setValue(QStringLiteral("view/autoFit"), true);
     }
 
     /// The menu's "Fit Every Video Automatically".

@@ -1,9 +1,15 @@
 name: Format playback
 
-# Proves the player plays the formats people actually have: FFmpeg makes ~50
-# short sample files (video in many containers and codecs, audio-only files,
-# and two controls that must fail), then the real app plays each one.
+# Proves the player plays the formats people actually have: FFmpeg makes
+# about 120 short sample files, and a few ready-made ones are copied
+# (tests/formats/samples: video in many containers and codecs, audio-only
+# files, and two controls that must fail), then the real app plays each one.
 # See tests/formats/README.md.
+#
+# On Ubuntu 26.04: its FFmpeg 8.0 and mpv 0.41 decode what the app's own
+# builds decode (the Mac's libmpv is built on FFmpeg 8.0; the Windows build's
+# on a newer FFmpeg): H.266 / VVC, APV, IAMF, which Ubuntu 24.04's FFmpeg 6.1
+# can't.
 #
 # Linux only, one job, about 2-3 minutes. The owner's rule for this
 # repository: no macOS or Windows runners (those runs are done on the owner's
@@ -38,11 +44,11 @@ concurrency:
 jobs:
   linux:
     name: Play formats on Linux
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 4
     env:
       APT_PACKAGES: >-
-        qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
+        qt6-base-dev libgl-dev libmpv-dev ninja-build
         xvfb xauth libgl1-mesa-dri ccache ffmpeg python3-pil
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 200M
@@ -67,9 +73,14 @@ jobs:
           echo "Runner image $ImageOS $ImageVersion, $(nproc) cores"
           echo "id=$ImageOS-$ImageVersion-$(echo "$APT_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
+      #
+      # Each cache is saved as soon as what it keeps is made (actions/cache/
+      # save), not at the end of the job: a first run on a new image, with
+      # nothing cached, may reach the job's time limit, and its packages and
+      # compiled code then still speed up the next run.
       - name: Restore the installed packages' snapshot
         id: snapshot
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/apt-snapshot
           key: apt-snapshot-formats-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
@@ -78,12 +89,13 @@ jobs:
       # them are cached, so apt only unpacks them. The key changes with the
       # package list (in this file) and with the install script.
       - name: Restore apt packages
+        id: debs
         if: steps.snapshot.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/apt-cache
-          key: apt-formats-ubuntu-24.04-${{ hashFiles('.github/workflows/formats.yml', 'scripts/ci/apt-install.sh') }}
-          restore-keys: apt-formats-ubuntu-24.04-
+          key: apt-formats-ubuntu-26.04-${{ hashFiles('.github/workflows/formats.yml', 'scripts/ci/apt-install.sh') }}
+          restore-keys: apt-formats-ubuntu-26.04-
 
       # From the snapshot when there is one; else from the cached lists and
       # .deb files alone when they cover the packages (no 'apt-get update',
@@ -94,12 +106,27 @@ jobs:
           APT_SNAPSHOT: '1'
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
+      - name: Save the installed packages' snapshot
+        if: steps.snapshot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt-snapshot
+          key: ${{ steps.snapshot.outputs.cache-primary-key }}
+
+      - name: Save apt packages
+        if: steps.snapshot.outputs.cache-hit != 'true' && steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt-cache
+          key: ${{ steps.debs.outputs.cache-primary-key }}
+
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        id: ccache
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-release-${{ github.sha }}
-          restore-keys: ccache-formats-release-
+          key: ccache-formats-u2604-release-${{ github.sha }}
+          restore-keys: ccache-formats-u2604-release-
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits); the step fails if either fails.
@@ -113,6 +140,13 @@ jobs:
           rc=0; wait "$gen" || rc=$?
           echo "== clips"; cat generate.log
           exit "$rc"
+
+      - name: Save compiler cache
+        if: always() && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # Software OpenGL (Mesa llvmpipe) on virtual displays: mpv needs
       # gpu-dumb-mode there or frames come out black. Four lanes play a

@@ -55,9 +55,11 @@ import subprocess
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-# Formats of the format test the app refuses on purpose (it says why).
-# None now: MIDI plays through the app's own synthesizer.
-NOT_OFFERED = set()
+# Formats of the format test the app refuses on purpose (it says why):
+# LC3 (Bluetooth LE Audio), which neither the Windows nor the Mac build's
+# FFmpeg can decode (it needs liblc3). MIDI plays through the app's own
+# synthesizer.
+NOT_OFFERED = {"lc3"}
 
 failures = []
 
@@ -107,7 +109,7 @@ ENGINES_CANT_PLAY = {
 # with the Mac's engine pins (packaging/macos/build-libmpv.sh) built on
 # Linux. The playlists and the CUE sheet played every song they name.
 PLAYED_ON_BOTH = set("""
-    3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 dff divx dsf dtshd
+    3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
     midi mjpeg mjpg mk3d mlp mp+ mp1 mp2v mp4v mpa mpc mpe mpeg mpp mpv mts
     nut obu oga ogm qt ra rmi rmvb roq s3m snd svi thd tod trp tts voc vp8

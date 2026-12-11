@@ -18,7 +18,8 @@ class QWidget;
 ///
 ///  1. Keep-size: with the automatic Fit off, nothing here resizes the window
 ///     on its own; mpv scales the picture to the video widget. With it on
-///     (setAutoFit(), as the app starts), each video is fitted as it starts,
+///     (setAutoFit(), when the person ticks it in the menu; off by default),
+///     each video is fitted as it starts,
 ///     as if the Fit button were pressed, but with the picture as stored:
 ///     only the button trims bars burnt into it.
 ///  2. fit() (the Fit button) makes the window the largest one whose video

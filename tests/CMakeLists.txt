@@ -109,6 +109,7 @@ vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no medi
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
+vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
@@ -723,10 +724,11 @@ if(VP_UI_TESTS)
 
     # tst_shipped: the app program as the owner gets it, with its shipped
     # defaults on (MainWindow::useAppDefaults(): biggest file first, a video
-    # brings its folder, every video fitted), which most other tests turn
-    # off. A folder, one video, a command line of several files; each video
-    # fitted with no bar and on screen; the person's size kept with the
-    # automatic Fit off; and the W key's Fit. It sees the window from
+    # brings its folder, the window keeps its size), which most other tests
+    # turn off. A folder, one video, a command line of several files; the
+    # person's size kept as videos change on a fresh install; each video
+    # fitted with no bar and on screen with the automatic Fit turned on,
+    # the size kept with it off again; and the W key's Fit. It sees the window from
     # outside: the app's log, mpv's IPC socket and the X server (libxcb), on
     # a smaller screen under openbox, as a desktop would. About 15 s, beside
     # the other tests.

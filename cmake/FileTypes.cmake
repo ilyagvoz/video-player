@@ -32,7 +32,7 @@ set(VP_VIDEO_EXTENSIONS
     trp ts tts vob vp8 vp9 vro webm wmv wtv y4m)
 set(VP_AUDIO_EXTENSIONS
     3ga aac ac3 adts aif aifc aiff alac amr ape au caf dff dsf dts dtshd
-    eac3 flac gsm m4a m4b m4r mka mlp mp+ mp1 mp2 mp3 mpa mpc mpp oga ogg
+    eac3 flac gsm iamf m4a m4b m4r mka mlp mp+ mp1 mp2 mp3 mpa mpc mpp oga ogg
     opus ra shn snd spx tak thd tta voc w64 wav weba wma wv
     mid midi kar rmi
     mod xm it s3m)
