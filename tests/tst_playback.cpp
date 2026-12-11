@@ -287,6 +287,26 @@ private slots:
         QCOMPARE(untaggedHdr10Filter(params, dolbyVision), filter);
     }
 
+    // mpv's format filter takes the HDR data from 0.38 on; older mpv
+    // refuses the colour filter, and 0.37 crashed after it.
+    void formatFilterTakesHdrData_data()
+    {
+        QTest::addColumn<QString>("version");
+        QTest::addColumn<bool>("takes");
+        QTest::newRow("Ubuntu 24.04") << QStringLiteral("mpv 0.37.0") << false;
+        QTest::newRow("older") << QStringLiteral("mpv 0.34.1") << false;
+        QTest::newRow("0.38") << QStringLiteral("mpv v0.38.0") << true;
+        QTest::newRow("a git build") << QStringLiteral("mpv v0.40.0-123-gabcdef12") << true;
+        QTest::newRow("a later 1.x") << QStringLiteral("mpv 1.2.0") << true;
+        QTest::newRow("unknown") << QString() << true;
+    }
+    void formatFilterTakesHdrData()
+    {
+        QFETCH(QString, version);
+        QFETCH(bool, takes);
+        QCOMPARE(playback::formatFilterTakesHdrData(version), takes);
+    }
+
     // The colour filter as one more entry of a file's filter list.
     void mpvFilterEntry_data()
     {

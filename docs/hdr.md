@@ -98,7 +98,12 @@ without it the Windows build's tone mapping assumed the brightest possible
 master and showed the clip too dark (white at L* 68 against 86 for the
 tagged file, colour difference 12.2, under Wine). `max_cll` and `max_fall`
 are new in libmpv 0.38, the first version that shows the change at all;
-older libmpv refuses the filter, which changes nothing on screen.
+older libmpv refuses the filter, which changes nothing on screen, and 0.37
+(Ubuntu 24.04) then freed the refused filter's settings twice when the next
+file started: the player crashed on Next from one such file to another. So
+the app sets no filter there (`playback::formatFilterTakesHdrData()`, from
+`mpv-version`; `tst_player`'s `untaggedHdrColoursLeftToAnMpvThatRefusesThem`
+plays such files one after another).
 
 The filter is set when the decoder's first report arrives, so the first
 picture or two may show the guessed colours. The app first asks mpv whether
