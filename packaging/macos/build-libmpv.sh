@@ -48,9 +48,16 @@ mkdir -p "$SRC"
 # the line ending in ^{}).
 FFMPEG_VER=8.0
 FFMPEG_SHA256=b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e
-MPV_VER=0.42.0
-MPV_SHA256=bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd
-LIBPLACEBO_VER=7.387.0   # mpv 0.42 needs 7.387 or newer
+# mpv comes from git, pinned to a commit, like libplacebo: the same mpv as
+# the Windows build's libmpv (mpv-winbuild-cmake, 2026-12-04), newer than
+# the 0.42.0 release. Its render API, which the app draws with, uses the
+# gpu-next renderer (libplacebo); 0.42.0's has only the old gpu renderer,
+# which ignores Dolby Vision, so profile 5 files (streaming services) came
+# out green and purple (docs/hdr.md). After a bump, put the new commit and
+# its `git describe` there.
+MPV_VER=0.42.0-248-g97f1d5071   # git describe
+MPV_COMMIT=97f1d50712d2f1256a6a99a5031a91ba9804e65b
+LIBPLACEBO_VER=7.387.0   # mpv needs 7.387 or newer
 LIBPLACEBO_COMMIT=275f7dea27924cdd34ab2e6c20e448b6bc4fab65   # tag v7.387.0
 LIBASS_VER=0.17.3
 LIBASS_SHA256=eae425da50f0015c21f7b3a9c7262a910f0218af469e22e2931462fed3c50959
@@ -374,18 +381,39 @@ build_libplacebo() {  # mpv's renderer
     stamp_set libplacebo "$id"
 }
 
+# The mpv source tree must be exactly $MPV_COMMIT, with nothing changed or
+# added (as for libplacebo: a commit id pins every file).
+check_mpv_src() {  # check_mpv_src <dir>: returns 1 on any mismatch
+    local dir="$1" head bad
+    head="$(git -C "$dir" rev-parse HEAD)"
+    if [[ "$head" != "$MPV_COMMIT" ]]; then
+        echo "error: mpv source is at commit $head, expected $MPV_COMMIT" >&2
+        return 1
+    fi
+    bad="$(git -C "$dir" status --porcelain --untracked-files=all | grep -vE '(^|/)__pycache__/|\.pyc$' || true)"
+    if [[ -n "$bad" ]]; then
+        echo "error: mpv source tree has local changes:" >&2
+        echo "$bad" >&2
+        return 1
+    fi
+    echo "mpv source: commit $head ($MPV_VER)"
+}
+
 build_mpv() {
-    local id; id="$(recipe "mpv-$MPV_VER-3" ffmpeg libass libplacebo)"
+    local id; id="$(recipe "mpv-$MPV_VER-$MPV_COMMIT-4" ffmpeg libass libplacebo)"
     stamp_ok mpv "$id" && return 0
-    fetch "https://github.com/mpv-player/mpv/archive/refs/tags/v$MPV_VER.tar.gz" "mpv-$MPV_VER.tar.gz" "$MPV_SHA256"
-    unpack "mpv-$MPV_VER.tar.gz" mpv
-    # mpv 0.42 bug: video/out/mac/view.swift uses MetalLayer, which exists
-    # only in builds with Vulkan (we use OpenGL). Guard that use like the
-    # other optional parts are guarded.
-    local view="$SRC/mpv/video/out/mac/view.swift"
-    if grep -q 'layer as? MetalLayer' "$view" && ! grep -q '^#if HAVE_VULKAN' "$view"; then
-        perl -0pi -e 's/(\n)(        if let metalLayer = layer as\? MetalLayer \{\n            return !metalLayer\.isOpaque\n        \}\n)/$1#if HAVE_VULKAN\n$2#endif\n/' "$view"
-        grep -q '^#if HAVE_VULKAN' "$view" || { echo "error: could not patch $view" >&2; exit 1; }
+    local dir="$SRC/mpv-git"
+    if [[ -d "$dir/.git" ]] && ! check_mpv_src "$dir"; then
+        echo "the kept mpv tree does not match the pin; fetching it again" >&2
+        rm -rf "${dir:?}"
+    fi
+    if [[ ! -d "$dir/.git" ]]; then
+        fresh_dir "$dir"
+        git -C "$dir" init --quiet
+        # GitHub serves any commit of the repository by its id.
+        git -C "$dir" fetch --quiet --depth 1 https://github.com/mpv-player/mpv.git "$MPV_COMMIT"
+        git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+        check_mpv_src "$dir" || { rm -rf "${dir:?}"; exit 1; }
     fi
     # libmpv is the one shared library; everything under it is static.
     # mpv's macOS code (needed for the OpenGL/VideoToolbox interop) is partly
@@ -393,7 +421,7 @@ build_mpv() {
     # The static C++ libraries (harfbuzz, libplacebo) need libc++.
     local saved_ldflags="$LDFLAGS"
     LDFLAGS="$LDFLAGS -lc++"
-    meson_build "$SRC/mpv" "$BUILD/mpv" \
+    meson_build "$dir" "$BUILD/mpv" \
         --default-library=shared \
         -Dlibmpv=true -Dcplayer=false \
         -Dgl=enabled -Dplain-gl=enabled -Dcocoa=enabled -Dgl-cocoa=enabled \
