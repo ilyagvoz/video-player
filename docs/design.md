@@ -153,8 +153,10 @@ Linux) keep the system's colours, so they read in light and dark mode.
   stops it and moves on to the next one.
 - **Drop target**: files or folders dropped on the panel are inserted where
   they are dropped. Folders are added recursively, media files only, in
-  natural order ("2" before "10"). Loose files of one drop go in that order
-  too, whichever file the drag started from.
+  natural order ("2" before "10"; as in Explorer and Finder, a name that
+  starts with a space or symbol, like "_Extras" or "[Bonus]", before one
+  that starts with a digit, and digits before letters). Loose files of one
+  drop go in that order too, whichever file the drag started from.
 - Footer hint, two lines: "Drop files or folders here to add" over "Drag to
   reorder · Delete removes". Empty list: "Drop files or folders here". A "·"
   is glued to the word before it (a no-break space), so a narrow panel never

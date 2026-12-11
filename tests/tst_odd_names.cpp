@@ -278,13 +278,13 @@ private slots:
         const QString root = QDir(m_root.path()).absolutePath();
 
         m_folder = root + QStringLiteral("/Café – 日本語 [1080p] #1 & 100% ; it's {x}");
-        // In the order a file manager lists them: a digit first, then by
-        // character, case and accents aside.
+        // In the order a file manager lists them: a space or a symbol
+        // first, then a digit, then letters, case and accents aside.
         const QList<QPair<QString, QString>> files{
-            {QStringLiteral("100% & 'quotes'; a=b.mp4"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral(" leading and trailing space .mp4"), QStringLiteral("clip_160x90.mp4")},
-            {QStringLiteral("%41%20 not encoded #hash.mp4"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral("-leading dash.mp4"), QStringLiteral("clip_160x90.mp4")},
+            {QStringLiteral("%41%20 not encoded #hash.mp4"), QStringLiteral("clip_160x90.mp4")},
+            {QStringLiteral("100% & 'quotes'; a=b.mp4"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral("Café – 日本語 [1080p] #1.mkv"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral("Élan vital.flac"), QStringLiteral("tone.flac")},
             {QStringLiteral("several.dots.in.name.v2.0.mp3"), QStringLiteral("tone.mp3")},

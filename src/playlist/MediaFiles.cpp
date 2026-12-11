@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <utility>
@@ -1017,6 +1018,110 @@ QChar sortLetter(QChar c)
     return c.toCaseFolded();
 }
 
+// Names sort as Explorer and Finder list them, by three kinds of
+// character: spaces, punctuation and symbols first, then numbers, then
+// letters (and all else). Windows' sort tables (CompareStringEx with
+// SORT_DIGITSASNUMBERS) and ICU's (which Finder's sort uses) agree on that:
+// "_Extras", "[Bonus]" and "(2019) Film" before "01 Intro", "Movie 2"
+// before "Movie2". Not the system's language, though: the order is the
+// same on every computer.
+//
+// Each character outside a number is one unit of naturalSortKey(), and
+// naturalCompare() compares the same units: a symbol's below every number,
+// a number's below every letter's.
+constexpr char32_t kSymbolUnit = 2;          // + the symbol's rank
+constexpr char32_t kNumberUnit = 0x10100;    // then the number's length and digits
+constexpr char32_t kLetterUnit = 0x10101;    // + the letter's sortLetter()
+
+// The symbols of ASCII and those common in names, in an order that keeps
+// every pair on which Explorer and Finder agree (each of "+<=>" after "(",
+// "[", "^" and "_", curly quotes before them, say); where they don't ("_"
+// is first in Finder, late in Explorer; "$" and "€" last in Finder, early
+// in Explorer), character code decides. Explorer passes over the hyphen,
+// the dashes and the apostrophe, so Finder alone places those. Measured
+// with Windows' sort tables (under Wine) and ICU's.
+constexpr char16_t kSymbolOrder[] =
+    u" _-\u2013\u2014!,.:;?\u00a1\u00bf\u00b7\u2026'\"#$%&()*/@[\\]^`{|}~\u2018\u2019\u201c\u201d+<=>"
+    u"\u00a3\u00a5\u00ab\u00bb\u00a7\u00a9\u00ae\u00b0\u00b6\u2022\u20ac\u2605\u266a\u2728";
+
+// A symbol's rank: control characters (in no file name one sees), then
+// the symbols above, then all others by their code (an arrow, an emoji).
+char32_t symbolRank(char16_t u)
+{
+    static const std::array<char32_t, 0x80> ascii = [] {
+        std::array<char32_t, 0x80> rank{};
+        for (char16_t c = 0; c < 0x80; ++c)
+            rank[c] = c < 0x20 ? c : 0x7f;   // control characters; letters and digits never ask
+        rank[0x7f] = 0x20;
+        for (size_t k = 0; k + 1 < std::size(kSymbolOrder); ++k) {
+            if (kSymbolOrder[k] < 0x80)
+                rank[kSymbolOrder[k]] = char32_t(0x21 + k);
+        }
+        return rank;
+    }();
+    if (u < 0x80)
+        return ascii[u];
+    const auto end = std::end(kSymbolOrder) - 1;
+    const auto found = std::find(std::begin(kSymbolOrder), end, u);
+    return found != end ? char32_t(0x21 + (found - std::begin(kSymbolOrder))) : 0x80 + char32_t(u);
+}
+
+bool isSymbolCategory(QChar::Category category)
+{
+    switch (category) {
+    case QChar::Separator_Space:
+    case QChar::Separator_Line:
+    case QChar::Separator_Paragraph:
+    case QChar::Other_Control:
+    case QChar::Punctuation_Connector:
+    case QChar::Punctuation_Dash:
+    case QChar::Punctuation_Open:
+    case QChar::Punctuation_Close:
+    case QChar::Punctuation_InitialQuote:
+    case QChar::Punctuation_FinalQuote:
+    case QChar::Punctuation_Other:
+    case QChar::Symbol_Math:
+    case QChar::Symbol_Currency:
+    case QChar::Symbol_Modifier:
+    case QChar::Symbol_Other:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Whether s[i] is a space, punctuation or a symbol. A character outside the
+// BMP (an emoji) is two UTF-16 units: either is looked up as the whole.
+bool isSymbolAt(const QString &s, qsizetype i)
+{
+    const QChar c = s.at(i);
+    if (c.isHighSurrogate() && i + 1 < s.size() && s.at(i + 1).isLowSurrogate())
+        return isSymbolCategory(QChar::category(QChar::surrogateToUcs4(c, s.at(i + 1))));
+    if (c.isLowSurrogate() && i > 0 && s.at(i - 1).isHighSurrogate())
+        return isSymbolCategory(QChar::category(QChar::surrogateToUcs4(s.at(i - 1), c)));
+    return isSymbolCategory(c.category());
+}
+
+// The unit that s[i], neither a digit nor a mark, sorts as.
+char32_t sortUnit(const QString &s, qsizetype i)
+{
+    const char16_t u = s.at(i).unicode();
+    if (u < 0x80) {   // most names: plain ASCII, where case folding only lowers A-Z
+        if (u >= u'A' && u <= u'Z')
+            return kLetterUnit + u + 32;
+        if (u >= u'a' && u <= u'z')
+            return kLetterUnit + u;
+        return kSymbolUnit + symbolRank(u);
+    }
+    const char16_t folded = sortLetter(s.at(i)).unicode();
+    if (!isSymbolAt(s, i))
+        return kLetterUnit + folded;
+    // "≠" sorts as "=", as its accent comes off; an ASCII letter or digit
+    // never stands for a symbol.
+    const bool asciiAlnum = folded < 0x80 && QChar(folded).isLetterOrNumber();
+    return kSymbolUnit + symbolRank(asciiAlnum ? u : folded);
+}
+
 } // namespace
 
 int naturalCompare(const QString &a, const QString &b)
@@ -1065,12 +1170,11 @@ int naturalCompare(const QString &a, const QString &b)
             j = ej;
             continue;
         }
-        if (da != db)   // a digit sorts before a letter or punctuation
-            return da ? -1 : 1;
-        const QChar ca = sortLetter(a.at(i));
-        const QChar cb = sortLetter(b.at(j));
-        if (ca != cb)
-            return ca.unicode() < cb.unicode() ? -1 : 1;
+        // A number sorts after a space or symbol, before a letter.
+        const char32_t ua = da ? kNumberUnit : sortUnit(a, i);
+        const char32_t ub = db ? kNumberUnit : sortUnit(b, j);
+        if (ua != ub)
+            return ua < ub ? -1 : 1;
         ++i;
         ++j;
     }
@@ -1094,15 +1198,16 @@ bool naturalLess(const QString &a, const QString &b)
 
 // The key is the name as naturalCompare() walks it, one token after another:
 //  - a mark (an accent written as a character of its own) gives nothing;
-//  - a run of digits gives 1, the number's length without its leading zeros
-//    (one digit at least), then each digit's value (0-9);
-//  - any other character gives its sortLetter() + 2.
+//  - a run of digits gives kNumberUnit, the number's length without its
+//    leading zeros (one digit at least), then each digit's value (0-9);
+//  - any other character gives its sortUnit(): a space or symbol's is below
+//    kNumberUnit, a letter's above it.
 // Keys equal up to a token start the same kind of token, so a number's
 // length meets the other number's length, a digit meets a digit, and a
-// number (1) comes before any letter (2 and up), as a digit comes before a
-// letter in naturalCompare(). A name whose tokens run out first is the
-// smaller, as there. Each unit is a char32_t, so a letter never meets a
-// number's marker or length by accident.
+// number comes after any symbol and before any letter, as in
+// naturalCompare(). A name whose tokens run out first is the smaller, as
+// there. Each unit is a char32_t, so a letter never meets a number's
+// marker or length by accident.
 std::u32string naturalSortKey(const QString &name)
 {
     std::u32string key;
@@ -1112,16 +1217,10 @@ std::u32string naturalSortKey(const QString &name)
     while (i < n) {
         const QChar c = name.at(i);
         const char16_t u = c.unicode();
-        // Most names are plain ASCII: no marks, digits 0-9, and case folding
-        // that only lowers A-Z (what sortLetter() gives for them).
+        // Most names are plain ASCII: no marks, and digits 0-9.
         const bool ascii = u < 0x80;
         const bool digit = ascii ? (u >= u'0' && u <= u'9') : c.isDigit();
         if (!ascii && !digit && isMark(c)) {
-            ++i;
-            continue;
-        }
-        if (ascii && !digit) {
-            key.push_back(char32_t(u >= u'A' && u <= u'Z' ? u + 32 : u) + 2);
             ++i;
             continue;
         }
@@ -1132,14 +1231,14 @@ std::u32string naturalSortKey(const QString &name)
             qsizetype start = i;
             while (start + 1 < end && name.at(start) == QLatin1Char('0'))
                 ++start;
-            key.push_back(1);
+            key.push_back(kNumberUnit);
             key.push_back(char32_t(end - start));
             for (qsizetype k = start; k < end; ++k)
                 key.push_back(char32_t(name.at(k).digitValue()));
             i = end;
             continue;
         }
-        key.push_back(char32_t(sortLetter(c).unicode()) + 2);
+        key.push_back(sortUnit(name, i));
         ++i;
     }
     return key;
