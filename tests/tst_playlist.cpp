@@ -555,6 +555,94 @@ private slots:
         }
     }
 
+    // A name that starts with a space or a symbol comes before one that
+    // starts with a digit, and a digit before a letter, as Explorer and
+    // Finder list them: Windows' own sort tables (CompareStringEx with
+    // SORT_DIGITSASNUMBERS) and ICU's (which Finder's sort uses) both put
+    // spaces, punctuation and symbols first. The player put digits first
+    // before (as Wine's own StrCmpLogicalW does, which real Windows
+    // doesn't). The same for a folder read from the disk, which sorts by
+    // naturalSortKey().
+    void namesStartingWithASymbolComeFirst()
+    {
+        const QStringList expected = {
+            " leading space.mp4", "_Extras.mp4",  "-leading dash.mp4",  "!Important.mp4",
+            "(2019) Film.mp4",    "[Bonus] Making of.mp4", "~tilde.mp4", "✨ Sparkle.mp4",
+            "\U0001F3AC Clapper.mp4", "01 Intro.mp4", "2 Two.mp4",   "10 Ten.mp4",
+            "Apple.mp4",          "Élan.mp4",  "Zebra.mp4",        "\U0001D400 bold.mp4",
+        };
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString &name : expected)
+            touch(dir.path(), name);
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), expected);
+    }
+
+    // Inside a name too: "Movie (2)" and "Movie 2" before "Movie2", and
+    // "always.dat" before "always2.dat" (as Windows 10 lists them: Wine's
+    // bug 49778). The space, "_", "-" and "." between them in Finder's
+    // order; Explorer agrees on all of these but the hyphen, which it
+    // passes over.
+    void symbolsInsideANameSortBeforeDigits()
+    {
+        const QStringList expected = {
+            "always.dat", "always2.dat",
+            "Movie (2).mkv", "Movie 2.mkv", "Movie_2.mkv", "Movie-2.mkv", "Movie.mkv", "Movie2.mkv", "Movie10.mkv",
+        };
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+    }
+
+    // Explorer and Finder each have an order of their own among the ASCII
+    // symbols, and differ on a third of the pairs ("_" is first in Finder,
+    // late in Explorer). The player's order keeps every pair the two agree
+    // on (each "+" "<" "=" ">" after "(" "[" "^" "_", say); where they
+    // differ it goes by character code. Hyphen and apostrophe are placed by
+    // Finder alone: Explorer passes over them.
+    void symbolOrderKeepsWhatExplorerAndFinderAgreeOn()
+    {
+        const QString order = QStringLiteral(" _-!,.:;?'\"#$%&()*/@[\\]^`{|}+<=>~");
+        QStringList expected;
+        for (const QChar c : order)
+            expected.append(QString(c) + QStringLiteral("x"));
+        QStringList shuffled = expected;
+        for (int round = 0; round < 20; ++round) {
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            QCOMPARE(shuffled, expected);
+        }
+        // Explorer's order (Windows' sort tables, hyphen and apostrophe
+        // aside) and Finder's (ICU's): the player agrees with each pair the
+        // two agree on.
+        const QString explorer = QStringLiteral(" !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>");
+        const QString finder = QStringLiteral(" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$");
+        int agreed = 0;
+        for (const QChar a : finder) {
+            for (const QChar b : finder) {
+                if (a == b)
+                    continue;
+                const bool inFinder = finder.indexOf(a) < finder.indexOf(b);
+                const bool known = explorer.contains(a) && explorer.contains(b);
+                if (known && (explorer.indexOf(a) < explorer.indexOf(b)) != inFinder)
+                    continue;
+                ++agreed;
+                QVERIFY2(media::naturalLess(QString(a) + "x", QString(b) + "x") == inFinder,
+                         qPrintable(QStringLiteral("\"%1\" and \"%2\"").arg(a).arg(b)));
+            }
+        }
+        QVERIFY(agreed > 600);
+    }
+
     // --- what counts as media -----------------------------------------------
 
     void mediaExtensions()
@@ -1636,11 +1724,15 @@ private slots:
         // names from the characters that decide it: digits (also Arabic-
         // Indic ones, which are digits too, and leading zeros), letters of
         // both cases, an accented letter as one character and as a letter
-        // and a mark, other scripts, a character outside the BMP (two
-        // UTF-16 units), punctuation, and a control character.
+        // and a mark, other scripts, characters outside the BMP (two
+        // UTF-16 units each: an emoji, which is a symbol, and a bold "A",
+        // which is a letter),
+        // punctuation and symbols (ASCII ones in an order of their own,
+        // others by code, "≠" as "="), and a control character.
         const QList<QString> parts = {
             "0", "1", "2", "9", "00", "a", "A", "b", "Z", "e", "\u00e9", "\u00c9", "\u0301", "\u0660",
             "\u0663", "\u0416", "\u0436", "\u8a71", "\U0001F600", " ", ".", "-", "_", "\x01", "~",
+            "(", "[", "+", "=", "'", "$", "\u2013", "\u2728", "\u2260", "\U0001D400", "\u037e",
         };
         QRandomGenerator random(20261209);
         const auto name = [&] {
