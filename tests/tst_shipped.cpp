@@ -212,10 +212,29 @@ public:
         return out;
     }
 
+    /// True if a window manager runs on the display (it names its window
+    /// in _NET_SUPPORTING_WM_CHECK on the root).
+    bool hasWindowManager()
+    {
+        auto *r = xcb_get_property_reply(
+            m_c, xcb_get_property(m_c, 0, screen()->root, atom("_NET_SUPPORTING_WM_CHECK"), XCB_ATOM_WINDOW, 0, 1),
+            nullptr);
+        const bool has = r && r->format == 32 && xcb_get_property_value_length(r) == 4;
+        free(r);
+        return has;
+    }
+
     /// As a person dragging the window's corner: a resize the window
-    /// manager carries out (_NET_MOVERESIZE_WINDOW, size only).
+    /// manager carries out (_NET_MOVERESIZE_WINDOW, size only), or, with
+    /// none on the display, the window's own size set directly.
     void resize(xcb_window_t w, QSize size)
     {
+        if (!hasWindowManager()) {
+            const uint32_t values[] = {uint32_t(size.width()), uint32_t(size.height())};
+            xcb_configure_window(m_c, w, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, values);
+            xcb_flush(m_c);
+            return;
+        }
         xcb_client_message_event_t ev{};
         ev.response_type = XCB_CLIENT_MESSAGE;
         ev.format = 32;
@@ -407,6 +426,11 @@ class TestShipped : public QObject
     Q_OBJECT
 
     QTemporaryDir m_dir;        // sample files, settings, sockets
+#ifdef VP_HAVE_XCB
+    // One connection for the whole run: also keeps a bare Xvfb (no window
+    // manager) from resetting when the app's own connections close.
+    std::unique_ptr<X11> m_x;
+#endif
     QString m_settings;          // VP_SETTINGS_DIR of the current test
     QString m_key;               // VP_INSTANCE_KEY of the current test
     int m_sockets = 0;
@@ -519,6 +543,10 @@ class TestShipped : public QObject
 private slots:
     void initTestCase()
     {
+#ifdef VP_HAVE_XCB
+        if (!qEnvironmentVariableIsEmpty("DISPLAY"))
+            m_x = std::make_unique<X11>();
+#endif
         QVERIFY2(QFileInfo(kApp).isExecutable(), qPrintable(kApp));
         QVERIFY(m_dir.isValid());
         QVERIFY(QDir().mkpath(folder()));
@@ -620,9 +648,10 @@ private slots:
 #ifndef VP_HAVE_XCB
         QSKIP("Needs X11 (libxcb) to see the window from outside");
 #else
-        X11 x;
-        if (!x.ok())
-            QSKIP("No X display");
+        if (qEnvironmentVariableIsEmpty("DISPLAY"))
+            QSKIP("No X display (DISPLAY is not set)");
+        X11 &x = *m_x;
+        QVERIFY2(x.ok(), "Can't connect to the X display in DISPLAY");
         auto app = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"),
                           shape("color_1920x804.mp4.d/color_1920x804.mp4")}, true);
         Picture pic;
@@ -669,9 +698,10 @@ private slots:
 #ifndef VP_HAVE_XCB
         QSKIP("Needs X11 (libxcb) to see the window from outside");
 #else
-        X11 x;
-        if (!x.ok())
-            QSKIP("No X display");
+        if (qEnvironmentVariableIsEmpty("DISPLAY"))
+            QSKIP("No X display (DISPLAY is not set)");
+        X11 &x = *m_x;
+        QVERIFY2(x.ok(), "Can't connect to the X display in DISPLAY");
         const QSize mine(900, 500);
         writeSettings("[view]\nautoFit=false\n\n[window]\nversion=1\nx=120\ny=100\nwidth=900\nheight=500\n"
                       "maximized=false\n");

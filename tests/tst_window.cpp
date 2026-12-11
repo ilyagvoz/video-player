@@ -2338,10 +2338,11 @@ private slots:
         QTemporaryDir dir;
         const auto make = [&](const QString &name, qint64 extra) {
             const QString path = dir.filePath(name);
-            QFile::copy(data("clip_30s.mp4"), path);
+            if (!QFile::copy(data("clip_30s.mp4"), path))
+                return false;
             QFile f(path);
             f.setPermissions(f.permissions() | QFile::WriteUser);
-            return f.resize(f.size() + extra);   // zeros at the end do no harm
+            return extra == 0 || f.resize(f.size() + extra);   // zeros at the end do no harm
         };
         const QStringList bySize = {"Movie.mp4", "Trailer.mp4", "Making of.mp4"};
         const QStringList sameSize = {" leading space.mp4", "_Extras.mp4", "3 Bonus.mp4", "Ep 2.mp4", "ep 3.mp4",
