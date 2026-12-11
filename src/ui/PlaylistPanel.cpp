@@ -15,6 +15,7 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QPainter>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QStyledItemDelegate>
 #include <QToolButton>
@@ -22,8 +23,46 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <iterator>
+#include <optional>
 
 namespace {
+
+/// What the list's own keys do while it has the keyboard.
+enum class ListCommand { Play, Remove, MoveUp, MoveDown };
+
+struct ListKey
+{
+    ListCommand command;
+    QKeyCombination key;
+    bool anyModifiers;   // false: exactly the modifiers named
+};
+
+// The list's own keys: one table for what they do (keyPressEvent,
+// isListKey) and for the Keyboard Shortcuts list (PlaylistView::keyHelp),
+// so the list names every one. Alt+Up and Alt+Down (Option on a Mac) move
+// the chosen rows, as a drag does with the mouse; no window key uses them.
+constexpr ListKey listKeys[] = {
+    {ListCommand::Play, QKeyCombination(Qt::Key_Return), true},
+    {ListCommand::Play, QKeyCombination(Qt::Key_Enter), true},
+    {ListCommand::Remove, QKeyCombination(Qt::Key_Delete), true},
+    {ListCommand::Remove, QKeyCombination(Qt::Key_Backspace), true},
+    {ListCommand::MoveUp, Qt::ALT | Qt::Key_Up, false},
+    {ListCommand::MoveDown, Qt::ALT | Qt::Key_Down, false},
+};
+
+// The keys that walk the list (QListView's own), besides Up and Down.
+constexpr Qt::Key walkKeys[] = {Qt::Key_Home, Qt::Key_End, Qt::Key_PageUp, Qt::Key_PageDown};
+
+std::optional<ListCommand> commandFor(const QKeyEvent *event)
+{
+    const Qt::KeyboardModifiers modifiers = event->modifiers() & ~Qt::KeypadModifier;
+    for (const ListKey &k : listKeys) {
+        if (k.key.key() == event->key() && (k.anyModifiers || k.key.keyboardModifiers() == modifiers))
+            return k.command;
+    }
+    return std::nullopt;
+}
 
 /// `arrows`: whether plain Up and Down belong to the list.
 bool isListKey(const QKeyEvent *key, bool arrows)
@@ -32,22 +71,11 @@ bool isListKey(const QKeyEvent *key, bool arrows)
     // screen); Shift still extends the selection.
     if (key->modifiers() & (Qt::AltModifier | Qt::ControlModifier | Qt::MetaModifier))
         return false;
-    switch (key->key()) {
-    case Qt::Key_Up:
-    case Qt::Key_Down:
+    if (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)
         return arrows || (key->modifiers() & Qt::ShiftModifier);
-    case Qt::Key_Home:
-    case Qt::Key_End:
-    case Qt::Key_PageUp:
-    case Qt::Key_PageDown:
-    case Qt::Key_Delete:
-    case Qt::Key_Backspace:
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
+    if (std::find(std::begin(walkKeys), std::end(walkKeys), key->key()) != std::end(walkKeys))
         return true;
-    default:
-        return false;
-    }
+    return commandFor(key).has_value();   // Return, Enter, Delete, Backspace
 }
 
 QStringList localPaths(const QMimeData *mime)
@@ -254,32 +282,60 @@ void PlaylistView::moveSelected(int by)
 
 void PlaylistView::keyPressEvent(QKeyEvent *event)
 {
-    // Alt+Up and Alt+Down (Option on a Mac) move the chosen rows, as a drag
-    // does with the mouse. No window key uses them.
-    if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)
-        && (event->modifiers() & ~Qt::KeypadModifier) == Qt::AltModifier) {
-        moveSelected(event->key() == Qt::Key_Up ? -1 : 1);
-        event->accept();
+    const std::optional<ListCommand> command = commandFor(event);
+    if (!command) {
+        QListView::keyPressEvent(event);
         return;
     }
-    switch (event->key()) {
-    case Qt::Key_Delete:
-    case Qt::Key_Backspace: {
+    switch (*command) {
+    case ListCommand::MoveUp:
+        moveSelected(-1);
+        break;
+    case ListCommand::MoveDown:
+        moveSelected(1);
+        break;
+    case ListCommand::Remove: {
         const QList<int> rows = selectedRows();
         if (!rows.isEmpty())
             emit removeRequested(rows);
-        event->accept();
-        return;
+        break;
     }
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
+    case ListCommand::Play:
         if (currentIndex().isValid())
             emit playRequested(currentIndex().row());
-        event->accept();
-        return;
-    default:
-        QListView::keyPressEvent(event);
+        break;
     }
+    event->accept();
+}
+
+QList<PlaylistView::KeyHelp> PlaylistView::keyHelp()
+{
+    const auto keysOf = [](ListCommand command) {
+        QList<QKeySequence> keys;
+        for (const ListKey &k : listKeys) {
+            if (k.command == command)
+                keys.append(QKeySequence(k.key));
+        }
+        return keys;
+    };
+    QList<KeyHelp> help = {
+        {tr("Play the chosen file"), keysOf(ListCommand::Play)},
+        {tr("Remove the chosen files"), keysOf(ListCommand::Remove)},
+        {tr("Move the chosen files up"), keysOf(ListCommand::MoveUp)},
+        {tr("Move the chosen files down"), keysOf(ListCommand::MoveDown)},
+    };
+    // What the list does itself with the keys isListKey gives it.
+    QList<QKeySequence> walk = {QKeySequence(Qt::Key_Up), QKeySequence(Qt::Key_Down)};
+    for (Qt::Key key : walkKeys)
+        walk.append(QKeySequence(key));
+    help.append({tr("Choose a file (after Tab into the list)"), walk});
+    help.append({tr("Choose more files"),
+                 {QKeySequence(Qt::SHIFT | Qt::Key_Up), QKeySequence(Qt::SHIFT | Qt::Key_Down)}});
+#ifndef Q_OS_MACOS
+    // A Mac's keyboard has no Menu key.
+    help.append({tr("The chosen file's menu (Play, Remove)"), {QKeySequence(Qt::Key_Menu)}});
+#endif
+    return help;
 }
 
 void PlaylistView::contextMenuEvent(QContextMenuEvent *event)
@@ -297,20 +353,44 @@ void PlaylistView::contextMenuEvent(QContextMenuEvent *event)
         // The Menu key: the chosen rows.
         row = currentIndex();
     }
-    const QList<int> rows = selectedRows();
-    if (!row.isValid() || rows.isEmpty()) {
+    const QModelIndexList chosen = selectionModel()->selectedRows();
+    if (!row.isValid() || chosen.isEmpty()) {
         event->ignore();
         return;
     }
+    // The menu stays open as long as the person reads it, and the list can
+    // change meanwhile: a folder still being read sorts its later files in
+    // (biggest first), and the rows move. Plain row numbers would then play
+    // or remove another file (the check of #252 saw Remove take out the
+    // playing file). Persistent indexes follow each file. If the file
+    // clicked has gone, the menu does nothing; other chosen files that have
+    // gone are left out.
+    const QPersistentModelIndex clicked(row);
+    QList<QPersistentModelIndex> files;
+    for (const QModelIndex &index : chosen)
+        files.append(QPersistentModelIndex(index));
     auto *menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("PlaylistRowMenu"));
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    const int playRow = row.row();
-    QAction *play = menu->addAction(tr("Play"), this, [this, playRow] { emit playRequested(playRow); });
+    QAction *play = menu->addAction(tr("Play"), this, [this, clicked] {
+        if (clicked.isValid())
+            emit playRequested(clicked.row());
+    });
     play->setObjectName(QStringLiteral("PlaylistRowPlay"));
-    QAction *remove = menu->addAction(rows.size() == 1 ? tr("Remove from Playlist")
-                                                       : tr("Remove %1 Files from Playlist").arg(rows.size()),
-                                      this, [this, rows] { emit removeRequested(rows); });
+    QAction *remove = menu->addAction(files.size() == 1 ? tr("Remove from Playlist")
+                                                        : tr("Remove %1 Files from Playlist").arg(files.size()),
+                                      this, [this, clicked, files] {
+        if (!clicked.isValid())
+            return;   // the file clicked has gone: the menu was about it
+        QList<int> rows;
+        for (const QPersistentModelIndex &file : files) {
+            if (file.isValid())
+                rows.append(file.row());
+        }
+        std::sort(rows.begin(), rows.end());
+        if (!rows.isEmpty())
+            emit removeRequested(rows);
+    });
     remove->setObjectName(QStringLiteral("PlaylistRowRemove"));
     // The key that does the same, as the window's menu shows its keys: the
     // Mac's delete key is Backspace.

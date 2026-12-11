@@ -660,6 +660,16 @@ void MainWindow::showKeyboardShortcuts()
     row(tr("Click the video"), tr("Play/Pause"));
     row(tr("Double-click the video"), tr("Fullscreen"));
     row(tr("Mouse wheel over the video"), tr("Volume"));
+    // The playlist's own keys, while it has the keyboard (a click in it,
+    // or Tab), from the table that drives them.
+    rows += QStringLiteral("<tr><td colspan=\"2\" style=\"padding-top:8px\"><b>%1</b></td></tr>")
+                .arg(tr("In the playlist").toHtmlEscaped());
+    for (const PlaylistView::KeyHelp &help : PlaylistView::keyHelp()) {
+        QStringList keys;
+        for (const QKeySequence &key : help.keys)
+            keys.append(key.toString(QKeySequence::NativeText));
+        row(help.what, keys.join(QStringLiteral(", ")));
+    }
 
     auto *box = new QMessageBox(QMessageBox::NoIcon, tr("Keyboard Shortcuts"),
                                 QStringLiteral("<table>%1</table>").arg(rows), QMessageBox::Close, this);

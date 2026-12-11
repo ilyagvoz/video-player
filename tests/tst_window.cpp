@@ -209,6 +209,26 @@ QStringList names(const Playlist *p)
     return out;
 }
 
+/// Right-clicks the playlist row `row` and returns the menu that opens.
+QMenu *rightClickRow(PlaylistView *view, int row)
+{
+    const QPoint pos = view->visualRect(view->model()->index(row, 0)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view->viewport()->mapToGlobal(pos));
+    QApplication::sendEvent(view->viewport(), &event);
+    QMenu *menu = nullptr;
+    QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); }, 2000);
+    return menu;
+}
+
+QAction *menuAction(QMenu *menu, const char *name)
+{
+    for (QAction *a : menu->actions()) {
+        if (a->objectName() == QLatin1String(name))
+            return a;
+    }
+    return nullptr;
+}
+
 /// Plays the person at the app's own Open Files or Add to Playlist window,
 /// as it shows on Linux (Qt's own dialog: Windows and macOS show the
 /// system's, which no test can drive). Once the window is up, it goes to
@@ -1480,6 +1500,65 @@ private slots:
         QVERIFY2(hint->text().contains(QStringLiteral("Double-click")), qPrintable(hint->text()));
     }
 
+    void rowMenuActsOnTheClickedFileWhenTheListChanges()
+    {
+        // The check of #252: the row menu kept plain row numbers, and the
+        // list can change while the menu is open (a big folder's later batch
+        // sorts in, biggest first). Remove then took out the playing file,
+        // not the one clicked. The menu acts on the file clicked, wherever
+        // it has moved, and on nothing once that file is gone.
+        // Sizes: seek_longgop > clip_30s > chirp_30s > clip_160x90.
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}));
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 0);
+
+        // Remove, after a bigger file sorted in above the clicked one.
+        QMenu *menu = rightClickRow(view, 1);   // clip_160x90
+        QVERIFY(menu);
+        m_window->addFiles({data("seek_longgop.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        QVERIFY(menu->isVisible());
+        menuAction(menu, "PlaylistRowRemove")->trigger();
+        menu->close();
+        QTRY_COMPARE(names(m_window->playlist()), QStringList({"seek_longgop.mp4", "clip_30s.mp4"}));
+
+        // Play, after a file sorted in above the clicked one.
+        m_window->addFiles({data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        const int playing = m_window->playlist()->currentIndex();
+        menu = rightClickRow(view, 2);   // clip_160x90
+        QVERIFY(menu);
+        m_window->addFiles({data("chirp_30s.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "chirp_30s.mp4", "clip_160x90.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), playing);
+        menuAction(menu, "PlaylistRowPlay")->trigger();
+        menu->close();
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 3);
+
+        // The clicked file is gone before the menu is used: it does nothing.
+        menu = rightClickRow(view, 2);   // chirp_30s
+        QVERIFY(menu);
+        m_window->playlist()->remove({2});
+        const QStringList left = names(m_window->playlist());
+        QCOMPARE(left, QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        const int current = m_window->playlist()->currentIndex();
+        menuAction(menu, "PlaylistRowRemove")->trigger();
+        menuAction(menu, "PlaylistRowPlay")->trigger();
+        menu->close();
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), left);
+        QCOMPARE(m_window->playlist()->currentIndex(), current);
+    }
+
     void keyboardShortcutsListEveryKey()
     {
         // The first-use walk of 11 December pressed Up for louder and got the
@@ -1533,6 +1612,23 @@ private slots:
         QVERIFY(text.contains(QStringLiteral("Previous file")));
         QVERIFY(text.contains(QStringLiteral("Back to the start, or the previous file")));
         QVERIFY(text.contains(QStringLiteral("Mouse wheel")));
+        // The playlist's own keys too (the check of #252 found them left
+        // out): every key of its table, and by name the ones it acts on.
+        QVERIFY(text.contains(QStringLiteral("In the playlist")));
+        for (const PlaylistView::KeyHelp &help : PlaylistView::keyHelp()) {
+            QVERIFY2(text.contains(help.what.toHtmlEscaped()), qPrintable(help.what));
+            QVERIFY(!help.keys.isEmpty());
+            for (const QKeySequence &key : help.keys) {
+                const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+                QVERIFY2(text.contains(shown), qPrintable(help.what + QStringLiteral(": ") + shown));
+            }
+        }
+        for (const QKeySequence &key : {QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace),
+                                        QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter),
+                                        QKeySequence(Qt::ALT | Qt::Key_Up), QKeySequence(Qt::ALT | Qt::Key_Down)}) {
+            const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+            QVERIFY2(text.contains(shown), qPrintable(shown));
+        }
 
         // Asked again: the same list, not a second one.
         keys->trigger();
