@@ -1,5 +1,18 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# On Windows, <windows.h> defines `near` and `far` as empty words, and the
+# tests see it through Qt's OpenGL headers (qopengl.h, behind QOpenGLWidget
+# and the player's video widget). A test that names a variable `near` then
+# builds on Linux and macOS but not on Windows, where the owner's PC build
+# (scripts/local/build-windows.ps1) builds every test before it makes the
+# installer: it stopped there once (tst_window, "expected unqualified-id").
+# Elsewhere the tests get the same two empty words, so Linux CI fails such
+# a name at once. The app's own code (src/) is built without them: files
+# there that leave <windows.h> out on purpose may use these names.
+if(NOT WIN32)
+    add_compile_definitions(near= far=)
+endif()
+
 # Sample media used by the tests (a few KB each, generated with ffmpeg; see
 # tests/data/README.md).
 set(VP_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")

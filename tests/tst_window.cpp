@@ -4069,7 +4069,7 @@ private slots:
                 return std::clamp(slider->valueAt(at(f).x()), slider->minimum(), slider->maximum());
             };
             // Within a pixel's worth of value.
-            const int near = std::max(1, (slider->maximum() - slider->minimum()) / std::max(1, slider->width() - 20));
+            const int slack = std::max(1, (slider->maximum() - slider->minimum()) / std::max(1, slider->width() - 20));
             QTest::mousePress(window, Qt::LeftButton, {}, inWindow(from));
             QVERIFY2(slider->isSliderDown(), what.constData());
             for (qsizetype i = 0; i < to.size(); ++i) {
@@ -4078,14 +4078,14 @@ private slots:
                 QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
                 QVERIFY2(slider->isVisible() && slider->isSliderDown(), step.constData());
                 QTest::mouseMove(window, inWindow(to.at(i)));
-                QVERIFY2(std::abs(slider->sliderPosition() - expected(to.at(i))) <= near,
+                QVERIFY2(std::abs(slider->sliderPosition() - expected(to.at(i))) <= slack,
                          qPrintable(QString::fromUtf8(step) + QStringLiteral(": at %1, wanted %2")
                                                                    .arg(slider->sliderPosition())
                                                                    .arg(expected(to.at(i)))));
             }
             QTest::mouseRelease(window, Qt::LeftButton, {}, inWindow(to.last()));
             QVERIFY2(!slider->isSliderDown(), what.constData());
-            QVERIFY2(std::abs(slider->value() - expected(to.last())) <= near,
+            QVERIFY2(std::abs(slider->value() - expected(to.last())) <= slack,
                      qPrintable(QString::fromUtf8(what) + QStringLiteral(": let go at %1, wanted %2")
                                                               .arg(slider->value())
                                                               .arg(expected(to.last()))));
