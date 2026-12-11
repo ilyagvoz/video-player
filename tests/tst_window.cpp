@@ -2330,8 +2330,9 @@ private slots:
     // (useAppDefaults(), what main.cpp calls): biggest first, files of the
     // same size in a file manager's order, whatever order the drag brought
     // them in. A drop while one plays sorts the new files in, and the same
-    // one plays on. (tst_shipped checks the same for a folder and a command
-    // line in the app program itself.)
+    // one plays on. Several files picked in the Open dialog play in the
+    // same order. (tst_shipped checks a folder and a command line in the
+    // app program itself.)
     void droppedFilesAsShippedPlayBiggestFirst()
     {
         QTemporaryDir dir;
@@ -2343,14 +2344,15 @@ private slots:
             return f.resize(f.size() + extra);   // zeros at the end do no harm
         };
         const QStringList bySize = {"Movie.mp4", "Trailer.mp4", "Making of.mp4"};
-        const QStringList sameSize = {" leading space.mp4", "_Extras.mp4", "Ep 2.mp4", "ep 3.mp4", "Ep 10.mp4"};
+        const QStringList sameSize = {" leading space.mp4", "_Extras.mp4", "3 Bonus.mp4", "Ep 2.mp4", "ep 3.mp4",
+                                       "Ep 10.mp4"};
         QVERIFY(make(bySize[0], 3 << 20) && make(bySize[1], 2 << 20) && make(bySize[2], 1 << 20));
         for (const QString &name : sameSize)
             QVERIFY(make(name, 0));
         m_window->useAppDefaults();
         // As Explorer hands them over when "Ep 10" is the file grabbed.
-        const QStringList dropped = {"Ep 10.mp4", "Making of.mp4", "ep 3.mp4", "_Extras.mp4", "Movie.mp4",
-                                     " leading space.mp4", "Ep 2.mp4", "Trailer.mp4"};
+        const QStringList dropped = {"Ep 10.mp4", "Making of.mp4", "3 Bonus.mp4", "ep 3.mp4", "_Extras.mp4",
+                                     "Movie.mp4", " leading space.mp4", "Ep 2.mp4", "Trailer.mp4"};
         QStringList paths;
         for (const QString &name : dropped)
             paths << dir.filePath(name);
@@ -2368,6 +2370,12 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), all, 10000);
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), bySize[0]);
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
+
+        // The same files picked together in the Open dialog (which hands
+        // them over in an order of its own): a new list in the same order.
+        m_window->openDropped(paths);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), bySize + sameSize, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), bySize[0], 10000);
         m_window->player()->stop();   // lets go of the file, so the folder can be deleted
         m_window.reset();
     }

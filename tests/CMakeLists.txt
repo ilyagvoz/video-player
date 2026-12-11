@@ -407,6 +407,10 @@ endif()
 #   tst_launch       the app program itself: files given at launch play in
 #                    order; a later start hands its files to the open window
 #                    and ends; a crash leaves nothing that blocks a start
+#   tst_shipped      the app program as shipped, with its own defaults on
+#                    (biggest file first, folder fill, every video fitted):
+#                    a folder, one video, a command line; Fit and the kept
+#                    size, seen from outside (log, mpv's IPC, X server)
 if(VP_UI_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test Widgets)
     foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names tst_access
