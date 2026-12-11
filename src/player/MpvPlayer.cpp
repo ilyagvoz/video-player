@@ -1355,12 +1355,15 @@ void MpvPlayer::startSeek(double target, bool exact)
 
 bool MpvPlayer::mpvHoldsTheEnd() const
 {
+    if (m_endBySeek)
+        return true;   // on the last frame, paused, after a seek there
     int eof = 0;
     return mpv_get_property(m_mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0 && eof;
 }
 
 void MpvPlayer::sendSeek(double target, bool exact)
 {
+    m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
     if (exact)
@@ -1451,6 +1454,15 @@ void MpvPlayer::endSeek(bool landed)
     m_seeking = false;
     m_seekWatchdog->stop();
     m_seekCheck->stop();
+    // Paused, an exact seek to the end of a file whose end is held stops on
+    // its last frame, and mpv doesn't call that the end: paused there before
+    // the end and skipping past it, or back from the end and at once past it
+    // again. Nothing is left to play, as at the end mpv holds: the list has
+    // finished, so a file added then plays, and Previous goes back a file
+    // (tst_window pausedSkipPastTheEndFinishesTheList, seekingPastTheEndHolds).
+    // Playing, mpv goes on to its end, and holds it.
+    const bool endLanded = landed && m_seekExact && !m_seekPending && m_paused && m_holdAtEnd && m_duration > 0
+                           && !m_durationEstimated && m_seekTarget >= m_duration;
     // Paused on sound alone, mpv's time reads short of an exact seek that
     // landed (see m_seekHeld): the place is the target. One that landed
     // late (no more retries above) is where mpv says.
@@ -1468,6 +1480,11 @@ void MpvPlayer::endSeek(bool landed)
     }
     if (!m_seeking)
         emit positionChanged(position());
+    if (endLanded && !m_atEnd && !m_endBySeek) {
+        qCDebug(lcSeek, "[%05lld] paused at the end: held there", seekLogClock());
+        m_endBySeek = true;
+        emit reachedEnd();
+    }
 }
 
 void MpvPlayer::checkLength()
@@ -1771,6 +1788,7 @@ void MpvPlayer::resetSeeking()
     m_resumeHeld = false;
     m_checkNextTime = false;
     m_seekWaitsForFirstPicture = false;
+    m_endBySeek = false;
 }
 
 void MpvPlayer::setVolume(double volume)
@@ -2053,6 +2071,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // idle, or held at the end of the one before, and a file added in
         // that moment would take over instead of joining the list.
         m_atEnd = false;
+        m_endBySeek = false;
         if (m_idle) {
             m_idle = false;
             emit idleChanged(false);
@@ -2175,6 +2194,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 m_seekHeld = false;
                 m_resumeHeld = true;
             }
+            // Playing again from the last frame a seek stopped on: mpv
+            // plays to its end, and says so (eof-reached).
+            if (!v)
+                m_endBySeek = false;
             emit pausedChanged(v);
         }
         break;

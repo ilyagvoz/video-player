@@ -90,8 +90,9 @@ public:
     /// asked for again: mpv may report a file's end some time after it.
     bool isStarting() const { return m_starting; }
     /// The file played to its end and is held there, paused on its last
-    /// frame (only with setHoldAtEnd(true); mpv's eof-reached).
-    bool isAtEnd() const { return m_atEnd; }
+    /// frame (only with setHoldAtEnd(true); mpv's eof-reached), or, paused,
+    /// a seek to its end landed there (m_endBySeek).
+    bool isAtEnd() const { return m_atEnd || m_endBySeek; }
     /// Seconds, 0 if unknown. Where the file's own header is wrong, the
     /// length counted from its frames (VBR MP3 without a length header) or
     /// estimated from its bitrate (an AVI that claims years), see
@@ -483,6 +484,12 @@ private:
     bool m_paused = false;
     bool m_idle = true;
     bool m_atEnd = false;
+    // Paused, with the end held (setHoldAtEnd()), an exact seek to the
+    // file's end landed: mpv stops on the last frame without calling it the
+    // end (eof-reached stays off until it plays again), but there is nothing
+    // left to play, as at the end it holds. Until the next seek, file, or
+    // Play.
+    bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
     double m_duration = 0.0;

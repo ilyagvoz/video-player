@@ -115,13 +115,13 @@ ControlBar::ControlBar(QWidget *parent)
     connect(m_seek, &QSlider::sliderPressed, this, [this] { m_seekDragged = false; });
     connect(m_seek, &QSlider::sliderMoved, this, [this](int ms) {
         m_seekDragged = true;
-        m_position = ms / 1000.0;
+        m_position = seekBarSeconds(ms);
         updateTime();
-        emit seekRequested(ms / 1000.0, false);
+        emit seekRequested(m_position, false);
     });
     connect(m_seek, &QSlider::sliderReleased, this, [this] {
         if (m_seekDragged)
-            emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
+            emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
         m_seekDragged = false;
     });
     connect(m_seek, &QSlider::actionTriggered, this, [this](int action) {
@@ -129,7 +129,7 @@ ControlBar::ControlBar(QWidget *parent)
         // on the focused bar (Home, End, Page Up, Page Down), or a screen
         // reader setting its value: the handle is where it is to go.
         if (action != QAbstractSlider::SliderNoAction && !m_seek->isSliderDown())
-            emit seekRequested(m_seek->sliderPosition() / 1000.0, true);
+            emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
     });
 
     m_volume->setObjectName(QStringLiteral("VolumeSlider"));
@@ -281,6 +281,19 @@ void ControlBar::setDuration(double seconds)
     m_seek->setRange(0, maxMs);
     m_seek->setEnabled(maxMs > 0);
     updateTime();
+}
+
+double ControlBar::seekBarSeconds(int ms) const
+{
+    // The bar counts whole milliseconds, and most films don't last a whole
+    // number of them (211 frames at 30 a second last 7.0333 s): its right
+    // end, 7033, would ask for a place just short of the end. Paused there,
+    // or held on the last frame once the list has played, mpv stops on the
+    // last frame without calling it the end, and the list would no longer
+    // count as finished (tst_window seekBarToTheEndFinishesTheList).
+    if (m_duration > 0 && ms >= m_seek->maximum())
+        return m_duration;
+    return ms / 1000.0;
 }
 
 void ControlBar::setPosition(double seconds)

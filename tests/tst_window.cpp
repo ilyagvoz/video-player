@@ -782,7 +782,9 @@ private slots:
 
         // Back, and forward past the end again before mpv has made the step
         // back (mpv still holds the end): forward, the last one asked for,
-        // is not dropped; the picture ends up on the last frame.
+        // is not dropped; the picture ends up on the last frame. mpv,
+        // paused there, doesn't call that the end, but the list has
+        // finished all the same: a file dropped then plays at once.
         QTest::keyClick(m_window.get(), Qt::Key_Left);
         QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);
         QTest::qWait(600);   // the held key's exact seek follows its keyframe seek (MainWindow::seekBy())
@@ -790,6 +792,102 @@ private slots:
                                   qPrintable(QStringLiteral("back and forward past the end stopped at %1 s")
                                                  .arg(player->position())),
                                   5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isAtEnd(),
+                                  qPrintable(QStringLiteral("back and forward past the end: not at the end, at %1 s")
+                                                 .arg(player->position())),
+                                  3000);
+        drop(m_window.get(), {data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
+    // After the last file of the list, held at its end, the seek bar taken
+    // to its right end (End on the bar, or dragged all the way): the list
+    // stays finished. The bar counts whole milliseconds, and this clip,
+    // like most films, doesn't last a whole number of them (211 frames at
+    // 30 a second: 7.0333 s): its right end asked for 7.033 s, and mpv,
+    // paused, stopped on the last frame without calling it the end, so a
+    // file dropped then joined the list and waited, and Previous started
+    // the file again rather than going back one.
+    void seekBarToTheEndFinishesTheList()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        setSpeed(player, 4);
+        m_window->openFiles({data("clip_160x90.mp4"), data("clip_211f_30fps.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 1 && player->duration() > 7, 20000);
+        QVERIFY2(player->duration() * 1000 != std::floor(player->duration() * 1000),
+                 qPrintable(QString::number(player->duration(), 'f', 6)));
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(300);
+        m_window->showControls();
+
+        // End on the bar, held at the end.
+        seek->setFocus();
+        QTest::keyClick(seek, Qt::Key_End);
+        QTest::qWait(400);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(),
+                 qPrintable(QStringLiteral("End on the bar left the end, at %1 s").arg(player->position(), 0, 'f', 4)));
+
+        // Dragged all the way, from part way in, paused.
+        player->seek(3.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && !player->isSeeking() && std::abs(player->position() - 3.0) < 0.1,
+                                 5000);
+        QVERIFY(player->isPaused());
+        seek->setSliderDown(true);
+        seek->setSliderPosition(seek->maximum());
+        seek->setSliderDown(false);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isAtEnd() && !player->isSeeking(),
+                                  qPrintable(QStringLiteral("dragged to the end, at %1 s")
+                                                 .arg(player->position(), 0, 'f', 4)),
+                                  5000);
+        // Finished: Previous goes back a file.
+        QTest::keyClick(m_window.get(), Qt::Key_B);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+    }
+
+    // Paused before the end of the list's last file, then skipped past it:
+    // mpv stops on the last frame without calling it the end. The list has
+    // finished there all the same: a file dropped then plays at once. Paused
+    // short of the end, it hasn't: a drop joins the list and waits.
+    void pausedSkipPastTheEndFinishesTheList()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(26.0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking() && player->position() > 25.5, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);   // +5 s: past the end
+        QTest::qWait(600);   // the key's exact seek follows its keyframe seek (MainWindow::seekBy())
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > 29, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isAtEnd(),
+                                  qPrintable(QStringLiteral("paused and skipped past the end: not at the end, at %1 s")
+                                                 .arg(player->position())),
+                                  3000);
+        QVERIFY(player->isPaused());
+        drop(m_window.get(), {data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_VERIFY(!player->isPaused());
+
+        // Paused a second short of the last file's end: not finished.
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == QStringLiteral("clip_30s.mp4")
+                                     && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(29.0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking() && player->position() > 28.5, 5000);
+        QTest::qWait(300);
+        QVERIFY(!player->isAtEnd());
+        drop(m_window.get(), {data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 5000);
+        QTest::qWait(300);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QVERIFY(player->isPaused());
     }
 
     void filesAddedAtTheEndPlay()
