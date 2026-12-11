@@ -27,7 +27,8 @@ struct mpv_handle;
 /// seeked in (MpvPlayer::canSeek()), whatever its sound, 28.8 or Cook as
 /// well as 14.4. The file on disk is never changed.
 /// RoQ game files with sound alone go through the same stream, for the same
-/// reason (LocalStreams.h, isSoundOnlyRoq()).
+/// reason (LocalStreams.h, isSoundOnlyRoq()), and so do raw IAMF files
+/// (LocalStreams.h, isIamfFileName()).
 namespace realaudio1 {
 
 /// True if `file` (open, any position) starts with ".ra" 0xfd: RealAudio's

@@ -25,11 +25,11 @@ What to name for the area:
 
 | Changed | Tests |
 |---|---|
-| `src/playlist` | `tst_playlist` (in lite already), `tst_big_folder`, `tst_odd_names` |
-| `src/player` | `tst_player`, `tst_seek` |
-| `src/ui/WindowSizer`, `src/sizing` | `tst_window_size`, `tst_screens` |
+| `src/playlist` | `tst_playlist` (in lite already), `tst_big_folder`, `tst_odd_names`, `tst_shipped` |
+| `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace` (in lite already) |
+| `src/ui/WindowSizer`, `src/sizing` | `tst_window_size`, `tst_screens`, `tst_shipped` |
 | `src/ui/MainWindow`, keys, playlist panel | `tst_window`, `tst_access` (name functions where you can) |
-| `src/main.cpp`, `src/ui/ExternalOpen` | `tst_launch`, `tst_open_files` |
+| `src/main.cpp`, `src/ui/ExternalOpen` | `tst_launch`, `tst_open_files`, `tst_shipped` |
 | Colours, drawing | `tst_hdr_colour` |
 
 - Run the full set once, at the end: not after every fix. After fixing what it

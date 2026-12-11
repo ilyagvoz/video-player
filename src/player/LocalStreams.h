@@ -18,7 +18,9 @@ struct mpv_handle;
 /// RealMedia files with no index, those included, are read whole ahead of
 /// play, for skips to land (Route::readWhole, RealMediaIndex.h). And MP4,
 /// QuickTime and Matroska files whose container says to show only a part
-/// of the picture show that part alone (Route::crop, ContainerCrop.h).
+/// of the picture show that part alone (Route::crop, ContainerCrop.h). And
+/// Matroska files whose first frames come before their first cluster's time
+/// start at 0 (Route::mkvStartAtZero, MatroskaStart.h).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -38,7 +40,22 @@ struct Route {
     /// The part of the picture its container says to show (ContainerCrop.h);
     /// invalid: all of it, or as mpv reads it itself.
     containercrop::Crop crop;
+    /// Start it at 0, not where mpv reads its start from its first cluster
+    /// (mpv's demuxer-mkv-probe-start-time off): a Matroska file whose first
+    /// frames are shown before that (MatroskaStart.h).
+    bool mkvStartAtZero = false;
 };
+
+/// Whether `path` is named as a raw IAMF file (.iamf: Immersive Audio Model
+/// and Formats, the sound of AV1 streaming, outside an MP4). FFmpeg reads
+/// it with no times and can't seek in it, and mpv's seek to the start, as it
+/// turns the sound on (RealAudio1.h), landed past the file's end: it ended
+/// at once with nothing heard, on mpv 0.41 with FFmpeg 8. Such a file goes
+/// through the stream that reads a file as it is and can't seek
+/// (RealAudio1.h), and plays whole. (mpv 0.42 and later, the Mac's and the
+/// Windows build's, play IAMF only with its tracks shown: MpvPlayer.cpp,
+/// show-dependent-tracks.)
+bool isIamfFileName(const QString &path);
 
 /// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,
 /// IP cameras and old digital cameras save it.

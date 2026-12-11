@@ -16,9 +16,10 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 
 1. **Nothing between the user and the picture.** No permanent toolbars, no
    status bar. The controls float over the bottom of the video and fade away.
-2. **The window fits the video.** Each video that starts gets the largest
-   window with no black bars, unless the user turned that off; then only the
-   Fit button (or fullscreen) resizes it. Because the controls
+2. **The window keeps the size you give it.** Opening a video never resizes
+   it; the picture scales into it. The Fit button sizes the window to the
+   video with no black bars; "Fit Every Video Automatically" in the
+   right-click menu, off by default, does that for each video as it starts. Because the controls
    and the playlist float *over* the video, opening or hiding them never
    changes the window or the video size either.
 3. **One obvious way to do each thing**, with a tooltip that names the
@@ -153,8 +154,10 @@ Linux) keep the system's colours, so they read in light and dark mode.
   stops it and moves on to the next one.
 - **Drop target**: files or folders dropped on the panel are inserted where
   they are dropped. Folders are added recursively, media files only, in
-  natural order ("2" before "10"). Loose files of one drop go in that order
-  too, whichever file the drag started from.
+  natural order ("2" before "10"; as in Explorer and Finder, a name that
+  starts with a space or symbol, like "_Extras" or "[Bonus]", before one
+  that starts with a digit, and digits before letters). Loose files of one
+  drop go in that order too, whichever file the drag started from.
 - Footer hint, two lines: "Drop files or folders here to add" over "Drag to
   reorder · Delete removes". Empty list: "Drop files or folders here". A "·"
   is glued to the word before it (a no-break space), so a narrow panel never
@@ -177,9 +180,10 @@ finished: this plays now"); the files go to the end of the list. Hold **Shift** 
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
-The items of one drop (and of one pick in the Open or Add dialog, or one
-batch opened from Finder) play in a fixed order, whatever order the file
-manager sends them in (`media::orderDroppedItems`): first the loose files,
+The items of one drop (and of one pick in the Open or Add dialog, one
+batch opened from Finder, or several items on one command line, as
+Explorer starts the app for files dropped on its shortcut) play in a fixed
+order, whatever order the file manager sends them in (`media::orderDroppedItems`): first the loose files,
 in **natural name order** like a folder's; then each folder's contents,
 folders in natural name order; then anything else, such as a URL, by its
 text. Windows Explorer sends the item the drag started from first, so

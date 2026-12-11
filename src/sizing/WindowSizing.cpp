@@ -1,5 +1,7 @@
 #include "WindowSizing.h"
 
+#include "NativePixels.h"
+
 #include <QGuiApplication>
 #include <QScreen>
 
@@ -14,6 +16,52 @@ namespace sizing {
 // Screens
 // ---------------------------------------------------------------------------
 
+Screen withNativePixels(const Screen &screen, const QRect &nativeGeometry, const QRect &nativeAvailable)
+{
+    const qreal dpr = screen.devicePixelRatio;
+    if (!(dpr > 0) || nativeGeometry.isEmpty() || nativeAvailable.isEmpty()
+        || !nativeGeometry.contains(nativeAvailable) || nativeGeometry.topLeft() != screen.geometry.topLeft())
+        return screen;
+    // Qt's logical size of a side is the physical one scaled and rounded.
+    const auto roundsTo = [dpr](int physical, int logical) {
+        return std::abs(physical / dpr - logical) <= 0.5 + 1e-9;
+    };
+    if (!roundsTo(nativeGeometry.width(), screen.geometry.width())
+        || !roundsTo(nativeGeometry.height(), screen.geometry.height())
+        || !roundsTo(nativeAvailable.width(), screen.available.width())
+        || !roundsTo(nativeAvailable.height(), screen.available.height()))
+        return screen;
+    // The free area's corner as a window's place is scaled: from the
+    // screen's corner (QHighDpi::scale()).
+    const QPoint origin = nativeGeometry.topLeft();
+    const QPoint corner = origin + (nativeAvailable.topLeft() - origin) * (qreal(1) / dpr);
+    if (screen.available.topLeft() != corner && screen.available.topLeft() != nativeAvailable.topLeft())
+        return screen;
+    Screen out = screen;
+    out.nativeGeometry = nativeGeometry;
+    out.nativeAvailable = nativeAvailable;
+    out.available = QRect(corner, screen.available.size());
+    return out;
+}
+
+bool hasNativePixels(const Screen &screen)
+{
+    return !screen.nativeGeometry.isEmpty() && !screen.nativeAvailable.isEmpty();
+}
+
+namespace {
+
+// The window system's physical pixels for the screen, where it tells them.
+Screen addNativePixels(const Screen &screen)
+{
+    QRect monitor, workArea;
+    if (!native::monitorPixels(screen.geometry.topLeft(), &monitor, &workArea))
+        return screen;
+    return withNativePixels(screen, monitor, workArea);
+}
+
+} // namespace
+
 Screen screenFromQt(const QScreen &screen, bool primary)
 {
     Screen s;
@@ -22,7 +70,7 @@ Screen screenFromQt(const QScreen &screen, bool primary)
     s.available = screen.availableGeometry();
     s.devicePixelRatio = screen.devicePixelRatio();
     s.primary = primary;
-    return s;
+    return addNativePixels(s);
 }
 
 Screens currentScreens()
@@ -210,7 +258,7 @@ struct AreaSearch
 //
 // One side (the "limiting" side) is limited by `max`; the other follows from
 // the aspect ratio. The limiting side is made as long as possible, walking
-// down from its maximum by at most kFitSearchRange. At each length, mpv fills
+// down from its maximum by at most fitSearchRange(dpr). At each length, mpv fills
 // a small range of other-side sizes (it stretches the picture by up to one
 // physical pixel); of those, the one closest to the video's true shape wins,
 // the larger on a tie.
@@ -234,7 +282,7 @@ AreaSearch largestFilledArea(const QSize &video, int sourceHeight, const QSize &
     const int otherMax = heightBound ? max.width() : max.height();
     // With size steps only every other size or so is made: look as far in
     // steps as without them in pixels.
-    const int boundMin = std::max(1, boundMax - kFitSearchRange * step);
+    const int boundMin = std::max(1, boundMax - fitSearchRange(dpr) * step);
     // How far (logical px) from the ideal other side mpv may still fill:
     // up to one physical pixel of the limiting side, times the aspect ratio,
     // plus rounding to physical pixels. Generous; the check below is exact.
@@ -306,6 +354,13 @@ qint64 floorHalf(qint64 v)
 
 } // namespace
 
+int fitSearchRange(qreal dpr)
+{
+    // Qt reports the scaling as set (1.75 exactly at 175 %), so a whole
+    // ratio compares equal to its rounding.
+    return qFuzzyCompare(dpr, qreal(qRound(dpr))) ? kFitSearchRange : kFitSearchRangeFractional;
+}
+
 QMargins visibleFrame(const QMargins &frameMargins, const QMargins &hiddenFrame)
 {
     return QMargins(std::max(0, frameMargins.left() - hiddenFrame.left()),
@@ -317,6 +372,91 @@ QMargins visibleFrame(const QMargins &frameMargins, const QMargins &hiddenFrame)
 QRect visiblePart(const QRect &geometry, const QMargins &frameMargins, const QMargins &hiddenFrame)
 {
     return geometry.marginsAdded(visibleFrame(frameMargins, hiddenFrame));
+}
+
+namespace {
+
+bool wholeRatio(qreal dpr)
+{
+    return qFuzzyCompare(dpr, qreal(qRound(dpr)));
+}
+
+// A hair under the boundary, so a product that floating point puts a
+// rounding error above a whole number still counts as that number.
+constexpr double kHair = 1e-9;
+
+} // namespace
+
+int fewestPhysical(int logical, qreal dpr)
+{
+    if (!(dpr > 0))
+        return logical;
+    if (logical < 0 || wholeRatio(dpr))
+        return qRound(logical * dpr);
+    // Qt's qRound takes a half up: (logical - 0.5) x dpr itself counts.
+    return std::max(0, int(std::ceil((logical - 0.5) * dpr - kHair)));
+}
+
+int mostPhysical(int logical, qreal dpr)
+{
+    if (!(dpr > 0))
+        return logical;
+    if (logical < 0 || wholeRatio(dpr))
+        return qRound(logical * dpr);
+    return int(std::ceil((logical + 0.5) * dpr - kHair)) - 1;
+}
+
+int mostFramePhysical(int logical, qreal dpr)
+{
+    if (!(dpr > 0))
+        return logical;
+    if (logical < 0)
+        return qRound(logical * dpr);
+    // qRound takes a half up: (logical + 0.5) x dpr itself is reported as
+    // the next logical pixel.
+    return std::max(0, int(std::ceil((logical + 0.5) * dpr - kHair)) - 1);
+}
+
+QMargins physicalOverhang(const QRect &geometry, const QMargins &shownFrame, const Screen &screen,
+                          const QMargins &shownFramePixels)
+{
+    const qreal dpr = screen.devicePixelRatio > 0 ? screen.devicePixelRatio : 1.0;
+    // From the screen's corner, where Qt's scaling starts.
+    const QPoint origin = screen.geometry.topLeft();
+    const QRect &a = screen.available;
+    // The client area as Qt asks the window system for it: its corner and
+    // its size, each rounded on its own.
+    const int left = qRound((geometry.x() - origin.x()) * dpr);
+    const int top = qRound((geometry.y() - origin.y()) * dpr);
+    const int right = left + qRound(geometry.width() * dpr);
+    const int bottom = top + qRound(geometry.height() * dpr);
+    int availLeft, availTop, availRight, availBottom;
+    if (hasNativePixels(screen)) {
+        // The available area as the window system has it. (The screen's
+        // corner is the same in physical and logical pixels.)
+        const QRect &n = screen.nativeAvailable;
+        availLeft = n.x() - origin.x();
+        availTop = n.y() - origin.y();
+        availRight = availLeft + n.width();
+        availBottom = availTop + n.height();
+    } else {
+        // As far in as Qt's numbers for it allow. One that starts at the
+        // screen's own edge starts there.
+        const auto inFrom = [dpr](int offset) { return offset == 0 ? 0 : mostPhysical(offset, dpr); };
+        availLeft = inFrom(a.x() - origin.x());
+        availTop = inFrom(a.y() - origin.y());
+        availRight = fewestPhysical(a.x() - origin.x(), dpr) + fewestPhysical(a.width(), dpr);
+        availBottom = fewestPhysical(a.y() - origin.y(), dpr) + fewestPhysical(a.height(), dpr);
+    }
+    // The frame's physical pixels: as measured, else the most its logical
+    // margins can stand for, as Qt rounds them.
+    const auto frame = [dpr](int logical, int pixels) {
+        return pixels >= 0 ? pixels : mostFramePhysical(logical, dpr);
+    };
+    return QMargins(std::max(0, availLeft - (left - frame(shownFrame.left(), shownFramePixels.left()))),
+                    std::max(0, availTop - (top - frame(shownFrame.top(), shownFramePixels.top()))),
+                    std::max(0, right + frame(shownFrame.right(), shownFramePixels.right()) - availRight),
+                    std::max(0, bottom + frame(shownFrame.bottom(), shownFramePixels.bottom()) - availBottom));
 }
 
 FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
@@ -336,68 +476,130 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     // The window as it shows, frame included, lies on the available area;
     // only an invisible border may reach past it (visiblePart()).
     const QMargins shown = visibleFrame(frame, request.hiddenFrame);
+    // Its physical pixels, if measured at this screen's scaling, on each
+    // side where they fit in the logical margin as Qt rounds it, at a whole
+    // ratio too (a title bar of 94 px at 300 % is Qt's 31): more would mean
+    // the window system's frame and Qt's disagree (Wine's, for one), and
+    // Qt's margins count, as without a measure.
+    QMargins shownPixels(-1, -1, -1, -1);
+    if (request.shownFramePixelRatio > 0 && qFuzzyCompare(request.shownFramePixelRatio, dpr)) {
+        const auto side = [dpr](int pixels, int logical) {
+            return pixels >= 0 && pixels <= mostFramePhysical(logical, dpr) ? pixels : -1;
+        };
+        const QMargins &m = request.shownFramePixels;
+        shownPixels = QMargins(side(m.left(), shown.left()), side(m.top(), shown.top()),
+                               side(m.right(), shown.right()), side(m.bottom(), shown.bottom()));
+    }
 
     const QSize maxArea(avail.width() - shown.left() - shown.right() - chrome.left() - chrome.right(),
                         avail.height() - shown.top() - shown.bottom() - chrome.top() - chrome.bottom());
     if (maxArea.width() < 1 || maxArea.height() < 1)
         return out;
 
-    const AreaSearch found = largestFilledArea(request.video, request.sourceHeight, maxArea, dpr, chrome,
-                                               sizeStepFor(request.logicalPixelSteps, dpr));
-    QSize videoArea = found.area;
-    bool exact = found.exact;
+    const int step = sizeStepFor(request.logicalPixelSteps, dpr);
+    // The video area's limit, and a shift of the window towards the middle:
+    // both start as the logical numbers say, and change only if the window
+    // would then reach a physical pixel past the available area (below).
+    QSize limit = maxArea;
+    QPoint nudge;
+    QSize videoArea;
+    bool exact = false;
+    QSize client;
+    int x = 0, y = 0;
+    // Each round moves the window a logical pixel along a side, or makes
+    // that side shorter. A side needs a few: a frame side Qt's numbers leave
+    // a pixel or two open is counted at its most (physicalOverhang()).
+    constexpr int kRounds = 12;
+    for (int round = 0;; ++round) {
+        const AreaSearch found = largestFilledArea(request.video, request.sourceHeight, limit, dpr, chrome, step);
+        videoArea = found.area;
+        exact = found.exact;
 
-    // The window cannot be smaller than its minimum size (a very tall or very
-    // wide video). Bars are then unavoidable: give the picture the whole
-    // limiting side and widen (or heighten) the area to the minimum.
-    const QSize minArea(std::max(1, request.minimumSize.width() - chrome.left() - chrome.right()),
-                        std::max(1, request.minimumSize.height() - chrome.top() - chrome.bottom()));
-    if (videoArea.width() < minArea.width() || videoArea.height() < minArea.height()) {
-        videoArea = fittedVideoRect(request.video, QRect(QPoint(0, 0), maxArea)).size().expandedTo(minArea);
-        // With size steps (X11), a pixel more or less on a side the minimum
-        // doesn't hold, so the window manager makes the size as asked.
-        const int step = sizeStepFor(request.logicalPixelSteps, dpr);
-        if (!reachable(videoArea.grownBy(chrome), dpr, step)) {
-            // Each logical pixel adds at least one physical one, so a few
-            // pixels either way hold one; the closest wins, smaller first.
-            QSize found;
-            for (int distance = 1; distance <= 2 * step && !found.isValid(); ++distance) {
-                for (int dx = -distance; dx <= distance && !found.isValid(); ++dx) {
-                    for (const int dy : {std::abs(dx) - distance, distance - std::abs(dx)}) {
-                        const QSize candidate = videoArea + QSize(dx, dy);
-                        if (candidate.width() >= minArea.width() && candidate.height() >= minArea.height()
-                            && candidate.width() <= std::max(maxArea.width(), minArea.width())
-                            && candidate.height() <= std::max(maxArea.height(), minArea.height())
-                            && reachable(candidate.grownBy(chrome), dpr, step)) {
-                            found = candidate;
-                            break;
+        // The window cannot be smaller than its minimum size (a very tall or
+        // very wide video). Bars are then unavoidable: give the picture the
+        // whole limiting side and widen (or heighten) the area to the minimum.
+        const QSize minArea(std::max(1, request.minimumSize.width() - chrome.left() - chrome.right()),
+                            std::max(1, request.minimumSize.height() - chrome.top() - chrome.bottom()));
+        if (videoArea.width() < minArea.width() || videoArea.height() < minArea.height()) {
+            videoArea = fittedVideoRect(request.video, QRect(QPoint(0, 0), limit)).size().expandedTo(minArea);
+            // With size steps (X11), a pixel more or less on a side the minimum
+            // doesn't hold, so the window manager makes the size as asked.
+            if (!reachable(videoArea.grownBy(chrome), dpr, step)) {
+                // Each logical pixel adds at least one physical one, so a few
+                // pixels either way hold one; the closest wins, smaller first.
+                QSize near;
+                for (int distance = 1; distance <= 2 * step && !near.isValid(); ++distance) {
+                    for (int dx = -distance; dx <= distance && !near.isValid(); ++dx) {
+                        for (const int dy : {std::abs(dx) - distance, distance - std::abs(dx)}) {
+                            const QSize candidate = videoArea + QSize(dx, dy);
+                            if (candidate.width() >= minArea.width() && candidate.height() >= minArea.height()
+                                && candidate.width() <= std::max(limit.width(), minArea.width())
+                                && candidate.height() <= std::max(limit.height(), minArea.height())
+                                && reachable(candidate.grownBy(chrome), dpr, step)) {
+                                near = candidate;
+                                break;
+                            }
                         }
                     }
                 }
+                if (near.isValid())
+                    videoArea = near;
             }
-            if (found.isValid())
-                videoArea = found;
+            exact = mpvFillsFramebuffer(request.video, framebufferSize(videoArea, dpr),
+                                        request.sourceHeight);
         }
-        exact = mpvFillsFramebuffer(request.video, framebufferSize(videoArea, dpr),
-                                    request.sourceHeight);
-    }
 
-    const QSize client = videoArea.grownBy(chrome);
-    const QSize visibleSize = client.grownBy(shown);
+        client = videoArea.grownBy(chrome);
+        const QSize visibleSize = client.grownBy(shown);
 
-    int x = 0, y = 0;
-    if (request.placement == FitPlacement::KeepCenter && request.frameGeometry.isValid()) {
-        const QRect cur = visiblePart(request.frameGeometry.marginsRemoved(frame), frame, request.hiddenFrame);
-        // Centres in doubled coordinates, halved rounding down, so odd sizes
-        // shift the same way on every screen, left of the primary too.
-        x = int(floorHalf(2 * qint64(cur.x()) + cur.width() - visibleSize.width()));
-        y = int(floorHalf(2 * qint64(cur.y()) + cur.height() - visibleSize.height()));
-    } else {
-        x = avail.x() + (avail.width() - visibleSize.width()) / 2;
-        y = avail.y() + (avail.height() - visibleSize.height()) / 2;
+        if (request.placement == FitPlacement::KeepCenter && request.frameGeometry.isValid()) {
+            const QRect cur = visiblePart(request.frameGeometry.marginsRemoved(frame), frame, request.hiddenFrame);
+            // Centres in doubled coordinates, halved rounding down, so odd sizes
+            // shift the same way on every screen, left of the primary too.
+            x = int(floorHalf(2 * qint64(cur.x()) + cur.width() - visibleSize.width()));
+            y = int(floorHalf(2 * qint64(cur.y()) + cur.height() - visibleSize.height()));
+        } else {
+            x = avail.x() + (avail.width() - visibleSize.width()) / 2;
+            y = avail.y() + (avail.height() - visibleSize.height()) / 2;
+        }
+        // The shift is made after the window is placed on the free area,
+        // and only into room it has there (below).
+        x = clampStart(x, visibleSize.width(), avail.x(), avail.width()) + nudge.x();
+        y = clampStart(y, visibleSize.height(), avail.y(), avail.height()) + nudge.y();
+
+        // Larger than the available area (the minimum size): it can't be
+        // inside, and its top-left stays in view (clampStart()).
+        if (round == kRounds || visibleSize.width() > avail.width() || visibleSize.height() > avail.height())
+            break;
+        const QMargins over =
+            physicalOverhang(QRect(QPoint(x + shown.left(), y + shown.top()), client), shown, screen, shownPixels);
+        if (over.isNull())
+            break;
+        // The window moves a logical pixel away from the edge it passes, if
+        // the free area has room on the other side and that doesn't take it
+        // back past the other edge; else that side is too long, and the
+        // video area loses a logical pixel there: its limit goes below the
+        // size it has now (the limit may be above it, where the search for a
+        // bar-free size stopped short of it, and a pixel off the limit alone
+        // would give the same area again).
+        const auto fix = [](int before, int after, int start, int length, int areaStart, int areaLength,
+                            int current, int &limitSide, int &shift) {
+            if (before == 0 && after == 0)
+                return;
+            const int away = before > 0 ? 1 : -1;
+            const bool room = away > 0 ? start + length < areaStart + areaLength : start > areaStart;
+            if (room && !(before > 0 && after > 0) && shift * away >= 0) {
+                shift += away;
+            } else {
+                limitSide = std::max(1, std::min(limitSide, current) - 1);
+                shift = 0;
+            }
+        };
+        fix(over.left(), over.right(), x, visibleSize.width(), avail.x(), avail.width(), videoArea.width(),
+            limit.rwidth(), nudge.rx());
+        fix(over.top(), over.bottom(), y, visibleSize.height(), avail.y(), avail.height(), videoArea.height(),
+            limit.rheight(), nudge.ry());
     }
-    x = clampStart(x, visibleSize.width(), avail.x(), avail.width());
-    y = clampStart(y, visibleSize.height(), avail.y(), avail.height());
 
     out.valid = true;
     out.geometry = QRect(QPoint(x + shown.left(), y + shown.top()), client);
@@ -412,6 +614,17 @@ FitResult fitWindowToVideo(const FitRequest &request, const Screens &screens)
     return out;
 }
 
+bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect &now, const QMargins &nowFrame)
+{
+    if (nowFrame.isNull() || nowFrame == fitFrame || now.size() != fitted.size())
+        return false;
+    // The frame's top-left corner stays, or the client area does (X11's
+    // gravity): the client moves by at most the left and top border's change.
+    const QPoint moved = now.topLeft() - fitted.topLeft();
+    return std::abs(moved.x()) <= 1 + std::abs(nowFrame.left() - fitFrame.left())
+        && std::abs(moved.y()) <= 1 + std::abs(nowFrame.top() - fitFrame.top());
+}
+
 bool usesLogicalPixelSteps(const QString &platformName)
 {
     return platformName == QLatin1String("xcb");
@@ -424,22 +637,51 @@ int sizeStepFor(bool logicalPixelSteps, qreal dpr)
 
 QSize steppedMinimum(const QSize &minimum, qreal dpr, int step)
 {
+    return alignedSize(minimum, QSize(0, 0), dpr, step);
+}
+
+namespace {
+
+// The remainder by `step` of a side's physical size.
+int stepRemainder(int logical, qreal dpr, int step)
+{
+    const int physical = qRound(logical * dpr);
+    return ((physical % step) + step) % step;
+}
+
+} // namespace
+
+QSize alignedSize(const QSize &size, const QSize &like, qreal dpr, int step)
+{
     constexpr int kMaxStepSearch = 64;
-    if (step <= 1 || !(dpr > 0) || minimum.isEmpty())
-        return minimum;
-    const auto side = [dpr, step](int logical) {
+    if (step <= 1 || !(dpr > 0) || size.isEmpty())
+        return size;
+    const auto side = [dpr, step](int logical, int remainder) {
         // At 150 % or 175 % the next logical pixel or two has one. Just
         // below a whole ratio (190 %: 1.9, 3.8, 5.7...) a run of sizes all
-        // miss the step, up to about 1 / (step - dpr) of them: look that far,
-        // but give up past kMaxStepSearch (beyond 198 %), where the window
-        // manager's step may then cost Fit a pixel (WindowSizer warns).
+        // miss the remainder, up to about 1 / (step - dpr) of them: look that
+        // far, but give up past kMaxStepSearch (beyond 198 %), where the
+        // window manager's step may then cost Fit a pixel (WindowSizer warns).
         for (int v = logical; v <= logical + kMaxStepSearch; ++v) {
-            if (qRound(v * dpr) % step == 0)
+            if (stepRemainder(v, dpr, step) == remainder)
                 return v;
         }
         return logical;
     };
-    return QSize(side(minimum.width()), side(minimum.height()));
+    return QSize(side(size.width(), stepRemainder(like.width(), dpr, step)),
+                 side(size.height(), stepRemainder(like.height(), dpr, step)));
+}
+
+StepOrigin stepOrigin(const QSize &client, const QSize &wantedMinimum, qreal dpr, int step)
+{
+    StepOrigin out{QSize(), wantedMinimum};
+    if (step <= 1 || !(dpr > 0) || client.isEmpty())
+        return out;
+    // A base of 0 x 0 would read as none set: start at one logical pixel.
+    out.base = alignedSize(QSize(1, 1), client, dpr, step);
+    if (!wantedMinimum.isEmpty())
+        out.minimum = alignedSize(wantedMinimum, client, dpr, step);
+    return out;
 }
 
 } // namespace sizing

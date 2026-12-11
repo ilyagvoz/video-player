@@ -9,6 +9,7 @@
 #include <QTimer>
 
 class MpvPlayer;
+class PictureTrim;
 class QScreen;
 class QWidget;
 
@@ -17,11 +18,15 @@ class QWidget;
 ///
 ///  1. Keep-size: with the automatic Fit off, nothing here resizes the window
 ///     on its own; mpv scales the picture to the video widget. With it on
-///     (setAutoFit(), as the app starts), each video is fitted as it starts,
-///     as if the Fit button were pressed.
+///     (setAutoFit(), when the person ticks it in the menu; off by default),
+///     each video is fitted as it starts,
+///     as if the Fit button were pressed, but with the picture as stored:
+///     only the button trims bars burnt into it.
 ///  2. fit() (the Fit button) makes the window the largest one whose video
 ///     area has the video's exact shape on its screen, so there is no bar,
-///     with the whole window, frame included, on the screen.
+///     with the whole window, frame included, on the screen. Black bars
+///     burnt into the picture itself are trimmed first (PictureTrim), so
+///     the window fits the picture, not the frame around it.
 ///  3. Every size and position the user gives the window is remembered, and
 ///     restore() puts it back at the next start (clamped onto the screens).
 ///  4. After fit() the fitted size is the remembered one.
@@ -61,7 +66,8 @@ public:
     /// Changes are written this long after the window stops moving.
     static constexpr int kSaveDelayMs = 400;
     /// After a Fit that followed leaving full screen or maximised, how long
-    /// before checking that the system kept the size (fit()).
+    /// before checking that the system kept the size, and the frame the
+    /// Fit measured (fit()).
     static constexpr int kVerifyDelayMs = 400;
     /// After the monitors change, how long to wait for the system to finish
     /// (it reports a change in several steps, and Windows and macOS move
@@ -95,14 +101,28 @@ public:
     /// the window). Pressed while the next file is starting, before mpv has
     /// said how large its picture is, it waits for that and fits the new
     /// file's picture, not the last one's (MpvPlayer::isVideoSizeSettled()),
-    /// unless yet another file is opened first.
+    /// unless yet another file is opened first. The first press for a file
+    /// looks for black bars burnt into its picture (PictureTrim::prepare()),
+    /// while the window leaves full screen or maximised, and the window is
+    /// fitted once that is done, to the picture less its bars, unless the
+    /// window is resized or moved meanwhile: then it keeps that size and
+    /// place.
     void fit();
+    /// True while a Fit waits for the look for bars in the picture.
+    bool fitWaitsForTrim() const { return m_fitAfterTrim; }
+    /// The Fit button's trim of black bars in the picture.
+    PictureTrim *trim() const { return m_trim; }
     /// True while a Fit waits for the window to leave full screen or
     /// maximised.
     bool fitPending() const { return m_fitPending; }
 
     /// Fit each video by itself as it starts (not an audio file's cover art).
     /// - A window that already has the fitted size stays where it is.
+    /// - The picture is fitted as stored: no look for bars burnt into it,
+    ///   which only the Fit button trims. A window that the Fit button
+    ///   fitted to a picture less its bars, and that the person has moved
+    ///   since, stays where it is for the next file of the same frames
+    ///   (the next episode), as a window of the fitted size would.
     /// - Full screen stays full screen and minimised stays minimised; the
     ///   video is fitted when the window leaves that state. A maximised
     ///   window goes back to normal.
@@ -134,6 +154,14 @@ public:
     /// The last Fit computed, applied or not (FitResult::valid). For tests
     /// and bug reports.
     const sizing::FitResult &lastFit() const { return m_lastFit; }
+    /// What that Fit was computed from. For tests.
+    const sizing::FitRequest &lastFitRequest() const { return m_lastRequest; }
+
+    /// The window's own minimum size (MainWindow's), not the one moved onto
+    /// an X11 window manager's resize steps for the size it has now: Fit,
+    /// the restore at start-up and a move back onto the screens keep to
+    /// this one.
+    QSize ownMinimum() const;
 
     /// The window as the user sees it, frame included, without the frame's
     /// invisible part (sizing::visiblePart()). After a Fit it lies on the
@@ -153,8 +181,12 @@ protected:
 private:
     void onVideoSizeSettled();
     void fitAutomatically();
+    bool isPlacedAfterTrimmedFit() const;
+    /// fit(), and the automatic Fit with `lookForBars` false.
+    void fitVideo(bool lookForBars);
     sizing::FitRequest fitRequest(const QSize &video, int sourceHeight) const;
     void applyFit(bool afterStateChange);
+    void onTrimReady();
     void cancelFit(const char *why);
     void onWindowStateChanged(const QEvent *event);
     void onSystemStateReported();
@@ -163,7 +195,7 @@ private:
     void checkFramebuffer();
     void watchScreen(QScreen *screen);
     void keepOnScreen();
-    void applySteppedMinimum();
+    void alignSizeSteps(const QSize &client);
     QMargins measuredMargins() const;
     QMargins marginsForFit() const;
     QMargins chrome() const;
@@ -174,6 +206,7 @@ private:
     QWidget *m_window;
     QWidget *m_videoArea;
     MpvPlayer *m_player;
+    PictureTrim *m_trim;
 
     QTimer m_saveTimer;
     QTimer m_stateTimeout;      // ends an unconfirmed state change
@@ -184,6 +217,10 @@ private:
     QSize m_minimumWanted;      // the window's own minimum size (MainWindow's)
     QMargins m_margins;         // frame margins last measured while normal
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
+    // The part that shows, in physical pixels, measured with m_hidden at
+    // m_shownPixelsRatio (0: never measured).
+    mutable QMargins m_shownPixels{-1, -1, -1, -1};
+    mutable qreal m_shownPixelsRatio = 0;
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
     // The window's state as its last WindowStateChange event gave it. The
@@ -205,6 +242,7 @@ private:
     bool m_fitPending = false;
     bool m_fitWhenSettled = false;   // Fit pressed while the next file starts
     quint64 m_fitWhenSettledLoad = 0;   // ... for the file of this MpvPlayer::loadSerial()
+    bool m_fitWhenSettledLooks = true;  // ... by the Fit button: looks for bars
     bool m_fitRetried = false;
     bool m_checkFramebuffer = false;
     QSize m_fitVideo;           // the video Fit was pressed for
@@ -214,5 +252,15 @@ private:
     QSize m_sizeBeforeFit;
     QSize m_normalSizeBeforeFit;
     int m_fitSourceHeight = 0;
+    // A Fit that reached applyFit() while the look for bars still ran: it
+    // goes on once the picture is ready (onTrimReady()).
+    bool m_fitAfterTrim = false;
+    bool m_fitAfterTrimState = false;   // ... and was after a state change
+    QRect m_geometryAtLook;             // ... and the window then, if normal
+    // The last Fit applied, if it was to a picture less its bars: the size
+    // of that file's frames, and the window's geometry it asked for.
+    QSize m_trimmedFitFrames;
+    QRect m_trimmedFitGeometry;
     sizing::FitResult m_lastFit;
+    sizing::FitRequest m_lastRequest;
 };

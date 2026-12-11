@@ -27,8 +27,24 @@ the player tone-maps (compresses) the brightness above its white.
                           with GPAC's MP4Box. Without MP4Box this one is
                           not made. It has no Dolby Vision metadata (RPU)
                           in the stream: players show its HLG base layer.
+    hdr_dv5.mp4           Dolby Vision profile 5, as streaming services
+                          send it: hdr_pq's picture in Dolby's own colour
+                          space (IPTPQc2), 10-bit full range, no colour
+                          tags, a profile 5 RPU in every frame. A player
+                          that applies Dolby Vision shows hdr_pq's picture;
+                          one that ignores it shows green and purple.
+                          Needs dovi_tool, x265's command line and MP4Box;
+                          without them this one is not made.
+    hdr_pq_untagged.mkv   hdr_pq's picture and HDR10 metadata with every
+                          colour tag lost (none in the stream, none in the
+                          MKV), as a converter that drops them leaves it
+    hdr_sdr10_untagged.mkv  the SDR picture as 10-bit HEVC with no colour
+                          tags and no HDR metadata (common for 10-bit SDR
+                          encodes); BT.601 matrix, which mpv assumes for a
+                          picture this small
 
 Needs: ffmpeg with libx265 and libx264, numpy. Run with python3 -I.
+hdr_dv84.mp4 also needs MP4Box; hdr_dv5.mp4 also dovi_tool and x265.
 """
 
 import os
@@ -94,7 +110,7 @@ def picture(kind):
     for r, row in enumerate(PATCHES):
         for c, (_, sdr) in enumerate(row):
             above_white = isinstance(sdr, float)
-            if kind == "sdr":
+            if kind in ("sdr", "sdr10"):
                 sig = np.array((1.0, 1.0, 1.0) if above_white else sdr)
             else:
                 if above_white:
@@ -107,11 +123,71 @@ def picture(kind):
     return img
 
 
+# Dolby Vision profile 5 (IPTPQc2). The RPU that `dovi_tool generate
+# --profile 5` writes holds Dolby's standard profile 5 matrices and an
+# identity reshaping (as dovi_tool's info shows): YCbCr-like I'P'T' to
+# PQ-coded L'M'S' (ycc_to_rgb, in 1/8192, offsets 0.5 for P and T) and the
+# crosstalk of BT.2020 RGB to LMS (rgb_to_lms, in 1/16384). A player
+# decodes L'M'S' = YCC_TO_LMS (code / 1024 - offset), applies PQ's EOTF,
+# then the HPE LMS to BT.2020 matrix times the inverse crosstalk, and PQ's
+# OETF again (libplacebo's src/shaders/colorspace.c, which mpv's gpu-next
+# renderer uses). This is that path backwards.
+DV5_YCC_TO_LMS = np.array([[8192, 799, 1681], [8192, -933, 1091], [8192, 267, -5545]]) / 8192
+DV5_OFFSET = np.array([0.0, 0.5, 0.5])
+DV5_CROSSTALK = np.array([[17081, -349, -349], [-349, 17081, -349], [-349, -349, 17081]]) / 16384
+HPE_LMS_TO_2020 = np.array([[3.06441879, -2.16597676, 0.10155818],
+                            [-0.65612108, 1.78554118, -0.12943749],
+                            [0.01736321, -0.04725154, 1.03004253]])
+
+
+def pq_decode(signal):
+    """ST 2084 EOTF: PQ signal 0..1 to linear light (1.0 = 10000 cd/m2)."""
+    m1, m2 = 2610 / 16384, 2523 / 4096 * 128
+    c1, c2, c3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+    p = np.clip(signal, 0, 1) ** (1 / m2)
+    return (np.maximum(p - c1, 0) / (c2 - c3 * p)) ** (1 / m1)
+
+
+def ipt_codes(pq_rgb):
+    """BT.2020 PQ RGB (H x W x 3, 0..1) to 10-bit full-range IPTPQc2 codes."""
+    lms_to_rgb = HPE_LMS_TO_2020 @ np.linalg.inv(DV5_CROSSTALK)
+    lms = pq_decode(pq_rgb) @ np.linalg.inv(lms_to_rgb).T
+    lms_pq = pq_encode(np.maximum(lms, 0) * 10000.0)
+    ipt = lms_pq @ np.linalg.inv(DV5_YCC_TO_LMS).T + DV5_OFFSET
+    return np.clip(np.round(ipt * 1024), 0, 1023).astype(np.uint16)
+
+
+def encode_dv5(out, tmp, dovi_tool, x265, mp4box):
+    codes = ipt_codes(picture("pq"))
+    # 4:2:0: chroma averaged over 2x2 (each patch is 64x60, so no patch
+    # shares a chroma sample with another).
+    chroma = [codes[..., c].reshape(H // 2, 2, W // 2, 2).mean((1, 3)).round().astype("<u2") for c in (1, 2)]
+    frame = codes[..., 0].astype("<u2").tobytes() + chroma[0].tobytes() + chroma[1].tobytes()
+    yuv = os.path.join(tmp, "ipt.yuv")
+    with open(yuv, "wb") as f:
+        f.write(frame * (FPS * SECONDS))
+    cfg, rpu, hevc = (os.path.join(tmp, n) for n in ("dv5.json", "rpu5.bin", "dv5.hevc"))
+    with open(cfg, "w") as f:
+        f.write('{"cm_version":"V40","length":%d,"level6":{"max_display_mastering_luminance":1000,'
+                '"min_display_mastering_luminance":1,"max_content_light_level":1000,'
+                '"max_frame_average_light_level":400}}' % (FPS * SECONDS))
+    run([dovi_tool, "generate", "-j", cfg, "--profile", "5", "-o", rpu])
+    # x265 writes profile 5's colour signalling itself: full range, no
+    # colour tags (Dolby's rule for profile 5).
+    run([x265, "--input", yuv, "--input-res", f"{W}x{H}", "--fps", str(FPS), "--input-depth", "10",
+         "--input-csp", "i420", "--output-depth", "10", "--profile", "main10", "--preset", "slow",
+         "--crf", "6", "--keyint", str(FPS), "--vbv-bufsize", "20000", "--vbv-maxrate", "20000",
+         "--dolby-vision-profile", "5", "--dolby-vision-rpu", rpu, "--log-level", "error", "--output", hevc])
+    if os.path.exists(out):
+        os.remove(out)
+    run([mp4box, "-quiet", "-add", f"{hevc}:fps={FPS}:dvp=5", "-new", out])
+
+
 def run(cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
-def encode(kind, out, tmp):
+def encode(kind, out, tmp, untagged=False):
     img = picture(kind)
     raw = os.path.join(tmp, kind + ".rgb48")
     with open(raw, "wb") as f:
@@ -125,19 +201,28 @@ def encode(kind, out, tmp):
              "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
              "-color_range", "tv", "-an", "-movflags", "+faststart", out])
         return
+    if kind == "sdr10":
+        # No colour tags, no HDR metadata: only the range (limited) is said.
+        run(["ffmpeg", "-y", "-v", "error", *src,
+             "-vf", "scale=out_color_matrix=bt601:out_range=tv,format=yuv420p10le",
+             "-c:v", "libx265", "-preset", "slow", "-crf", "8",
+             "-x265-params", "log-level=error:range=limited:keyint=10:repeat-headers=1", "-an", out])
+        return
     trc = "smpte2084" if kind == "pq" else "arib-std-b67"
-    x265 = ["log-level=error", f"colorprim=bt2020", f"transfer={trc}", "colormatrix=bt2020nc",
-            "range=limited", "keyint=10", "repeat-headers=1"]
+    x265 = ["log-level=error", "range=limited", "keyint=10", "repeat-headers=1"]
+    if not untagged:
+        x265 += [f"colorprim=bt2020", f"transfer={trc}", "colormatrix=bt2020nc"]
     if kind == "pq":
         # HDR10: P3-D65 mastering display, 1000 / 0.0050 cd/m2; MaxCLL 1000, MaxFALL 400.
         x265 += ["hdr10=1", "master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
                  "WP(15635,16450)L(10000000,50)", "max-cll=1000,400"]
+    tags = [] if untagged else ["-color_primaries", "bt2020", "-color_trc", trc, "-colorspace", "bt2020nc",
+                                "-color_range", "tv"]
+    mp4 = [] if out.endswith(".mkv") else ["-tag:v", "hvc1", "-movflags", "+faststart"]
     run(["ffmpeg", "-y", "-v", "error", *src,
          "-vf", "scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le",
-         "-c:v", "libx265", "-preset", "slow", "-crf", "8", "-tag:v", "hvc1",
-         "-x265-params", ":".join(x265),
-         "-color_primaries", "bt2020", "-color_trc", trc, "-colorspace", "bt2020nc",
-         "-color_range", "tv", "-an", "-movflags", "+faststart", out])
+         "-c:v", "libx265", "-preset", "slow", "-crf", "8",
+         "-x265-params", ":".join(x265), *tags, "-an", *mp4, out])
 
 
 def main():
@@ -149,6 +234,8 @@ def main():
         encode("sdr", os.path.join(out, "hdr_sdr_control.mp4"), tmp)
         encode("hlg", os.path.join(out, "hdr_hlg.mov"), tmp)
         encode("pq", os.path.join(out, "hdr_pq.mp4"), tmp)
+        encode("pq", os.path.join(out, "hdr_pq_untagged.mkv"), tmp, untagged=True)
+        encode("sdr10", os.path.join(out, "hdr_sdr10_untagged.mkv"), tmp)
         mp4box = shutil.which("MP4Box")
         if mp4box:
             hevc = os.path.join(tmp, "hlg.hevc")
@@ -161,6 +248,11 @@ def main():
             run([mp4box, "-quiet", "-add", f"{hevc}:fps={FPS}:dvp=8.4:hdr=none", "-new", dv])
         else:
             print("MP4Box not found: hdr_dv84.mp4 not made", file=sys.stderr)
+        tools = [shutil.which(t) for t in ("dovi_tool", "x265", "MP4Box")]
+        if all(tools):
+            encode_dv5(os.path.join(out, "hdr_dv5.mp4"), tmp, *tools)
+        else:
+            print("dovi_tool, x265 or MP4Box not found: hdr_dv5.mp4 not made", file=sys.stderr)
 
 
 if __name__ == "__main__":

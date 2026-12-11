@@ -1,0 +1,248 @@
+# How fast the player opens
+
+Measured on 10 December 2026: from the moment a file is opened as a
+double-click opens it (the app started with the file as its argument) to
+the file's first picture on screen; and from a big folder dropped on the
+window to its first file playing.
+
+**In short:** on Linux a double-clicked file now shows its first picture
+about 0.46 s after the click when the app's files are in the disk cache
+(0.57 s before), and 0.51-0.55 s on a cold start (0.71-0.78 s before). Of
+the old time, 0.3 s was a wait that did nothing: the app held a
+double-clicked file for 0.3 s after its window was up, in case Explorer was
+still starting the app for other selected files. That wait now counts from
+the app's start (below). A dropped folder of 2,000 files has its first file
+asked for 0.04 s after the drop. Nothing else before the first picture is
+slow for no reason.
+
+**Since (same day):** the file is also opened, and its first picture
+decoded, while that wait runs, out of sight; it shows the moment the wait
+ends, about 0.09 s sooner again warm (0.39 s) and 0.13 s sooner cold
+(0.64 s). Several files selected together still play as one list in name
+order, and nothing of another file shows or sounds first ("Opening the file
+while the wait runs", below).
+
+## The numbers
+
+Medians, in milliseconds from the start of the program to the first picture
+drawn in the window (`picture on screen`). Linux: 9 runs warm, 5 cold
+(the system's file cache emptied before each run, and no remembered window
+size); Windows build under Wine: 7 runs warm, 3 cold. A 4-core cloud
+machine, an X server with no graphics card (Xvfb, software OpenGL), sound
+going to PulseAudio.
+
+| Opened | Linux warm, before → after | Linux cold | Wine warm | Wine cold |
+|---|---|---|---|---|
+| Small clip (10 s, 640×360, 1 MB) | 570 → 460 | 777 → 513 | 2211 → 1772 | 2083 → 2045 |
+| Film, 2 h 1080p H.264 MP4, 5.5 GB (index at the end) | 601 → 476 | 708 → 539 | 2297 → 1814 | 2270 → 2205 |
+| Film, 20 min 4K H.264 MKV, 3 GB | 588 → 502 | 777 → 553 | 2280 → 1761 | 2254 → 2297 |
+| Folder of 300 clips | 588 → 463 | 718 → 512 | 2159 → 1874 | 2108 → 1744 |
+| A file in a folder of 3,000 (its folder fills the list) | 595 before | | | |
+
+Dropped on an open window (tst_big_folder, VP_BIG_FOLDER_REPORT=1, Release
+build): a folder of 2,000 files in subfolders with 1,862 other entries is in
+the list 21 ms after the drop, and its first file is asked for 36 ms after
+it; its picture follows about 0.1 s later, as for any file (below). The
+window never stopped answering for more than 57 ms.
+
+### Which numbers to trust
+
+- **Linux, relative and absolute:** trustworthy for this machine. A real
+  graphics card draws the first picture faster than the software OpenGL here
+  (`mpv: first picture ready` is 60-120 ms after the file opened, most of
+  it decoding and drawing on the CPU).
+- **Wine:** only the differences between steps are worth reading, and only
+  where Wine adds nothing. Wine takes 0.7-0.9 s before the app's own code
+  runs (`Qt started`), and its mpv spends about 0.23 s trying hardware
+  decoders that Wine doesn't have (`d3d11va-copy`, then `dxva2-copy`, in
+  mpv's log). Neither happens on a real Windows PC. The batch wait (0.3 s
+  before, 0.1 s after, since Wine's window is up 1.2-1.5 s after the start)
+  is the same code there as on Windows. The cold Wine runs vary by ±0.2 s;
+  3 runs don't separate before from after end to end.
+- **Real Windows and Mac:** not measured. The guide's PC and Mac checks can
+  time them (`VP_STARTUP_LOG`, below).
+
+## What takes the time
+
+Linux, warm, the small clip, after the change (median ms since the program
+started):
+
+| Step (as the log names it) | ms | What happens |
+|---|---|---|
+| `Qt started` | 54 | the system loads the program and its libraries; Qt starts |
+| `single-instance check done` | 57 | is the app already open? (it would take the file) |
+| `mpv initialized` | 63 | mpv started (6 ms) |
+| `window made (mpv started)` | 80 | the window and its controls |
+| `OpenGL ready`, `video surface ready`, `window shown` | 157-165 | the window shown, OpenGL started, mpv's renderer made |
+| `files from outside wait for the rest of their batch` | 165 | the wait for other selected files begins |
+| `batch complete`, `open` | 353 | ... and ends (0.3 s after main()) |
+| `files looked at` | 353 | the file's folder read, to fill the list (sorted biggest first) |
+| `file asked of mpv` | 357 | |
+| `header look starts`, `header look done` | 357 | the crop and stream look at the file's header (ContainerCrop, WAV and RealMedia fixes): under 1 ms here, on mpv's thread |
+| `mpv: file opened` | 383 | mpv probes the file and opens its tracks (25-40 ms; 45 ms for the 5.5 GB MP4, whose index is at its end) |
+| `mpv: first picture ready` | 457 | the first frame decoded and handed over |
+| `picture on screen` | 460 | drawn in the window |
+
+With "Fit Every Video Automatically" turned on (it is off by default), the
+automatic Fit runs when the picture's size is known, between the last two
+steps, and costs no visible time. The folder
+of 300 clips is read in 9 ms; one of 3,000 in about 30 ms; and the list is
+sorted biggest first as it is read.
+
+## What changed: the wait for other selected files
+
+Explorer starts the app once per selected file. So the first start, the one
+that opens the window, waits a moment (0.3 s) for the other starts to hand
+over their files, and they all become one list in name order
+(`src/ui/ExternalOpen.h`, `tst_launch`'s `severalFilesOpenedTogether*`).
+That moment used to start once the window was up. But the other starts
+begin with this one, and `SingleInstance` answers them on a thread of its
+own while the window is still being built; their files are waiting in the
+event queue when the window comes up. So a file double-clicked alone waited
+0.3 s for nothing, after a start that had already taken 0.15 s (Linux) to
+over 1 s (Wine).
+
+Now the app's own files (its command line; on macOS Finder's files at
+launch) wait until 0.3 s after `main()` began, and at least 0.1 s
+(`ExternalOpen::kSettleMs`) once the window can take other starts' files.
+Files that another start hands over still wait the whole 0.3 s after the last
+of them, as more may follow, so several selected files still come together
+as before. On Linux that is 0.11-0.12 s sooner warm and 0.17-0.26 s cold;
+on a start that takes more than 0.2 s before its window is up (Wine, and
+likely a real PC's cold start), the full 0.2 s.
+
+The guards: `tst_open_files`'s `filesOfTheStartWaitFromTheStart` and
+`finderFilesAtLaunchWaitFromTheStart` check the wait the batch plans, and
+`tst_launch`'s `launchedFileWaitsFromTheStart` reads the real app's timing
+log: the file must be asked for by 0.3 s after `main()`, or 0.1 s after the
+window took over, whichever is later. They check the wait the app planned,
+not a clock, so a busy test machine can't fail them, and each fails if the
+wait counts from the window again, if a start's file cuts another start's
+wait short, or if Finder's files stop counting from the start. `tst_launch`
+passed 20 times in a row on 2 cores beside two CPU hogs.
+
+## Opening the file while the wait runs
+
+The wait for other selected files (0.1 s once the window is up, more on a
+fast start) was still spent doing nothing for a file double-clicked alone:
+only after it did mpv open the file and decode its first picture (about
+0.1 s more). Three ways were weighed:
+
+- **Play the file at once, and rebuild the list if other files arrive.**
+  With several files selected, the one Explorer started first (often not
+  the first by name) would show for a moment, with its sound and the
+  window's Fit to its shape, before the list's first file: a visible
+  restart, worse than the wait. Not done.
+- **Skip the wait when only one file was opened.** Nothing says so:
+  Explorer starts the app once per selected file with that file alone, and
+  Finder sends one event per file. Not possible.
+- **Open the file at once, out of sight, and show it when the wait ends.**
+  Done. The start's own file, alone, is asked of mpv as the window comes up
+  (`MpvPlayer::preload()`, from `ExternalOpen::addAtStart()`), paused, while
+  the player reads none of mpv's reports, so the window sees nothing of it:
+  black, no name, no size, no sound. When the wait ends and the list's
+  first file is that one, the player takes over what mpv has (its reports
+  are read then, as if just asked), and the picture is ready. If other
+  files came and another is first, mpv stops the file and every report of
+  it is dropped as it is read, its picture is never drawn, and what mpv
+  says of its size until the next file's picture is ready is left unread;
+  then mpv reports every property afresh. If the batch plays nothing at
+  once (its files are still being read), the file is dropped the same way.
+
+Nothing in it waits for mpv on the window's thread: a first version set
+mpv's pause synchronously, and waited 0.2 s whenever mpv was busy opening
+the sound device. And drawing black over a picture mpv had just drawn
+needed the widget's own framebuffer bound again (`MpvVideoWidget::paintGL`):
+mpv leaves its own bound. And newer mpv (the Windows build's) can still say
+the file is paused when the player starts reading again, after it was asked
+to play: what it says of pause is left unread until it confirms (about one
+run in two showed the window a paused file for a moment without that).
+
+Linux, Release build, the same machine and setup as above (PulseAudio
+running), median ms from the start to the picture on screen:
+
+| Opened | Warm, 15 runs: before → after | Cold, 7 runs: before → after |
+|---|---|---|
+| Small clip (10 s, 640×360) | 471 → 385 | 774 → 637 |
+| 1080p H.264 clip (20 s, 6 Mbit/s) | 498 → 403 | 766 → 641 |
+
+The picture is now on screen 5-10 ms (warm) after the wait ends, where it
+took 0.11-0.14 s. The wait itself ends 20-35 ms later than before when warm
+(the window's thread shares the machine with mpv's decoding meanwhile; the
+planned wait is the same). Not measured on Windows, under Wine or on a Mac.
+On a real PC, where the window usually takes more than 0.2 s to come up,
+the wait is the 0.1 s after the window, and mpv's opening and first picture
+(often under 0.1 s with a graphics card's decoder) now fit inside it: the
+picture should show as the wait ends (estimated, not measured).
+
+The guards, in `tst_open_files`: `launchFileOpensAheadWhileItsBatchWaits`
+(mpv has the first picture while the batch still waits, the window is
+black and knows nothing of it, and the same mpv entry plays, not opened
+again), `filesOpenedTogetherNeverShowTheFileOpenedAhead` (a file opened
+ahead and then not first: every frame drawn is checked for its colour, and
+every report the window gets for its name, size, start and end; the check
+is shown to find that file's picture when it does play),
+`fileOpenedAheadNeverLooksPaused`, `fileOpenedAheadThatFailsIsReported`
+(a double-clicked file that can't be played still says why) and
+`fileOpenedAheadAndDroppedLeavesNoTrace`; in `tst_launch`,
+`launchedFileIsAskedForAtOnce` reads the real app's timing log. Each was
+seen to fail with its part of the change taken out.
+
+Three safeguards that only matter when mpv or the disk is slow have tests
+of their own that make that happen every time; each fails, 10 runs in 10,
+with its safeguard taken out:
+
+- `fileOpenedAheadNeverLooksPausedWhileMpvCatchesUp`: pause is left
+  unread until mpv says it is back as it was. mpv keeps, for the window,
+  the last pause its core read, so a core still busy (opening the sound
+  device) says "paused" when the window starts reading again: about one
+  run in two with the newest mpv, never seen with Ubuntu's 0.37, though
+  its code works the same way. A test-only hook holds that step back
+  (`mpvtesthooks::holdPauseBack()`, `src/player/MpvPlayerTestHooks.h`).
+- `muteWhileAFileWaitsForItsBatchIsKept`: mpv says a change only once, so
+  whatever it said while a file was opened ahead goes with that file when
+  it is dropped. The window asks mpv afresh for everything it watches once
+  that file is gone, or a Mute pressed during the wait would never show.
+- `folderAmongFilesOpenedTogetherHoldsNothingBack`: a folder in the batch
+  is read in the background, seconds on a network drive. The file opened
+  ahead is let go as the batch opens (`ExternalOpen::flush()`), so mpv's
+  reports aren't held back for as long as the reading takes.
+
+## What could still be faster
+
+- **The wait itself** (0.1 s after the window, or until 0.3 s after the
+  start): the picture is ready during it, but shows only when it ends, as
+  other selected files may still come. A shorter one risks those files
+  arriving after the list is made, and playing out of name order.
+- **Starting OpenGL and mpv's renderer** (about 75 ms here, as the window
+  is shown). They need the window.
+
+## Timing it yourself
+
+The app writes one line per step when asked: into the file that
+`VP_STARTUP_LOG` names (any system; on Windows a windowed app's own log
+goes nowhere one can read), or to its log with
+`QT_LOGGING_RULES="vp.startup.info=true"`. Each line has the ms since
+`main()` began and the wall clock:
+
+    vp.startup: 160.3 ms (1796923132863): video surface ready
+
+Several copies may write to one log at once (Explorer starts one copy per
+selected file): each line is added at the log's end as it is written, so
+every copy's lines are there, whole, though lines of different copies can
+interleave (`tests/tst_startup_trace.cpp`; under Wine, the open phase of
+`scripts/wine/check-wine.py`).
+
+`scripts/timing/open-times.py` starts the app as a double-click does, runs
+each case several times, and prints each step's median, fastest and slowest
+time since the program's start:
+
+    scripts/timing/open-times.py --app build/bin/VideoPlayer --runs 9 \
+        small=clip.mp4 film=film.mkv folder=/path/to/folder
+    scripts/timing/open-times.py --cold ...   # empties the file cache first (Linux, root)
+    scripts/timing/open-times.py --wine build-wine/wineprefix --app path/to/VideoPlayer.exe ...
+                                              # a prefix for this alone: its programs are ended
+
+The films here were made with ffmpeg: a 60 s 1080p clip at 6 Mbit/s joined
+120 times without re-encoding (`-f concat -c copy`, which puts the MP4's
+index at its end), and a 30 s 4K clip at 20 Mbit/s joined 40 times into MKV.

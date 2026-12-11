@@ -3,6 +3,7 @@
 #include "player/EngineClose.h"
 #include "playlist/FolderScan.h"
 #include "player/MediaLength.h"
+#include "player/StartupTrace.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
 #include "ui/Notices.h"
@@ -10,6 +11,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
@@ -122,6 +124,9 @@ int finish(int code)
 
 int main(int argc, char *argv[])
 {
+    QElapsedTimer sinceStart;   // files given at the start wait from here (ExternalOpen)
+    sinceStart.start();
+    startuptrace::begin();
 #ifdef Q_OS_MACOS
     // macOS only offers modern OpenGL as a 3.2+ core profile; mpv's renderer
     // needs it (the default legacy context is GL 2.1).
@@ -137,6 +142,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
     useSettingsDirFromEnvironment();   // before anything reads a setting
     useCountPauseFromEnvironment();
+    startuptrace::mark("Qt started");
 
     // The look (docs/design.md): stylesheet and window icon, compiled in.
     QFile qss(QStringLiteral(":/style/style.qss"));
@@ -155,7 +161,7 @@ int main(int argc, char *argv[])
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addPositionalArgument(QStringLiteral("files"),
-                                 QStringLiteral("Files or folders to play, in order."),
+                                 QStringLiteral("Files or folders to play. Several play as a drop does: files by name, then folders."),
                                  QStringLiteral("[files...]"));
     const QCommandLineOption exitOnEnd(
         QStringLiteral("exit-on-end"),
@@ -216,10 +222,13 @@ int main(int argc, char *argv[])
             }
         }
 
+        startuptrace::mark("single-instance check done");
         MainWindow window;
+        startuptrace::mark("window made (mpv started)");
         window.setExitOnEnd(parser.isSet(exitOnEnd));
-        // VP_PLAIN_OPEN: what is opened plays as given (tests of the hand-off
-        // from one start to another, whose files must keep their order).
+        // VP_PLAIN_OPEN: what is opened plays without the app's defaults, such
+        // as the rest of a video's folder (tests of the hand-off from one
+        // start to another, which name every file that plays).
         if (qEnvironmentVariableIsEmpty("VP_PLAIN_OPEN"))
             window.useAppDefaults();
         if (parser.isSet(testHooks))
@@ -234,17 +243,25 @@ int main(int argc, char *argv[])
         }
         // Files from Finder (macOS) and from later starts of the app.
         auto *external = new ExternalOpen(&window);
+        external->setStartClock(sinceStart);
         app.installEventFilter(external);
         window.showRestored();   // the size and place it had last time
+        startuptrace::mark("window shown");
 
         if (instance) {
             QObject::connect(instance.get(), &SingleInstance::filesReceived,
                              external, &ExternalOpen::addFromOtherStart);
             // With the files of starts that come right after this one: Explorer
-            // starts the app once per selected file.
-            external->add(files);
+            // starts the app once per selected file, all with this one, so
+            // the wait for theirs counts from this start (ExternalOpen.h).
+            external->addAtStart(files, sinceStart.elapsed());
         } else {
-            window.openFiles(files);   // waits for the video surface if needed
+            // Waits for the video surface if needed. Several items in a
+            // drop's order, as with the window above (ExternalOpen.h).
+            if (files.size() > 1)
+                window.openDropped(files);
+            else
+                window.openFiles(files);
         }
 
         code = app.exec();

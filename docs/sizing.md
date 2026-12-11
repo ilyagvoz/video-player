@@ -2,9 +2,10 @@
 
 The player has two unusual sizing features, asked for by its owner:
 
-1. **Every video is fitted as it starts**, as if Fit were pressed. With that
-   turned off (right-click menu), **the window keeps the size you give it**:
-   opening another file never resizes it; the picture is scaled to fill it.
+1. **The window keeps the size you give it**: opening another file never
+   resizes it; the picture is scaled to fill it. This is how the app starts.
+   Turned on in the right-click menu ("Fit Every Video Automatically"),
+   every video is fitted as it starts instead, as if Fit were pressed.
 2. **One Fit button** resizes the window so the video fills as much of the
    screen as possible with no black bars at all.
 
@@ -35,13 +36,23 @@ title bar on screen: a window the user snapped half off the edge stays there.)
 
 ## Rule 1: the automatic Fit, and keep-size
 
-The app starts with the automatic Fit on (`WindowSizer::setAutoFit()`, kept in
-the setting `view/autoFit`): each video is fitted (rule 2) once its size is
+The app starts with the automatic Fit off: keep-size, below, is the default,
+as the owner chose. The person turns it on with "Fit Every Video
+Automatically" in the right-click menu (`WindowSizer::setAutoFit()`), which
+is remembered in the setting `view/autoFit`. Only that menu item writes the
+setting, so a saved value is always the person's own choice: one saved by a
+build that had it on by default was ticked or unticked by hand, and is kept.
+With it on, each video is fitted (rule 2) once its size is
 known. Not an audio file's cover art; a window that already has the fitted
 size stays where it is; full screen and minimised stay, and the video is
-fitted when the window leaves them.
+fitted when the window leaves them. It fits the picture as stored: it never
+looks for black bars inside the picture, which only the Fit button trims
+("Bars inside the picture", below). After the Fit button trimmed a file's
+bars, the next file whose frames have the same size (the next episode) shows
+untrimmed; a window the person has moved since stays where they put it, as a
+window of the fitted size would.
 
-With it off, and for everything it doesn't fit, keep-size applies:
+With it off (the default), and for everything it doesn't fit, keep-size applies:
 
 - Loading a file, or moving to the next one, never changes the window.
 - The picture is the largest rectangle with the video's shape that fits in the
@@ -88,11 +99,51 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   copied from mpv's `video/out/aspect.c`), including the conversion to
   physical pixels at the screen's scaling, and picks a size mpv fills
   completely. If the full length does not give one, it tries a pixel shorter,
-  and so on, by at most 16 logical pixels (`kFitSearchRange`). Among the
+  and so on, by at most 16 logical pixels at a whole scaling (100 %, 200 %,
+  300 %) and 48 at any other (125 %, 150 %, 175 %, 225 %...)
+  (`fitSearchRange()`). It stops at the first length that works, so the
+  window is as large as a bar-free window can be. Among the
   sizes mpv fills at the chosen length, the one closest to the video's true
   shape wins.
 - **Where:** centred in the screen's available area (or, optionally, centred
   on where the window is now and moved only enough to stay on screen).
+- **On the screen's real pixels:** at a fractional scaling Qt rounds the
+  screen's numbers to whole logical pixels, and may round them up: a
+  1600 x 1000 screen at 150 % is 1066.67 x 666.67 logical, which Qt reports
+  as 1067 x 667, and a window that size is 1601 x 1001 physical pixels, one
+  past the screen (2560 x 1600 at 150 % and a 2880 x 1800 laptop's free area
+  at 175 % round up the same way). Fit checks the window in physical pixels
+  too (`physicalOverhang()`): the client area as Qt rounds it for the window
+  system, against the free area. Where it would reach past, a side that
+  spans the free area is a logical pixel shorter, or the window moves a
+  logical pixel in. At 100 % and 200 % (a Mac's points too) nothing is
+  rounded and nothing changes. The frame is: Qt rounds each of its sides
+  to whole logical pixels at any scaling, 300 % and above included, where
+  a 94 px title bar is 31 logical pixels, as a 93 px one is.
+- **Which real pixels:** on Windows Fit asks the system itself for each
+  monitor's physical pixels (`GetMonitorInfo`, where Qt gets its own
+  numbers) and measures the frame that shows in physical pixels (the
+  desktop window manager's frame bounds), so it trims only where a physical
+  pixel really reaches past: a 16:9 film on a 4K laptop at 250 % fits
+  1394 x 784, not 1389 x 781 as when the 1 px border line had to be taken
+  for 2 physical pixels and the free area for a pixel smaller than it is.
+  The monitor's numbers count only if Qt's are theirs, rounded
+  (`withNativePixels()`). Then the free area is also taken where windows
+  are placed: Qt 6.10 and 6.11 leave its corner in physical pixels (Qt
+  6.12 scales it again), so with the taskbar at the top or left at 150 %
+  Qt's free area started half again as far in as a window there, and a
+  window centred on it reached up to 36 physical pixels past the bottom of
+  a 1080p screen. A measured frame side counts wherever Qt's rounded
+  margin could stand for it (`mostFramePhysical()`), so the 94 px title bar
+  at 300 % counts as 94: Fit once took it for a frame Qt and Windows
+  disagree on, counted 93, and left the window's top line a pixel past the
+  top of the free area. Elsewhere (Linux, Wine, or numbers that don't
+  match) Fit assumes the free area is as small as Qt's numbers allow; and
+  wherever the frame hasn't been measured at this scaling (before the
+  window has shown at its normal size, or on another monitor), each frame
+  side as thick as Qt's numbers allow, so all of it stays on the screen
+  (it was as thin as they allow, and a title bar Qt had rounded down could
+  sit 1-3 pixels past the top).
 - **Nothing to fit:** audio-only file, no screen information, or a screen too
   small for the title bar: Fit does nothing (`FitResult::valid` is false).
   The button is greyed out while an audio file without cover art plays. With
@@ -131,18 +182,31 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   with mpv's `user-data`, and holds mpv with `tests/HoldMpv.h`). mpv got
   `user-data` in 0.36: on an older mpv those four tests skip and say so.
 
-How close Fit gets, measured on 4,000 random screens at each of eight scaling
-levels (100 % to 300 %):
+How close Fit gets, at 13 scaling levels from 100 % to 500 % (40,000 random
+screens and videos at each for the arbitrary shapes):
 
-- **Common shapes** (16:9, 4:3, 1.85:1, 1.9:1, 21:9, 2.39:1, portrait 9:16
-  and 3:4, 853 x 480 and 720 x 576): bar-free in all but 7 of 32,000 cases,
-  all at 175 %. The bar-free size is within 2 px of the full length at
-  100 %, within 8 px at 125-150 %, and within 16 px above that.
-- **Any shape from 1:20 to 20:1** with odd sizes: no bar-free size within
-  16 px in 0.1 % of cases at 100 %, 2-4 % at 125-175 % and 5-6.5 % at
-  200-300 % (where only every other physical size exists). Those get the
-  full length and the thinnest bar there is, at most 3 physical pixels in
-  all, split between two edges, and `exact` is false.
+- **Common shapes** (16:9, 4:3, 3:2, 5:4, 1.85:1, 1.9:1, 2.2:1, 21:9,
+  2.39:1, portrait 9:16, 4:5 and 3:4, 853 x 480 and 1024 x 576), tried at
+  every limiting length from 150 to 2400 px (4800 across), at 100-300 % in
+  steps of 25, 350 % and 400 %: all bar-free. The bar-free size is within
+  2 px of the full length at 100 %, 7 px at 125-150 %, 10 px at 200 %,
+  14-16 px at 250 %, 300 % and 400 %, 22 px at 275 %, 29 px at 175 %, 31 px
+  at 225 % and 35 px at 350 %. Only at 450 % and 500 % does about 1 in
+  10,000 have none in range.
+- **Any shape from 1:20 to 20:1** with odd sizes: no bar-free size in range
+  in 0.2 % of cases at 100 %, 0.2-1.1 % at 125-275 %, about 2 % at
+  350-450 %, and 4-6.5 % at whole scalings from 200 % (where only every
+  other physical size, or fewer, exists). Those get the full length and the
+  thinnest bar there is, at most 3 physical pixels in all, split between two
+  edges, and `exact` is false.
+- **Why 48 at fractional scaling:** with the range at 16 everywhere, about
+  1 in 1,000 common-shape fits at 175 % had no bar-free size in range (wide
+  films, 2.39:1 and 21:9, needing up to 29 px), and a few at 225 %, 275 %
+  and 350 %: they got a 1 px bar. At 175 % a logical pixel is 1 or 2
+  physical ones, so only 4 in 7 physical sizes exist on each side, and a
+  size where both sides fit the film's shape can lie further in. Windows
+  makes any window size, so this was the whole story there; on Linux the
+  window manager's steps are moved to the Fit size first (below).
 
 ### Fit, in numbers
 
@@ -187,11 +251,20 @@ own pixels read afterwards:
 | No window manager (as Windows sizes windows) | 6 of 6 bar-free | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
 | openbox, before the step fix | 6 of 6 | 6 of 6 | 1 of 6 (1-2 px bars) | 4 of 6 | 6 of 6 |
 | openbox, after | 6 of 6 | 6 of 6 | 6 of 6 | 5 of 6 | 6 of 6 |
+| openbox, steps moved to the Fit size | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
 
-The one left is the 2.39:1 clip at 175 % under openbox: no size within reach
-is both bar-free and a whole step there, so it gets a 1 px bar, and Fit says
-so (`exact` false). Over random screens, Fit in whole steps is bar-free in
-100 % of common-shape cases at 150 % and 98 % at 175 % (`tst_sizing`).
+The one left after the step fix was the 2.39:1 clip at 175 % under openbox:
+with Fit keeping to whole steps from the default origin (even physical
+sizes), the nearest bar-free size was 39 px in, past the 32 px Fit looked,
+so it got a 1 px bar (`exact` false). Over random screens that was 2 % of
+common-shape cases at 175 %, needing up to 77 px. Now `WindowSizer` moves
+the steps to the size Fit picks (see "On Linux (X11) at 150 % or 175 %"
+below), so Fit picks sizes as on Windows and macOS, and the window manager
+makes them exactly: 1915 x 802 physical for that clip, and at 150 % a
+window 5 px wider than before. The scaled window tests now run on a
+1920 x 1080 screen with 2.39:1, 16:9, 4:3 and portrait clips, and check
+that Fit is as large as without steps; `tst_sizing` models the window
+manager counting from the base size and from the minimum.
 
 Restarts, same clips and screen: at the same scaling the window comes back
 to the pixel. Across scalings, before the fix a fitted 1920 x 804 window
@@ -204,6 +277,151 @@ The tests hold more: two monitors with different scaling, a menu bar and a
 docked control bar, minimum sizes, tall-pixel DVD video, thousands of random
 screens and videos, and a brute-force search proving no larger bar-free size
 exists.
+
+### Bars inside the picture
+
+Some films carry black bars in the picture itself: a 2.39:1 film stored in a
+16:9 frame, with black rows above and below it (letterbox), or a 4:3 show
+stored in 16:9, with black columns at its sides (pillarbox). mpv reports the
+frame's size, so a window fitted to it would keep the bars. Fit trims them
+first, then fits the window to the picture that is left.
+
+- **Only the Fit button trims** (or W), never the automatic Fit as a video
+  opens. A file opens as stored, and plays so until Fit is pressed. The
+  first press for a file looks for bars, crops them off with mpv's
+  `video-crop`, and fits the window once mpv shows the cropped picture
+  (`PictureTrim`, `BarProbe`). Later presses for that file use what was
+  found and fit at once. The trim stays while the file plays (the window
+  resized by hand, full screen and back) and ends when another file starts,
+  the same file is opened again, or playback stops. No setting, no menu.
+- **The person's size wins.** If the window is resized, or moved, while the
+  look still runs (up to 2 s, 4 s on a busy computer, or longer on a drive
+  slow to answer), that
+  Fit is dropped: the window keeps what the person gave it, and that is
+  what is remembered. The picture is trimmed all the same. (A size or place
+  the window system puts back as the window leaves full screen or
+  maximised doesn't count.)
+- **How it looks:** a second mpv core of its own, decoding only (no picture
+  shown, no sound, software decoding, no cache), takes the keyframe nearest
+  each of 10 places spread from 5 % to 95 % of the file (in an order that
+  puts even the first few across all of it: the middle, the two ends, ...),
+  as stored: not turned, not stretched to its pixel shape, not cropped. The
+  film playing is not disturbed. Once each edge has shown picture right up
+  to it in some frame, no bar can be (a bar is black in every frame), so it
+  answers there: at the first frame for most films, which have no bars. Measured: about 0.25 s for the test clips and a 1080p H.264
+  film, 2.1-2.7 s for 4K 10-bit HEVC (nearly all of it decoding); after 2 s
+  it answers from the frames it has. So the first press of Fit for a 4K
+  film takes up to about 2 s; after 5 s without an answer (a drive that
+  stopped answering) Fit goes on without a trim. If the frames it has by
+  2 s are too few to be sure of any bar (fewer than 4 different ones that
+  show picture: a 4K film on a slow computer, or one busy with other work),
+  which could only end in no trim, it looks on, and answers as soon as it
+  has enough, by 4 s at the latest. Measured on a test machine kept busy
+  on purpose (the full test suite at once on two cores): the 640x360 test
+  clips gave 1-3 frames in 2 s.
+- **When it trims** (`src/sizing/BlackBars.h`, pure functions, unit-tested
+  on made-up frames in `tst_black_bars`): only what is black in *every*
+  frame looked at is a bar (no pixel above luma 20, on average at most 6),
+  so a dark scene, a fade or a black frame never makes a bar larger; the
+  picture must reach right up to the bar, clearly bright (luma above 48 in
+  at least 1/64 of the row), within 3 rows, in at least 3 different frames,
+  so the dark top of a night sky, which ends at a different row in every
+  scene, is no bar; at least 4 different frames must show clear picture; all
+  frames must have the size the player shows; the picture left must be at
+  least a quarter of the frame each way; bars under 2 rows are left alone.
+  Two more rules tell bars from black that belongs to the scene, for a
+  camera that stands still:
+  - **Bars come in pairs:** above and below the picture, or at both its
+    sides, with the picture's straight edge (clear picture across half the
+    row) about as far in on both: the nearer at least half the further, or
+    within 8 rows. Black on one side only (a night sky over a lit street,
+    the sky above a channel's logo) or much more on one side (30 rows above,
+    62 below) is kept. So is the other bar of a pair whose one bar the
+    rules above keep, as when subtitles or a logo in it are dim or
+    coloured.
+  - **The picture next to the bars changes:** among the frames looked at,
+    the 8 rows or columns just inside each bar (as 16 averages along them)
+    must show at least 3 different pictures (4 luma levels apart on
+    average), as a film does, cutting from shot to shot. A camera standing
+    still on a lit painting on a black wall, on a night view, shows the
+    same edge in every frame (grain and noise make well under 1 level), and
+    is left whole.
+  Black that is flat, with no grain, was tried as a rule too, and doesn't
+  tell them apart after compression: a dark wall's grain and a bar's black
+  near the picture's edge vary about as much (0.6 against 0.7 luma).
+  Anything else, and nothing is trimmed: the picture as stored is the safe
+  answer.
+- **Bars that change:** while the film plays, a second round looks at 30
+  more places, one at a time with a 150 ms pause between them. If one shows
+  picture inside a trimmed bar (a film whose IMAX scenes fill the 16:9
+  frame), the trim is made smaller, or taken off, at once. The window keeps
+  its size then (rule 1): the picture gets bars back rather than losing any
+  of itself. The trim never grows after the first answer. The round stops
+  when the file ends, is stopped or another starts.
+- **Changes within the margin:** a smaller trim that would show again only
+  the rows or columns Fit cuts beyond each bar anyway (below, "Two rows
+  more"), that is no more than 2 less on every side, and still all of each
+  bar found at first, is not shown: the trim in force stays
+  (`blackbars::withinEdgeMargin()`). Such a change is an
+  uneven edge the encoder left, not picture: a 10-bit HEVC copy of the
+  letterboxed clip, with the Windows build's FFmpeg (run under Wine), first
+  finds bars of 44 and 45 rows, then 44 and 44. Shown, it would leave a
+  black line of about 4 pixels at the top and bottom of the fitted window
+  until Fit is pressed again. A change of more than 2 on any side, one that
+  gives back a row of a bar found at first, or one to no trim at all, is
+  shown as above. So is any change where no margin was cut: subtitles burnt
+  into a bar that later reach 2 rows further are text, and show.
+- **Frames that change size** (a TV recording, a joined file): the trim
+  comes off as soon as the second round, or the player itself, meets
+  frames of another size than the ones it was found in.
+- **Paused:** mpv shows the paused frame again with a new `video-crop`, but
+  takes the crop from its video output's own copy of its settings, which
+  that output's thread updates by itself; on a busy computer it can be late,
+  and the frame then stays as it was (mpv 0.37; about once in 40 changes on
+  two busy cores). The player checks what mpv shows 0.4 s after each change,
+  and while paused shows the frame again if it isn't the crop asked for
+  (`MpvPlayer::checkPictureTrim()`).
+- **Two rows more:** mpv's renderer, scaling a cropped picture, still mixes
+  in the pixels just outside the crop, so a crop right at a bar's edge
+  leaves a dark line (measured: the edge row 30 % darker with bilinear
+  scaling, and an encoder often leaves a dim row at the bar's edge too). So
+  Fit cuts 2 rows or columns more beyond each bar (`kEdgeMargin`), but only
+  where the picture meets the bar in a straight edge across the frame (half
+  of a row next to the bar clear picture, in some frame that reaches it).
+  Subtitles burnt into a bar are not such an edge: nothing of them is cut.
+  (A crop filter would avoid the dark line on software-decoded frames, but
+  on hardware-decoded ones FFmpeg's crop only marks the frame, and the
+  renderer crops anyway: the margin works for both.)
+- **A file that crops its own picture** (Matroska's `PixelCrop`, which
+  mpv applies, or a crop its container names that the player sets as the
+  file opens): not trimmed, and fitted as its crop shows it. The trim and
+  that crop would both be mpv's `video-crop`: the trim never replaces a
+  `video-crop` set for the file, and taking a trim off never clears one
+  (`MpvPlayer::isVideoCropSetForFile()`). Files whose frames reach mpv in
+  another size than the look finds them (a crop filter in the player) are
+  not trimmed either.
+
+Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
+
+| Clip | Bars found | Picture shown | Fit's window (1600 x 1000 screen) |
+|---|---|---|---|
+| 2.39:1 film letterboxed (46 black rows above and below) | 45 rows each (the 46th is the encoder's dim edge row) | 640 x 266 | 1600 x 665 |
+| 4:3 show pillarboxed (80 black columns each side) | 79 and 80 columns | 477 x 360 | 1326 x 1000 |
+| the letterboxed film fading in from black | 45 rows each | 640 x 266 | |
+| no bars, fading in from black | none | 640 x 360 | |
+| a night scene, black at its top, dark ground | none | 640 x 360 | 1600 x 900 |
+| the letterboxed film with 0.3 s that fill the frame | 45 rows at first, none once the second round reaches those frames | 640 x 266, then 640 x 360 | |
+| the letterboxed film with 0.3 s of 480 x 360 frames | 45 rows at first, none once those frames are met | 640 x 266, then whole | |
+| a night view from a still camera: black sky over a lit bridge | none (black above only) | 640 x 360 | |
+| a dark shot, a logo always in its black sky | none (black above only) | 640 x 360 | |
+| a painting on a black wall, grain, a still camera | none (the same picture next to the black in every frame) | 640 x 360 | |
+| the letterboxed film as 10-bit HEVC, reaching 2 rows into the top bar and 1 into the bottom one for 0.3 s | 45 rows each at first; 43 and 44 once the second round reaches those frames: within the margin | 640 x 266 throughout | 1600 x 665 |
+| the same, reaching 3 rows into the top bar only | 45 rows each at first; then none (the top's black ends too far from the picture's usual edge to be a bar, and the bottom's has no pair) | 640 x 266, then 640 x 360 | |
+
+`tst_window_size` checks, in the pixels mpv drew, that the fitted window
+shows no black edge and no edge row or column darker than the picture
+inside it; without the two rows more, the letterboxed clip shows black rows
+at the top and bottom.
 
 ## Rule 3: remembered size and position
 
@@ -241,7 +459,12 @@ scaling and top-left corner, and whether it was maximised. At start-up,
    needed to be fully visible; otherwise it is centred there.
 5. First launch, or unreadable settings: the default size, centred on the
    primary screen. The frame is not known before the window is first shown,
-   so a 40 px title bar is assumed.
+   so a 40 px title bar and 8 px side and bottom borders are assumed: on a
+   screen too small for the default (1920 x 1080 at 175 %, 1366 x 768 at
+   125 %) the window shrinks with room for them, so the frame the window
+   system draws (a Linux window manager's bottom grip, Windows' 1 px line)
+   is on the screen too. With a remembered frame, only its title bar counts
+   in steps 3 and 4, as in step 1.
 
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
@@ -335,6 +558,11 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     160 x 90 video area (`WindowSizer::kMinimumVideoArea`), and on Windows
     the smallest window the system allows. So a very thin strip of video
     gets a usable window that Windows accepts, with bars at its sides.
+  - The first press for a file looks for black bars in its picture
+    ("Bars inside the picture", above) while the window goes back to
+    normal, and fits once both are done; the window state changes at once,
+    as before. If another file starts before the look has answered, the
+    Fit is dropped.
   - From maximised or full screen the window goes back to normal first, and
     Fit runs once that change is confirmed (above). If another file starts
     meanwhile, with a video of another size, the Fit is dropped: it was
@@ -346,15 +574,24 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     and only for those sizes: the normal size from before the Fit, the
     full-screen or maximised size, or a frame filling the free screen area
     (2 px of slack for rounding). A move, or a resize to any other size,
-    even within those 0.4 s, is the user's and is kept.
+    even within those 0.4 s, is the user's and is kept. Also once if the
+    window kept the fitted size but its frame has changed since the Fit
+    measured it: an X11 window manager (openbox) draws no side or bottom
+    border on a maximised window and may give them back only after the
+    Fit, which then left the window 1-3 px past the screen's edges.
   - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
     the window in steps of one logical pixel, which are 2 physical pixels
     there, and the window manager cuts any other size down by a pixel: a bar
-    again. Fit then picks only sizes that are whole steps
-    (`FitRequest::logicalPixelSteps`), looking up to 32 logical pixels in,
-    and `WindowSizer` makes the window's minimum size a whole number of
-    steps too (window managers such as openbox count the steps from it).
-    Windows and macOS make any size asked for, so nothing changes there.
+    again. The steps count from the window's base size (Qt's own is minus
+    one step) or, for a window manager that takes that for unset, as openbox
+    does, from its minimum size. So before it asks for a size (a Fit, the
+    remembered place at start-up, a move back onto the screens),
+    `WindowSizer` sets both so the steps go through that size
+    (`sizing::stepOrigin()`: the base a logical pixel or two, the minimum at
+    most a pixel or two over the window's own). Any size is then made as
+    asked, and Fit picks sizes as on Windows and macOS
+    (`FitRequest::logicalPixelSteps` false). Windows and macOS make any size
+    asked for, so nothing changes there.
   - Each Fit logs the video size, the window chosen, the screen and whether
     there is a bar, and warns if the video area's physical size differs from
     the one Fit computed, or if 1 s later the window system has made the
@@ -380,8 +617,11 @@ a smaller one in over it and unplugs it), its title bar counted (a
 frame remembered from the last run stands in for the window manager's),
 the size the user chose still the remembered one when the larger monitor
 comes back, a change of theirs after the shrink remembered again, and left
-alone across both monitors; and Fit sized to the screen holding most of the
-window.
+alone across both monitors; brought back no smaller and no larger than the
+window's own minimum size, also at 150 % and 175 % (`tst_screens_at_1.5x`
+and `_1.75x` run that one test scaled), where the minimum moved onto the
+window manager's steps had kept it a pixel or two wider; and Fit sized to the
+screen holding most of the window.
 
 ## Calling the rules directly
 

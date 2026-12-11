@@ -74,7 +74,7 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
 # Solid colour, for the window-size test: a black row or column at the
 # picture's edge is a bar. tallpixels: 720x480 stored with 8:9 pixels, shown
 # as 720x540 (DVD-like).
-for s in 3840x2160 1920x804 720x1280 40x3200 160x90; do
+for s in 3840x2160 1920x804 720x1280 40x3200 3200x40 160x90; do
   ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=$s:rate=5:duration=2" \
          -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
          -movflags +faststart color_$s.mp4
@@ -246,4 +246,20 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
 | hdr_sdr_control.mp4 | H.264 320x180, 1 s: a 5x3 grid of flat patches (black, greys, white, colours, skin) with known colours (tst_hdr_colour). Written by `python3 -I make_hdr_clips.py .` |
 | hdr_hlg.mov | the same picture as phones film it: 10-bit HEVC, BT.2020, HLG, white at 203 cd/m2, two patches above white (400 and 1000 cd/m2) |
 | hdr_pq.mp4 | the same in HDR10: 10-bit HEVC, BT.2020, PQ, with mastering-display (1000 cd/m2) and content-light metadata |
+| hdr_pq_untagged.mkv | hdr_pq's picture and HDR10 metadata with every colour tag lost, in the stream and the MKV |
+| hdr_pq_untagged_pixelcrop.mkv | hdr_pq_untagged.mkv with a Matroska PixelCrop of 20 rows top and bottom (`mkvmerge -o hdr_pq_untagged_pixelcrop.mkv --cropping 0:0,20,0,20 hdr_pq_untagged.mkv`): shows 320x140, as HDR10 (tst_player) |
+| hdr_pq_untagged_wide_pixelcrop.mkv | the same crop with a display size of 480x180 (`mkvmerge -o hdr_pq_untagged_wide_pixelcrop.mkv --display-dimensions 0:480x180 --cropping 0:0,20,0,20 hdr_pq_untagged.mkv`): pixels half again as wide, shows 480x140 (tst_player) |
+| hdr_pq_untagged_pasp_clap.mp4 | hdr_pq_untagged.mkv's stream in MP4 with 3:2 pixels and a 280x140 clean aperture from the container (`ffmpeg -i hdr_pq_untagged.mkv -c copy -bsf:v hevc_mp4toannexb u.hevc`, then `MP4Box -add u.hevc:fps=25:par=3:2:clap=280,1,140,1,0,1,0,1 -new hdr_pq_untagged_pasp_clap.mp4`): shows 420x140 (tst_player) |
+| hdr_sdr10_untagged.mkv | the SDR picture as 10-bit HEVC with no colour tags and no HDR metadata (BT.601 matrix, as mpv assumes for its size) |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |
+| hdr_dv5.mp4 | Dolby Vision profile 5, as streaming services send it: hdr_pq's picture in Dolby's IPTPQc2 colour space (10-bit HEVC, full range, no colour tags) with a profile 5 RPU in every frame, in MP4 (dvh1). Shows hdr_pq's picture only where the player applies Dolby Vision (mpv's gpu-next renderer), else green and purple (needs dovi_tool, x265 and MP4Box to make) |
+| bars_letterbox.mp4 | H.264 640x360, 6 s at 5 frames a second: a 2.39:1 picture (640x268) with 46 black rows above and below it, burnt in, as many films are stored (Fit trims them: tst_black_bars, tst_window_size). About 7 KB. This and the nine below are written by `python3 make_bar_clips.py` (needs numpy, ffmpeg with libx265, and mkvmerge) |
+| bars_pillarbox.mp4 | the same with a 4:3 picture (480x360) and 80 black columns at each side. About 8 KB |
+| bars_fade_in.mp4 | the letterboxed film starting with 2 s of fade from black. About 8 KB |
+| bars_none_fade_in.mp4 | a picture filling the frame, no bars, starting with the same fade: nothing to trim. About 6 KB |
+| bars_change.mp4 | the letterboxed film, 10 frames a second, each a keyframe, whose picture fills the frame from 2.9 s to 3.2 s (the IMAX scenes of some films): the first look at the file trims, its second round takes the trim off. About 19 KB |
+| bars_dark_scene.mp4 | a night scene filling the frame: a sky black at the top, getting lighter towards the horizon, stars, a rising moon, lit windows, dark ground. No bars: nothing is trimmed. About 56 KB |
+| bars_size_change.mkv | the letterboxed film, 10 frames a second, each a keyframe, whose frames are 480x360 from 2.9 s to 3.2 s (a joined file): the first look trims, then the trim comes off. About 26 KB |
+| bars_letterbox_pixelcrop.mkv | bars_letterbox.mp4 in Matroska with a crop of its own (PixelCrop, 10 rows off the top and the bottom), which mpv applies (shown 640x340): Fit leaves it as its crop shows it. About 13 KB |
+| bars_edge_hevc10.mkv | the letterboxed film as 10-bit HEVC (Main 10), 10 frames a second, each a keyframe, whose picture reaches 2 rows further into the top bar and 1 into the bottom one from 2.9 s to 3.2 s (an uneven edge): the second round finds a trim smaller by no more than the margin Fit cuts beyond the bars, and the trim stays (tst_black_bars, tst_window_size). Needs ffmpeg with libx265. About 24 KB |
+| bars_edge_far_hevc10.mkv | the same, reaching 3 rows further into the top bar only: more than the margin, so the second round's change is shown (the trim comes off). About 24 KB |

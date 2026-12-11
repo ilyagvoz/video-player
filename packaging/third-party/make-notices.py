@@ -39,7 +39,7 @@ WIN_RECIPE = "https://github.com/shinchiro/mpv-winbuild-cmake (commit 75033c1e5b
 
 # Component id -> variables in build-libmpv.sh whose values its version must name.
 MAC_VERSION_VARS = {
-    "mpv": ["MPV_VER"], "ffmpeg": ["FFMPEG_VER"], "dav1d": ["DAV1D_VER"],
+    "mpv": ["MPV_VER", "MPV_COMMIT"], "ffmpeg": ["FFMPEG_VER"], "dav1d": ["DAV1D_VER"],
     "libplacebo": ["LIBPLACEBO_VER", "LIBPLACEBO_COMMIT"], "libass": ["LIBASS_VER"],
     "harfbuzz": ["HARFBUZZ_VER"], "freetype": ["FREETYPE_VER"], "fribidi": ["FRIBIDI_VER"],
     "libopenmpt": ["LIBOPENMPT_VER"],
@@ -79,10 +79,10 @@ and version 2 does not, so this library as a whole is licensed under the GNU
 General Public License, version 3 or later. FFmpeg in it is built without its
 GPL parts (LGPL 2.1 or later).
 
-Each part of the video engine is built from the exact source release named
-below, checked by its SHA-256 checksum or git commit, by the script
-packaging/macos/build-libmpv.sh of Video Player's own source code. One
-change is made to mpv, described under mpv below.
+Each part of the video engine is built from the exact source release or
+git commit named below, checked by its SHA-256 checksum or git commit, by
+the script packaging/macos/build-libmpv.sh of Video Player's own source
+code. One change is made to FFmpeg, described under FFmpeg below.
 
 The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
 License, version 3. Qt's libraries are included unmodified, as separate

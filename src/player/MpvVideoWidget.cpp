@@ -2,6 +2,7 @@
 
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
+#include "player/StartupTrace.h"
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -60,6 +61,7 @@ void MpvVideoWidget::initializeGL()
     // initializeGL runs again if Qt recreates the GL context (e.g. after the
     // widget moves to another top-level window); free the old one first.
     destroyRenderContext();
+    startuptrace::mark("OpenGL ready");
 
     // On an OpenGL that draws on the CPU (no GPU driver, a virtual machine,
     // Xvfb), mpv's full renderer showed some formats black or misshapen;
@@ -102,6 +104,7 @@ void MpvVideoWidget::initializeGL()
     connect(context(), &QOpenGLContext::aboutToBeDestroyed,
             this, &MpvVideoWidget::onContextAboutToBeDestroyed, Qt::UniqueConnection);
 
+    startuptrace::mark("video surface ready");
     emit ready();
 }
 
@@ -130,11 +133,19 @@ void MpvVideoWidget::paintGL()
         };
         mpv_render_context_render(m_ctx, params);
         m_framesAnswered = asked;
+        if (!m_player->isIdle() && m_player->videoSize().isValid())
+            startuptrace::pictureDrawn();
     }
     if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
         // Nothing loaded, or no video (an audio file): black, so the last
         // picture does not linger.
         QOpenGLFunctions *f = context()->functions();
+        // On this widget's own framebuffer, whole: mpv's drawing above may
+        // leave another bound, or a scissor on (a picture it drew of a file
+        // opened ahead, MpvPlayer::preload(), is cleared away here).
+        f->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
+        f->glDisable(GL_SCISSOR_TEST);
+        f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         f->glClearColor(0.f, 0.f, 0.f, 1.f);
         f->glClear(GL_COLOR_BUFFER_BIT);
     }

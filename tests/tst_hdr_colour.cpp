@@ -23,16 +23,26 @@
 //   - black stays black, dark grey is not lifted
 // It also checks that mpv reads each file's colours as the file declares
 // them (transfer, primaries, matrix, range): exact, so no margin to wear thin.
+// Two more clips: HDR10 whose colour tags were lost (its HDR10 metadata
+// says what it is: shown as HDR10) and 10-bit SDR without tags (left as SDR).
+// And Dolby Vision profile 5, as streaming services send it: the picture in
+// Dolby's own colour space (IPTPQc2), which only a player that applies the
+// Dolby Vision metadata turns back into the picture; one that doesn't shows
+// it green and purple (colour difference about 28). mpv's gpu-next renderer
+// applies it, its old gpu renderer doesn't; the libmpv render API draws with
+// gpu-next from client API 2.7 on (the Windows and macOS builds), so an
+// older libmpv (Linux CI) skips that clip.
 // docs/hdr.md has the measured numbers of right and of wrong pictures that
 // the limits below were chosen between.
 //
-// Two ways one renderer draws the same file: mpv's gpu renderer (the Mac and
-// Linux builds) measures each frame's brightness and dims bright scenes
+// Two ways one renderer draws the same file: mpv's gpu renderer (Linux CI's
+// libmpv) measures each frame's brightness and dims bright scenes
 // (hdr-compute-peak) only where OpenGL has compute shaders. Linux CI's
-// software OpenGL has them; a Mac's OpenGL 4.1 has none, so the Mac draws
-// these clips brighter and closer to the picture (colour difference about
-// 1.7 against 6.5 on CI), with 400 and 1000 cd/m2 closer together. The
-// limits hold for both with a margin; docs/hdr.md has both sets of numbers.
+// software OpenGL has them; without them (OpenGL 4.1, as on a Mac) the same
+// clips come out brighter and closer to the picture (colour difference
+// about 1.7 against 6.5). The Windows and macOS builds draw with gpu-next,
+// which gives the same picture with or without them (about 3.7). The
+// limits hold for all with a margin; docs/hdr.md has the numbers.
 //
 // Needs a display and OpenGL, like tst_window_size (opt-in: -DVP_UI_TESTS=ON).
 // With VP_REQUIRE_PIXELS=1 (CI), a machine where mpv draws nothing fails.
@@ -53,6 +63,8 @@
 #include "player/MpvVideoWidget.h"
 #include "ui/MainWindow.h"
 #include "ui/UiTiming.h"
+
+#include <mpv/client.h>
 
 #include <QApplication>
 #include <QCursor>
@@ -116,12 +128,25 @@ struct Declared
 {
     const char *file, *gamma, *primaries, *matrix, *levels;
 };
-constexpr std::array<Declared, 4> kDeclared{{
+constexpr std::array<Declared, 7> kDeclared{{
     {"hdr_sdr_control.mp4", "bt.1886", "bt.709", "bt.709", "limited"},
     {"hdr_hlg.mov", "hlg", "bt.2020", "bt.2020-ncl", "limited"},
     {"hdr_pq.mp4", "pq", "bt.2020", "bt.2020-ncl", "limited"},
     {"hdr_dv84.mp4", "hlg", "bt.2020", "bt.2020-ncl", "limited"},   // Dolby Vision 8.4: an HLG picture
+    // Dolby Vision 5: Dolby's IPT, full range; mpv shows it as PQ BT.2020.
+    {"hdr_dv5.mp4", "pq", "bt.2020", "dolbyvision", "full"},
+    // HDR10 whose colour tags were lost: its HDR10 metadata says what it is
+    // (playback::untaggedHdr10Filter()).
+    {"hdr_pq_untagged.mkv", "pq", "bt.2020", "bt.2020-ncl", "limited"},
+    // No tags and no HDR metadata: what mpv assumes for a small picture.
+    {"hdr_sdr10_untagged.mkv", "bt.1886", "bt.709", "bt.601", "limited"},
 }};
+
+/// Files whose picture is SDR: shown as the SDR picture itself.
+bool isSdr(const QString &file)
+{
+    return file == QLatin1String("hdr_sdr_control.mp4") || file == QLatin1String("hdr_sdr10_untagged.mkv");
+}
 
 struct Lab
 {
@@ -346,6 +371,9 @@ private slots:
         QTest::newRow("HLG, as phones film") << QStringLiteral("hdr_hlg.mov");
         QTest::newRow("HDR10 (PQ)") << QStringLiteral("hdr_pq.mp4");
         QTest::newRow("Dolby Vision 8.4 (HLG base)") << QStringLiteral("hdr_dv84.mp4");
+        QTest::newRow("Dolby Vision 5 (streaming)") << QStringLiteral("hdr_dv5.mp4");
+        QTest::newRow("HDR10 that lost its colour tags") << QStringLiteral("hdr_pq_untagged.mkv");
+        QTest::newRow("10-bit SDR without colour tags") << QStringLiteral("hdr_sdr10_untagged.mkv");
     }
 
     /// Each clip as the first file of a new window.
@@ -367,7 +395,11 @@ private slots:
             QVERIFY2(m_sdrAsMeant.chromaShare >= 0.97, qPrintable(why));
             return;
         }
+        if (file == QLatin1String("hdr_dv5.mp4"))
+            STEP(skipIfNoDolbyVisionRenderer());
         STEP(openWindow());
+        if (file == QLatin1String("hdr_pq_untagged.mkv"))
+            STEP(skipIfColoursStayAsFirstShown());
         STEP(playAndCheck(file));
     }
 
@@ -376,21 +408,14 @@ private slots:
     void naturalColourFromFileToFile()
     {
         STEP(openWindow());
-        // libmpv before 0.38 keeps the first file's colour settings when only
-        // the colours change (same size and pixel format): mpv's
-        // player/video.c left colour out of its "reconfigure the video
-        // output" test until 0.38. Ubuntu 24.04 (Linux CI) has 0.37; the
-        // Windows and macOS builds have newer.
-        const QString version = m_window->player()->getMpvProperty(QStringLiteral("mpv-version")).toString();
-        const QRegularExpressionMatch v = QRegularExpression(QStringLiteral("(\\d+)\\.(\\d+)")).match(version);
-        if (v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 38) {
-            const QByteArray why = version.toUtf8() + " keeps the first file's colours when only they change "
-                                                      "(fixed in mpv 0.38)";
-            VP_SKIP(why.constData());
-        }
+        STEP(skipIfColoursStayAsFirstShown());
+        // The HDR10 file without tags gets its colours for itself alone: the
+        // SDR files after it, tagged or not, are shown as SDR again.
         for (const QString &file : {QStringLiteral("hdr_hlg.mov"), QStringLiteral("hdr_pq.mp4"),
                                     QStringLiteral("hdr_dv84.mp4"), QStringLiteral("hdr_sdr_control.mp4"),
-                                    QStringLiteral("hdr_pq.mp4"), QStringLiteral("hdr_hlg.mov")})
+                                    QStringLiteral("hdr_pq.mp4"), QStringLiteral("hdr_hlg.mov"),
+                                    QStringLiteral("hdr_pq_untagged.mkv"), QStringLiteral("hdr_sdr_control.mp4"),
+                                    QStringLiteral("hdr_pq_untagged.mkv"), QStringLiteral("hdr_sdr10_untagged.mkv")})
             STEP(playAndCheck(file));
     }
 
@@ -398,6 +423,45 @@ private:
     void stop()
     {
         m_stopped = true;
+    }
+
+    /// libmpv before 0.38 keeps the colours it first showed a file's picture
+    /// with when only the colours change (same size and pixel format):
+    /// mpv's player/video.c left colour out of its "reconfigure the video
+    /// output" test until 0.38. So there the next file keeps the last one's
+    /// colours, and an HDR10 file without tags keeps the SDR colours mpv
+    /// first assumed, although the app gives it its own a moment later.
+    /// Ubuntu 24.04 (Linux CI) has 0.37; the Windows and macOS builds have
+    /// newer.
+    /// Dolby Vision profile 5 needs mpv's gpu-next renderer (libplacebo
+    /// applies the Dolby Vision metadata); its old gpu renderer shows the
+    /// IPT picture as it is, green and purple. libmpv's render API draws
+    /// with gpu-next by default from client API 2.7 on (mpv after 0.42:
+    /// the Windows and macOS builds); with an older libmpv (Linux CI, a
+    /// Homebrew mpv 0.42) only gpu.
+    void skipIfNoDolbyVisionRenderer()
+    {
+        const unsigned long api = mpv_client_api_version();
+        if (api < MPV_MAKE_VERSION(2, 7)) {
+            const QByteArray why = QByteArrayLiteral("libmpv client API ") + QByteArray::number(qulonglong(api >> 16))
+                                   + '.' + QByteArray::number(qulonglong(api & 0xffff))
+                                   + " draws with mpv's gpu renderer, which can't apply Dolby Vision (gpu-next "
+                                     "from client API 2.7)";
+            stop();   // ends the test function too (STEP)
+            VP_SKIP(why.constData());
+        }
+    }
+
+    void skipIfColoursStayAsFirstShown()
+    {
+        const QString version = m_window->player()->getMpvProperty(QStringLiteral("mpv-version")).toString();
+        const QRegularExpressionMatch v = QRegularExpression(QStringLiteral("(\\d+)\\.(\\d+)")).match(version);
+        if (v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 38) {
+            const QByteArray why = version.toUtf8() + " keeps the colours it first showed when only they change "
+                                                      "(fixed in mpv 0.38)";
+            stop();   // ends the test function too (STEP)
+            VP_SKIP(why.constData());
+        }
     }
 
     void openWindow()
@@ -431,7 +495,7 @@ private:
         Measured m;
         STEP(playAndMeasure(file, m_reference, m));
         const QString why = file + QStringLiteral(": ") + describe(m);
-        if (file == QLatin1String("hdr_sdr_control.mp4")) {
+        if (isSdr(file)) {
             // An SDR picture is shown as it is.
             QVERIFY2(m.meanDeltaE <= 2.0, qPrintable(why));
             QVERIFY2(m.chromaShare >= 0.97, qPrintable(why));

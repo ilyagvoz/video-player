@@ -10,6 +10,7 @@ the project's seeking report; `tests/tst_seek.cpp` reproduces them.
 |---|---|
 | Right / Left, one press | An **exact** seek 5 s on (Shift: 30 s). 5 s is 5 s, even where keyframes are far apart. |
 | Right / Left **held down** (or pressed faster than every 200 ms) | Each repeat is a **keyframe** seek, which shows a picture fast however far apart keyframes are; every press still counts 5 s. 250 ms after the last repeat, an exact seek lands exactly where the presses lead (ten repeats: exactly 50 s on). |
+| Right / Left pressed again **before the last seek is done** (taps on a big file, where an exact seek takes half a second or more) | A **keyframe** seek, which shows a picture at once, and the exact seek right after it (it waits for that picture). Before, each press was an exact seek that replaced the last one before it showed anything: tapping three times a second on 4K HEVC showed no new picture until the taps stopped (1.6 s with a keyframe every 2 s; 6 s with one every 20 s). On ordinary files a seek is done before the next press, and every press stays exact. |
 | A click on the seek bar | One exact seek to the clicked time (it used to seek twice, on press and on release). |
 | Dragging the handle | Keyframe seeks while it moves, so the picture follows; letting go lands exactly where the handle is. |
 
@@ -364,7 +365,18 @@ ends the hold, after which finishing it lands exactly. In about 2 s more it chec
 short: a filter (`vf=lavfi=[realtime=speed=10]`, with
 `hr-seek-framedrop=no`) lets mpv decode at most ten times as fast as the file
 plays, so a seek 195 frames past its keyframe takes about 2 s on any machine,
-twice the player's wait for a seek mpv dropped.
+twice the player's wait for a seek mpv dropped. `tst_seek`'s
+`tapDuringASlowSeekShowsAPicture` uses the same filter to make one press's
+exact seek take about 1.6 s, presses Right again 0.3 s into it, and checks
+that a keyframe picture shows before the exact one, and that the two
+presses land exactly 10 s on (about 3 s; on the player before, the second
+press was exact and the only picture was its own).
+
+`tst_seek measure` also has "Left held 3 s", "Right tapped 3/s" (six
+presses 330 ms apart: slower than a key repeats, faster than an exact seek
+on a big file), a "bar off" column (once a seek has settled, how far the
+bar's time is from mpv's), and measures files with no picture by mpv's
+playback-restart.
 
 The small file decodes fast, so the held-key and drag checks there pass on
 the old player too; the difference they guard shows only on big files

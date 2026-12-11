@@ -20,6 +20,8 @@
 # twice. MpvPlayer.h is the same in both: no #ifdef in it.
 # ---------------------------------------------------------------------------
 add_library(vp_core_parts OBJECT
+    player/BarProbe.cpp
+    player/BarProbe.h
     player/ContainerCrop.cpp
     player/ContainerCrop.h
     player/DiskLooks.cpp
@@ -28,6 +30,8 @@ add_library(vp_core_parts OBJECT
     player/EngineClose.h
     player/LocalStreams.cpp
     player/LocalStreams.h
+    player/MatroskaStart.cpp
+    player/MatroskaStart.h
     player/MediaLength.cpp
     player/MediaLength.h
     player/MidiStream.cpp
@@ -40,10 +44,16 @@ add_library(vp_core_parts OBJECT
     player/RealAudio1.h
     player/RealMediaIndex.cpp
     player/RealMediaIndex.h
+    player/StartupTrace.cpp
+    player/StartupTrace.h
     player/WavHeaderFix.cpp
     player/WavHeaderFix.h
     player/WindowsPaths.cpp
     player/WindowsPaths.h
+    sizing/BlackBars.cpp
+    sizing/BlackBars.h
+    sizing/NativePixels.cpp
+    sizing/NativePixels.h
     sizing/WindowSizing.cpp
     sizing/WindowSizing.h
     sizing/WindowMemory.cpp
@@ -65,8 +75,9 @@ add_library(vp_core_parts OBJECT
 target_include_directories(vp_core_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core_parts PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
 if(WIN32)
-    # SingleInstance checks which account the running player belongs to.
-    target_link_libraries(vp_core_parts PRIVATE advapi32)
+    # SingleInstance checks which account the running player belongs to;
+    # sizing asks each monitor's physical pixels (GetMonitorInfo).
+    target_link_libraries(vp_core_parts PRIVATE advapi32 user32)
 endif()
 # The screen stays on while a video plays (power/SystemKeepAwake.cpp): an
 # IOKit power assertion on macOS; on Linux the desktop's screen saver over
@@ -89,6 +100,9 @@ function(vp_add_core name)
     add_library(${name} STATIC
         player/MpvPlayer.cpp
         player/MpvPlayer.h
+        player/MpvPlayerTestHooks.h
+        player/PictureTrim.cpp
+        player/PictureTrim.h
     )
     target_link_libraries(${name} PUBLIC vp_core_parts)
 endfunction()
@@ -132,8 +146,12 @@ endfunction()
 #                           ExternalOpen (files from the command line, Finder
 #                           and later starts of the app),
 #                           Notices (third-party licences)
+# An object library, without MpvPlayer.cpp: each program that links it links
+# a core too, vp_core (the app, most window tests) or vp_core_test_hooks (a
+# window test that uses MpvPlayer's test-only hooks, tests/CMakeLists.txt),
+# never both. So the widgets are compiled once for either.
 # ---------------------------------------------------------------------------
-add_library(vp_ui STATIC
+add_library(vp_ui OBJECT
     player/MpvVideoWidget.cpp
     player/MpvVideoWidget.h
     ui/MainWindow.cpp
@@ -163,7 +181,7 @@ add_library(vp_ui STATIC
     ui/WindowSizer.h
 )
 target_link_libraries(vp_ui PUBLIC
-    vp_core Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+    vp_core_parts Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
 if(WIN32)
     # WindowSizer asks the desktop window manager which part of the window's
     # frame shows (Fit keeps all of that on screen).
@@ -176,7 +194,7 @@ endif()
 qt_add_executable(VideoPlayer WIN32 MACOSX_BUNDLE
     main.cpp
 )
-target_link_libraries(VideoPlayer PRIVATE vp_ui)
+target_link_libraries(VideoPlayer PRIVATE vp_ui vp_core)
 target_compile_definitions(VideoPlayer PRIVATE
     VP_VERSION="${PROJECT_VERSION}")
 set_target_properties(VideoPlayer PROPERTIES

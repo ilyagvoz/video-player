@@ -718,8 +718,16 @@ private slots:
         // A click on the picture: the keyboard leaves the bar, which fades.
         QTest::mouseClick(m_window->findChild<MpvVideoWidget *>(), Qt::LeftButton, {}, QPoint(20, 20));
         QCOMPARE(focused(), area());
-        if (m_window->player()->isPaused())
-            m_window->player()->play();   // the click paused it
+        // The pointer moves a little after the click, as a hand does; that
+        // brings the controls back for their full time, so they can't fade
+        // before the click pauses the film.
+        QCursor::setPos(m_window->mapToGlobal(QPoint(m_window->width() / 2 + 10, 50)));
+        // The click pauses only once the time for a double click has passed
+        // (a double click is fullscreen); paused, the controls stay. Wait for
+        // that pause, then play: the bar must fade with the keyboard off it.
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isPaused(), 5000);
+        m_window->player()->play();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isPaused(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 6000);
     }
 

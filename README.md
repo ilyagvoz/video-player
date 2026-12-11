@@ -27,7 +27,8 @@ in the dialog's file-type list.
   the other videos of its folder join the list: it plays first, then the
   smaller ones. A big folder (thousands of files, or a slow network
   drive) is read in the background, and plays once all of it is read. Add
-  files while something plays and they are sorted in; files dropped on a
+  files while something plays and they are sorted in (files of one size by
+  name: "Ep 1" before "Ep 2" and "Ep 10"); files dropped on a
   row of the playlist stay where you drop them. The
   playlist panel (**P**) shows each file with its size, and what is playing; double-click to jump, drag to
   reorder, **Delete** to remove. A file that can't be played stays in the
@@ -64,17 +65,32 @@ in the dialog's file-type list.
   or a folder on the Dock icon, or give them on the command line. There is one window: a
   file opened while the player is open plays there at once: a video from another
   folder starts a new playlist with that folder's videos, and several files opened together become one
-  playlist. `--new-instance` opens a separate window.
-- **Every video as large as it fits.** As a video starts, the window takes the
-  largest size with no black bars, as if you pressed Fit. Turn it off with
-  "Fit Every Video Automatically" in the right-click menu: then loading a file
-  never resizes the window, and the picture is scaled to it. The window comes back at the
+  playlist, sorted as a drop on the window is (also files dropped on the
+  player's desktop shortcut, which arrive as one command line); if any of
+  them is from another folder, they start a new playlist. Files of the
+  playing folder that are in the playlist already aren't listed twice: only
+  the new ones join it. Of up to 64 files opened together, the one that
+  would play first plays (where it is, if it was listed already); of more,
+  the first new one plays, or, with none new, the first of them in the
+  list. `--new-instance` opens a
+  separate window.
+- **The window keeps the size you give it.** Loading a file never resizes
+  the window: put it on half the screen, and every video, small or huge, is
+  scaled to fill that window. The window comes back at the
   same size and place the next time the player starts (moved back onto the
-  screen if that monitor is gone).
+  screen if that monitor is gone). If you'd rather have every video as large
+  as it fits, turn on "Fit Every Video Automatically" in the right-click menu
+  (off by default; remembered): then, as a video starts, the window takes the
+  largest size with no black bars, as if you pressed Fit.
 - **One Fit button** (or **W**) resizes the window so the video fills as much
   of the screen as possible with no black bar on any side: the window takes
   the video's exact shape, as large as the screen allows above the taskbar or
-  Dock. The fitted size is then the one kept. See
+  Dock. Black bars stored inside the picture itself (a wide film in a 16:9
+  frame, an old 4:3 show with black sides) are trimmed first, so the window
+  fits the film, not its bars: only when you press Fit, never as a video
+  starts by itself, and only bars it is sure of (black on both sides of the
+  picture, beside a picture that changes through the film); anything else
+  stays whole. The fitted size is then the one kept. See
   [docs/sizing.md](docs/sizing.md).
 - **The sound follows your headphones.** Plug them in while a film plays and
   the sound moves to them; unplug them and it comes back to the speakers.
@@ -138,7 +154,9 @@ ctest --test-dir build --output-on-failure
 
 `src/player`, `src/sizing` and `src/playlist` build into the `vp_core`
 library, which has no widgets, so tests link it without a display. The
-widgets build into `vp_ui`, which the app and the window test link.
+widgets build into `vp_ui`, which the app and the window tests link, each
+with one of the two cores.
 Test builds also make `vp_core_test_hooks`, the same library with
-`MpvPlayer`'s test-only hooks compiled in, for the tests that need them;
-the app never links it (`src/CMakeLists.txt`).
+`MpvPlayer`'s test-only hooks compiled in, for the tests that need them
+(a window test links it beside `vp_ui` in place of `vp_core`); the app
+never links it (`src/CMakeLists.txt`).

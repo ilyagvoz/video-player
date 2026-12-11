@@ -23,15 +23,23 @@ Phases (in this order; --phases picks some):
              second start) and the HDR colour test (phone HDR clips, HLG,
              HDR10 and Dolby Vision 8.4, show natural colour: measured from
              the window's pixels, as Windows' libmpv draws them with its
-             gpu-next renderer, which Linux's checks can't see) as Windows
-             programs, from the build folder
-  open       one window for all opens: with the installed app open, a second
-             start with more files hands them over and ends at once, and the
-             open window plays them; the registry's open command, run as
+             gpu-next renderer, which Linux's checks can't see) and the
+             black-bars test (Fit's look for bars stored in the picture, and
+             its trim, with this libmpv) as Windows programs, from the build
+             folder
+  open       one window for all opens: one video opened brings its folder's
+             other videos along (Next plays one); with the installed app
+             open, a second start with more files hands them over and ends
+             at once, and the open window plays them at once, the biggest
+             first (the app lists the biggest file first); the registry's
+             open command, run as
              Explorer runs it, does the same for a file with an odd name
              (accents, Japanese, emoji, # & %); then an emoji-named file plays
              in 40 fresh starts, with the machine's colour emoji font in place
-             (scripts/wine/qt-patches)
+             (scripts/wine/qt-patches); and five copies started at once, one
+             file each, as Explorer starts them for a selection, all keep
+             their lines in the one start-up timing log they share
+             (VP_STARTUP_LOG): five "Qt started" lines, every line whole
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
@@ -39,14 +47,27 @@ Phases (in this order; --phases picks some):
              window must not be black; a text file named .mp4 must fail;
              a file the manifest marks expect=refused (damaged, empty, MIDI)
              must be refused: exit code 1, quickly, with no picture
-  window     the window-size rules: the user's window size stays when the
-             file changes and the picture fills it keeping its shape; Fit
-             makes the window as large as the free screen area allows with
-             no black bars; a resize after Fit is kept; quitting (Ctrl+Q,
-             else closing the window) ends the app with exit code 0
-  restart    the size from before quitting comes back on the next start;
-             the app kept it in its own settings folder (VP_SETTINGS_DIR),
-             and changed nothing in the registry
+  window     the window-size rules, both ways the app can work. With "Fit
+             Every Video Automatically" turned on (the person's saved
+             choice): each video that starts, from a size the user set,
+             makes the window what Fit makes it (inside the free screen
+             area, as large as it allows, no black bars, and Fit by hand
+             changes nothing), and the picture fills it keeping its shape.
+             With nothing saved, as the app starts by default (it is off):
+             the user's window size stays when the file
+             changes and the picture fills it keeping its shape; Fit makes
+             the window as large as the free screen area allows with no
+             black bars; a resize after Fit is kept. Quitting (Ctrl+Q, else
+             closing the window) ends the app with exit code 0
+  restart    with automatic fitting off (the default, as the window phase
+             left it), the size from before quitting comes back on the next
+             start; the app kept it in its own settings folder
+             (VP_SETTINGS_DIR), and changed nothing in the registry. Then
+             with it turned on (the person's saved choice): with no file the window comes back at
+             its size and place; a video of another shape is fitted as it
+             starts (as Fit makes it, no black bars); the person moves the
+             fitted window, and the next start with that video brings it
+             back at that size and place, and leaves it there
   uninstall  the uninstaller removes the app and its registry entries
 
 usage: check-wine.py --setup SETUP.exe --build DIR --qt DIR --runtime-bin DIR
@@ -60,6 +81,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -108,8 +130,148 @@ def run(args, timeout=120, env=None, log_to=None):
     return rc, out, time.monotonic() - t0
 
 
+# Every X tool these checks start gets a time limit: one that never returns
+# (ImageMagick's import once sat still for 75 minutes on a black clip, until
+# it was ended by hand) must cost one check, not the run. It does cost that
+# check: a tool that was ended is a FAIL, so the run fails. Most of these
+# tools act (a key press, a move, a resize, a close), and a check after one
+# that never happened can pass without testing anything: auto-fit "gives the
+# same size as Fit" when the Fit key never arrived.
+SH_TIMEOUT = 30.0
+
+
+def bounded(args, timeout):
+    """Runs `args`; returns (exit code, stdout, stderr), or raises
+    subprocess.TimeoutExpired once `timeout` s have passed and the tool, with
+    anything it started (its own process group), has been ended."""
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        raise
+    return p.returncode, out, err
+
+
 def sh(*a):
-    return subprocess.run(a, capture_output=True, text=True, errors="replace").stdout.strip()
+    """A short X or font tool's output; "" if it didn't return in SH_TIMEOUT s:
+    then it is ended, and logged as a failed check, so the run fails. The
+    phase goes on, as the run would on a slow window manager; a check after
+    it may pass or fail, but can't be trusted."""
+    try:
+        return bounded(a, SH_TIMEOUT)[1].strip()
+    except subprocess.TimeoutExpired:
+        log(False, f"{' '.join(a)} returned",
+            f"did not return within {SH_TIMEOUT:.0f} s; ended it. What it was to do may not have "
+            f"happened, so the checks after it in this phase prove nothing")
+        return ""
+
+
+# xdotool's windowsize --sync and windowactivate --sync wait for the window
+# manager at most about 15 s (500 tries 30 ms apart, 15.1 s measured), then
+# return success as if it had done what was asked. That is well within
+# SH_TIMEOUT, so a resize the window manager refused, or an activate that
+# never landed (and the key press after it went elsewhere), was silent, and
+# the checks after it could pass without testing anything. So the two
+# helpers below look at what happened instead: the window's size after a
+# resize, the active window after an activate. One that didn't happen is a
+# FAIL, so the run fails. A window already at the asked size passes: xdotool
+# skips it then. (windowmove --sync has no such limit: it waits until the
+# window moves, and SH_TIMEOUT catches one that never does.)
+SYNC_GIVE_UP = 14.0   # s: a --sync call this slow was xdotool giving up
+SETTLE = 3.0          # s to wait, after xdotool returned, for the asked state
+
+
+def timed_sh(*a):
+    """sh(*a), and the seconds it took (SH_TIMEOUT or more: it was ended,
+    and sh has logged that as a FAIL already)."""
+    t0 = time.monotonic()
+    out = sh(*a)
+    return out, time.monotonic() - t0
+
+
+def resize(w, width, height):
+    """xdotool windowsize --sync, checked: the window must take the asked
+    size (the client area, as xwininfo gives it). Returns its geometry
+    afterwards."""
+    want = (int(width), int(height))
+    before = geom(w)
+    _, secs = timed_sh("xdotool", "windowsize", "--sync", w, str(want[0]), str(want[1]))
+    if (before[2], before[3]) == want or secs >= SH_TIMEOUT:
+        return geom(w)
+    end = time.monotonic() + SETTLE
+    g = geom(w)
+    while (g[2], g[3]) != want and time.monotonic() < end:
+        time.sleep(0.1)
+        g = geom(w)
+    if (g[2], g[3]) != want:
+        log(False, f"xdotool windowsize {w} {want[0]} {want[1]}: the window took that size",
+            f"{before[2]}x{before[3]} before, {g[2]}x{g[3]} after; xdotool returned after {secs:.1f} s"
+            + (" (it gives up after about 15 s and returns as if it had resized)" if secs >= SYNC_GIVE_UP else "")
+            + ". The checks after it in this phase may not test what they say")
+    return g
+
+
+def active_window():
+    return sh("xdotool", "getactivewindow")
+
+
+def activate(w):
+    """xdotool windowactivate --sync, checked: the window must be the active
+    one afterwards, so that a key press goes to it. Returns whether it is."""
+    _, secs = timed_sh("xdotool", "windowactivate", "--sync", w)
+    if secs >= SH_TIMEOUT:
+        return False
+    end = time.monotonic() + SETTLE
+    now = active_window()
+    while now != w and time.monotonic() < end:
+        time.sleep(0.1)
+        now = active_window()
+    if now != w:
+        log(False, f"xdotool windowactivate {w}: the window became the active one",
+            f"active window {now or 'none'}; xdotool returned after {secs:.1f} s"
+            + (" (it gives up after about 15 s and returns as if it had activated it)" if secs >= SYNC_GIVE_UP else "")
+            + f". A key press after it went elsewhere, so the checks after it in this phase may not test what they say")
+        return False
+    return True
+
+
+# A screenshot that doesn't return in this many seconds is ended and taken
+# once more; if that one hangs too, the check it was for fails with the reason.
+# (import -window <id> of a window that has just closed prints "no window
+# with specified ID exists" and then never returns: a short clip's app can
+# quit between the check that it runs and the screenshot.)
+GRAB_TIMEOUT = 20.0
+
+
+def grab(window, path, what, alive=None):
+    """Photographs an X window ("root": the whole screen) into `path` with
+    ImageMagick's import. `alive`, if given, says whether the window can
+    still be there: no try is made once it says no. Returns None, or why no
+    picture was taken."""
+    for attempt in (1, 2):
+        if alive is not None and not alive():
+            return ("the window closed before the screenshot" if attempt == 1 else
+                    f"the window closed while the screenshot was taken (import didn't return "
+                    f"within {GRAB_TIMEOUT:.0f} s)")
+        if os.path.exists(path):
+            os.remove(path)   # never read what a try that was ended left behind
+        try:
+            rc, _, err = bounded(["import", "-window", window, path], GRAB_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            note(f"{what}: screenshot try {attempt} did not return within {GRAB_TIMEOUT:.0f} s; ended it")
+            continue
+        if rc != 0 or not os.path.exists(path):
+            return f"import failed (exit {rc}): {err.strip()[:200]}"
+        return None
+    if os.path.exists(path):
+        os.remove(path)
+    return f"the screenshot (import) did not return within {GRAB_TIMEOUT:.0f} s, twice"
 
 
 def reg_query(key, value=None):
@@ -219,11 +381,17 @@ def phase_install(a):
 # all its rows run with this libmpv, and one that skips proves nothing.
 # tst_keep_awake checks Windows' own record of the request to keep the
 # screen on (SetThreadExecutionState), so none of it may skip either.
-UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_playlist", "offscreen"),
+# tst_black_bars looks for bars in real clips with a second mpv core and
+# trims them with video-crop: with the pinned Windows libmpv here, a newer
+# mpv than Linux's.
+UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_matroska_start", "offscreen"),
+              ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
-              ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_keep_awake", "offscreen"),
+              ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_startup_trace", "offscreen"),
+              ("tst_keep_awake", "offscreen"),
+              ("tst_black_bars", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
-NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake"}
+NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars"}
 
 
 def phase_tests(a):
@@ -303,6 +471,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
         p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, env=app_env())
     picture = None
     tries = []
+    no_grab = None
     if is_video and clip.get("control") != "unplayable" and not refused:
         # wait for the first frame to reach the renderer, then photograph the
         # window; try again a few times while it plays (a 4K frame can take a
@@ -318,7 +487,10 @@ def play_one(a, exe, clip, clips_dir, outdir):
         for _ in range(8):
             if not w or p.poll() is not None:
                 break
-            subprocess.run(["import", "-window", w, shot + ".try.png"], capture_output=True)
+            why = grab(w, shot + ".try.png", f"play {name}", alive=lambda: p.poll() is None)
+            if why and "import failed" not in why:
+                no_grab = why
+                break   # it hung twice, or the app has quit: no third wait
             try:
                 st = picture_stats(shot + ".try.png")
             except Exception as e:  # noqa: BLE001 - reported, not fatal
@@ -365,7 +537,9 @@ def play_one(a, exe, clip, clips_dir, outdir):
     if has_audio and not r["ao"]:
         r["problems"].append("no sound decoded")
     if is_video:
-        if not picture or "error" in picture:
+        if no_grab and (not picture or "error" in picture):
+            r["problems"].append(f"no picture of the window taken while it played: {no_grab}")
+        elif not picture or "error" in picture:
             r["problems"].append("no picture of the window taken while it played")
         elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
             r["problems"].append(f"window shows a black or flat picture ({picture})")
@@ -495,8 +669,14 @@ def black(c):
     return c[0] < 40 and c[1] < 40 and c[2] < 40
 
 
-def shot(w, path):
-    subprocess.run(["import", "-window", "root", path], capture_output=True)
+def shot(w, path, what):
+    """The window `w`, cut from a screenshot of the screen. None if no
+    screenshot could be taken: then the check `what` is logged as failed,
+    with the reason, and the caller skips it."""
+    why = grab("root", path, what)
+    if why:
+        log(False, what, "no screenshot: " + why)
+        return None
     x, y, ww, hh = geom(w)
     img = Image.open(path).convert("RGB").crop((x, y, x + ww, y + hh))
     img.save(path)
@@ -523,7 +703,7 @@ def edge_black(img):
 
 
 def key(w, k):
-    sh("xdotool", "windowactivate", "--sync", w)
+    activate(w)
     time.sleep(0.15)
     sh("xdotool", "key", k)
 
@@ -532,13 +712,51 @@ def title(w):
     return sh("xdotool", "getwindowname", w)
 
 
+# The window's title while a file plays: "<file name> — Video Player"
+# (MainWindow::updateTitle()); "Video Player" alone with nothing loaded.
+APP_NAME = "Video Player"
+
+
+def playing(w):
+    """The file name that the window's title says plays, whole ("" if none).
+    Compared whole, never by its beginning: color_160x90.mp4 is the
+    beginning of color_160x90_rotated90.mp4's name. The dash before the
+    app's name is cut by the space before it, not matched, so the check
+    doesn't hang on how an X tool spells a character outside ASCII."""
+    t = title(w)
+    if not t.endswith(" " + APP_NAME):
+        return ""
+    head = t[:-len(APP_NAME)].rstrip()   # "<file name> —"
+    return head.rsplit(" ", 1)[0] if " " in head else ""
+
+
 def goto(w, name):
-    for k in ["p"] * 8 + ["n"] * 8:
-        if name in title(w):
+    """Plays the clip whose file name is exactly `name`, by the keys a user
+    would press: B (Previous) to the top of the list, then N (Next). The
+    order of the list doesn't matter: the app lists the biggest file first
+    by default."""
+    for k in ["b"] * 8 + ["n"] * 8:
+        if playing(w) == name:
             return True
         key(w, k)
         time.sleep(0.9)
-    return name in title(w)
+    return playing(w) == name
+
+
+def settled(w, still=1.5, within=12.0):
+    """The window's geometry once it has stopped changing for `still` s (an
+    automatic Fit waits for the picture's size, then the window manager)."""
+    end = time.monotonic() + within
+    g = geom(w)
+    since = time.monotonic()
+    while time.monotonic() < end:
+        time.sleep(0.25)
+        g2 = geom(w)
+        if g2 != g:
+            g, since = g2, time.monotonic()
+        elif time.monotonic() - since >= still:
+            break
+    return g
 
 
 def quiet(t=3.0):
@@ -556,7 +774,9 @@ def onscreen(w):
 
 def check_fill(w, name, video, shots):
     quiet(2.8)
-    img = shot(w, os.path.join(shots, name + ".png"))
+    img = shot(w, os.path.join(shots, name + ".png"), f"{name}: picture fills the window keeping its shape")
+    if img is None:
+        return
     box = picture_box(img)
     W, H = img.size
     if not box:
@@ -602,9 +822,134 @@ def quit_app(w, p):
         return "hung"
 
 
+# "Fit Every Video Automatically" (the right-click menu) is off unless the
+# person turned it on; the app keeps that choice in its settings, as
+# view/autoFit. The checks set it there between starts, as the menu would
+# have left it: clicking a Qt menu through Wine isn't reliable enough.
+def settings_ini(a):
+    return os.path.join(a.out, "app-settings", "VideoPlayer", "Video Player.ini")
+
+
+def set_auto_fit(a, on):
+    """on: True or False saves that choice; None removes it (the default)."""
+    path = settings_ini(a)
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines() if os.path.exists(path) else []
+    out, section, done = [], None, False
+    for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            if section == "view" and not done and on is not None:
+                at = len(out)
+                while at and not out[at - 1].strip():
+                    at -= 1   # before the blank line that ends the section
+                out.insert(at, f"autoFit={'true' if on else 'false'}")
+                done = True
+            section = st[1:-1]
+        elif section == "view" and st.split("=", 1)[0].strip() == "autoFit":
+            continue
+        out.append(line)
+    if section == "view" and not done and on is not None:
+        out.append(f"autoFit={'true' if on else 'false'}")
+        done = True
+    if not done and on is not None:
+        out += ["", "[view]", f"autoFit={'true' if on else 'false'}"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def check_fitted(w, c, v, shots, what):
+    """The window as Fit makes it for this video: inside the free screen
+    area, as large as it allows, with no black bars (a very thin picture
+    gets side bars), and pressing Fit (W) again changes nothing."""
+    g = settled(w)
+    ok, d = onscreen(w)
+    log(ok, f"{what} {c}: window and title bar inside the free screen area", d)
+    quiet(2.8)
+    thin = c == "color_40x3200.mp4"
+    img = shot(w, os.path.join(shots, what.replace(" ", "_").lower() + "_" + c + ".png"),
+               f"{what} {c}: " + ("side bars only" if thin else "no black bars"))
+    e = edge_black(img) if img is not None else None
+    if thin:
+        if e is not None:
+            note(f"{what} {c}: very thin picture, side bars expected (edges black t{e[0]} b{e[1]} l{e[2]} "
+                 f"r{e[3]}, window {g[2]}x{g[3]})")
+    else:
+        if e is not None:
+            log(sum(e) == 0, f"{what} {c}: no black bars",
+                f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]}")
+        l, r, t, b = frame_extents(w)
+        wx2, wy2, waw2, wah2 = workarea()
+        slack_w = waw2 - (g[2] + l + r)
+        slack_h = wah2 - (g[3] + t + b)
+        log(min(slack_w, slack_h) <= 8, f"{what} {c}: as large as the free screen area allows",
+            f"spare {slack_w} px across, {slack_h} px down")
+    return g
+
+
+def window_auto_fit(a, shots):
+    """Fit Every Video Automatically turned on, as the person can in the
+    right-click menu: each video that starts resizes the window as Fit
+    would, also from a size the person set, and the picture fills it
+    keeping its shape."""
+    set_auto_fit(a, True)   # the person's choice (off by default)
+    p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-autofit-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "auto-fit: the app opened a window")
+        p.kill()
+        return
+    log(True, "auto-fit: the app opened a window", f"{settled(w)}; {onscreen(w)[1]}")
+    wx, wy, waw, wah = workarea()
+    for c, v in COLOR_CLIPS:
+        changes = playing(w) != c
+        if changes:
+            # The person's own size first: the automatic fit replaces it
+            # when the file changes.
+            sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+            resize(w, waw // 2, wah // 2)
+            time.sleep(1.0)
+            half = geom(w)
+        if not goto(w, c):
+            log(False, f"auto-fit {c}: the app plays it", f"title {title(w)!r}")
+            continue
+        time.sleep(1.0)
+        g = check_fitted(w, c, v, shots, "Auto-fit")
+        if changes and c in ("color_3840x2160.mp4", "color_720x1280.mp4", "color_1920x804.mp4",
+                             "color_160x90_rotated90.mp4"):
+            # these shapes can't fit half the free area exactly
+            log((g[2], g[3]) != (half[2], half[3]), f"auto-fit {c}: the window left the size it had to fit the video",
+                f"{g[2]}x{g[3]}, before {half[2]}x{half[3]}")
+        check_fill(w, "autofit_" + c, v, shots)
+        key(w, "w")   # Fit by hand: already fitted, so nothing changes
+        time.sleep(1.0)
+        g2 = settled(w)
+        log(abs(g2[2] - g[2]) <= 2 and abs(g2[3] - g[3]) <= 2,
+            f"auto-fit {c}: the same size Fit gives", f"automatic {g[2]}x{g[3]}, Fit {g2[2]}x{g2[3]}")
+    rc = quit_app(w, p)
+    log(rc == 0, "auto-fit: closing the window quits the app cleanly", f"exit {rc}")
+
+
+# Films with black bars stored in the picture (docs/sizing.md, "Bars inside
+# the picture"), from tests/data: Fit trims them, and the window takes the
+# shape of the picture without them (shapes as found on Linux: the bars and
+# 2 rows or columns more, give or take the encoder's dim edge row), and the
+# seconds to wait after the fit before the picture is checked: for the
+# 10-bit HEVC clip, until the look's second round has met its uneven edge
+# (2 and 1 rows more, within the margin cut beyond the bars: the trim and
+# the window stay, with no thin black line at the top and bottom).
+BAR_CLIPS = [("bars_letterbox.mp4", 640 / 266, 0), ("bars_pillarbox.mp4", 477 / 360, 0),
+             ("bars_edge_hevc10.mkv", 640 / 266, 10)]
+TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "data")
+
+
 def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
+    window_auto_fit(a, shots)
+    # As shipped, nothing saved: off, so the person's window size stays (the
+    # goal's first rule).
+    set_auto_fit(a, None)   # never chosen: off by default
     p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
     w = find_window(30)
     if not w:
@@ -613,56 +958,36 @@ def phase_window(a):
         return
     time.sleep(1.5)
     log(True, "window: the app opened a window", f"{geom(w)}; {onscreen(w)[1]}")
+    note("Fit Every Video Automatically is off from here on (never chosen: the app's default)")
     wx, wy, waw, wah = workarea()
     sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-    sh("xdotool", "windowsize", "--sync", w, str(waw // 2), str(wah // 2))
+    resize(w, waw // 2, wah // 2)
     time.sleep(1.5)
     user = geom(w)
     note(f"user's size: {user[2]}x{user[3]} at {user[0]},{user[1]} (half the free area)")
-    for i, (c, v) in enumerate(COLOR_CLIPS):
-        if i:
-            key(w, "n")
-            time.sleep(2.0)
+    for c, v in COLOR_CLIPS:
+        played = goto(w, c)
+        time.sleep(1.5)
         g = geom(w)
-        log(g == user, f"{c}: window keeps the user's size after the file changed", f"{g} vs {user}")
+        log(played and g == user, f"{c}: window keeps the user's size after the file changed",
+            f"{g} vs {user}" + ("" if played else f"; not playing it: title {title(w)!r}"))
         check_fill(w, c, v, shots)
-    for _ in range(5):
-        key(w, "p")
-        time.sleep(0.8)
-    time.sleep(1.0)
-    fits = {}
     for c, v in [("color_3840x2160.mp4", (3840, 2160)), ("color_720x1280.mp4", (720, 1280)),
                  ("color_1920x804.mp4", (1920, 804)), ("color_40x3200.mp4", (40, 3200))]:
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
-        sh("xdotool", "windowsize", "--sync", w, str(user[2]), str(user[3]))
+        resize(w, user[2], user[3])
         time.sleep(1.0)
-        goto(w, c.split(".")[0])
+        goto(w, c)
         key(w, "w")   # Fit (F is fullscreen since the first-use fixes)
         time.sleep(2.0)
-        g = geom(w)
-        ok, d = onscreen(w)
-        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
-        quiet(2.8)
-        img = shot(w, os.path.join(shots, "fit_" + c + ".png"))
-        e = edge_black(img)
-        if c == "color_40x3200.mp4":
-            note(f"Fit {c}: very thin picture, side bars expected (edges black t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]})")
-        else:
-            log(sum(e) == 0, f"Fit {c}: no black bars", f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}, window {g[2]}x{g[3]}")
-            l, r, t, b = frame_extents(w)
-            wx2, wy2, waw2, wah2 = workarea()
-            slack_w = waw2 - (g[2] + l + r)
-            slack_h = wah2 - (g[3] + t + b)
-            log(min(slack_w, slack_h) <= 8, f"Fit {c}: as large as the free screen area allows",
-                f"spare {slack_w} px across, {slack_h} px down")
-        fits[c] = g
-    sh("xdotool", "windowsize", "--sync", w, "700", "450")
+        check_fitted(w, c, v, shots, "Fit")
+    resize(w, 700, 450)
     sh("xdotool", "windowmove", "--sync", w, str(wx + 100), str(wy + 120))
     time.sleep(2.0)
     g = geom(w)
     log((g[2], g[3]) == (700, 450), "a resize by hand after Fit is kept", str(g))
     sh("xdotool", "windowmove", "--sync", w, str(wx + 50), str(wy + 70))
-    sh("xdotool", "windowsize", "--sync", w, "880", "500")
+    resize(w, 880, 500)
     time.sleep(1.5)
     final = geom(w)
     rc = quit_app(w, p)
@@ -692,6 +1017,176 @@ def phase_restart(a):
     check_fill(w, "restart portrait", (720, 1280), shots)
     quit_app(w, p)
     check_settings_kept_apart(a)
+    restart_auto_fit(a, shots, final)
+
+
+def same_place(g, want, what):
+    """Logs whether the window `g` has the size and place `want`."""
+    log(g == tuple(want), what, f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; "
+        f"the person's {want[2]}x{want[3]} at {want[0]},{want[1]}")
+
+
+def restart_auto_fit(a, shots, kept):
+    """Restarts with "Fit Every Video Automatically" turned on, as the
+    person can in the right-click menu (docs/sizing.md, rules 1 and 3): the size and place from
+    before quitting come back (MainWindow restores them before any file
+    plays), then a video that starts is fitted as the Fit button fits it,
+    unless the window already has that size, which stays where the person
+    put it. `kept` is the size and place the person gave the window last
+    (the window phase's last), which the restart with it off kept."""
+    set_auto_fit(a, True)   # the person's choice (off by default)
+    # Nothing to play: nothing to fit, so the window is as it was.
+    p = start_app(a, [], "restart-autofit-empty-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart, auto-fit on, no file: the app opened a window")
+        p.kill()
+        return
+    g = settled(w)
+    same_place(g, kept, "restart, auto-fit on, no file: the window comes back at the size and place the person gave it")
+    ok, d = onscreen(w)
+    log(ok, "restart, auto-fit on, no file: window on screen", d)
+    rc = quit_app(w, p)
+    log(rc == 0, "restart, auto-fit on, no file: closing the window quits the app cleanly", f"exit {rc}")
+
+    # A video of another shape: fitted as it starts. A tall one: a window
+    # as wide as the screen can't come back exactly under Wine, whose
+    # frame the app reads as 0 px at the sides, so the window manager
+    # makes the new window 2 px narrower to fit its own 1 px borders, and
+    # the automatic Fit fits it again, in the middle.
+    c, v = "color_720x1280.mp4", (720, 1280)
+    p = start_app(a, [os.path.join(a.color_clips, c)], "restart-autofit-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart, auto-fit on: the app opened a window")
+        p.kill()
+        return
+    for _ in range(20):
+        if playing(w) == c:
+            break
+        time.sleep(0.5)
+    if playing(w) != c:
+        log(False, f"restart, auto-fit on: the app plays {c}", f"title {title(w)!r}")
+        quit_app(w, p)
+        return
+    time.sleep(1.0)
+    g = fitted = check_fitted(w, c, v, shots, "Restart auto-fit")
+    log((g[2], g[3]) != (kept[2], kept[3]),
+        f"restart, auto-fit on {c}: the window left the size it came back at, to fit the video",
+        f"{g[2]}x{g[3]}, came back at {kept[2]}x{kept[3]}")
+    check_fill(w, "restart_autofit_" + c, v, shots)
+    # The person moves the fitted window away from the middle, where Fit
+    # put it, to the edge of the free area it doesn't fill, title bar and
+    # all on screen (a title bar out of reach is a lost window, which the
+    # next start puts back in the middle): same size, own place.
+    wx, wy, waw, wah = workarea()
+    l, r, t, b = frame_extents(w)
+    across = wah - (g[3] + t + b) < waw - (g[2] + l + r)   # Fit filled the height: moved across
+    if across:
+        to = (wx + l, g[1])   # xdotool places the client area, inside the frame
+    else:
+        to = (g[0], wy + t)
+    sh("xdotool", "windowmove", "--sync", w, str(to[0]), str(to[1]))
+    time.sleep(1.5)
+    moved = settled(w)
+    ok, d = onscreen(w)
+    log(ok and (moved[2], moved[3]) == (g[2], g[3]) and abs(moved[1] - g[1]) + abs(moved[0] - g[0]) >= 20,
+        "restart, auto-fit on: the person moved the fitted window to a place of their own, on screen",
+        f"{moved[2]}x{moved[3]} at {moved[0]},{moved[1]}; fitted at {g[0]},{g[1]}; {d}")
+    rc = quit_app(w, p)
+    log(rc == 0, "restart, auto-fit on: closing the window quits the app cleanly", f"exit {rc}")
+
+    # The same video again: the window comes back fitted, so it stays.
+    p = start_app(a, [os.path.join(a.color_clips, c)], "restart-autofit-again-app.log")
+    w = find_window(30)
+    if not w:
+        log(False, "restart again, auto-fit on: the app opened a window")
+        p.kill()
+        return
+    for _ in range(20):
+        if playing(w) == c:
+            break
+        time.sleep(0.5)
+    played = playing(w) == c
+    log(played, f"restart again, auto-fit on: the app plays {c}", f"title {title(w)!r}")
+    time.sleep(1.0)
+    g = settled(w)
+    # Exactly along the side the person moved it; along the side Fit
+    # filled, within the window manager's nudge: the app reads Wine's frame
+    # as a 30 px title bar and no border, the real one has 20 and 5, so
+    # openbox moves a new window that fills the height up by its 5 px
+    # bottom border (by its side borders, one that fills the width).
+    lr, rr, tr, br = frame_extents(w)
+    nudge = br if across else lr + rr
+    i, j = (0, 1) if across else (1, 0)
+    log((g[2], g[3]) == (moved[2], moved[3]) and g[i] == moved[i] and abs(g[j] - moved[j]) <= nudge,
+        f"restart again, auto-fit on {c}: the fitted window comes back at its size and where the person put it, "
+        "and stays there",
+        f"now {g[2]}x{g[3]} at {g[0]},{g[1]}; when it quit {moved[2]}x{moved[3]} at {moved[0]},{moved[1]} "
+        f"(Fit's place {fitted[0]},{fitted[1]}; {'x' if across else 'y'} exact, the other within {nudge} px)")
+    ok, d = onscreen(w)
+    log(ok, "restart again, auto-fit on: window on screen", d)
+    if played:
+        check_fill(w, "restart_autofit_again_" + c, v, shots)
+    rc = quit_app(w, p)
+    log(rc == 0, "restart again, auto-fit on: closing the window quits the app cleanly", f"exit {rc}")
+
+
+def phase_bars(a):
+    """Fit on films with bars stored in the picture: a start of the app for
+    each clip, so it plays at once (no stepping through a playlist whose
+    order and Previous key are the app's own), after the restart phase, so
+    the size that the window phase saved stays its own."""
+    shots = os.path.join(a.out, "window")
+    os.makedirs(shots, exist_ok=True)
+    set_auto_fit(a, None)   # as the app starts by default: off (the restart phase left it on)
+    for c, shape, settle in BAR_CLIPS:
+        p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
+        w = find_window(30)
+        if not w:
+            log(False, f"Fit {c}: the app opened a window")
+            p.kill()
+            continue
+        for _ in range(20):
+            if playing(w) == c:
+                break
+            time.sleep(0.5)
+        if playing(w) != c:
+            log(False, f"Fit {c}: the clip plays", title(w))
+            quit_app(w, p)
+            continue
+        time.sleep(2.0)   # the clip has started (no automatic Fit: off by default)
+        wx, wy, waw, wah = workarea()
+        sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
+        resize(w, waw // 2, wah // 2)
+        time.sleep(1.0)
+        key(w, "w")   # the first press looks for the bars first: a moment
+        g = geom(w)
+        for _ in range(16):   # 8 s: a look takes up to 4 s on a busy computer
+            time.sleep(0.5)
+            g = geom(w)
+            if abs(g[2] / g[3] - shape) / shape < 0.02:
+                break
+        time.sleep(0.5)
+        g = geom(w)
+        ok, d = onscreen(w)
+        log(ok, f"Fit {c}: window and title bar inside the free screen area", d)
+        quiet(2.8)
+        if settle:
+            time.sleep(settle)
+            g2 = geom(w)
+            log(g2 == g, f"Fit {c}: the window keeps its size while the look goes on", f"{g2} vs {g}")
+            g = g2
+        trimmed = f"Fit {c}: bars in the picture trimmed, no black edge"
+        img = shot(w, os.path.join(shots, "fit_" + c + ".png"), trimmed)
+        if img is not None:
+            e = edge_black(img)
+            got = g[2] / g[3]
+            log(sum(e) == 0 and abs(got - shape) / shape < 0.02, trimmed,
+                f"window {g[2]}x{g[3]} (shape {got:.3f}, picture without its bars {shape:.3f}, as stored 1.778); "
+                f"black edge pixels t{e[0]} b{e[1]} l{e[2]} r{e[3]}")
+        rc = quit_app(w, p)
+        log(rc == 0, f"Fit {c}: closing the window quits the app cleanly", f"exit {rc}")
 
 
 # The app under test keeps its settings in VP_SETTINGS_DIR (set in main), so
@@ -725,6 +1220,13 @@ def played_files(path):
     return re.findall(r'\[cplayer\] Run command: loadfile, .*?args=\[url="([^"]*)"', text)
 
 
+AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".opus", ".ogg", ".wav", ".ra", ".aac", ".wma", ".mid", ".midi"}
+
+
+def base(path):
+    return os.path.basename(path.replace("\\", "/"))
+
+
 def phase_open(a):
     exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
     outdir = os.path.join(a.out, "open")
@@ -747,19 +1249,42 @@ def phase_open(a):
             if played_files(mpvlog):
                 break
             time.sleep(0.5)
-        log(len(played_files(mpvlog)) == 1, "the first start plays its file")
+        log(len(played_files(mpvlog)) == 1 and base(played_files(mpvlog)[0]) == "clip_30s.mp4",
+            "the first start plays its file")
+
+        # One video opened brings its folder's other videos along (the
+        # app's default): Next plays one of them.
+        w = find_window(10)
+        if w:
+            time.sleep(1.0)
+            key(w, "n")
+        for _ in range(20):
+            if len(played_files(mpvlog)) >= 2:
+                break
+            time.sleep(0.5)
+        got = played_files(mpvlog)
+        nxt = base(got[1]) if len(got) >= 2 else ""
+        log(nxt not in ("", "clip_30s.mp4") and os.path.isfile(os.path.join(REPO, "tests", "data", nxt))
+            and os.path.splitext(nxt)[1].lower() not in AUDIO_EXTS,
+            "Next plays another video of the opened file's folder (its folder came along)",
+            f"played: {', '.join(base(g) for g in got)}" + ("" if w else "; no window found"))
 
         rc, out, secs = run(["wine", exe, "--mpv-option=ao=null"] + [winpath(f) for f in second], timeout=60, env=env,
                             log_to=os.path.join(outdir, "second.log"))
         log(rc == 0 and secs < 15,
             "a second start hands its files to the open window and ends", f"exit {rc} in {secs:.1f} s")
+        before = len(got)
         for _ in range(40):
-            if len(played_files(mpvlog)) >= 2:
+            if len(played_files(mpvlog)) > before:
                 break
             time.sleep(0.5)
         got = played_files(mpvlog)
-        log(len(got) >= 2 and got[1].lower().endswith("tone.mp3") and p.poll() is None,
-            "the open window plays them at once, after the current file", f"played: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
+        # Its files join the list where the current file plays and one of
+        # them starts at once: the biggest, as the list is biggest first.
+        biggest = max(second, key=os.path.getsize)
+        log(len(got) > before and base(got[before]) == os.path.basename(biggest) and p.poll() is None,
+            "the open window plays them at once, the biggest first",
+            f"played: {', '.join(base(g) for g in got)}")
 
         # As Explorer opens a file: the registry's own open command.
         ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
@@ -779,7 +1304,7 @@ def phase_open(a):
             got = played_files(mpvlog)
             log(rc == 0 and any(g.endswith(odd_name) for g in got),
                 "a file with an odd name opened with the registry's open command plays in the open window",
-                f"exit {rc} in {secs:.1f} s; asked for: {', '.join(os.path.basename(g.replace(chr(92), '/')) for g in got)}")
+                f"exit {rc} in {secs:.1f} s; asked for: {', '.join(base(g) for g in got)}")
         else:
             log(False, "a file opened with the registry's open command plays in the open window",
                 "no open command found")
@@ -790,6 +1315,64 @@ def phase_open(a):
         except subprocess.TimeoutExpired:
             p.kill()
     check_emoji_starts(a, exe, outdir)
+    check_copies_share_log(a, exe, outdir)
+
+
+def check_copies_share_log(a, exe, outdir, copies=5):
+    """Explorer starts one copy of the app per selected file, all at once,
+    and each copy writes its start-up timing log (VP_STARTUP_LOG) into the
+    same file. With Qt's QFile Append mode, which on Windows moves to the
+    end once, at open, the copies wrote over each other's lines: five
+    copies left one "Qt started" line of five. Every copy's lines must be
+    there, whole (src/player/StartupTrace.cpp)."""
+    work = os.path.join(outdir, "shared-log")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    names = [f"Part {n}.mp4" for n in (1, 2, 3, 10, 20)][:copies]
+    for n in names:
+        shutil.copyfile(os.path.join(REPO, "tests", "data", "clip_160x90.mp4"), os.path.join(work, n))
+    trace = os.path.join(work, "timing.log")
+    env = app_env({"VP_INSTANCE_KEY": f"vp-wine-shared-log-{os.getpid()}", "VP_STARTUP_LOG": winpath(trace),
+                   "VP_SETTINGS_DIR": winpath(os.path.join(work, "settings"))})
+    opts = ["--mpv-option=ao=null"] + [f"--mpv-option={o}" for o in a.mpv_option]
+    procs = []
+    for i, n in enumerate(reversed(names)):   # last name first, as Explorer starts them
+        with open(os.path.join(work, f"copy-{i + 1}.log"), "w") as lf:
+            procs.append(subprocess.Popen(["wine", exe] + opts + [winpath(os.path.join(work, n))],
+                                          stdout=lf, stderr=subprocess.STDOUT, env=env))
+
+    def lines():
+        if not os.path.exists(trace):
+            return []
+        with open(trace, "rb") as f:
+            return f.read().decode("utf-8", "replace").split("\n")
+
+    # The copies that hand their file over end at once; the one that keeps
+    # the window plays a file. Wait for that, then a little for late lines.
+    end = time.monotonic() + 30
+    while time.monotonic() < end and not any("picture on screen" in l for l in lines()):
+        time.sleep(0.5)
+    time.sleep(2)
+    w = find_window(2)
+    for p in procs:
+        if p.poll() is None and w:
+            key(w, "ctrl+q")
+            break
+    for p in procs:
+        try:
+            p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    got = lines()
+    if got and got[-1] == "":
+        got.pop()
+    whole = re.compile(r"^vp\.startup: \d+\.\d ms \(\d+\): \S.*\r$")
+    broken = [l for l in got if not whole.match(l)]
+    started = sum(1 for l in got if l.rstrip("\r").endswith(": Qt started"))
+    log(started == copies and not broken,
+        f"{copies} copies started at once all keep their lines in the shared timing log",
+        f"{started} \"Qt started\" line(s) of {copies}, {len(got)} lines, {len(broken)} not whole"
+        + (f" (first: {broken[0][:80]!r})" if broken else ""))
 
 
 def check_emoji_starts(a, exe, outdir, starts=40):
@@ -859,7 +1442,7 @@ def phase_uninstall(a):
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,
-          "window": phase_window, "restart": phase_restart, "open": phase_open,
+          "window": phase_window, "restart": phase_restart, "bars": phase_bars, "open": phase_open,
           "uninstall": phase_uninstall}
 
 
@@ -891,7 +1474,12 @@ def main():
     for ph in a.phases.split(","):
         print(f"== {ph}", flush=True)
         t0 = time.monotonic()
-        if PHASES[ph](a) is False:
+        try:
+            ok = PHASES[ph](a) is not False
+        except Exception as e:  # noqa: BLE001 - e.g. an X query that timed out and returned ""
+            log(False, f"{ph} phase ran to its end", f"stopped by {type(e).__name__}: {e}")
+            ok = False
+        if not ok:
             print(f"== {ph} failed; the phases after it need it", flush=True)
             timings[ph] = round(time.monotonic() - t0, 1)
             break

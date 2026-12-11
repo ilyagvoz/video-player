@@ -86,9 +86,10 @@ HarfBuzz, FreeType, FriBidi) built for macOS 13 and linked into one
 for Apple Silicon and, cross-compiled on the same machine, for Intel; the
 two are joined into one universal library and the app is built universal
 too. mpv's macOS code includes some Swift, which is compiled with the same
-macOS 13 target. One small patch is applied to mpv 0.42 (in the script): its
-Swift view code refers to a Metal layer that exists only in Vulkan builds,
-and this build uses OpenGL. And one to FFmpeg's `configure`: its check for
+macOS 13 target. mpv is the same commit as the Windows build's libmpv
+(newer than the 0.42.0 release, fetched with git and checked by its commit
+id): its render API draws with the gpu-next renderer, which applies Dolby
+Vision (docs/hdr.md). One small patch is applied to FFmpeg's `configure`: its check for
 libopenmpt (tracker music: .mod, .xm, .it, .s3m) links `-lstdc++`, which
 macOS doesn't have; libopenmpt's own pkg-config file names `-lc++` instead.
 

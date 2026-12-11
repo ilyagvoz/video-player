@@ -21,6 +21,7 @@
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "playlist/MediaFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
@@ -167,11 +168,17 @@ class TestOddNames : public QObject
     }
 
     // The real app, given `files` on its command line as Explorer gives them
-    // (with the system's own separators), with mpv's log in `mpvLog`.
-    std::unique_ptr<QProcess> startApp(const QString &key, const QStringList &options, const QStringList &files)
+    // (with the system's own separators), with mpv's log in `mpvLog`; and,
+    // if `startupLog` is named, its start-up timing log there
+    // (VP_STARTUP_LOG).
+    std::unique_ptr<QProcess> startApp(const QString &key, const QStringList &options, const QStringList &files,
+                                       const QString &startupLog = {})
     {
         auto p = std::make_unique<QProcess>();
-        p->setProcessEnvironment(appEnv(key));
+        QProcessEnvironment env = appEnv(key);
+        if (!startupLog.isEmpty())
+            env.insert(QStringLiteral("VP_STARTUP_LOG"), QDir::toNativeSeparators(startupLog));
+        p->setProcessEnvironment(env);
         p->setProcessChannelMode(QProcess::MergedChannels);
         QStringList args{QStringLiteral("--mpv-option"), QStringLiteral("ao=null")};
         args += options;
@@ -215,6 +222,38 @@ class TestOddNames : public QObject
         return false;
     }
 
+    // Waits until the app's start-up timing log says its files from outside
+    // were opened as one batch ("batch complete", ExternalOpen::flush()).
+    // Until then, files another start hands over join that batch, and a
+    // batch of several starts' files plays in a drop's order, by name, not
+    // as each start gave them. mpv's log alone can't tell: a start's own
+    // single file is asked of mpv at once, while the batch still waits for
+    // others (MainWindow::openAheadFromOutside()).
+    static bool waitForBatch(QProcess *app, const QString &startupLog, int timeoutMs, QString *why)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        const auto opened = [&startupLog] {
+            QFile f(startupLog);
+            return f.open(QIODevice::ReadOnly) && f.readAll().contains(": batch complete");
+        };
+        while (!opened() && timer.elapsed() < timeoutMs) {
+            if (app->state() == QProcess::NotRunning)
+                break;
+            QTest::qWait(20);
+        }
+        if (opened()) {
+            qInfo("the first start's batch opened: after %lld ms more", qint64(timer.elapsed()));
+            return true;
+        }
+        QFile f(startupLog);
+        *why = QStringLiteral("the first start's batch didn't open within %1 ms; the app %2; its timing log:\n%3")
+                   .arg(timer.elapsed())
+                   .arg(app->state() == QProcess::NotRunning ? QStringLiteral("exited") : QStringLiteral("still runs"))
+                   .arg(f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QStringLiteral("(none)"));
+        return false;
+    }
+
     static void stop(QProcess *p)
     {
         if (p->state() == QProcess::NotRunning)
@@ -240,13 +279,13 @@ private slots:
         const QString root = QDir(m_root.path()).absolutePath();
 
         m_folder = root + QStringLiteral("/Café – 日本語 [1080p] #1 & 100% ; it's {x}");
-        // In the order a file manager lists them: a digit first, then by
-        // character, case and accents aside.
+        // In the order a file manager lists them: a space or a symbol
+        // first, then a digit, then letters, case and accents aside.
         const QList<QPair<QString, QString>> files{
-            {QStringLiteral("100% & 'quotes'; a=b.mp4"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral(" leading and trailing space .mp4"), QStringLiteral("clip_160x90.mp4")},
-            {QStringLiteral("%41%20 not encoded #hash.mp4"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral("-leading dash.mp4"), QStringLiteral("clip_160x90.mp4")},
+            {QStringLiteral("%41%20 not encoded #hash.mp4"), QStringLiteral("clip_160x90.mp4")},
+            {QStringLiteral("100% & 'quotes'; a=b.mp4"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral("Café – 日本語 [1080p] #1.mkv"), QStringLiteral("clip_160x90.mp4")},
             {QStringLiteral("Élan vital.flac"), QStringLiteral("tone.flac")},
             {QStringLiteral("several.dots.in.name.v2.0.mp3"), QStringLiteral("tone.mp3")},
@@ -369,11 +408,12 @@ private slots:
                                   15000);
     }
 
-    // The real app, started as Explorer's "Open with" starts it for a few
-    // selected files and a folder (paths on the command line, with the
-    // system's own separators): every one plays to its end, in order, and
-    // the app exits 0. Then a second start hands odd names to the open
-    // window, which plays them.
+    // The real app, started as Explorer starts it for a few files and a
+    // folder dropped on its shortcut (paths on one command line, with the
+    // system's own separators, the grabbed one first): every one plays to
+    // its end, in a drop's order (media::orderDroppedItems(): loose files by
+    // name, then the folder), and the app exits 0. Then a second start
+    // hands odd names to the open window, which plays them in that order.
     void commandLineAndSecondStart()
     {
         QVERIFY2(QFileInfo(kApp).isExecutable(), qPrintable(kApp));
@@ -390,27 +430,39 @@ private slots:
               qint64(played.elapsed()));
         const QString out = QString::fromLocal8Bit(app->readAll());
         QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(out));
-        QCOMPARE(loadedInMpvLog(log1), nfc(QStringList{m_inFolder[8], m_longPath, m_extra}));
+        QStringList order = media::orderDroppedItems(given);
+        QVERIFY2(order != given, "the files must come in another order than a drop's");
+        order.replace(order.indexOf(given.last()), m_extra);   // the folder: its one file
+        QCOMPARE(loadedInMpvLog(log1), nfc(order));
 
         // A second start while it plays: its odd files go to the open window.
         const QString key = QStringLiteral("vp-odd-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
         const QString log2 = m_root.filePath(QStringLiteral("mpv-handoff.log"));
+        const QString trace = m_root.filePath(QStringLiteral("startup-handoff.log"));
         auto first = startApp(key,
                               {QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"),
                                QStringLiteral("--mpv-option"), QStringLiteral("log-file=") + log2},
-                              {m_inFolder[4]});
+                              {m_inFolder[4]}, trace);
         QString why;
         QVERIFY2(waitForLoads(first.get(), log2, 1, kStartMs, "the first start's own file", &why), qPrintable(why));
         QCOMPARE(loadedInMpvLog(log2).first(), nfc(m_inFolder[4]));
+        // A second start while the first still gathers its batch (Explorer
+        // starting the app once per selected file) joins it, in name order:
+        // tst_open_files and tst_launch test that. This one is a later start,
+        // so it waits for the first's batch to open.
+        QVERIFY2(waitForBatch(first.get(), trace, kStartMs, &why), qPrintable(why));
 
-        auto second = startApp(key, {}, {m_inFolder[9], m_inFolder[3]});
+        const QStringList handed{m_inFolder[9], m_inFolder[3]};
+        const QString firstByName = media::orderDroppedItems(handed).first();
+        QVERIFY2(firstByName != handed.first(), "the files must come in another order than a drop's");
+        auto second = startApp(key, {}, handed);
         const bool ended = second->waitForFinished(kStartMs);
         const QString secondOut = QString::fromLocal8Bit(second->readAll());
         QVERIFY2(ended, qPrintable(QStringLiteral("the second start still runs:\n") + secondOut));
         QVERIFY2(second->exitCode() == 0, qPrintable(secondOut));
         QVERIFY2(waitForLoads(first.get(), log2, 2, kStartMs, "the second start's file, in the first", &why),
                  qPrintable(why));
-        QCOMPARE(loadedInMpvLog(log2).at(1), nfc(m_inFolder[9]));   // what it was given first plays first
+        QCOMPARE(loadedInMpvLog(log2).at(1), nfc(firstByName));   // the first by name plays first
         QCOMPARE(first->state(), QProcess::Running);
         stop(first.get());
     }

@@ -32,6 +32,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSlider>
 #include <QStandardPaths>
@@ -39,6 +40,7 @@
 #include <QStyleOptionSlider>
 #include <QSurfaceFormat>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
@@ -82,6 +84,12 @@ public:
             // (and the input it should be measuring) for 0.2 s at a time.
             m_restartPos = m_player->shownPosition();
             ++m_restarts;
+            // Sound alone (no picture to draw): the seek is heard once mpv
+            // has restarted playback there.
+            if (m_soundOnly) {
+                record(m_restartAt);
+                return;
+            }
             // mpv sends playback-restart only after this widget has drawn the
             // seek's picture (it waits up to 0.2 s for that: "first video
             // frame after restart shown"), so the picture is usually on
@@ -124,6 +132,8 @@ public:
     }
     const QList<Picture> &pictures() const { return m_pictures; }
     int restarts() const { return m_restarts; }
+    /// A file with no picture: a seek counts at its playback-restart.
+    void setSoundOnly(bool soundOnly) { m_soundOnly = soundOnly; }
 
     /// Waits for the first picture shown at or after `since`; returns it, or
     /// at = -1 after `timeoutMs`.
@@ -190,6 +200,7 @@ private:
     qint64 m_lastMpvFrameAt = -1;
     bool m_pixels = false;
     int m_restarts = 0;
+    bool m_soundOnly = false;
 };
 
 double median(QList<double> v)
@@ -244,6 +255,7 @@ struct Result {
     int tries = 0;
     int timeouts = 0;
     int exactRepeats = 0;   ///< repeats of a held key, in a burst, that asked for an exact seek
+    double barErr = 0;      ///< once settled, the largest gap between the bar's time and mpv's (s)
 };
 
 } // namespace
@@ -291,6 +303,16 @@ private:
         m_watch = std::make_unique<PictureWatch>(m_window.get());
         m_bar = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
         m_window->openFiles({path});
+        // A file with no picture (a song) shows none: its seeks count when mpv
+        // restarts playback (measuring only).
+        if (m_measureOnly) {
+            (void)QTest::qWaitFor([&] { return m_window->player()->duration() > 0; }, 10000);
+            QTest::qWait(300);
+            const bool sound = m_window->player()->getMpvProperty(QStringLiteral("current-tracks/video")).toMap().isEmpty();
+            m_watch->setSoundOnly(sound);
+            if (sound)
+                return QTest::qWaitFor([&] { return m_bar->maximum() > 0; }, 10000);
+        }
         const bool ok = m_watch->waitFirstAfter(0, 30000).at >= 0
                         && QTest::qWaitFor([&] { return m_window->player()->duration() > 0 && m_bar->maximum() > 0; }, 10000);
         QTest::qWait(500);
@@ -318,6 +340,49 @@ private:
         m_watch->clear();
     }
 
+    /// Makes exact seeks slow on any machine: a filter lets mpv decode at
+    /// most ten times as fast as the file plays, and every frame from the
+    /// keyframe on goes through it (hr-seek-framedrop=no). In
+    /// seek_longgop.mp4 (10 pictures a second, a keyframe every 20 s) an
+    /// exact seek to 16 s past a keyframe then takes about 1.6 s.
+    void slowExactSeeks()
+    {
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("hr-seek-framedrop"), false);
+        player->setMpvProperty(QStringLiteral("vf"), QStringLiteral("lavfi=[realtime=speed=10]"));
+        QTest::qWait(300);
+    }
+
+    /// Paused at `from` with slow exact seeks, presses `keys` (+5 for Right,
+    /// -5 for Left) `gapMs` apart, then checks that the picture, mpv and the
+    /// bar all end where the presses add up to.
+    void tapsLandExactly(double from, const QList<int> &keys, int gapMs)
+    {
+        MpvPlayer *player = m_window->player();
+        startAt(from);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        slowExactSeeks();
+        double want = player->position();
+        m_watch->clear();
+        int overtaken = 0;
+        for (int i = 0; i < keys.size(); ++i) {
+            if (i > 0)
+                QTest::qWait(gapMs);
+            if (player->isSeeking())
+                ++overtaken;
+            const Qt::Key key = keys[i] > 0 ? Qt::Key_Right : Qt::Key_Left;
+            press(key);
+            release(key);
+            want = std::clamp(want + keys[i], 0.0, player->duration());
+        }
+        const Picture last = settle(800);
+        QVERIFY2(overtaken >= 1, "no press came during a seek, so this test shows nothing");
+        QVERIFY2(std::abs(last.pos - want) < 0.15, qPrintable(QStringLiteral("landed at %1, not %2").arg(last.pos).arg(want)));
+        QVERIFY(std::abs(player->getMpvProperty(QStringLiteral("time-pos")).toDouble() - want) < 0.15);
+        QVERIFY(std::abs(m_bar->value() / 1000.0 - want) < 0.06);
+    }
+
     void press(Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier, bool repeat = false)
     {
         QTest::simulateEvent(m_window.get(), true, key, mods, QString(), repeat);
@@ -338,10 +403,17 @@ private:
         return n;
     }
 
+    /// Once a seek has settled: how far the bar's time is from where mpv
+    /// says playback is (s). The time shown beside the bar is the bar's.
+    double barGap()
+    {
+        return std::abs(m_bar->value() / 1000.0 - m_watch->timePos());
+    }
+
     void report(const Result &r)
     {
         m_results.append(r);
-        qInfo().noquote() << QStringLiteral("%1 | %2 | first %3 ms | worst %4 ms | settle %5 ms | pictures %6 (%11 new) | max gap %7 ms | landed %8 s off | timeouts %9/%10")
+        qInfo().noquote() << QStringLiteral("%1 | %2 | first %3 ms | worst %4 ms | settle %5 ms | pictures %6 (%11 new) | max gap %7 ms | landed %8 s off | timeouts %9/%10 | bar off %12 s")
                                  .arg(r.file, -28)
                                  .arg(r.scenario, -18)
                                  .arg(r.firstMs, 0, 'f', 0)
@@ -352,7 +424,8 @@ private:
                                  .arg(r.landErr, 0, 'f', 2)
                                  .arg(r.timeouts)
                                  .arg(r.tries)
-                                 .arg(r.distinct);
+                                 .arg(r.distinct)
+                                 .arg(r.barErr, 0, 'f', 2);
         const QString out = qEnvironmentVariable("VP_SEEK_REPORT");
         if (!out.isEmpty()) {
             QFile f(out);
@@ -367,7 +440,8 @@ private:
                               {QStringLiteral("max_gap_ms"), r.maxGapMs},
                               {QStringLiteral("land_err_s"), r.landErr},
                               {QStringLiteral("tries"), r.tries},
-                              {QStringLiteral("timeouts"), r.timeouts}};
+                              {QStringLiteral("timeouts"), r.timeouts},
+                              {QStringLiteral("bar_err_s"), r.barErr}};
                 f.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
             }
         }
@@ -400,6 +474,7 @@ private:
             // While playing, the clock moves on during the seek: allow for it.
             errs.append(p.pos - (before + step));
             m_watch->waitSettled(400);
+            r.barErr = std::max(r.barErr, barGap());
             QTest::qWait(600);
         }
         r.firstMs = median(times);
@@ -488,12 +563,52 @@ private:
         r.maxGapMs = std::max(gap, up - prev);
         const Picture last = settle(800);
         r.settleMs = last.at < 0 ? -1 : last.at - up;
+        r.barErr = barGap();
         const double dur = m_window->player()->duration();
         const double want = std::clamp(before + presses * step, 0.0, dur);
         // Where the last picture is, against where `presses` steps from the
         // start lead (the file plays on between pictures, which adds a little).
         r.landErr = last.pos - want;
         r.tries = presses;
+        return r;
+    }
+
+    /// `count` separate presses of `key`, `everyMs` apart: a person tapping
+    /// faster than a slow exact seek finishes, but slower than a key repeats.
+    Result keyTaps(const QString &name, Qt::Key key, double step, double from, int count, int everyMs)
+    {
+        Result r{QFileInfo(m_window->player()->currentFile()).fileName(), name};
+        startAt(from);
+        const double before = m_watch->timePos();
+        m_watch->clear();
+        const qint64 t0 = m_watch->now();
+        for (int i = 0; i < count; ++i) {
+            if (i > 0)
+                QTest::qWait(std::max<int>(0, int(t0 + i * everyMs - m_watch->now())));
+            press(key);
+            release(key);
+        }
+        const qint64 up = m_watch->now();
+        QList<Picture> during;
+        for (const Picture &p : m_watch->pictures())
+            if (p.at <= up)
+                during.append(p);
+        r.pictures = during.size();
+        r.distinct = countDistinct(during);
+        const Picture first = m_watch->waitFirstAfter(t0);
+        r.firstMs = first.at < 0 ? -1 : first.at - t0;
+        qint64 prev = t0, gap = 0;
+        for (const Picture &p : during) {
+            gap = std::max(gap, p.at - prev);
+            prev = p.at;
+        }
+        r.maxGapMs = std::max(gap, up - prev);
+        const Picture last = settle(800);
+        r.settleMs = last.at < 0 ? -1 : last.at - up;
+        r.barErr = barGap();
+        const double dur = m_window->player()->duration();
+        r.landErr = last.pos - std::clamp(before + count * step, 0.0, dur);
+        r.tries = count;
         return r;
     }
 
@@ -530,6 +645,7 @@ private:
             }
             times.append(p.at - t0);
             const Picture last = m_watch->waitSettled(500);
+            r.barErr = std::max(r.barErr, barGap());
             errs.append(std::abs(last.pos - asked) - (last.at - p.at) / 1000.0);
             QTest::qWait(600);
         }
@@ -580,6 +696,7 @@ private:
         r.maxGapMs = std::max(gap, up - prev);
         const Picture last = settle(800);
         r.settleMs = last.at < 0 ? -1 : last.at - up;
+        r.barErr = barGap();
         // The exact seek on release lands on `asked`.
         r.landErr = last.pos - asked;
         r.tries = steps;
@@ -606,6 +723,10 @@ private:
             report(keyPresses(QStringLiteral("Shift+Right (30 s)"), Qt::Key_Right, Qt::ShiftModifier, 30, mid, 5));
         if (want("Right held 3 s"))
             report(keyHeld(QStringLiteral("Right held 3 s"), Qt::Key_Right, 5, dur * 0.1, 3000));
+        if (want("Left held 3 s"))
+            report(keyHeld(QStringLiteral("Left held 3 s"), Qt::Key_Left, -5, dur * 0.8, 3000));
+        if (want("Right tapped 3/s"))
+            report(keyTaps(QStringLiteral("Right tapped 3/s"), Qt::Key_Right, 5, dur * 0.2, 6, 330));
         if (want("click on bar"))
             report(barClicks({0.25, 0.75, 0.4, 0.9, 0.6}));
         if (want("drag bar"))
@@ -697,6 +818,116 @@ private slots:
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
         QVERIFY(m_watch->waitFirstAfter(0).at >= 0);
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
+    }
+
+    // Presses tapped faster than an exact seek finishes (a 4K film with
+    // keyframes far apart) must not each replace the last before it shows
+    // anything: the picture then stood still for as long as the taps went
+    // on. A press while the last seek still runs goes to a keyframe, which
+    // shows at once, and then lands exactly. Slow on any machine: a
+    // filter lets mpv decode at most ten times as fast as the file plays,
+    // and every frame from the keyframe on goes through it
+    // (hr-seek-framedrop=no), so the exact seek from the keyframe at 20 s to
+    // 36 s takes about 1.6 s, and the second press comes 0.3 s into it.
+    void tapDuringASlowSeekShowsAPicture()
+    {
+        if (m_measureOnly)
+            VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
+        MpvPlayer *player = m_window->player();
+        startAt(31);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        slowExactSeeks();
+        const double before = player->position();
+        m_watch->clear();
+        const qint64 t0 = m_watch->now();
+        press(Qt::Key_Right);
+        release(Qt::Key_Right);
+        QTest::qWait(300);
+        QVERIFY2(player->isSeeking() && m_watch->pictures().isEmpty(),
+                 "the first press's exact seek must still be running, or this test shows nothing");
+        press(Qt::Key_Right);
+        release(Qt::Key_Right);
+        const Picture last = settle(800);
+        const QList<Picture> shown = m_watch->pictures();
+        QVERIFY(!shown.isEmpty());
+        for (const Picture &p : shown)
+            qInfo("picture at %.3f s, %lld ms after the first press", p.pos, p.at - t0);
+        // First the keyframe's picture, while the exact seek isn't done:
+        // before, the only picture was the last press's exact one.
+        QVERIFY2(shown.size() >= 2 && std::abs(shown.first().pos - (before + 10)) > 0.5,
+                 "a picture shows before the exact seek lands");
+        QVERIFY2(std::abs(last.pos - (before + 10)) < 0.2, "both presses count 5 s, and the last lands exactly");
+        QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 10)) < 0.05);
+    }
+
+    // Taps back, and back and forth, during slow seeks: each counts 5 s,
+    // and the last lands exactly, as single presses do.
+    void tapsBackLandExactly()
+    {
+        if (m_measureOnly)
+            VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
+        tapsLandExactly(95, {-5, -5, -5, -5, -5, -5}, 330);
+    }
+
+    void tapsBothWaysLandExactly()
+    {
+        if (m_measureOnly)
+            VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
+        tapsLandExactly(50, {5, 5, -5, 5, -5, -5, 5, 5}, 300);
+    }
+
+    // Two quick taps leave an exact seek waiting behind a keyframe seek's
+    // picture (tapDuringASlowSeekShowsAPicture). Next pressed before that
+    // picture is read must start the next file at its start: the waiting
+    // seek was the last file's. It went into the next file, which started
+    // at 42 s, whenever the keyframe seek's playback-restart was read after
+    // Next (one try in eight on a 4K AV1 file); here the restart is held
+    // back until just after Next (MpvPlayer's test hook), every time.
+    void nextRightAfterQuickTapsStartsAtTheStart()
+    {
+        if (m_measureOnly)
+            VP_SKIP("measuring");
+        if (!m_active)
+            VP_SKIP(kNotActive);
+        MpvPlayer *player = m_window->player();
+        m_window->addFiles({kData + QStringLiteral("/seek_longgop.mp4")});
+        QTest::qWait(300);
+        startAt(31);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        slowExactSeeks();
+        press(Qt::Key_Right);
+        release(Qt::Key_Right);
+        QTest::qWait(300);
+        QVERIFY2(player->isSeeking(), "the first tap's exact seek must still be running, or this test shows nothing");
+        player->holdPlaybackRestartsForTests(true);
+        auto unhold = qScopeGuard([&] { player->holdPlaybackRestartsForTests(false); });
+        press(Qt::Key_Right);
+        release(Qt::Key_Right);
+        QTest::qWait(300);   // the keyframe seek is taken and done; its restart waits
+        QVERIFY(player->isSeeking());
+        m_window->playNext();
+        // mpv is opening the next file (this thread reads none of its
+        // reports meanwhile, so the next file's start isn't read yet), and
+        // only then is the keyframe seek's restart read. Without the wait,
+        // mpv would refuse a seek sent into the gap between files.
+        QThread::msleep(100);
+        unhold.dismiss();
+        player->holdPlaybackRestartsForTests(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && player->duration() > 0 && !player->isIdle(), 10000);
+        // Long enough for a stray exact seek to land (about 0.5 s).
+        QTest::qWait(1500);
+        const double at = player->getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        qInfo("the next file is at %.3f s", at);
+        QVERIFY2(at < 3.0, qPrintable(QStringLiteral("the next file started at %1 s, not at its start").arg(at)));
+        QVERIFY(m_bar->value() / 1000.0 < 3.0);
     }
 
     void dragShowsPicturesThenLandsExactly()

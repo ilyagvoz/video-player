@@ -107,11 +107,29 @@ bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
 /// (longestWait()): the longest time it sat blocked at a stretch, neither
 /// working nor waiting for a CPU. Waiting for a slow drive is one such wait,
 /// as long as the drive takes to answer. The window's other waits are short
-/// ones on its helpers (mpv and the graphics driver drawing the video, the
-/// X server): a few ms each on an idle machine, 5-25 ms each on a busy one,
-/// where those helpers wait for a CPU too. They add up in longest() (to
-/// 0.2 s here on a busy machine, with the window's own 0.1 s wait for the
-/// drive), but not in longestWait().
+/// ones on its helpers (mpv, the X server): a few ms each. They add up in
+/// longest(), but not in longestWait(). The software OpenGL of the tests
+/// draws on the window's thread (initTestCase()), so drawing is the
+/// window's own work, counted in full, and not a wait for the driver's own
+/// threads, which on a busy machine wait for a CPU themselves.
+///
+/// longestOwnWork() tells how much of longest() the thread ran on a CPU: a
+/// failure says whether the window worked or waited.
+///
+/// With leaveOutComposing(), the time the window spends putting its
+/// picture together with the tests' software OpenGL is left out too, like
+/// the waits for a CPU: from QOpenGLWidget::aboutToCompose() to
+/// frameSwapped(), Mesa's llvmpipe draws the whole window (its widgets and
+/// the video) on the CPU, about 8-10 ms a time for a 960 x 600 window on an
+/// idle machine, and hands the picture to the X server. A graphics card does
+/// that in a moment. On a busy machine that drawing slows down most of all
+/// (it reads and writes the whole window, against every other program's
+/// memory traffic): a stall of 0.1 s waiting for a slow drive, by design,
+/// and some 30 ms of the window's own work on an idle machine came to 154 ms
+/// of "own work" on GitHub once, and failed the bar for the drive (256 ms).
+/// Everything else the window does still counts: the app's own handlers,
+/// waiting for a drive, a folder or a lock, and painting its widgets
+/// (QPainter, before the composing starts).
 class StallMeter : public QObject
 {
 public:
@@ -124,12 +142,47 @@ public:
     void start()
     {
         m_longest = 0;
+        m_longestOwnWork = -1;
         m_longestWall = 0;
+        m_longestComposing = 0;
         m_clock.start();
         m_last = 0;
-        m_lastWaitNs = runQueueWaitNs();
+        m_lastWaitNs = runQueueWaitNs(&m_lastCpuNs);
+        m_composing = false;
+        m_composedNs = 0;
+        m_composedCpuNs = 0;
+        m_lastComposedNs = 0;
+        m_lastComposedCpuNs = 0;
         m_timer.start();
         startWatching();
+    }
+    /// Leaves out the time `video`'s window spends composing its picture
+    /// with the software OpenGL of the tests (see the class's note). Only
+    /// where the run-queue waits can be told apart (Linux): elsewhere the
+    /// meter stays as it was.
+    void leaveOutComposing(QOpenGLWidget *video)
+    {
+        if (runQueueWaitNs() < 0)
+            return;
+        connect(video, &QOpenGLWidget::aboutToCompose, this, [this] {
+            if (m_composing)
+                return;
+            m_composing = true;
+            m_composeStartNs = m_clock.nsecsElapsed();
+            m_composeStartWaitNs = runQueueWaitNs(&m_composeStartCpuNs);
+        });
+        connect(video, &QOpenGLWidget::frameSwapped, this, [this] {
+            if (!m_composing)
+                return;
+            m_composing = false;
+            qint64 cpuNs = -1;
+            const qint64 waitNs = runQueueWaitNs(&cpuNs);
+            const qint64 wallNs = m_clock.nsecsElapsed() - m_composeStartNs;
+            // Its waits for a CPU are left out already (tick()).
+            m_composedNs += std::max<qint64>(0, wallNs - (waitNs - m_composeStartWaitNs));
+            if (cpuNs >= 0 && m_composeStartCpuNs >= 0)
+                m_composedCpuNs += cpuNs - m_composeStartCpuNs;
+        });
     }
     /// Counts the time since the last tick too (a call that has just
     /// returned without letting the loop run).
@@ -138,18 +191,36 @@ public:
         const qint64 now = m_clock.elapsed();
         const qint64 wall = now - m_last;
         qint64 own = wall;
-        const qint64 waitNs = runQueueWaitNs();
+        qint64 cpuNs = -1;
+        const qint64 waitNs = runQueueWaitNs(&cpuNs);
+        const qint64 composed = (m_composedNs - m_lastComposedNs) / 1000000;
+        const qint64 composedCpu = (m_composedCpuNs - m_lastComposedCpuNs) / 1000000;
         if (waitNs >= 0 && m_lastWaitNs >= 0)
-            own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000);
-        m_longest = std::max(m_longest, own);
+            own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000 - composed);
+        if (own > m_longest) {
+            m_longest = own;
+            m_longestOwnWork = cpuNs >= 0 && m_lastCpuNs >= 0
+                                   ? std::max<qint64>(0, (cpuNs - m_lastCpuNs) / 1000000 - composedCpu)
+                                   : -1;
+            m_longestComposing = composed;
+        }
         m_longestWall = std::max(m_longestWall, wall);
         m_last = now;
         m_lastWaitNs = waitNs;
+        m_lastCpuNs = cpuNs;
+        m_lastComposedNs = m_composedNs;
+        m_lastComposedCpuNs = m_composedCpuNs;
     }
     /// The longest stall, waits for a CPU left out where they can be told.
     qint64 longest() const { return m_longest; }
+    /// The time the window's thread ran on a CPU during that stall (its own
+    /// work; the rest it was blocked), or -1 where that can't be told.
+    qint64 longestOwnWork() const { return m_longestOwnWork; }
     /// The same, as the wall clock saw it.
     qint64 longestWall() const { return m_longestWall; }
+    /// The software OpenGL's composing left out of longest(), in ms
+    /// (leaveOutComposing()).
+    qint64 longestComposing() const { return m_longestComposing; }
     /// The window's thread's longest single wait, in ms, or -1 where it
     /// can't be watched (not Linux). Read it after stop().
     qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
@@ -161,9 +232,12 @@ public:
 
 private:
     /// Nanoseconds this thread has spent ready to run but waiting for a
-    /// CPU, or -1 where that can't be read.
-    static qint64 runQueueWaitNs()
+    /// CPU, or -1 where that can't be read; and in `onCpuNs`, those it has
+    /// run on one (-1 likewise).
+    static qint64 runQueueWaitNs(qint64 *onCpuNs = nullptr)
     {
+        if (onCpuNs)
+            *onCpuNs = -1;
 #ifdef Q_OS_LINUX
         if (std::FILE *f = std::fopen("/proc/thread-self/schedstat", "r")) {
             long long onCpu = 0;
@@ -171,6 +245,8 @@ private:
             if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) != 2)
                 waiting = -1;
             std::fclose(f);
+            if (onCpuNs && waiting >= 0)
+                *onCpuNs = onCpu;
             return waiting;
         }
 #endif
@@ -266,8 +342,21 @@ private:
     QElapsedTimer m_clock;
     qint64 m_last = 0;
     qint64 m_lastWaitNs = -1;
+    qint64 m_lastCpuNs = -1;
     qint64 m_longest = 0;
+    qint64 m_longestOwnWork = -1;
     qint64 m_longestWall = 0;
+    qint64 m_longestComposing = 0;
+    // The software OpenGL's composing (leaveOutComposing()), in ns: all of
+    // it but its waits for a CPU, and its time on a CPU.
+    bool m_composing = false;
+    qint64 m_composeStartNs = 0;
+    qint64 m_composeStartWaitNs = -1;
+    qint64 m_composeStartCpuNs = -1;
+    qint64 m_composedNs = 0;
+    qint64 m_composedCpuNs = 0;
+    qint64 m_lastComposedNs = 0;
+    qint64 m_lastComposedCpuNs = 0;
     std::thread m_watcher;
     std::atomic<bool> m_watching{false};
     std::atomic<qint64> m_longestWaitNs{0};
@@ -371,14 +460,15 @@ constexpr qint64 kStallMs = 250;        // the window never stops answering long
 // (StallMeter::longestWait()). It waits 0.1 s at most for the drive, by
 // design; a window that waited for even one look would wait longer than
 // that bar. Nor does it stop answering for longer than kNetworkBusyMs all
-// told (StallMeter::longest()): its 0.1 s wait, its own work, and its short
-// waits for the helpers that draw the video, which on a busy machine wait
-// for a CPU themselves. That is the owner's bar for big folders (kStallMs,
-// 0.25 s). The most seen was 0.17 s, here beside the whole test suite or
-// a CPU hog, and in three runs of the whole suite on GitHub's machine. A
-// window that waited for a drive that hangs (kHeldLookMs), kept asking a
-// slow one in a loop for a film's first look, or did 0.15 s of its own work
-// after its 0.1 s wait, stops longer than that.
+// told (StallMeter::longest()): its 0.1 s wait, its own work (drawing
+// too), and its short waits for mpv and the X server. That is the owner's
+// bar for big folders (kStallMs, 0.25 s). The most seen was 0.18 s, beside
+// the whole test suite on two cores, also with two CPU hogs there, in 80
+// runs (it was 0.22-0.33 s there while the software OpenGL drew on threads
+// of its own, which the window waited for: see initTestCase()). A window
+// that waited for a drive that hangs (kHeldLookMs), kept asking a slow one
+// in a loop for a film's first look, or did 0.15 s of its own work after
+// its 0.1 s wait, stops longer than that.
 constexpr int kSlowLookMs = 300;
 constexpr qint64 kNetworkStallMs = 200;
 constexpr qint64 kNetworkBusyMs = kStallMs;
@@ -411,7 +501,9 @@ struct Times
     qint64 allRows = -1;     // all of them
     qint64 playing = -1;     // the first file plays
     qint64 longestStall = -1;      // waits for a CPU left out (see StallMeter)
+    qint64 longestStallWork = -1;  // the window's own work in it
     qint64 longestStallWall = -1;  // as the wall clock saw it
+    qint64 longestStallComposing = -1;  // software OpenGL's composing left out of it
 };
 
 } // namespace
@@ -435,6 +527,19 @@ private slots:
 #endif
         // Settings of this process alone, in a test folder (OwnSettings.h).
         ownsettings::use(QStringLiteral("tst_big_folder"));
+
+        // The software OpenGL of the tests (Mesa's llvmpipe) draws on the
+        // thread that asks it to, not on threads of its own: so drawing is
+        // the window's own work, which StallMeter counts in full, its waits
+        // for a CPU left out. With threads of its own, the window waits for
+        // them while they draw (a frame flushed, a buffer swapped): beside
+        // the whole test suite on two cores they wait for a CPU too, and
+        // the window was blocked 0.09-0.1 s more for them in one stall, on
+        // top of its 0.1 s wait for a slow drive and its own work (0.22-0.33
+        // s in all). A real graphics card draws such a frame in a moment.
+        // Set before the first window here makes the driver start.
+        if (!qEnvironmentVariableIsSet("LP_NUM_THREADS"))
+            qputenv("LP_NUM_THREADS", "0");
 
         QVERIFY(m_dir.isValid());
         QElapsedTimer made;
@@ -723,6 +828,41 @@ private slots:
         QCOMPARE(m_window->playlist()->files(), QStringList({clip}) + m_tree.expected);
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QCOMPARE(m_window->player()->currentFile(), clip);
+    }
+
+    // As the app starts it (useAppDefaults(): biggest first): a big folder
+    // added while something plays is read in the background, its first
+    // files at once and the rest in later batches. Its files of a size
+    // already listed take their place among them by folder and name, as
+    // if all had been opened together: "Zed/Ep 1", listed before, goes
+    // after the whole "Show" folder's files of its size. Each batch has
+    // to mark its files as joining the sort (Playlist::insert()'s
+    // `toSort`): the first one, and those after it.
+    void bigFolderTakesItsPlaceByName()
+    {
+        const QString zed = m_dir.path() + QStringLiteral("/Zed");
+        QVERIFY(QDir().mkpath(zed));
+        const auto removeZed = qScopeGuard([&] { QDir(zed).removeRecursively(); });
+        const QString listed = zed + QStringLiteral("/Ep 1.mp4");
+        QVERIFY(bigfolder::touchFile(listed));   // empty, the size of most of the folder's files
+        // Alone in its folder: opened as the app starts, a video brings the
+        // rest of its folder with it. Bigger than the folder's clip.
+        QTemporaryDir own;
+        const QString clip = own.filePath(QStringLiteral("Playing.mp4"));
+        QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), clip));
+        m_window->useAppDefaults();
+        m_window->openFiles({clip});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), clip, 10000);
+        m_window->addFiles({listed});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({clip, listed}), 10000);
+        m_window->addFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 20000);
+        // The folder's real clip is bigger than its empty files, so first
+        // of it; the rest keep the folder's order, then the one listed.
+        QCOMPARE(m_window->playlist()->files(), QStringList({clip}) + m_tree.expected + QStringList({listed}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(m_window->player()->currentFile(), clip);
+        m_window->player()->stop();   // lets go of the files
     }
 
     // --- while a folder is still being read (slow drive) -------------------
@@ -1440,6 +1580,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->openFiles({film});
         stall.tick();
@@ -1506,6 +1647,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->playNext();
         stall.tick();
@@ -1583,6 +1725,288 @@ private slots:
         auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
         QVERIFY(title);
         QCOMPARE(title->text(), QStringLiteral("Can't play Show S01E02.mp4"));
+    }
+
+    void aFileSlowToStartDoesNotShowTheOneBeforeOnScreen_data()
+    {
+        QTest::addColumn<bool>("damaged");
+        QTest::newRow("plays") << false;
+        QTest::newRow("damaged, last") << true;
+    }
+    void aFileSlowToStartDoesNotShowTheOneBeforeOnScreen()
+    {
+        // A starts, and Next is pressed before its picture is shown (at
+        // once, or on a busy computer); the next file, the last, is on a
+        // network drive that takes a second and more to answer (a NAS
+        // waking its disks). While mpv opens it, longer than the window
+        // waits for a new file's picture (0.6 s), the screen must not give
+        // A's name as if A played on as sound alone (the card an audio file
+        // gets): it stays as it was, as while any file starts, until the
+        // file plays, or, damaged, until the list stops and says it can't
+        // be played. That card stood until a moment after the failure was
+        // known, so a look at the screen then read A's name.
+        QFETCH(bool, damaged);
+        REQUIRE_SLOW_DRIVE();
+        const QString a = kData + QStringLiteral("/chirp_30s.mp4");   // picture and sound
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString last = share.path() + QStringLiteral("/Show/Show S01E02.mp4");
+        QVERIFY(makeFile(last, kData + QStringLiteral("/clip_160x90.mp4")));
+        if (damaged) {
+            QFile file(last);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        MpvPlayer *player = m_window->player();
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        // What the screen says, each time it changes, from Next on: a
+        // title, or nothing (the video area, black while a file starts).
+        QStringList shown;
+        const auto look = [&] {
+            const QString now = empty->isVisible() ? title->text() : QStringLiteral("(no card)");
+            if (shown.isEmpty() || shown.last() != now)
+                shown.append(now);
+        };
+        QTimer watch;
+        watch.setInterval(5);
+        connect(&watch, &QTimer::timeout, this, look);
+        slowdrive::Scope drive;
+        bool pressed = false;
+        bool hadPicture = false;
+        // Next, the moment A has loaded, with its picture not shown yet. On
+        // a busy computer mpv may not have set up its picture by the time
+        // it hears of Next, and then never does: A's video is switched off
+        // here for that, and on again for the next file.
+        player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+        const QMetaObject::Connection next = connect(player, &MpvPlayer::fileLoaded, this, [&](const QString &path) {
+            if (pressed || !holdmpv::sameFile(path, a))
+                return;
+            pressed = true;
+            hadPicture = player->videoSize().isValid();
+            slowdrive::hold(share.path(), kHeldLookMs);
+            m_window->playNext();
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+            look();
+            watch.start();
+        });
+        m_window->openFiles({a, last});
+        QTRY_VERIFY_WITH_TIMEOUT(pressed, 10000);
+        disconnect(next);
+        QVERIFY(!hadPicture);
+        QVERIFY(slowdrive::waitUntilHeld());
+        // Past the window's wait for a picture, with mpv still opening the
+        // file.
+        QTest::qWait(1200);
+        QVERIFY(!player->isIdle());
+        slowdrive::letGo();
+        if (damaged) {
+            QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == QStringLiteral("Can't play Show S01E02.mp4"),
+                                     10000);
+        } else {
+            QVERIFY(untilLoaded(*player, last));
+            QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+            QTest::qWait(700);   // past the wait for a picture again
+        }
+        look();
+        watch.stop();
+        slowdrive::reset();
+        const QString screens = shown.join(QStringLiteral(" -> "));
+        QVERIFY2(!shown.contains(QStringLiteral("chirp_30s.mp4")), qPrintable(screens));
+        const QStringList expected = damaged ? QStringList({QStringLiteral("(no card)"), QStringLiteral("Can't play Show S01E02.mp4")})
+                                             : QStringList({QStringLiteral("(no card)")});
+        QVERIFY2(shown == expected, qPrintable(screens));
+    }
+
+    void aFileSlowToStartAfterAStopDoesNotShowTheOneBeforeOnScreen_data()
+    {
+        QTest::addColumn<QString>("way");   // how the person starts the slow file
+        QTest::addColumn<bool>("sound");    // the slow file is of sound alone
+        QTest::newRow("a row picked") << QStringLiteral("row") << false;
+        QTest::newRow("Play pressed") << QStringLiteral("play") << false;
+        QTest::newRow("Open Files") << QStringLiteral("open") << false;
+        QTest::newRow("dropped on the list") << QStringLiteral("drop") << false;
+        QTest::newRow("folder opened") << QStringLiteral("folder") << false;
+        QTest::newRow("Clear, then Open Files") << QStringLiteral("clear") << false;
+        QTest::newRow("Next, from a sound file") << QStringLiteral("next") << false;
+        QTest::newRow("a row picked, a slow sound file") << QStringLiteral("row") << true;
+        QTest::newRow("Next, to a slow sound file") << QStringLiteral("next") << true;
+    }
+    void aFileSlowToStartAfterAStopDoesNotShowTheOneBeforeOnScreen()
+    {
+        // The list stopped: its last file, damaged, couldn't be played,
+        // after a file of sound alone (A) had played. The person starts a
+        // file on a network drive that takes a second and more to answer (a
+        // NAS waking its disks): a row picked, Play, Open Files, a drop, a
+        // folder opened, or the list cleared first. While mpv opens it,
+        // longer than the window waits for a new file's picture (0.6 s),
+        // the screen must not give A's name as if A played as sound alone
+        // (the card an audio file gets). mpv leaves its idle state as soon
+        // as it starts on the file, before the file has loaded, and the name
+        // it last loaded is still A's. The same while Next goes from A,
+        // playing as sound, to the slow file: A's card goes, as A has. A
+        // slow file of sound alone gets its own card once it plays.
+        REQUIRE_SLOW_DRIVE();
+        QFETCH(QString, way);
+        QFETCH(bool, sound);
+        const QString a = kData + QStringLiteral("/chirp_30s.mp4");   // picture and sound
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString slow = share.path() + (sound ? QStringLiteral("/Show/Show S01E02.opus") : QStringLiteral("/Show/Show S01E02.mp4"));
+        QVERIFY(makeFile(slow, kData + (sound ? QStringLiteral("/tone.opus") : QStringLiteral("/clip_160x90.mp4"))));
+        const QString dropped = share.path() + QStringLiteral("/More/Show S01E03.mp4");
+        QVERIFY(makeFile(dropped, kData + QStringLiteral("/clip_160x90.mp4")));
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const QString bad = local.path() + QStringLiteral("/bad.mp4");
+        {
+            QFile file(bad);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QByteArray(64 * 1024, 'x')) == 64 * 1024);
+        }
+        MpvPlayer *player = m_window->player();
+        auto *empty = m_window->findChild<EmptyState *>();
+        QVERIFY(empty);
+        auto *title = empty->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        const QString aCard = QStringLiteral("chirp_30s.mp4");
+        const bool next = way == QLatin1String("next");
+        if (next) {
+            // A plays as sound alone, and shows as such.
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+            m_window->openFiles({a, slow});
+            QVERIFY(untilLoaded(*player, a));
+            QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == aCard, 5000);
+        } else {
+            // The slow file plays from a drive that answers at once yet,
+            // then A as sound alone, then the damaged file, the last.
+            m_window->openFiles({slow, a, bad});
+            QVERIFY(untilLoaded(*player, slow));
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+            m_window->playRow(1);
+            QVERIFY(untilLoaded(*player, a));
+            m_window->playRow(2);
+            QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == QStringLiteral("Can't play bad.mp4"),
+                                     10000);
+            QVERIFY(player->isIdle());
+            QCOMPARE(player->currentFile(), a);   // mpv's last loaded file
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+            if (way == QLatin1String("clear")) {
+                m_window->clearPlaylist();
+                QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible() && title->text() == QStringLiteral("Drop videos or a folder here"),
+                                         5000);
+            }
+        }
+        // What the screen says, each time it changes, from the start on: a
+        // title, or nothing (the video area, black while a file starts).
+        // And the window's title, each time it changes.
+        QStringList shown;
+        QStringList titles;
+        const auto look = [&] {
+            const QString now = empty->isVisible() ? title->text() : QStringLiteral("(no card)");
+            if (shown.isEmpty() || shown.last() != now)
+                shown.append(now);
+            if (titles.isEmpty() || titles.last() != m_window->windowTitle())
+                titles.append(m_window->windowTitle());
+        };
+        QTimer watch;
+        watch.setInterval(5);
+        connect(&watch, &QTimer::timeout, this, look);
+        slowdrive::Scope drive;
+        // The drive hangs from the moment the slow file is the list's
+        // current one, just before mpv is asked for it: the window's own
+        // looks at the file, to add it, answer at once.
+        const QString starting = way == QLatin1String("drop") ? dropped : slow;
+        bool held = false;
+        const QMetaObject::Connection hold = connect(m_window->playlist(), &Playlist::currentIndexChanged, this, [&] {
+            if (held || m_window->playlist()->current() != starting)
+                return;
+            held = true;
+            slowdrive::hold(share.path(), kHeldLookMs);
+        });
+        look();
+        watch.start();
+        if (way == QLatin1String("row")) {
+            m_window->playRow(0);
+        } else if (way == QLatin1String("play")) {
+            m_window->togglePlayPause();   // the list from its first file
+        } else if (way == QLatin1String("open") || way == QLatin1String("clear")) {
+            m_window->openFiles({slow});
+        } else if (way == QLatin1String("drop")) {
+            m_window->addFiles({dropped});   // nothing plays: it starts
+        } else if (way == QLatin1String("folder")) {
+            m_window->openFiles({share.path() + QStringLiteral("/Show")});
+        } else {
+            m_window->playNext();
+            player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(held, 10000);
+        disconnect(hold);
+        QVERIFY(slowdrive::waitUntilHeld());
+        // mpv opens the file: A's card, if it showed, went as the file was
+        // asked for, not only once the window stops waiting for a picture.
+        look();
+        QVERIFY2(shown.last() != aCard, qPrintable(shown.join(QStringLiteral(" -> "))));
+        // Past the window's wait for a picture, with mpv still opening the
+        // file.
+        QTest::qWait(1200);
+        look();
+        const bool opening = !player->isIdle();
+        const QString meanwhile = shown.last();
+        // Past the wait for a picture again: the window waits 0.6 s from the
+        // load before it shows a sound file's card. A timer of the test's
+        // own, 0.7 s from the same load and on the same thread, measures
+        // that, not the wall clock: Qt runs the window's timer, due first,
+        // before this one, however late a busy machine lets the thread run.
+        // A plain 0.7 s wait could end, after a stretch with no CPU for the
+        // thread, before the window's timer had its turn.
+        QTimer pastPictureWait;
+        pastPictureWait.setSingleShot(true);
+        pastPictureWait.setTimerType(Qt::PreciseTimer);
+        pastPictureWait.setInterval(700);
+        bool past = false;
+        QString atPast;   // what the screen said then
+        connect(&pastPictureWait, &QTimer::timeout, this, [&] {
+            look();
+            atPast = shown.last();
+            past = true;
+        });
+        // After the window's own handler (connected first): its wait has
+        // started.
+        connect(player, &MpvPlayer::fileLoaded, &pastPictureWait, [&](const QString &path) {
+            if (!past && !pastPictureWait.isActive() && holdmpv::sameFile(path, starting))
+                pastPictureWait.start();
+        });
+        slowdrive::letGo();
+        QVERIFY(untilLoaded(*player, starting));
+        if (!sound)
+            QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(past, 10000);
+        if (!sound)
+            QTest::qWait(700);   // and past it from the picture on
+        look();
+        watch.stop();
+        slowdrive::reset();
+        const QString screens = shown.join(QStringLiteral(" -> "));
+        const QString titlesSeen = titles.join(QStringLiteral(" -> "));
+        qInfo("%s: %s | %s", qPrintable(way), qPrintable(screens), qPrintable(titlesSeen));
+        QVERIFY2(!shown.mid(1).contains(aCard), qPrintable(screens));
+        const QString own = sound ? QFileInfo(starting).fileName() : QStringLiteral("(no card)");
+        QVERIFY2(atPast == own, qPrintable(atPast + QStringLiteral(" at 0.7 s; ") + screens));
+        QVERIFY2(shown.last() == own, qPrintable(screens));
+        // While it opens: black, as while any file starts (A's card, from
+        // before Next, gone too).
+        QVERIFY2(meanwhile == QStringLiteral("(no card)"), qPrintable(screens));
+        // The title names A only while A is what played last (Next from
+        // it); after a stop it said "Video Player", and never A again.
+        const QString aTitle = QStringLiteral("chirp_30s.mp4 — Video Player");
+        QVERIFY2(!(next ? titles.mid(1) : titles).contains(aTitle), qPrintable(titlesSeen));
+        QVERIFY2(titles.last() == QFileInfo(starting).fileName() + QStringLiteral(" — Video Player"), qPrintable(titlesSeen));
+        // The race this is for: mpv was out of its idle state, opening the
+        // file, past the wait for a picture.
+        QVERIFY(opening);
     }
 
     void aLateFailureIsNotReportedOverANewList()
@@ -1664,6 +2088,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::hold(share.path(), kHeldLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         dropAt({e2, e1}, 0.75);   // right half: "Add to playlist"; handled on the next turn of the loop
         QTRY_VERIFY(slowdrive::waitUntilHeld(0));
@@ -1702,6 +2127,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::hold(share.path(), kHeldLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->openFromOutside({film}, FolderScan::Order::AsGiven);
         stall.tick();
@@ -1742,6 +2168,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         dropAt({subtitles, film}, 0.25);   // left half: "Play now"
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->requestedFile(), film, 20000);
@@ -1804,6 +2231,7 @@ private slots:
         slowdrive::Scope drive;
         slowdrive::slowDown(share.path(), kSlowLookMs);
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         stall.start();
         m_window->openFiles({folder});
         stall.tick();
@@ -2320,6 +2748,7 @@ private:
         Playlist *list = m_window->playlist();
         MpvPlayer *player = m_window->player();
         StallMeter stall;
+        stall.leaveOutComposing(m_window->findChild<MpvVideoWidget *>());
         QElapsedTimer clock;
         bool loaded = false;
         auto conn = connect(player, &MpvPlayer::fileLoaded, this, [&] {
@@ -2357,7 +2786,9 @@ private:
         stall.tick();
         stall.stop();
         t.longestStall = stall.longest();
+        t.longestStallWork = stall.longestOwnWork();
         t.longestStallWall = stall.longestWall();
+        t.longestStallComposing = stall.longestComposing();
         disconnect(conn);
         disconnect(rows);
         disconnect(reset);
@@ -2369,9 +2800,11 @@ private:
     void check(const Times &t, const QString &how, const QStringList &expected)
     {
         report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6 ms, "
-                              "longest the window stopped answering %7 ms (%8 ms with waits for a CPU)")
+                              "longest the window stopped answering %7 ms (its own work %8 ms; %9 ms with waits for "
+                              "a CPU, and %10 ms of software OpenGL composing left out)")
                    .arg(how).arg(t.call).arg(t.firstRow).arg(expected.size()).arg(t.allRows)
-                   .arg(t.playing).arg(t.longestStall).arg(t.longestStallWall));
+                   .arg(t.playing).arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall)
+                   .arg(t.longestStallComposing));
         // The whole list, in natural order, and the first file plays.
         QCOMPARE(m_window->playlist()->files(), expected);
         QVERIFY2(t.playing >= 0, "the first file never played");
@@ -2394,9 +2827,11 @@ private:
         QVERIFY2(t.playing < kFirstFileMs,
                  qPrintable(QStringLiteral("the first file took %1 ms to start (%2)").arg(t.playing).arg(how)));
         QVERIFY2(t.longestStall < kStallMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU) "
-                                           "while the folder was read or just after (%3)")
-                                .arg(t.longestStall).arg(t.longestStallWall).arg(how)));
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (its own work %2 ms; %3 ms with "
+                                           "waits for a CPU and %4 ms of software OpenGL composing, both left out) "
+                                           "while the folder was read or just after (%5)")
+                                .arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall)
+                                .arg(t.longestStallComposing).arg(how)));
         QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
     }
 
@@ -2423,8 +2858,10 @@ private:
     static void checkNetworkStall(const StallMeter &stall)
     {
         report(QStringLiteral("slow drive: the longest single wait %1 ms, the window stopped answering for %2 ms "
-                              "(%3 ms with waits for a CPU)")
-                   .arg(stall.longestWait()).arg(stall.longest()).arg(stall.longestWall()));
+                              "(its own work %3 ms; %4 ms with waits for a CPU, and %5 ms of the software OpenGL "
+                              "composing the window left out)")
+                   .arg(stall.longestWait()).arg(stall.longest()).arg(stall.longestOwnWork())
+                   .arg(stall.longestWall()).arg(stall.longestComposing()));
 #ifdef Q_OS_LINUX
         QVERIFY2(stall.longestWait() >= 0, "the window's thread could not be watched");
 #endif
@@ -2432,8 +2869,11 @@ private:
                  qPrintable(QStringLiteral("the window waited %1 ms at a stretch (for the drive, or for "
                                            "something else)").arg(stall.longestWait())));
         QVERIFY2(stall.longest() < kNetworkBusyMs,
-                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (%2 ms with waits for a CPU)")
-                                .arg(stall.longest()).arg(stall.longestWall())));
+                 qPrintable(QStringLiteral("the window stopped answering for %1 ms (its own work %2 ms, blocked the "
+                                           "rest; %3 ms with waits for a CPU and %4 ms of software OpenGL "
+                                           "composing, both left out)")
+                                .arg(stall.longest()).arg(stall.longestOwnWork()).arg(stall.longestWall())
+                                .arg(stall.longestComposing())));
     }
 
     static void report(const QString &line)

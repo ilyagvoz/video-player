@@ -27,6 +27,7 @@
 #include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "player/PictureTrim.h"
 #include "sizing/WindowMemory.h"
 #include "ui/MainWindow.h"
 #include "ui/WindowSizer.h"
@@ -38,6 +39,7 @@
 #include <QProcess>
 #include <QScreen>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTest>
 
 #include <memory>
@@ -86,6 +88,26 @@ QScreen *screenNamed(const QString &name)
             return s;
     }
     return nullptr;
+}
+
+// Run at a display scaling (tests/tools/scaled.sh: Qt's QT_SCALE_FACTOR),
+// the program sees the monitors in logical pixels, each `scale` physical
+// ones. The geometry constants above are physical (the 100 % run's); only
+// tests that read the screens' own geometry run scaled (CMakeLists.txt).
+qreal scale()
+{
+    bool ok = false;
+    const qreal factor = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble(&ok);
+    return ok && factor > 0 ? factor : 1.0;
+}
+
+// A monitor's geometry as Qt 6 shows it at scale(): its size divided and
+// rounded, its corner where it is (QHighDpi keeps a screen's origin, so the
+// right-hand monitor at 150 % is 1600,0 1067x800).
+QRect scaled(const QRect &physical)
+{
+    const qreal f = scale();
+    return QRect(physical.topLeft(), QSize(qRound(physical.width() / f), qRound(physical.height() / f)));
 }
 
 // The build's own vp_xrandr (tests/tools/vp_xrandr.cpp, CMake hands its path
@@ -143,7 +165,8 @@ private slots:
             why = QStringLiteral("needs X11 (RandR monitors), here: ") + QGuiApplication::platformName();
         else if (!screenNamed(kLeft) || !screenNamed(kRight) || QGuiApplication::screens().size() != 2)
             why = QStringLiteral("needs the two monitors of tests/tools/with-xvfb.sh (VP_XVFB_MONITORS), made with \"") + xrandrTool() + QStringLiteral("\"; see its warning above if that is missing");
-        else if (screenNamed(kLeft)->geometry() != kLeftGeometry || screenNamed(kRight)->geometry() != kRightGeometry)
+        else if (screenNamed(kLeft)->geometry() != scaled(kLeftGeometry)
+                 || screenNamed(kRight)->geometry() != scaled(kRightGeometry))
             why = QStringLiteral("the monitors are not where the test expects them");
         else if (!xrandr({QStringLiteral("--listmonitors")}))
             why = xrandrTool() + QStringLiteral(" is missing (install x11-xserver-utils, or build tests/tools/vp_xrandr)");
@@ -218,8 +241,9 @@ private slots:
         STEP(checkOnScreen(kLeft));
         const QSize got = m_window->size();
         QVERIFY2(got.height() < saved.height() && got.width() < saved.width(), qPrintable(describe(m_window->geometry())));
-        // As tall as the screen allows below the title bar a start-up assumes.
-        QCOMPARE(got.height(), kLeftGeometry.height() - sizing::kAssumedTitleBarHeight);
+        // As tall as the screen allows below the title bar a start-up assumes,
+        // and above the bottom border it assumes (the frame isn't known).
+        QCOMPARE(got.height(), kLeftGeometry.height() - sizing::kAssumedTitleBarHeight - sizing::kAssumedBorder);
         QVERIFY(qAbs(double(got.width()) / got.height() - double(saved.width()) / saved.height()) < 0.01);
     }
 
@@ -238,6 +262,63 @@ private slots:
         QCOMPARE(m_window->size(), saved.size());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         QVERIFY(kLeftGeometry.contains(sizing::loadPlacement(QSettings()).geometry));
+    }
+
+    // Unplugged while the player runs, a window too tall for the screen that
+    // is left is shrunk onto it, keeping its shape, but no further than the
+    // window's own minimum size; a window at that minimum comes back at it.
+    // At 150 % and 175 % on X11 the window's minimum is moved onto the
+    // window manager's resize steps for the size it has
+    // (WindowSizer::alignSizeSteps()): kept to that moved minimum, the
+    // window came back a pixel or two larger than its own. Run at 100 %,
+    // 150 % and 175 % (CMakeLists.txt), on the screens' own geometry.
+    void movedBackKeepsTheWindowsOwnMinimum_data()
+    {
+        QTest::addColumn<bool>("tall");
+        QTest::newRow("at its minimum height") << false;
+        QTest::newRow("too tall, shrunk to its minimum width") << true;
+    }
+
+    void movedBackKeepsTheWindowsOwnMinimum()
+    {
+        QFETCH(bool, tall);
+        const QRect right = screenNamed(kRight)->availableGeometry();
+        const QRect left = screenNamed(kLeft)->availableGeometry();
+        // The window's own minimum: the moved one may only be larger.
+        STEP(openWindow());
+        const QSize minimum = m_window->sizer()->ownMinimum();
+        QVERIFY(m_window->minimumSize().width() >= minimum.width());
+        QVERIFY(m_window->minimumSize().height() >= minimum.height());
+        m_window.reset();
+        QSettings().remove(QLatin1String(sizing::kSettingsGroup));
+
+        // An odd number of physical pixels across, where the minimum's own
+        // width is even, or the other way round: the minimum moved onto the
+        // steps for this width is then a pixel or more wider than its own.
+        const qreal f = scale();
+        int width = minimum.width() + (tall ? 1 : 301);
+        while (f != qreal(qRound(f)) && qRound(width * f) % 2 == qRound(minimum.width() * f) % 2)
+            ++width;
+        // Tall: taller than the screen that is left, so shrinking it to that
+        // height at its shape would make it narrower than its minimum.
+        // Below the title bar a start-up assumes, which stays on screen.
+        const int top = right.y() + sizing::kAssumedTitleBarHeight + 10;
+        const int height = tall ? right.bottom() - top - 10 : minimum.height();
+        QVERIFY(!tall || height > left.height());
+        const QRect saved(right.x() + 100, top, width, height);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+
+        STEP(unplugRight());
+        QTRY_VERIFY_WITH_TIMEOUT(left.contains(m_window->geometry()), 5000);
+        STEP(checkOnScreen(kLeft));
+        if (tall) {
+            QCOMPARE(m_window->width(), minimum.width());
+            QVERIFY2(m_window->height() < height, qPrintable(describe(m_window->geometry())));
+        } else {
+            QCOMPARE(m_window->size(), saved.size());
+        }
     }
 
     // Maximised or full screen on the monitor that is then unplugged, and
@@ -340,8 +421,9 @@ private slots:
         QVERIFY2(qAbs(double(got.width()) / got.height() - double(saved.width()) / saved.height()) < 0.01,
                  qPrintable(describe(m_window->geometry())));
         // As large as that screen allows (start-up's rule: the height limits
-        // here, below the title bar it assumes without a window manager).
-        QCOMPARE(got.height(), kSmallGeometry.height() - sizing::kAssumedTitleBarHeight);
+        // here, between the title bar and the bottom border it assumes
+        // without a window manager).
+        QCOMPARE(got.height(), kSmallGeometry.height() - sizing::kAssumedTitleBarHeight - sizing::kAssumedBorder);
         // Mostly where it was: moved only as far as needed.
         QCOMPARE(m_window->x(), saved.x());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
@@ -475,7 +557,10 @@ private slots:
         remember(QRect(1900, 150, 800, 500), kRight);
         STEP(openWindow());
         STEP(play("color_720x1280.mp4", {720, 1280}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
+        // (A first press looks for bars in the picture first: a moment.)
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.screenName, kRight);
@@ -492,15 +577,18 @@ private slots:
         remember(QRect(1000, 200, 1000, 600), kLeft);   // 600 px on the left, 400 on the right
         STEP(openWindow());
         STEP(play("color_720x1280.mp4", {720, 1280}));
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
+        // (A first press looks for bars in the picture first: a moment.)
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.screenName, kLeft);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
         QVERIFY(kLeftGeometry.contains(m_window->sizer()->visibleWindow()));
         // As tall as that screen allows, give or take the few pixels Fit may
-        // leave to avoid a bar (sizing::kFitSearchRange).
-        QVERIFY2(m_window->height() >= kLeftGeometry.height() - sizing::kFitSearchRange, qPrintable(describe(m_window->geometry())));
+        // leave to avoid a bar (sizing::fitSearchRange()).
+        QVERIFY2(m_window->height() >= kLeftGeometry.height() - sizing::fitSearchRange(m_window->devicePixelRatio()), qPrintable(describe(m_window->geometry())));
     }
 
     // After its monitor was unplugged, Fit sizes the window to the screen it
@@ -512,7 +600,10 @@ private slots:
         STEP(play("color_720x1280.mp4", {720, 1280}));
         STEP(unplugRight());
         QTRY_VERIFY_WITH_TIMEOUT(kLeftGeometry.contains(m_window->geometry()), 5000);
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         m_window->fitWindowToVideo();
+        // (A first press looks for bars in the picture first: a moment.)
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.screenName, kLeft);

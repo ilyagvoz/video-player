@@ -5,6 +5,7 @@
 #include "playlist/MissingFiles.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QMainWindow>
 #include <QPersistentModelIndex>
 #include <QPoint>
@@ -79,8 +80,9 @@ public:
     /// For scripted runs (--exit-on-end).
     void setExitOnEnd(bool on) { m_exitOnEnd = on; }
 
-    /// How the app starts, and tests of the plain window don't: each video
-    /// fitted as it starts (unless the user turned that off),
+    /// How the app starts, and tests of the plain window don't: the
+    /// automatic Fit as the person last chose it in the menu (off until
+    /// they turn it on: a new video keeps the window's size),
     /// setFillFromFolder() and setBiggestFirst().
     void useAppDefaults();
     /// Opening one video into an empty (or replaced) playlist also adds the
@@ -119,15 +121,20 @@ public:
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file
-    /// dialog or one batch from Finder hands over: played in the fixed order
-    /// of media::orderDroppedItems(), whatever order they came in.
+    /// dialog, one batch from Finder or a command line of several items hands
+    /// over: played in the fixed order of media::orderDroppedItems(),
+    /// whatever order they came in.
     void openDropped(const QStringList &paths);
     void addDropped(const QStringList &paths);
 
     /// Files opened from outside the window (ExternalOpen: the command line,
     /// Explorer or Finder, a later start of the app). Into an empty window
     /// they become the playlist; else they play at once, as "Play now" does:
-    /// right after the current file, the rest of the list staying.
+    /// right after the current file, the rest of the list staying. With
+    /// "fill from folder" on, any item from another folder than the playing
+    /// file's (or a folder) makes them a new list instead, whatever their order.
+    /// Files of the playing folder that are in the list already are not
+    /// listed twice: the one the batch would start plays where it is.
     void openFromOutside(const QStringList &paths, FolderScan::Order order);
     /// Brings the window to the front: out of the Dock or taskbar if it was
     /// minimised, as it was (fullscreen stays fullscreen).
@@ -147,6 +154,17 @@ public:
     /// asked for, or until nothing more comes (then the invitation, or the
     /// "nothing to play" message, shows as for any open).
     void setFilesOnTheWay(bool onTheWay);
+
+    /// A file opened from outside that is likely to play first (a
+    /// double-clicked file, while its batch waits): mpv opens it now, out
+    /// of sight (MpvPlayer::preload()), so its picture is ready, or nearly,
+    /// when the batch is opened. Only into an empty window whose video
+    /// surface is ready, and only a media file by its name. False if not.
+    bool openAheadFromOutside(const QString &path);
+    /// The batch is opened: a file opened ahead that it didn't play (it was
+    /// another file, or its files are still being read) is thrown away
+    /// unseen.
+    void endOpenAhead();
 
 public slots:
     /// Replaces the playlist with `paths` (files and folders; folders add
@@ -185,7 +203,8 @@ public slots:
     /// Fit button: resizes the window so the video fills it with no bars,
     /// as large as the screen allows; the new size is remembered.
     void fitWindowToVideo();
-    /// Fit every video by itself as it starts; remembered.
+    /// Fit every video by itself as it starts; remembered. The menu item
+    /// is the only caller, so the setting holds only the person's choice.
     void setAutoFit(bool on);
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
@@ -223,8 +242,15 @@ private:
     /// classify()); folders, or many files, are read in the background
     /// (FolderScan) and join the list as they are found, the first file
     /// starting as soon as it is known.
+    /// `skipListed`: files in the list already are not listed again; if
+    /// the one that would start is among them, it plays where it is.
     void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false,
-                  FolderScan::Order order = FolderScan::Order::AsGiven);
+                  FolderScan::Order order = FolderScan::Order::AsGiven, bool skipListed = false);
+    /// The row of `file` in the list (by its name: no look at the disk), or -1.
+    int listedRow(const QString &file) const;
+    /// The list's files, each with its row, to look many files up at once
+    /// (listedKey() of each name).
+    QHash<QString, int> listedRows() const;
     /// Puts `files` (all of one open or drop, or the first of a folder still
     /// being read) in place of the list or at `insertRow` (-1: the end),
     /// and starts the first if asked to or if nothing plays. Returns the row
@@ -234,7 +260,7 @@ private:
     /// `idleStarts` false: it doesn't start just because nothing plays
     /// (something opened before it, and not found yet, plays first).
     int addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                 bool *started = nullptr, bool idleStarts = true, int startAt = 0);
+                 bool *started = nullptr, bool idleStarts = true, int startAt = 0, bool toSort = false);
 
     // One open or drop. While a folder is being read, later ones wait their
     // turn, so they join the list in the order they were made.
@@ -258,6 +284,8 @@ private:
         FolderScan::Order order = FolderScan::Order::AsGiven;
         bool replace = false;
         bool playNow = false;
+        // Files in the list already are left out (opened again from outside).
+        bool skipListed = false;
         QPersistentModelIndex before;   // insert before this entry; none: at the end
         // Files added at the same place after it, while it was still to
         // come, newest last: it goes before the first of them still there.
@@ -314,6 +342,12 @@ private:
     /// Sorts the list after `request` has joined it, unless its files were
     /// dropped on a row.
     void sortAfter(const AddRequest &request);
+    /// sortAfter() sorts `request`'s files in: they join the list to be
+    /// sorted (Playlist::insert()'s `toSort`).
+    bool sortsIn(const AddRequest &request) const
+    {
+        return sortsBySize() && request.skip == 0 && (request.playNow || !request.before.isValid());
+    }
     /// What is done once a reading (or a late look) has ended: the list
     /// that ran out goes on, files held back play, the black of an open
     /// from outside ends.
@@ -491,7 +525,7 @@ private:
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
     bool m_goneCheckWaits = false;
-    bool m_loadPending = false;   // a file was asked for and hasn't started yet
+    bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     bool m_wasMaximized = false;
 

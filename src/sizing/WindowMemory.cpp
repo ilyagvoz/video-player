@@ -119,10 +119,17 @@ RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const
     // Only the client area and title bar must be on screen (visiblePart()).
     // Margins unknown (first start, or saved while full screen): assume a
     // title bar.
-    const int titleBar = (haveSaved && !saved.frameMargins.isNull()) ? saved.frameMargins.top()
-                                                                     : kAssumedTitleBarHeight;
+    const bool frameKnown = haveSaved && !saved.frameMargins.isNull();
+    const int titleBar = frameKnown ? saved.frameMargins.top() : kAssumedTitleBarHeight;
     const QMargins titleOnly(0, titleBar, 0, 0);
     const QRect savedVisible = QRect(saved.geometry.topLeft(), client).marginsAdded(titleOnly);
+    // What a window that has to be shrunk or moved keeps room for: its title
+    // bar, and, while its frame is unknown, borders too, so the frame the
+    // window system then draws (a Linux window manager's bottom grip, Windows'
+    // 1 px line) lies on the screen as well. A known frame's borders may
+    // be mostly invisible (Windows), so there the title bar alone counts.
+    const QMargins room = frameKnown ? titleOnly
+                                     : QMargins(kAssumedBorder, kAssumedTitleBarHeight, kAssumedBorder, kAssumedBorder);
 
     // 1. Wholly on the screens as they are now: exactly as saved. This also
     //    keeps a window snapped to half a screen, or across two monitors.
@@ -165,8 +172,8 @@ RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const
     const QRect avail = screens[target].available;
 
     // 3. Shrink to the available area, keeping the window's proportions.
-    const int maxW = avail.width();
-    const int maxH = avail.height() - titleBar;
+    const int maxW = avail.width() - room.left() - room.right();
+    const int maxH = avail.height() - room.top() - room.bottom();
     if (maxW > 0 && maxH > 0 && (client.width() > maxW || client.height() > maxH)) {
         // Integer arithmetic, so the limiting side lands exactly on the edge.
         const qint64 cw = client.width(), ch = client.height();
@@ -176,13 +183,13 @@ RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const
             client = QSize(maxW, int(std::max<qint64>(1, ch * maxW / cw)));
         client = client.expandedTo(minimumSize);
     }
-    const QSize visibleSize = client.grownBy(titleOnly);
+    const QSize visibleSize = client.grownBy(room);
 
     // 4. Move as little as needed, or centre on the screen.
     int x = 0, y = 0;
     if (stayNearby) {
-        x = clampStart(savedVisible.x(), visibleSize.width(), avail.x(), avail.width());
-        y = clampStart(savedVisible.y(), visibleSize.height(), avail.y(), avail.height());
+        x = clampStart(saved.geometry.x() - room.left(), visibleSize.width(), avail.x(), avail.width());
+        y = clampStart(saved.geometry.y() - room.top(), visibleSize.height(), avail.y(), avail.height());
     } else {
         x = clampStart(avail.x() + (avail.width() - visibleSize.width()) / 2,
                        visibleSize.width(), avail.x(), avail.width());
@@ -190,7 +197,7 @@ RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const
                        visibleSize.height(), avail.y(), avail.height());
     }
 
-    out.geometry = QRect(QPoint(x, y + titleBar), client);
+    out.geometry = QRect(QPoint(x + room.left(), y + room.top()), client);
     out.screenIndex = target;
     out.adjusted = true;
     return out;

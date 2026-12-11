@@ -1,8 +1,10 @@
 #include "MpvPlayer.h"
+#include "MpvPlayerTestHooks.h"
 
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/LocalStreams.h"
+#include "player/StartupTrace.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
@@ -59,6 +61,8 @@ enum PropertyId : quint64 {
     PropVideoParams,
     PropHwdecCurrent,
     PropEofReached,
+    PropVideoCrop,
+    PropVideoDecParams,
 };
 static_assert(PropDuration == MpvPlayer::kLengthReportId);
 static_assert(PropVideoParams == MpvPlayer::kVideoSizeReportId);
@@ -86,6 +90,9 @@ constexpr quint64 kOpenedAsReplyTag = quint64(1) << 56;
 constexpr quint64 kVideoParamsReplyTag = MpvPlayer::kVideoSizeReadTag;
 // A read by readMpvProperty() carries this bit and a number of its own.
 constexpr quint64 kReadReplyTag = quint64(1) << 55;
+// The reply to putting pause back as it was after a file opened ahead
+// (preload()): until it comes, mpv may still say paused.
+constexpr quint64 kPauseBackReply = quint64(1) << 54;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -118,6 +125,10 @@ struct TestHolds
     // many are (this file's).
     bool holdRestarts = false;
     int heldRestarts = 0;
+    // mpvtesthooks::holdPauseBack(): whether putting pause back after a file
+    // opened ahead waits, and that step, while it does.
+    bool holdPauseBack = false;
+    std::function<void()> pauseBack;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -385,11 +396,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         // HDR video (phones film HLG, HDR10 and Dolby Vision) is fitted to
         // the screen's brightness with the BT.2390 curve on every renderer
         // (docs/hdr.md). mpv's "auto" is BT.2390 in its "gpu" renderer, which
-        // the Linux and macOS builds' libmpv draws with, but "spline" in
-        // "gpu-next", which the render API has used by default since
-        // November 2026 (the Windows build's libmpv): there HDR's white came
-        // out at half the screen's brightness, and every phone video looked
-        // dim and dull (tests/tst_hdr_colour.cpp measures it).
+        // older libmpv (Linux CI's) draws with, but "spline" in "gpu-next",
+        // which the render API has used by default since November 2026 (the
+        // Windows and macOS builds' libmpv): there HDR's white came out at
+        // half the screen's brightness, and every phone video looked dim and
+        // dull (tests/tst_hdr_colour.cpp measures it).
         setOption(m_mpv, "tone-mapping", "bt.2390");
     } else {
         setOption(m_mpv, "vo", "null");
@@ -404,6 +415,23 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "input-vo-keyboard", "no");
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
+    // IAMF sound (YouTube's and Android's 3D audio, raw .iamf or in an MP4)
+    // reaches mpv as an IAMF audio element's sub-streams, which mpv 0.42 and
+    // later (the Mac's and the Windows build's libmpv) mark as "dependent"
+    // and hide, as not playable on their own: with no other track, nothing
+    // played ("No video or audio streams selected"). Shown, they are chosen
+    // as mpv 0.41 and older choose them: the first sub-stream plays (all of
+    // a stereo IAMF, the front pair of a 5.1 one), since mpv has no IAMF
+    // mixer yet. Other files keep their tracks: mpv prefers a track that
+    // isn't dependent (a Dolby Vision file's base layer, which still brings
+    // its enhancement layer along). Older mpv lacks the option: nothing to
+    // show there.
+    mpv_set_option_string(m_mpv, "show-dependent-tracks", "yes");
+
+    m_pictureTrimCheck = new QTimer(this);
+    m_pictureTrimCheck->setSingleShot(true);
+    m_pictureTrimCheck->setInterval(kPictureTrimCheckMs);
+    connect(m_pictureTrimCheck, &QTimer::timeout, this, &MpvPlayer::checkPictureTrim);
 
     m_seekWatchdog = new QTimer(this);
     m_seekWatchdog->setSingleShot(true);
@@ -432,16 +460,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_bitrateTimer->setInterval(1000);
     connect(m_bitrateTimer, &QTimer::timeout, this, &MpvPlayer::estimateLengthFromBitrate);
 
-    mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropDuration, "duration", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, PropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, PropVolume, "volume", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
-    mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
-    if (mode == Mode::Render)
-        mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
+    observeProperties();
 
     // VP_MPV_LOG=v (or debug, info, ...) shows more of mpv's log.
     const QByteArray logLevel = qgetenv("VP_MPV_LOG");
@@ -453,9 +472,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         QMetaObject::invokeMethod(self, &MpvPlayer::onWakeup, Qt::QueuedConnection);
     }, this);
 
+    startuptrace::mark("mpv options set");
     const int err = mpv_initialize(m_mpv);
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
+    startuptrace::mark("mpv initialized");
 
     // MIDI files play through the app's own synthesizer (MidiStream.h).
     if (!midi::registerProtocol(m_mpv))
@@ -588,6 +609,21 @@ int MpvPlayer::heldReadAnswersForTests() const
     return it == g_testHolds.end() ? 0 : int(it->second.answers.size());
 }
 
+void mpvtesthooks::holdPauseBack(MpvPlayer &player, bool hold)
+{
+    TestHolds &holds = g_testHolds[&player];
+    holds.holdPauseBack = hold;
+    if (hold || !holds.pauseBack)
+        return;
+    std::exchange(holds.pauseBack, {})();
+}
+
+bool mpvtesthooks::pauseBackHeld(const MpvPlayer &player)
+{
+    const auto it = g_testHolds.find(&player);
+    return it != g_testHolds.end() && it->second.pauseBack;
+}
+
 void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
 {
     TestHolds &holds = g_testHolds[this];
@@ -702,20 +738,30 @@ void MpvPlayer::onHwdecCurrent(const QString &hwdec)
     m_hwdecCodecsChanged = true;
 }
 
-void MpvPlayer::load(const QString &path)
+void MpvPlayer::observeProperties()
 {
-    if (m_hwdecCodecsChanged)
-        applyHwdecCodecs();
-    const quint64 token = m_nextLoadToken++;
-    m_pendingLoads.insert(token, path);
-    m_lastRequested = path;
-    if (const auto failing = m_failing.find(path); failing != m_failing.end())
-        failing->lastLoad = token;   // asked for again while its failure is looked at
-    m_lastLoadToken = token;
-    m_lastLoadEntry = -1;
-    m_starting = true;
-    m_videoSizeSettled = false;   // the size known is the last file's
-    m_startedSinceLoad = false;
+    mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropDuration, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, PropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, PropVolume, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, PropMute, "mute", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropIdle, "idle-active", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoParams, "video-out-params", MPV_FORMAT_NODE);
+    mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, PropVideoCrop, "video-crop", MPV_FORMAT_STRING);
+    mpv_observe_property(m_mpv, PropVideoDecParams, "video-dec-params", MPV_FORMAT_NODE);
+    if (m_mode == Mode::Render)
+        mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
+}
+
+void MpvPlayer::unobserveProperties()
+{
+    for (quint64 id = PropPause; id <= PropVideoDecParams; ++id)
+        mpv_unobserve_property(m_mpv, id);
+}
+
+QString MpvPlayer::targetForMpv(const QString &path) const
+{
     // A MIDI file is notes, not sound: mpv gets the sound of those notes from
     // the app's synthesizer (MidiStream.h). Everything reported about it
     // still names `path`.
@@ -731,8 +777,237 @@ void MpvPlayer::load(const QString &path)
     // mpv opens it, on a thread of its own, since reading the header here
     // could hold the window (LocalStreams.h, localstreams::OnLoad).
     const bool local = !path.contains(QLatin1String("://"));
-    const QString target = local && midi::isMidiFileName(path) ? midi::streamUrl(path)
-                                                                : pathForMpv(path, kWindows);
+    return local && midi::isMidiFileName(path) ? midi::streamUrl(path) : pathForMpv(path, kWindows);
+}
+
+// --- opening ahead (preload()) ---------------------------------------------
+//
+// A double-clicked file waits a moment before it is played, in case
+// Explorer hands over other files selected with it (ExternalOpen): those
+// would make a list whose first file, by name, may be another. Meanwhile
+// mpv opens the file and decodes its first picture, paused, and the window
+// reads none of mpv's events, so it sees nothing of it. If the file is the
+// one played after all, load() takes it over: its events are read then, as
+// if mpv had been asked just now, and its picture is ready or nearly so.
+// If another file is played, this one is stopped and its events dropped as
+// they are read, so nothing of it ever shows or sounds: no picture, sound,
+// name, size or window fit of the wrong file. mpv reports properties as
+// changes from what it last reported: those of the dropped file, never
+// seen, are asked for again once it has ended (observed afresh), so the
+// window's view of mpv matches mpv's own.
+
+bool MpvPlayer::preload(const QString &path)
+{
+    if (m_mode != Mode::Render || m_preload.state != PreloadState::None || m_eventsHeld || !m_idle || m_starting
+        || !m_pendingLoads.isEmpty() || path.isEmpty())
+        return false;
+    if (m_hwdecCodecsChanged)
+        applyHwdecCodecs();
+    // Nothing here waits for mpv: a call that does would hold the window
+    // while mpv is busy (opening the sound device can take 0.2 s), and mpv
+    // carries out what it is asked in order. So the file starts paused: no
+    // sound before it is shown.
+    const quint64 token = m_nextLoadToken++;
+    startuptrace::mark("file asked of mpv ahead, out of sight", path);
+    m_eventsHeld = true;   // before anything is asked: nothing of it is read
+    setMpvProperty(QStringLiteral("pause"), true);
+    NodeBuilder node(QVariantList{QStringLiteral("loadfile"), targetForMpv(path), QStringLiteral("replace")});
+    if (mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node()) < 0) {
+        m_preload.wasPaused = m_paused;
+        endPreloadHold(true);
+        return false;
+    }
+    m_preload = Preload{};
+    m_preload.state = PreloadState::Held;
+    m_preload.token = token;
+    m_preload.path = path;
+    m_preload.wasPaused = m_paused;   // as mpv last said
+    return true;
+}
+
+void MpvPlayer::endPreloadHold(bool keepFile)
+{
+    // Pause as it was before preload(). Until mpv says it has done that,
+    // what it says of pause is left unread (onWakeup()): mpv keeps, for the
+    // window, the pause it last read, and reads it again only once its core
+    // gets to this step; still busy (opening the sound device, say), it
+    // reports the file paused when the window starts reading again, and the
+    // window would show it paused for a moment. Seen with the newest mpv
+    // about one run in two (tst_open_files
+    // fileOpenedAheadNeverLooksPausedWhileMpvCatchesUp forces it).
+    const int paused = m_preload.wasPaused ? 1 : 0;
+    const auto pauseBack = [this, paused] {
+        int value = paused;
+        mpv_set_property_async(m_mpv, kPauseBackReply, "pause", MPV_FORMAT_FLAG, &value);
+    };
+#ifdef VP_TEST_HOOKS
+    if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdPauseBack)
+        held->second.pauseBack = pauseBack;
+    else
+#endif
+        pauseBack();
+    m_pauseComingBack = true;
+    if (keepFile) {
+        m_preload = Preload{};
+    } else {
+        m_preload.state = PreloadState::Dropped;
+        startuptrace::mark("file asked ahead is dropped unseen", m_preload.path);
+    }
+    releaseEvents();
+}
+
+void MpvPlayer::dropPreload()
+{
+    if (m_preload.state != PreloadState::Held)
+        return;
+    // Nothing else is asked for: mpv stops it (and its own list).
+    mpvCommand({QStringLiteral("stop")});
+    endPreloadHold(false);
+}
+
+void MpvPlayer::releaseEvents()
+{
+    m_eventsHeld = false;
+    // Later, from the event loop, as mpv's own wakeups come: never inside
+    // load() or the window's handling that called it.
+    QMetaObject::invokeMethod(this, &MpvPlayer::onWakeup, Qt::QueuedConnection);
+}
+
+bool MpvPlayer::swallowDroppedPreload(const mpv_event &event)
+{
+    if (m_preload.state != PreloadState::Dropped)
+        return false;
+    switch (event.event_id) {
+    case MPV_EVENT_COMMAND_REPLY:
+        if (event.reply_userdata != (m_preload.token | kLoadReplyTag))
+            return false;
+        if (event.error < 0) {
+            m_preload = Preload{};   // never opened: nothing of it will come
+        } else {
+            const auto *reply = static_cast<const mpv_event_command *>(event.data);
+            const QVariant id = nodeToVariant(&reply->result).toMap().value(QStringLiteral("playlist_entry_id"));
+            m_preload.entry = id.isValid() ? id.toLongLong() : 0;
+        }
+        return true;
+    case MPV_EVENT_START_FILE: {
+        if (m_preload.after)
+            return false;   // the next file: its own events pass
+        const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        if (m_preload.entry >= 0 && (m_preload.entry == 0 || sf->playlist_entry_id == m_preload.entry)) {
+            m_preload.inside = true;
+            return true;
+        }
+        // Another file starts: mpv never started the dropped one (it was
+        // replaced first), so nothing more of it comes.
+        m_preload = Preload{};
+        return false;
+    }
+    case MPV_EVENT_END_FILE: {
+        if (m_preload.after) {
+            endDroppedPreload();   // the next file ended before its picture
+            return false;
+        }
+        if (!m_preload.inside)
+            return false;
+        const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
+        if (m_preload.entry != 0 && ef->playlist_entry_id != m_preload.entry)
+            return false;
+        m_preload.inside = false;
+        // mpv's video output keeps its picture, and says it keeps its size,
+        // until the next file has set it up for its own: the dropped file's,
+        // never to be seen. So its properties stay unread until the next
+        // file's first picture (or sound) is ready, or it ends.
+        if (m_preload.followed)
+            m_preload.after = true;
+        else
+            endDroppedPreload();
+        return true;
+    }
+    case MPV_EVENT_PLAYBACK_RESTART:
+        if (m_preload.after) {
+            endDroppedPreload();
+            return false;
+        }
+        return m_preload.inside;
+    case MPV_EVENT_PROPERTY_CHANGE:
+        return m_preload.inside || m_preload.after;
+    case MPV_EVENT_GET_PROPERTY_REPLY:
+    case MPV_EVENT_SET_PROPERTY_REPLY:
+    case MPV_EVENT_CLIENT_MESSAGE:
+    case MPV_EVENT_SHUTDOWN:
+    case MPV_EVENT_QUEUE_OVERFLOW:
+        return false;   // answers to the window's own asks, and mpv's own news
+    default:
+        // While it is mpv's file: its loading, picture, sound, size, length,
+        // place and log, none of which is the window's.
+        return m_preload.inside;
+    }
+}
+
+void MpvPlayer::endDroppedPreload()
+{
+    m_preload = Preload{};
+    // Its properties were read and dropped; mpv reports changes only from
+    // those: have it report every one afresh, as it is now.
+    unobserveProperties();
+    observeProperties();
+}
+
+void MpvPlayer::load(const QString &path)
+{
+    // A seek of the last file's that is still running, or waiting behind a
+    // keyframe seek's picture (two quick presses of Right), is that file's:
+    // the playback-restart that ends the running one can come after this
+    // load, and the waiting one would then be sent into the new file, which
+    // started part way in (tst_seek nextRightAfterQuickTapsStartsAtTheStart).
+    resetSeeking();
+    if (m_preload.state == PreloadState::Held) {
+        if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
+            // Taken over as it is: as below, without asking mpv again.
+            if (m_hwdecCodecsChanged)
+                applyHwdecCodecs();
+            setPictureTrim(QRect());
+            m_pictureTrimCheck->stop();
+            // A number of its own, as any load(): after a fresh start
+            // (forgetEarlierFailures()), whose failures are reported. mpv's
+            // reply, under the number it was asked with, is read as this
+            // one's (onWakeup()).
+            const quint64 token = m_nextLoadToken++;
+            m_adoptedReply = m_preload.token | kLoadReplyTag;
+            m_adoptedToken = token;
+            m_pendingLoads.insert(token, path);
+            m_lastRequested = path;
+            m_lastLoadToken = token;
+            m_lastLoadEntry = -1;
+            m_starting = true;
+            m_videoSizeSettled = false;
+            m_startedSinceLoad = false;
+            startuptrace::mark("file asked of mpv (opened ahead)", path);
+            endPreloadHold(true);
+            return;
+        }
+        endPreloadHold(false);   // replaced by the file asked for below
+    }
+    if (m_preload.state == PreloadState::Dropped)
+        m_preload.followed = true;
+    if (m_hwdecCodecsChanged)
+        applyHwdecCodecs();
+    // The Fit button's trim was the last file's: the next one starts as
+    // stored. (Asked before the load, so mpv applies it first.)
+    setPictureTrim(QRect());
+    m_pictureTrimCheck->stop();
+    const quint64 token = m_nextLoadToken++;
+    m_pendingLoads.insert(token, path);
+    m_lastRequested = path;
+    if (const auto failing = m_failing.find(path); failing != m_failing.end())
+        failing->lastLoad = token;   // asked for again while its failure is looked at
+    m_lastLoadToken = token;
+    m_lastLoadEntry = -1;
+    m_starting = true;
+    m_videoSizeSettled = false;   // the size known is the last file's
+    m_startedSinceLoad = false;
+    const QString target = targetForMpv(path);
+    startuptrace::mark("file asked of mpv", path);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
     const int err = mpv_command_node_async(m_mpv, token | kLoadReplyTag, node.node());
     if (err < 0) {
@@ -887,6 +1162,11 @@ void MpvPlayer::forgetEarlierFailures()
 
 void MpvPlayer::stop()
 {
+    if (m_preload.state == PreloadState::Held)
+        endPreloadHold(false);   // stopped with the rest below
+    setPictureTrim(QRect());
+    m_pictureTrimCheck->stop();
+    resetSeeking();       // nothing waiting is sent once the file is gone (load())
     m_starting = false;   // nothing asked for starts now
     ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
     mpvCommand({QStringLiteral("stop")});
@@ -1489,10 +1769,30 @@ void MpvPlayer::setHoldAtEnd(bool hold)
 
 void MpvPlayer::onWakeup()
 {
-    while (m_mpv) {
+    while (m_mpv && !m_eventsHeld) {   // held: a file opened ahead (preload())
         const mpv_event *event = mpv_wait_event(m_mpv, 0);
         if (event->event_id == MPV_EVENT_NONE)
             break;
+        if (m_pauseComingBack && event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == PropPause)
+            continue;   // as it was while a file was opened ahead (endPreloadHold())
+        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseBackReply) {
+            // Pause is back as it was: have mpv say what it is now.
+            m_pauseComingBack = false;
+            mpv_unobserve_property(m_mpv, PropPause);
+            mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
+            continue;
+        }
+        if (swallowDroppedPreload(*event))
+            continue;
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY && m_adoptedReply != 0
+            && event->reply_userdata == m_adoptedReply) {
+            // The reply to a file opened ahead and taken over by load().
+            mpv_event reply = *event;
+            reply.reply_userdata = m_adoptedToken | kLoadReplyTag;
+            m_adoptedReply = 0;
+            handleEvent(reply);
+            continue;
+        }
         handleEvent(*event);
     }
 }
@@ -1648,6 +1948,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
 
     case MPV_EVENT_START_FILE: {
+        startuptrace::mark("mpv: file starts");
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
         m_endedAtEof = false;
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
@@ -1713,6 +2014,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_FILE_LOADED:
+        startuptrace::mark("mpv: file opened");
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
         // A file that has loaded plays from its start: it is neither idle
@@ -1775,6 +2077,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_PLAYBACK_RESTART:
+        startuptrace::mark("mpv: first picture ready");
+        startuptrace::awaitPicture();
 #ifdef VP_TEST_HOOKS
         if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdRestarts) {
             ++held->second.heldRestarts;   // holdPlaybackRestartsForTests()
@@ -1910,6 +2214,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             emit videoSizeSettled();
         }
         break;
+    case PropVideoDecParams:
+        if (has && m_colourCheckedGeneration != m_fileGeneration)
+            checkUntaggedHdr(nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap());
+        break;
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_atEnd) {
@@ -1923,9 +2231,84 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         if (prop->format == MPV_FORMAT_STRING && prop->data)
             onHwdecCurrent(QString::fromUtf8(*static_cast<char **>(prop->data)));
         break;
+    case PropVideoCrop:
+        m_videoCropOption = prop->format == MPV_FORMAT_STRING && prop->data
+                                ? QString::fromUtf8(*static_cast<char **>(prop->data))
+                                : QString();
+        break;
     default:
         break;
     }
+}
+
+void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
+{
+    // HDR10 that lost its colour tags (playback::untaggedHdr10Filter()):
+    // once per file, as soon as the decoder says what the file declares.
+    if (decoderParams.isEmpty())
+        return;
+    const quint64 generation = m_fileGeneration;
+    m_colourCheckedGeneration = generation;
+    if (playback::untaggedHdr10Filter(decoderParams, false).isEmpty())
+        return;
+    // Dolby Vision decides its own colours: ask without waiting (mpv 0.38
+    // and newer name its profile; older ones have no such property).
+    // mpv answers before it reports the next file's start, so a file asked
+    // for (Next) or a stop (Clear) after this question, and before the
+    // window reads the answer, leaves the generation as it is: the answer is
+    // then about a file mpv has already left, and is dropped (as failLoad()
+    // does with its own look).
+    const quint64 loads = m_nextLoadToken, stops = m_stops;
+    const auto stillThisFile = [this, generation, loads, stops] {
+        return generation == m_fileGeneration && loads == m_nextLoadToken && stops == m_stops;
+    };
+    // Everything the decision needs is asked for at once, and the filter is
+    // written when the last answer is in: one look at the file, with no
+    // later question whose answer could come after mpv has moved on. The
+    // file may have filters of its own already (a container's crop, set
+    // before it opened: LocalStreams.cpp), and the picture's shape is
+    // mpv's own (`video-params`: the container's pixel shape and crop mark
+    // on top of the decoder's).
+    struct Answers {
+        QVariant dolbyVision, filters, videoParams, videoCrop;
+        int waiting = 4;
+    };
+    const auto answers = std::make_shared<Answers>();
+    const auto decide = [this, stillThisFile, decoderParams, answers] {
+        if (--answers->waiting > 0 || !stillThisFile())
+            return;
+        const QString filter = playback::untaggedHdr10Filter(decoderParams, answers->dolbyVision.isValid());
+        if (filter.isEmpty())
+            return;
+        // Before the first frame mpv gives only a size here: the decoder's
+        // report is then the best there is.
+        QVariantMap shapeParams = answers->videoParams.toMap();
+        if (!shapeParams.contains(QStringLiteral("dw")))
+            shapeParams = decoderParams;
+        QVariantList filters = answers->filters.toList();
+        // The colours go after the file's own filters, so they see the frame
+        // as cut, and state the shape shown (playback::untaggedHdr10Shape()).
+        const QString withShape =
+            filter + playback::untaggedHdr10Shape(shapeParams, filters, answers->videoCrop.toString());
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] colours: HDR10 data but no colour tags; shown as HDR10 (%1)")
+                            .arg(withShape));
+        // For this file only: mpv applies the file-local option at once,
+        // puts the filter list back when the file ends, and refuses the
+        // write when no file is playing, so the filter never outlives it.
+        filters.append(playback::mpvFilterEntry(withShape));
+        setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+    };
+    const auto keep = [answers, decide](QVariant Answers::*slot) {
+        return [answers, decide, slot](const QVariant &value) {
+            (*answers).*slot = value;
+            decide();
+        };
+    };
+    readMpvProperty(QStringLiteral("current-tracks/video/dolby-vision-profile"), this, keep(&Answers::dolbyVision));
+    readMpvProperty(QStringLiteral("vf"), this, keep(&Answers::filters));
+    readMpvProperty(QStringLiteral("video-params"), this, keep(&Answers::videoParams));
+    readMpvProperty(QStringLiteral("video-crop"), this, keep(&Answers::videoCrop));
 }
 
 void MpvPlayer::readVideoParams()
@@ -1939,12 +2322,25 @@ void MpvPlayer::applyVideoParams(const mpv_node *params)
     // mpv's video-out-params: the picture as the video output shows it.
     QSize size;
     int sourceHeight = 0;
+    QSize frame;
+    QRect crop;
     if (params) {
         const QVariantMap p = nodeToVariant(params).toMap();
         int w = p.value(QStringLiteral("dw")).toInt();
         int h = p.value(QStringLiteral("dh")).toInt();
         int storedW = p.value(QStringLiteral("w")).toInt();
         int storedH = p.value(QStringLiteral("h")).toInt();
+        if (storedW > 0 && storedH > 0) {
+            frame = QSize(storedW, storedH);
+            // mpv says crop-x... only when it crops (a crop in the file,
+            // or video-crop): else all of the frame shows.
+            crop = QRect(QPoint(0, 0), frame);
+            const QVariant cw = p.value(QStringLiteral("crop-w"));
+            const QVariant ch = p.value(QStringLiteral("crop-h"));
+            if (cw.isValid() && ch.isValid() && cw.toInt() > 0 && ch.toInt() > 0)
+                crop = QRect(p.value(QStringLiteral("crop-x")).toInt(), p.value(QStringLiteral("crop-y")).toInt(),
+                             cw.toInt(), ch.toInt());
+        }
         const int rotate = p.value(QStringLiteral("rotate")).toInt();
         if (((rotate % 180) + 180) % 180 == 90) {
             std::swap(w, h);
@@ -1956,7 +2352,64 @@ void MpvPlayer::applyVideoParams(const mpv_node *params)
         }
     }
     m_videoSourceHeight = sourceHeight;   // before the signal, so it is current
+    m_videoFrameSize = size.isValid() ? frame : QSize();
+    m_videoCrop = size.isValid() ? crop : QRect();
     updateVideoSize(size);
+}
+
+bool MpvPlayer::setPictureTrim(const QRect &crop)
+{
+    // mpv's video-crop: "WxH+X+Y" in the frame's pixels; empty is none, so
+    // a crop of the file's own applies again.
+    const QString value = crop.isValid()
+                              ? QStringLiteral("%1x%2+%3+%4").arg(crop.width()).arg(crop.height()).arg(crop.x()).arg(crop.y())
+                              : QString();
+    if (value.isEmpty() && !m_pictureTrimmed)
+        return true;
+    // A crop set for the file as it opened (its container's) stays: the
+    // trim would take its place, and taken off, leave the file uncropped.
+    if (!value.isEmpty() && !m_pictureTrimmed && isVideoCropSetForFile())
+        return false;
+    m_pictureTrimmed = !value.isEmpty();
+    if (m_pictureTrimmed)
+        m_pictureTrimValue = value;
+    setMpvProperty(QStringLiteral("video-crop"), value);
+    m_pictureTrimAsked = crop.isValid() ? crop : QRect();
+    m_pictureTrimFile = m_fileGeneration;
+    m_pictureTrimChecked = 0;
+    m_pictureTrimCheck->start();
+    return true;
+}
+
+void MpvPlayer::checkPictureTrim()
+{
+    // mpv applies a new video-crop to the picture showing, paused too, by
+    // showing that frame again; but it takes the crop from its video
+    // output's copy of its settings, which that output's thread updates by
+    // itself. When that thread is late (a busy computer), the frame is shown
+    // again with the crop before, and stays so while paused: no other
+    // showing comes (mpv 0.37; seen about once in 40 changes on two busy
+    // cores). So see what mpv shows, and while paused show the frame again,
+    // as mpv itself does: an exact seek to where it is.
+    if (m_fileGeneration != m_pictureTrimFile || !m_videoFrameSize.isValid() || m_starting)
+        return;   // another file, or no picture
+    const QRect wanted = m_pictureTrimAsked.isValid() ? m_pictureTrimAsked : QRect(QPoint(0, 0), m_videoFrameSize);
+    if (m_videoCrop == wanted)
+        return;
+    if (++m_pictureTrimChecked > kPictureTrimChecks) {
+        qWarning("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for", m_videoCrop.width(),
+                 m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(), wanted.height(), wanted.x(),
+                 wanted.y());
+        return;
+    }
+    // Playing, the next frames take the new crop; a seek shows a new frame.
+    if (m_paused && !m_seeking) {
+        qInfo("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for: showing the frame again",
+              m_videoCrop.width(), m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(),
+              wanted.height(), wanted.x(), wanted.y());
+        mpvCommand({QStringLiteral("seek"), QStringLiteral("0"), QStringLiteral("relative+exact")});
+    }
+    m_pictureTrimCheck->start();
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)

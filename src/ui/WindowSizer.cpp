@@ -1,6 +1,7 @@
 #include "WindowSizer.h"
 
 #include "player/MpvPlayer.h"
+#include "player/PictureTrim.h"
 
 #include <QEvent>
 #include <QGuiApplication>
@@ -32,7 +33,16 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     , m_window(window)
     , m_videoArea(videoArea)
     , m_player(player)
+    , m_trim(new PictureTrim(player, this))
 {
+    // Fit's look for black bars in the picture is done: fit, if a Fit waits
+    // for it; else one still waiting for the window state fits what shows now.
+    connect(m_trim, &PictureTrim::ready, this, &WindowSizer::onTrimReady);
+    connect(m_trim, &PictureTrim::dropped, this, [this] {
+        m_fitAfterTrim = false;
+        cancelFit("the file ended, or another was opened, while looking for bars in the picture");
+    });
+
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(kSaveDelayMs);
     connect(&m_saveTimer, &QTimer::timeout, this, &WindowSizer::save);
@@ -53,9 +63,31 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         // size) may undo the Fit's size: fit once more. Only once, and only
         // if the window has a size the system would put back: a move, or a
         // resize to any other size, is the user's.
-        if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed
-            || m_window->size() == m_lastFit.geometry.size())
+        if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed)
             return;
+        if (m_window->size() == m_lastFit.geometry.size()) {
+            // The size held, but the Fit may have used the frame of the
+            // state just left: an X11 window manager (openbox) draws no side
+            // or bottom border on a maximised window, and gives them back
+            // only after the window is normal, sometimes after the Fit. The
+            // window, frame included, then reaches past the screen's edges:
+            // fit once more with the frame it has now. Unless the person
+            // moved it meanwhile: a move is theirs, as below.
+            const QMargins now = measuredMargins();
+            if (now.isNull() || now == m_lastFit.frameMargins)
+                return;
+            if (!sizing::refitForNewFrame(m_lastFit.geometry, m_lastFit.frameMargins, m_window->geometry(), now)) {
+                qInfo("Fit: the window was moved to %d,%d right after; keeping that place", m_window->x(),
+                      m_window->y());
+                return;
+            }
+            m_fitRetried = true;
+            qInfo("Fit: the window's frame changed from %d,%d,%d,%d to %d,%d,%d,%d afterwards; fitting again",
+                  m_lastFit.frameMargins.left(), m_lastFit.frameMargins.top(), m_lastFit.frameMargins.right(),
+                  m_lastFit.frameMargins.bottom(), now.left(), now.top(), now.right(), now.bottom());
+            applyFit(true);
+            return;
+        }
         if (!isSizeFromBeforeFit()) {
             qInfo("Fit: the window was resized to %dx%d right after; keeping that size", m_window->width(),
                   m_window->height());
@@ -70,6 +102,10 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     // A Fit still waiting for the window system, or its check, was for the
     // video showing then: it is dropped when the video changes.
     connect(m_player, &MpvPlayer::videoSizeChanged, this, [this](const QSize &size) {
+        // (The trim of the picture's bars changes its size on its own way
+        // to the Fit: onTrimReady().)
+        if (m_trim->isPreparing())
+            return;
         if (size != m_fitVideo && (m_fitPending || m_verifyTimer.isActive()))
             cancelFit("the video changed");
     });
@@ -87,7 +123,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
             qInfo("Fit: dropped, another file was opened before the picture's size was known");
             return;
         }
-        fit();
+        fitVideo(m_fitWhenSettledLooks);
     });
     connect(m_player, &MpvPlayer::videoSizeSettled, this, &WindowSizer::onVideoSizeSettled);
 
@@ -109,21 +145,29 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     m_window->installEventFilter(this);
     m_videoArea->installEventFilter(this);
     m_minimumWanted = m_window->minimumSize();
-    applySteppedMinimum();
+    alignSizeSteps(m_window->size());
 }
 
-void WindowSizer::applySteppedMinimum()
+void WindowSizer::alignSizeSteps(const QSize &client)
 {
-    // On X11 at 150 % or 175 % every window size the window manager makes
-    // is a whole number of steps from the minimum size, or from Qt's base
-    // size: make both count alike, so Fit's sizes are made exactly
-    // (sizing::steppedMinimum()). Elsewhere this leaves the minimum as is.
-    if (!sizing::usesLogicalPixelSteps(QGuiApplication::platformName()) || m_minimumWanted.isEmpty())
+    // On X11 at 150 % or 175 % the window manager makes only sizes a whole
+    // number of steps (2 physical pixels) from the window's base size, or
+    // from its minimum size (openbox, with Qt's own base size): any other is
+    // cut by a pixel, and a fitted picture gets a bar. Both are set so the
+    // steps go through `client` (sizing::stepOrigin()). Set before the
+    // window is asked for that size: the window manager reads the new steps
+    // first. Elsewhere this changes nothing.
+    if (!sizing::usesLogicalPixelSteps(QGuiApplication::platformName()) || client.isEmpty())
         return;
-    const QSize stepped = sizing::steppedMinimum(
-        m_minimumWanted, m_window->devicePixelRatioF(), sizing::sizeStepFor(true, m_window->devicePixelRatioF()));
-    if (m_window->minimumSize() != stepped)
-        m_window->setMinimumSize(stepped);
+    const qreal dpr = m_window->devicePixelRatioF();
+    const sizing::StepOrigin origin =
+        sizing::stepOrigin(client, m_minimumWanted, dpr, sizing::sizeStepFor(true, dpr));
+    if (!origin.base.isValid())
+        return;   // a whole scaling: every size is a whole step
+    if (m_window->baseSize() != origin.base)
+        m_window->setBaseSize(origin.base);
+    if (!m_minimumWanted.isEmpty() && m_window->minimumSize() != origin.minimum)
+        m_window->setMinimumSize(origin.minimum);
 }
 
 void WindowSizer::watchScreen(QScreen *screen)
@@ -155,7 +199,7 @@ void WindowSizer::keepOnScreen()
     here.geometry = m_window->geometry();
     here.frameMargins = margins;
     const sizing::RestoredPlacement placed =
-        sizing::restorePlacement(here, screens, kDefaultSize, m_window->minimumSize());
+        sizing::restorePlacement(here, screens, kDefaultSize, ownMinimum());
     if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
         return;
     qInfo("Window: %s after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
@@ -176,6 +220,7 @@ void WindowSizer::keepOnScreen()
         m_restoredGeometry = placed.geometry;
         m_restoredMaximized = false;
     }
+    alignSizeSteps(placed.geometry.size());
     m_window->setGeometry(placed.geometry);   // a lost window's new place is saved (rule 3)
 }
 
@@ -194,7 +239,10 @@ void WindowSizer::restore()
     if (saved.isValid())
         m_margins = saved.frameMargins;   // until the real frame can be measured
     const sizing::RestoredPlacement placed = sizing::restorePlacement(
-        saved, sizing::currentScreens(), kDefaultSize, m_window->minimumSize());
+        saved, sizing::currentScreens(), kDefaultSize, ownMinimum());
+    // A fitted size comes back as it was, also where it lies on other steps
+    // than the default ones (alignSizeSteps()).
+    alignSizeSteps(placed.geometry.isValid() ? placed.geometry.size() : kDefaultSize);
     if (placed.geometry.isValid())
         m_window->setGeometry(placed.geometry);
     else
@@ -407,14 +455,38 @@ void WindowSizer::fitAutomatically()
             fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
         if (fit.valid && fit.geometry.size() == m_window->size())
             return;
+        if (isPlacedAfterTrimmedFit()) {
+            qInfo("Fit: the window keeps the place the person gave it after the last Fit trimmed bars; "
+                  "not fitted automatically");
+            return;
+        }
     }
-    fit();
+    // Never a look for bars in the picture: only the Fit button trims them.
+    fitVideo(false);
+}
+
+bool WindowSizer::isPlacedAfterTrimmedFit() const
+{
+    // The last Fit trimmed the bars of a picture stored in frames of the
+    // size this file's are (the next episode), the window still has the
+    // size it gave, and the person has moved it since: the picture shows
+    // untrimmed, and fitting it would move the window back.
+    if (!m_trimmedFitFrames.isValid() || m_player->videoFrameSize() != m_trimmedFitFrames
+        || m_window->size() != m_trimmedFitGeometry.size())
+        return false;
+    const QPoint moved = m_window->geometry().topLeft() - m_trimmedFitGeometry.topLeft();
+    return std::abs(moved.x()) > 2 || std::abs(moved.y()) > 2;
 }
 
 // ---------------------------------------------------------------------------
 // Rules 2 and 4: the Fit button
 
 void WindowSizer::fit()
+{
+    fitVideo(true);
+}
+
+void WindowSizer::fitVideo(bool lookForBars)
 {
     m_autoFitWaiting = false;
     const QSize video = m_player->videoSize();
@@ -425,13 +497,19 @@ void WindowSizer::fit()
         // file's (mpv reports a picture's size once it is shown, which takes
         // a moment, longer for large files): fit the new one once it is known.
         m_fitWhenSettled = true;
+        m_fitWhenSettledLooks = lookForBars;
         m_fitWhenSettledLoad = m_player->loadSerial();
         qInfo("Fit: waiting for the new file's picture size (%dx%d is the last file's)", video.width(),
               video.height());
         return;
     }
     m_fitWhenSettled = false;
-    m_fitVideo = video;
+    // Black bars in the picture: looked for once per file, for the Fit
+    // button only, while the window leaves full screen or maximised;
+    // applyFit() waits for that.
+    if (lookForBars)
+        m_trim->prepare();
+    m_fitVideo = m_player->videoSize();
     m_fitSourceHeight = m_player->videoSourceHeight();
     m_fitRetried = false;
     m_verifyTimer.stop();
@@ -471,9 +549,10 @@ void WindowSizer::fit()
 
 void WindowSizer::cancelFit(const char *why)
 {
-    if (m_fitPending || m_verifyTimer.isActive())
+    if (m_fitPending || m_verifyTimer.isActive() || m_fitAfterTrim)
         qInfo("Fit: dropped, %s", why);
     m_fitPending = false;
+    m_fitAfterTrim = false;
     m_verifyTimer.stop();
 }
 
@@ -535,6 +614,12 @@ QMargins WindowSizer::hiddenFrame() const
     if (frame.isNull())
         return m_hidden;
     m_hidden = hidden;
+    // Fit keeps these physical pixels on the screen, not the whole logical
+    // ones they are rounded up to: Windows' 1 px line is 1 physical pixel at
+    // 250 %, not 2.5 (sizing::physicalOverhang()).
+    m_shownPixels = QMargins(std::max(0L, topLeft.x - bounds.left), std::max(0L, topLeft.y - bounds.top),
+                             std::max(0L, bounds.right - bottomRight.x), std::max(0L, bounds.bottom - bottomRight.y));
+    m_shownPixelsRatio = dpr;
     return hidden;
 #else
     // Linux window managers draw all of the frame they report, and macOS
@@ -573,9 +658,20 @@ QMargins WindowSizer::chrome() const
                     std::max(0, client.height() - topLeft.y() - m_videoArea->height()));
 }
 
+QSize WindowSizer::ownMinimum() const
+{
+    // The window's own minimum, not the one moved onto the window manager's
+    // steps for the size it has now (alignSizeSteps()): Fit, the restore at
+    // start-up and a move back onto the screens keep to this one, and the
+    // steps are then moved to the size they pick. Kept to the moved one, a
+    // window fitted at its minimum height (150, an odd number of physical
+    // pixels at 150 % and 175 %) came back a pixel or two taller.
+    return m_minimumWanted.isEmpty() ? m_window->minimumSize() : m_minimumWanted;
+}
+
 QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
 {
-    QSize min = m_window->minimumSize().expandedTo(kMinimumVideoArea.grownBy(chrome()));
+    QSize min = ownMinimum().expandedTo(kMinimumVideoArea.grownBy(chrome()));
 #ifdef Q_OS_WIN
     // Windows makes no window smaller than its minimum tracking size (about
     // the width of the title bar's buttons); asked for less, it would widen
@@ -595,6 +691,32 @@ QSize WindowSizer::minimumClientSize(const QMargins &frameMargins) const
     return min;
 }
 
+void WindowSizer::onTrimReady()
+{
+    // The picture shows as it will be fitted: trimmed of its bars, or as
+    // stored. Its size may have changed with the trim.
+    m_fitVideo = m_player->videoSize();
+    m_fitSourceHeight = m_player->videoSourceHeight();
+    if (!m_fitAfterTrim)
+        return;   // a Fit still waiting for the window state fits this
+    m_fitAfterTrim = false;
+    if (m_geometryAtLook.isValid() && isNormal() && !m_stateUnconfirmed && m_window->geometry() != m_geometryAtLook) {
+        // The person resized or moved the window while the look ran (up to
+        // a few seconds on a slow drive): their size and place win, as they
+        // do after any Fit (m_verifyTimer). A size the window system puts
+        // back after leaving full screen or maximised, or a move it makes
+        // then, is not theirs.
+        const bool resized = m_window->size() != m_geometryAtLook.size();
+        if (resized ? !isSizeFromBeforeFit() : !m_fitAfterTrimState) {
+            qInfo("Fit: dropped, the window was %s while looking for bars in the picture; keeping what the person "
+                  "gave it",
+                  resized ? "resized" : "moved");
+            return;
+        }
+    }
+    applyFit(m_fitAfterTrimState);
+}
+
 sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight) const
 {
     sizing::FitRequest request;
@@ -603,21 +725,38 @@ sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight)
     request.frameGeometry = m_window->frameGeometry();
     request.frameMargins = marginsForFit();
     request.hiddenFrame = hiddenFrame();
+    // Measured with the hidden part (Windows), at the window's scaling: Fit
+    // uses them only on a screen of that scaling.
+    request.shownFramePixels = m_shownPixels;
+    request.shownFramePixelRatio = m_shownPixelsRatio;
     request.chrome = chrome();
     request.minimumSize = minimumClientSize(request.frameMargins);
-    request.logicalPixelSteps = sizing::usesLogicalPixelSteps(QGuiApplication::platformName());
+    // On X11 the window manager's steps are moved to the size picked
+    // (alignSizeSteps()), so any size is made exactly, as on Windows and
+    // macOS: Fit needn't keep to the default steps, which at 175 % left some
+    // shapes no bar-free size near the screen's edge.
+    request.logicalPixelSteps = false;
     return request;
 }
 
 void WindowSizer::applyFit(bool afterStateChange)
 {
     m_fitPending = false;
+    if (m_trim->isPreparing()) {
+        // Still looking for bars in the picture: fit once that is done,
+        // unless the person resizes or moves the window meanwhile.
+        m_fitAfterTrim = true;
+        m_fitAfterTrimState = afterStateChange;
+        m_geometryAtLook = isNormal() && !m_stateUnconfirmed ? m_window->geometry() : QRect();
+        return;
+    }
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
         return;
 
     const sizing::FitRequest request = fitRequest(m_fitVideo, m_fitSourceHeight);
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
     m_lastFit = fit;
+    m_lastRequest = request;
     if (!fit.valid) {
         qInfo("Fit: nothing to do for a %dx%d video on this screen", m_fitVideo.width(), m_fitVideo.height());
         return;
@@ -631,7 +770,14 @@ void WindowSizer::applyFit(bool afterStateChange)
           fit.exact ? "no bars" : "with a thin bar or, for a very thin video, bars at the sides", shown.left(),
           shown.top(), shown.right(), shown.bottom());
     m_checkFramebuffer = true;
+    alignSizeSteps(fit.geometry.size());
     m_window->setGeometry(fit.geometry);
+    // A Fit to a picture less its bars: the next file of the same frames
+    // shows untrimmed, and the automatic Fit leaves this window where the
+    // person moves it (isPlacedAfterTrimmedFit()).
+    const bool trimmed = !m_trim->trim().isNull();
+    m_trimmedFitFrames = trimmed ? m_player->videoFrameSize() : QSize();
+    m_trimmedFitGeometry = trimmed ? fit.geometry : QRect();
     // The window system may make another size than asked (a window manager
     // with its own resize steps, a screen edge): then the picture may get a
     // bar after all. Say so, for bug reports and tests.
@@ -687,7 +833,7 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
             onWindowStateChanged(event);
             break;
         case QEvent::ScreenChangeInternal:
-            applySteppedMinimum();   // another scaling, other steps
+            alignSizeSteps(m_window->size());   // another scaling, other steps
             break;
         case QEvent::Close:
             save();

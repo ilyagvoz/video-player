@@ -16,13 +16,15 @@ HDR the same way, whatever renderer its libmpv uses:
 | Build | libmpv | Renderer | mpv's own default curve |
 |---|---|---|---|
 | Linux (CI) | 0.37 (Ubuntu 24.04) | gpu | BT.2390 |
-| macOS | 0.42.0 (built from source) | gpu | BT.2390 |
+| macOS | the Windows build's mpv commit, after 0.42 (built from source) | gpu-next | spline |
 | Windows | a build of mpv's code after 0.42 (shinchiro) | gpu-next | spline |
 
 Since November 2026 libmpv's render API draws with gpu-next unless an app
 asks for another renderer. Its default curve, spline, drew HDR's reference
 white (203 cd/m2, where faces and white walls sit) at about half the
-screen's brightness, so every phone video looked dim and dull on Windows.
+screen's brightness, so every phone video looked dim and dull on Windows
+(the macOS build drew with gpu until it moved to the same mpv, for Dolby
+Vision profile 5: below).
 BT.2390 keeps it at about 70 % (CIELAB L* 86) and still shows highlights
 above it as brighter, not as one flat white.
 
@@ -30,7 +32,7 @@ above it as brighter, not as one flat white.
 
 `tests/tst_hdr_colour.cpp` plays clips with known colours
 (`tests/data/make_hdr_clips.py`: an SDR test picture, the same picture as
-HLG, HDR10 with its metadata, and Dolby Vision 8.4) in the real window and
+HLG, HDR10 with its metadata, Dolby Vision 8.4 and Dolby Vision 5) in the real window and
 reads the window's pixels from the screen. It checks the colour difference
 to the picture (CIEDE2000), how colourful the colours stay, that white is
 not dimmed, that black stays black and dark grey is not lifted, and that
@@ -57,8 +59,10 @@ Measured in the window (HDR10 clip; the HLG clip is within 1 of each):
 | Picture | Colour difference | Colourfulness | White (L*) | 400 over white | 1000 over 400 |
 |---|---|---|---|---|---|
 | gpu renderer with frame measuring (Linux CI), BT.2390 | 6.5 | 89 % | 85.6 | 10.6 | 3.7 |
-| gpu renderer without it (macOS: OpenGL 4.1), BT.2390 | 1.7 | 98 % | 91.3 | 7.0 | 1.7 |
-| gpu-next (Windows), BT.2390 | 3.7 | 90 % | 85.9 | 9.3 | 4.8 |
+| gpu renderer without it (OpenGL 4.1: macOS before it moved to gpu-next), BT.2390 | 1.7 | 98 % | 91.3 | 7.0 | 1.7 |
+| gpu-next (Windows, macOS; with or without compute shaders), BT.2390 | 3.7 | 90 % | 85.9 | 9.3 | 4.8 |
+| gpu-next, Dolby Vision 5 clip | 4.1 | 94 % | 85.6 | 9.3 | 5.1 |
+| gpu renderer, Dolby Vision 5 clip (Dolby Vision ignored) | 28.0 | - | - | - | - |
 | gpu-next, its own spline (before) | 8.9 | 81 % | 74.8 | 11.2 | 14.0 |
 | clipped (`tone-mapping=clip`) | 6.0 | 89 % | 88.6 | 11.4 | 0.0 |
 | HDR signal sent to the screen (`target-trc=pq`) | 16.3 | 39 % | 62.1 | 7.0 | 9.3 |
@@ -70,10 +74,106 @@ Without frame measuring, BT.2390 puts 1000 cd/m2 at the screen's white and
 there; clipped, it is exactly 0.
 
 Each clip plays as the first file of a new window, and the clips once more
-one after another in one window. libmpv before 0.38 (Linux CI) keeps the
+one after another in one window (with an HDR10 clip that lost its tags
+between SDR ones: the next file gets its own colours back). libmpv before 0.38 (Linux CI) keeps the
 first file's colours when only the colours change from one file to the
 next (mpv fixed that in 0.38), so that part skips there.
 
-Not covered here: hardware decoders (CI machines have none) and Dolby
-Vision metadata in the stream (the clip carries only its configuration
-record; players then show the HLG picture underneath).
+## HDR10 that lost its colour tags
+
+Some converters and muxers drop a file's colour tags (transfer, primaries,
+matrix) but keep the HDR10 metadata in the stream (mastering display,
+content light level). mpv then guesses an SDR picture and shows it grey and
+washed out (the "HDR read as SDR" row above). That metadata only goes with
+HDR10, so when the decoder reports it and no transfer tag
+(`video-dec-params`: `gamma` "auto" with `max-luma` or `max-cll`), the app
+shows the file as HDR10: PQ, and BT.2020 for the primaries and matrix that
+are untagged too (`playback::untaggedHdr10Filter()`, applied by
+`MpvPlayer::checkUntaggedHdr()` as a `format` video filter for that file
+alone). Tags the file has are kept; a file with no HDR metadata, such as a
+10-bit SDR encode without tags, is left alone; so is Dolby Vision.
+The filter also repeats the file's HDR metadata (`min-luma`, `max-luma`,
+`max_cll`, `max_fall`): mpv drops it when a filter changes the transfer, and
+without it the Windows build's tone mapping assumed the brightest possible
+master and showed the clip too dark (white at L* 68 against 86 for the
+tagged file, colour difference 12.2, under Wine). `max_cll` and `max_fall`
+are new in libmpv 0.38, the first version that shows the change at all;
+older libmpv refuses the filter, which changes nothing on screen.
+
+The filter is set when the decoder's first report arrives, so the first
+picture or two may show the guessed colours. The app first asks mpv whether
+the file is Dolby Vision, and drops the answer if a file was asked for (Next)
+or playback stopped (Clear) since the question: mpv may already be past the
+file, and the filter would land on the next one. The filter is written as a
+file-local option, which mpv applies at once, takes away when the file ends,
+and refuses when no file is playing (`tst_player`'s
+`untaggedHdrColours...` tests). It goes after the filters the file already
+has: a container's crop (crop.md) sets its own cutting filter for the file
+before it opens, and the colours must not replace it. mpv's `format` filter
+works the picture's shape out again from the frame it gets and the crop
+mark on it, which goes wrong after a container's crop (a 320x140 cut came
+out 448x140) and with a crop left as mpv's own mark (411x140 for 320x140).
+So in those cases the filter also states the shape (`dw`, `dh`:
+`playback::untaggedHdr10Shape()`), in the pixel shape mpv shows
+(`video-params`, which holds the container's pixel shape, such as an MP4
+`pasp` box or a Matroska display size; the decoder's report has only the
+stream's). Everything the decision needs is asked of mpv at once, so the
+answers describe one moment of one file. A trim of burnt-in bars works on
+screen (`video-crop`), after all filters, and needs nothing. Brightness values past 10000 nits, which the
+filter refuses, are capped. With libmpv before 0.38 the
+change never reaches the screen (the same "colours only" limit as above),
+so `tst_hdr_colour` skips that clip there; the Windows and macOS builds have
+newer libmpv. A file with no tags and no HDR metadata can't be told from
+SDR, and stays as mpv guesses.
+
+Not covered here: hardware decoders (CI machines have none).
+
+## Dolby Vision profile 5 (streaming services)
+
+Profile 5 is what streaming services send in Dolby Vision, and what their
+downloads hold: 10-bit HEVC whose picture is not YCbCr at all but Dolby's
+own colour space (IPTPQc2: intensity and two colour-difference channels of
+PQ-coded LMS), full range, with no colour tags. Each frame carries Dolby
+Vision metadata (an RPU) that says how to turn it into an HDR picture:
+reshaping curves, a matrix to LMS, and LMS to RGB. Other Dolby Vision
+profiles (8.1 with an HDR10 picture underneath, 8.4 with HLG) still look
+right to a player that ignores the metadata; profile 5 doesn't: read as
+YCbCr, red comes out magenta, green orange, blue green, and greys tinted.
+
+mpv applies the metadata only in its gpu-next renderer (libplacebo). Its
+old gpu renderer throws it away (`mp_image_params_restore_dovi_mapping()`
+in `video/out/gpu/video.c`) and shows the IPT values as YCbCr. libmpv's
+render API, which the app draws with, has gpu-next only from client API
+2.7 (mpv after 0.42, November 2026); mpv 0.42.0 and older render with gpu
+alone. So the macOS build moved from mpv 0.42.0 to the Windows build's mpv
+commit (`packaging/macos/build-libmpv.sh`): both builds now draw with
+gpu-next and show profile 5 right. FFmpeg (8.0) and libplacebo (7.387)
+stay as they were: FFmpeg's HEVC decoder hands mpv the metadata, and
+libplacebo 7.387 applies it.
+
+Measured in the app's window, on the engines each installer bundles (built
+on Linux from the same sources), a profile 5 clip against the same picture
+as HDR10 (mean CIEDE2000 over the 15 patches):
+
+| Engine | Profile 5 against HDR10 |
+|---|---|
+| macOS, mpv 0.42.0 (before) | 28.0: green and purple |
+| macOS, the Windows build's mpv (now) | 1.6 |
+| Windows | 1.6 |
+| Linux CI (Ubuntu 24.04's 0.37; Ubuntu 26.04's 0.41) | 28.0 |
+
+The clip (`tests/data/hdr_dv5.mp4`, `make_hdr_clips.py`) is the test
+picture turned into IPTPQc2 by the exact reverse of what the RPU describes
+(Dolby's standard profile 5 matrices; `dovi_tool generate --profile 5`
+writes them, with reshaping that leaves the values as they are), so a
+player that applies Dolby Vision shows the HDR10 picture. Real profile 5
+streams use the same matrices and real reshaping curves, which libplacebo
+applies the same way; no real streaming file was available to test with.
+`tst_hdr_colour` checks the clip like the other HDR clips, and skips it
+with libmpv older than client API 2.7, which can't show it (Linux CI).
+
+Moving the macOS build to gpu-next changed ordinary HDR on the Mac a
+little: its HDR10 test picture came out as the Windows build shows it
+(colour difference 1.7 to 3.7 against the picture, white at L* 86 instead
+of 91), and an SDR picture stayed the same (mean CIEDE2000 0.4 between the
+two renderers, measured without mpv's gpu-dumb-mode on OpenGL 4.1).

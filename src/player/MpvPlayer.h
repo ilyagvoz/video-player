@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QRect>
 #include <QStringList>
 #include <QSize>
 #include <QString>
@@ -132,6 +133,40 @@ public:
     /// tall-pixel and cropped video, and the Fit button needs it to predict
     /// mpv's picture to the pixel (sizing::mpvPictureRect()).
     int videoSourceHeight() const { return m_videoSourceHeight; }
+    /// The frames as mpv's video output gets them, before any crop and
+    /// not turned (mpv's video-out-params w x h); invalid without video.
+    QSize videoFrameSize() const { return m_videoFrameSize; }
+    /// The part of those frames shown, in their pixels: a crop the file
+    /// asks for (an MKV's PixelCrop), or the Fit button's trim
+    /// (setPictureTrim()); all of the frame if none. Null without video.
+    QRect videoCrop() const { return m_videoCrop; }
+    /// The Fit button's trim of black bars burnt into the picture
+    /// (PictureTrim.h): shows only `crop` of each frame (in the frame's
+    /// pixels, as videoCrop()) of the file playing now, with mpv's
+    /// video-crop. Only for a file shown whole: video-crop takes the place
+    /// of a crop of the file's own. mpv shows the next picture so cropped at
+    /// once, paused too, and reports the new size (videoSizeChanged()). A
+    /// null `crop` shows the frames whole again. The trim ends by itself
+    /// when another file is loaded, or playback stops.
+    /// Returns false, and changes nothing, for a trim of a file whose crop
+    /// is set otherwise (isVideoCropSetForFile()).
+    /// kPictureTrimCheckMs later, and again up to kPictureTrimChecks times,
+    /// it checks that mpv shows the crop asked for (videoCrop()), and while
+    /// paused shows the frame again if not (checkPictureTrim()).
+    bool setPictureTrim(const QRect &crop);
+    static constexpr int kPictureTrimCheckMs = 400;
+    static constexpr int kPictureTrimChecks = 5;
+    /// A trim set by setPictureTrim() is in force.
+    bool isPictureTrimmed() const { return m_pictureTrimmed; }
+    /// mpv's video-crop was set for the file playing now by something other
+    /// than setPictureTrim(): a crop that the file's container names, set
+    /// as the file opens (with a video filter that cuts the frames first).
+    /// The trim leaves such a file alone: it neither replaces nor clears
+    /// that crop.
+    bool isVideoCropSetForFile() const
+    {
+        return !m_videoCropOption.isEmpty() && m_videoCropOption != m_pictureTrimValue;
+    }
     /// videoSize() is the size of the file playing now. False from load(),
     /// and from the start of each next file, until that file's first picture
     /// is shown (or it turns out to have none), when videoSizeSettled()
@@ -192,6 +227,25 @@ public:
     /// none of them, so a call from the app fails to link.
     void setMpvProperty(const QString &name, const QVariant &value);
     void mpvCommand(const QVariantList &args);
+
+    /// Opens `path` ahead of time, out of sight and paused, while the
+    /// window still waits to know what it will play (ExternalOpen: a
+    /// double-clicked file, while Explorer may still hand over the other
+    /// files selected with it). mpv opens the file and decodes its first
+    /// picture meanwhile; nothing of it reaches the window, and none of
+    /// mpv's events for anything else is read, until one of these:
+    ///  - load() of the same path takes the file over as it stands: its
+    ///    events come as if load() had just asked for it, sooner;
+    ///  - load() of another path, stop(), or dropPreload() throws it away:
+    ///    nothing of it is reported, ever, so no other file's picture,
+    ///    sound, name or size shows for a moment.
+    /// Only into an idle player with nothing asked for. False if it isn't
+    /// opened (then load() works as always). docs/startup-time.md.
+    bool preload(const QString &path);
+    /// Throws away a file opened by preload() that load() didn't take over.
+    void dropPreload();
+    /// A file opened by preload() waits for load() to take it over.
+    bool hasPreload() const { return m_preload.state == PreloadState::Held; }
 
 public slots:
     /// Replaces whatever is playing with `path` (a local file or URL).
@@ -301,10 +355,20 @@ signals:
 private:
     void onWakeup();
     void handleEvent(const mpv_event &event);
+    // preload(): which events belong to a file thrown away unseen.
+    bool swallowDroppedPreload(const mpv_event &event);
+    void releaseEvents();
+    void endPreloadHold(bool keepFile);
+    void endDroppedPreload();
+    void observeProperties();
+    void unobserveProperties();
+    QString targetForMpv(const QString &path) const;
     void handlePropertyChange(const mpv_event &event);
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
+    void checkUntaggedHdr(const QVariantMap &decoderParams);
     void readVideoParams();
+    void checkPictureTrim();
     /// What describeLoadError() needs to know of a local file, from the disk.
     struct FileLook
     {
@@ -371,6 +435,26 @@ private:
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.
     quint64 m_nextLoadToken = 1;
+    // preload(): a file opened ahead of load(), out of sight.
+    enum class PreloadState {
+        None,
+        Held,      // opened, paused, mpv's events unread: load() may take it over
+        Dropped,   // thrown away: its events are read and dropped (swallowDroppedPreload())
+    };
+    struct Preload {
+        PreloadState state = PreloadState::None;
+        quint64 token = 0;        // its loadfile's
+        QString path;
+        qint64 entry = -1;        // mpv's playlist entry, once its reply says (-1: not yet)
+        bool inside = false;      // Dropped: mpv has started it and not yet ended it
+        bool followed = false;    // Dropped: load() asked for another file after it
+        bool after = false;       // Dropped, ended: the next file's picture is still to come
+        bool wasPaused = false;   // pause before preload() set it
+    } m_preload;
+    bool m_eventsHeld = false;    // preload(): mpv's events wait unread
+    quint64 m_adoptedReply = 0;   // load() took a preload over: mpv's reply comes under this
+    quint64 m_adoptedToken = 0;   // ... and is that load's
+    bool m_pauseComingBack = false;   // endPreloadHold(): mpv still to say pause is back
     QHash<quint64, QString> m_pendingLoads;   // command token -> path
     QHash<qint64, QString> m_entryPaths;      // playlist entry id -> path
     QString m_lastRequested;                  // fallback if ids are missing
@@ -466,9 +550,21 @@ private:
     bool m_muted = false;
     QSize m_videoSize;
     int m_videoSourceHeight = 0;
+    QSize m_videoFrameSize;            // videoFrameSize()
+    QRect m_videoCrop;                 // videoCrop()
+    bool m_pictureTrimmed = false;     // setPictureTrim() is in force
+    QString m_videoCropOption;         // mpv's video-crop, as last reported
+    QString m_pictureTrimValue;        // the last video-crop setPictureTrim() set
+    // The crop setPictureTrim() last asked for (null: all of the frame), for
+    // the file of this generation, and its checks (checkPictureTrim()).
+    QRect m_pictureTrimAsked;
+    quint64 m_pictureTrimFile = 0;
+    int m_pictureTrimChecked = 0;
+    QTimer *m_pictureTrimCheck = nullptr;
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
+    quint64 m_colourCheckedGeneration = 0;   // file whose colour tags were checked (checkUntaggedHdr())
 
     // Reads asked by readMpvProperty(), by their number, until mpv answers.
     struct PendingRead

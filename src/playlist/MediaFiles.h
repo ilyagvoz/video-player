@@ -32,6 +32,13 @@ QStringList biggestFirst(const QStringList &files);
 /// The size in bytes biggestFirst() last found for `path`; -1 if it found
 /// none. Looks at no disk; any thread.
 qint64 knownSize(const QString &path);
+/// Where a file goes among files of the same size that are listed already
+/// (Playlist::sortBySize()): files of one folder in natural order of their
+/// names ("Ep 1" before "Ep 2" before "Ep 10"), files of different folders
+/// by their folders' paths, in natural order (a folder's own files before
+/// those of its subfolders), so each folder's files stay together. Takes
+/// local paths or file URLs. Looks at no disk.
+int sameSizeCompare(const QString &a, const QString &b);
 
 /// The extensions hasMediaExtension() accepts, and those of playlists
 /// (M3U, M3U8, PLS) and CUE sheets, as name patterns ("*.mp4"), sorted: the
@@ -66,10 +73,16 @@ bool isKnownNonMedia(const QString &fileName);
 bool naturalLess(const QString &a, const QString &b);
 int naturalCompare(const QString &a, const QString &b);
 
+/// naturalCompare()'s last step, for names that are the same in natural
+/// order ("ep01" and "ep1", "Show" and "show", "アニメ" and "あにめ"): the
+/// text decides, a voiced kana before the kind of kana ("カッコウ" before
+/// "がっこう"). For names with no kana in them, their plain text.
+int naturalTieCompare(const QString &a, const QString &b);
+
 /// naturalCompare()'s order worked out once for a name, so that a folder of
 /// tens of thousands of files sorts in a moment: two keys compare (as plain
 /// numbers, std::u32string's own order) as naturalCompare() compares the
-/// names, all but its last tie-break, the plain text, which is the
+/// names, all but its last step, naturalTieCompare(), which is the
 /// caller's. naturalCompare() looks up each letter's case and accents again
 /// at every comparison; for 25,000 names that took a quarter of a second of
 /// the reading thread's time before the first file could play, and several

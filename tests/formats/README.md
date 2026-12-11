@@ -7,10 +7,15 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 99
-   sample files, 1–2 seconds each (about 19 MB in all): video in many
-   containers and codecs, audio-only files, and the rarer and damaged files
-   that commonly trip players up (see "What is covered"). The same files then go to
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 111
+   sample files, 1–2 seconds each (about 20 MB in all), and copies 10
+   ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
+   `samples/README.md`): video in many containers and codecs, audio-only
+   files, and the rarer and damaged files that commonly trip players up (see
+   "What is covered"). CI runs on Ubuntu 26.04, whose FFmpeg 8.0 and mpv 0.41
+   decode what the app's own builds decode (the Mac's libmpv is built on
+   FFmpeg 8.0, the Windows build's on a newer one); Ubuntu 24.04's FFmpeg 6.1
+   can't decode H.266 / VVC, APV or IAMF. The same files then go to
    every system, so a difference between systems is the player's, not the
    samples'. CI makes them on the same machine that plays them. If FFmpeg can't make one of them, the run fails, unless that
    clip is named in `--allow-skip` (none is today). Each FFmpeg call has a
@@ -118,11 +123,25 @@ small, so they add about 45 s to the run):
 | Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4 |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
 
+Newest formats (what cameras, phones and streaming use today; 1 s each,
+about 15 s of the run):
+
+| Video | Audio-only |
+|---|---|
+| H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf) and IAMF in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
+| APV 4:2:2 10-bit (Samsung's camera codec, ready-made) | Opus 7.1; Opus ambisonics (refused with a message: mpv can't take its channel layout) |
+| AV1 10-bit HDR10 with film grain (MKV) | FLAC in MP4 |
+| Dolby Vision profile 5 (MP4) and 8.1 (MKV, E-AC-3 5.1), ready-made | DSD: DSF and DFF (written byte by byte) |
+| HEVC with alpha (Apple), MV-HEVC spatial video (iPhone), both ready-made | LC3 (Bluetooth LE Audio, ready-made): refused, as no shipped FFmpeg decodes it, and the app doesn't offer .lc3 |
+| HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
+
 Not covered, because FFmpeg can't make them (no encoder) and no sample
 files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
-(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack, DSD (DSF/DFF),
-AMR, WMA Pro/Lossless, image subtitles (PGS, VobSub), Dolby Vision. Also
-not covered: DTS-HD MA, H.266/VVC, long files and seeking. libmpv decodes
+(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack, AMR, WMA
+Pro/Lossless, image subtitles (PGS, VobSub), DTS-HD MA, TrueHD's and
+E-AC-3's Atmos parts (their core plays, as Dolby TrueHD 7.1 and E-AC-3 5.1
+above), AC-4 and MPEG-H 3D Audio (no shipped FFmpeg decodes them). Also not
+covered: long files and seeking. libmpv decodes
 most of these; they are not tested here. MIDI needs a synthesizer, which
 libmpv doesn't have: the app plays MIDI notes with its own
 (src/player/MidiStream.h, TinySoundFont with the TimGM6mb instruments).
