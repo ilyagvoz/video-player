@@ -1028,10 +1028,11 @@ QChar sortLetter(QChar c)
 //
 // Each character outside a number is one unit of naturalSortKey(), and
 // naturalCompare() compares the same units: a symbol's below every number,
-// a number's below every letter's.
-constexpr char32_t kSymbolUnit = 2;          // + the symbol's rank
-constexpr char32_t kNumberUnit = 0x10100;    // then the number's length and digits
-constexpr char32_t kLetterUnit = 0x10101;    // + the letter's sortLetter()
+// a number's below every letter's. (A compatibility form that stands for
+// several characters, "‼" for "!!", gives one unit for each of them.)
+constexpr char32_t kSymbolUnit = 2;            // + the symbol's rank
+constexpr char32_t kNumberUnit = 0x1000000;    // then the number's length and digits
+constexpr char32_t kLetterUnit = 0x1000001;    // + the letter's sortLetter()
 
 // The symbols of ASCII and those common in names, in an order that keeps
 // every pair on which Explorer and Finder agree (each of "+<=>" after "(",
@@ -1042,10 +1043,84 @@ constexpr char32_t kLetterUnit = 0x10101;    // + the letter's sortLetter()
 // with Windows' sort tables (under Wine) and ICU's.
 constexpr char16_t kSymbolOrder[] =
     u" _-\u2013\u2014!,.:;?\u00a1\u00bf\u00b7\u2026'\"#$%&()*/@[\\]^`{|}~\u2018\u2019\u201c\u201d+<=>"
-    u"\u00a3\u00a5\u00ab\u00bb\u00a7\u00a9\u00ae\u00b0\u00b6\u2022\u20ac\u2605\u266a\u2728";
+    u"\u00a3\u00a5\u00ab\u00bb\u00a7\u00a9\u00ae\u00b0\u00b6\u2022\u20ac";
+constexpr size_t kListed = std::size(kSymbolOrder) - 1;
 
-// A symbol's rank: control characters (in no file name one sees), then
-// the symbols above, then all others by their code (an arrow, an emoji).
+// A symbol's rank: control characters (in no file name one sees) below
+// 0x21; the k-th symbol above at (k + 1) << 17; a symbol placed after it
+// (below) 0x10000 + its code above that, so such symbols keep the order
+// of their codes among themselves; all other symbols after the last
+// listed, by their code too.
+constexpr char32_t kRankStep = 1 << 17;
+constexpr char32_t listedRank(size_t k) { return char32_t(k + 1) * kRankStep; }
+constexpr char32_t afterListed(size_t k, char16_t u) { return listedRank(k) + 0x10000 + u; }
+
+size_t listedIndex(char16_t u)
+{
+    const auto end = std::begin(kSymbolOrder) + kListed;
+    return size_t(std::find(std::begin(kSymbolOrder), end, u) - std::begin(kSymbolOrder));
+}
+
+// Where a symbol that kSymbolOrder doesn't name goes: next to the one of
+// its own kind there, as both Explorer and Finder put it (measured on
+// 3,800 symbols with Windows' tables under Wine and with ICU's; see
+// symbolsOfEveryKindSortWithTheirKin in tst_playlist):
+//  - a few that both sort as a plain sign: the CJK comma and full stop
+//    with "," and ".", the katakana middle dot with "·", the low quotes
+//    with "’", the primes with the quotes, the broken bar after "~";
+//  - other spaces after the space, dashes after "—", connectors ("‿")
+//    after "_";
+//  - brackets and quotes ("「", "【", "《", "‹") after the curly quotes,
+//    before "+";
+//  - accents written on their own ("¨", "´") after "}";
+//  - other punctuation ("†", "‰", "※") after "¶";
+//  - a currency sign with the listed ones (£ ¥ €) by its code: "¢" before
+//    "£", "₩" between "¥" and "€", "₽" after "€";
+//  - math and other symbols, arrows, shapes, emoji: after them all, by
+//    their code (as "★" before "♪" before "✨" in both).
+char32_t unlistedRank(char16_t u)
+{
+    switch (u) {
+    case 0x3001: return afterListed(listedIndex(u','), u);      // 、
+    case 0x3002: return afterListed(listedIndex(u'.'), u);      // 。
+    case 0x30fb: return afterListed(listedIndex(u'\u00b7'), u); // ・
+    case 0x201a: return afterListed(listedIndex(u'\u2019'), u); // ‚
+    case 0x2032:                                               // ′
+    case 0x2035: return afterListed(listedIndex(u'\u201d'), u); // ‵
+    case 0x00a6: return afterListed(listedIndex(u'~'), u);      // ¦
+    default: break;
+    }
+    switch (QChar::category(char32_t(u))) {
+    case QChar::Separator_Space:
+    case QChar::Separator_Line:
+    case QChar::Separator_Paragraph:
+        return afterListed(listedIndex(u' '), u);
+    case QChar::Punctuation_Dash:
+        return afterListed(listedIndex(u'\u2014'), u);
+    case QChar::Punctuation_Connector:
+        return afterListed(listedIndex(u'_'), u);
+    case QChar::Punctuation_Open:
+    case QChar::Punctuation_Close:
+    case QChar::Punctuation_InitialQuote:
+    case QChar::Punctuation_FinalQuote:
+        return afterListed(listedIndex(u'\u201d'), u);
+    case QChar::Symbol_Modifier:
+        return afterListed(listedIndex(u'}'), u);
+    case QChar::Punctuation_Other:
+        return afterListed(listedIndex(u'\u00b6'), u);
+    case QChar::Symbol_Currency:
+        if (u < 0x00a3)
+            return afterListed(listedIndex(u'>'), u);
+        if (u < 0x00a5)
+            return afterListed(listedIndex(u'\u00a3'), u);
+        if (u < 0x20ac)
+            return afterListed(listedIndex(u'\u00a5'), u);
+        return afterListed(listedIndex(u'\u20ac'), u);
+    default:
+        return listedRank(kListed) + u;
+    }
+}
+
 char32_t symbolRank(char16_t u)
 {
     static const std::array<char32_t, 0x80> ascii = [] {
@@ -1053,17 +1128,18 @@ char32_t symbolRank(char16_t u)
         for (char16_t c = 0; c < 0x80; ++c)
             rank[c] = c < 0x20 ? c : 0x7f;   // control characters; letters and digits never ask
         rank[0x7f] = 0x20;
-        for (size_t k = 0; k + 1 < std::size(kSymbolOrder); ++k) {
+        for (size_t k = 0; k < kListed; ++k) {
             if (kSymbolOrder[k] < 0x80)
-                rank[kSymbolOrder[k]] = char32_t(0x21 + k);
+                rank[kSymbolOrder[k]] = listedRank(k);
         }
         return rank;
     }();
     if (u < 0x80)
         return ascii[u];
-    const auto end = std::end(kSymbolOrder) - 1;
-    const auto found = std::find(std::begin(kSymbolOrder), end, u);
-    return found != end ? char32_t(0x21 + (found - std::begin(kSymbolOrder))) : 0x80 + char32_t(u);
+    if (QChar::isSurrogate(u))   // an emoji: with the other symbols, by its code
+        return listedRank(kListed) + u;
+    const size_t k = listedIndex(u);
+    return k < kListed ? listedRank(k) : unlistedRank(u);
 }
 
 bool isSymbolCategory(QChar::Category category)
@@ -1102,24 +1178,121 @@ bool isSymbolAt(const QString &s, qsizetype i)
     return isSymbolCategory(c.category());
 }
 
-// The unit that s[i], neither a digit nor a mark, sorts as.
-char32_t sortUnit(const QString &s, qsizetype i)
+// A compatibility form's plain character: "！" (full-width) is "!", "﹙"
+// (small) and "︵" (vertical) are "(", "Ａ" is "A", "ｶ" (half-width) is
+// "カ"; for a symbol also a form that is the same sign ("‑", the hyphen
+// that doesn't break, is "‐"). Explorer and Finder both sort them as the
+// plain character. Never a digit or an accent: "²" stays, as "¨" does.
+QChar plainForm(QChar c, bool symbol)
 {
-    const char16_t u = s.at(i).unicode();
-    if (u < 0x80) {   // most names: plain ASCII, where case folding only lowers A-Z
-        if (u >= u'A' && u <= u'Z')
-            return kLetterUnit + u + 32;
-        if (u >= u'a' && u <= u'z')
-            return kLetterUnit + u;
-        return kSymbolUnit + symbolRank(u);
+    for (int depth = 0; depth < 4; ++depth) {
+        switch (c.decompositionTag()) {
+        case QChar::Wide:
+        case QChar::Narrow:
+        case QChar::Small:
+        case QChar::Vertical:
+            break;
+        case QChar::Compat:
+        case QChar::NoBreak:
+        case QChar::Super:
+        case QChar::Font:
+            if (symbol)
+                break;
+            return c;
+        default:
+            return c;
+        }
+        const QString parts = c.decomposition();
+        if (parts.size() != 1)
+            return c;
+        const QChar plain = parts.front();
+        if (plain.isDigit() || plain.isMark() || (symbol && !isSymbolCategory(plain.category())))
+            return c;
+        c = plain;
     }
-    const char16_t folded = sortLetter(s.at(i)).unicode();
-    if (!isSymbolAt(s, i))
-        return kLetterUnit + folded;
+    return c;
+}
+
+// The characters a symbol that is a compatibility form of several sorts
+// as, as Explorer and Finder sort it: "‼" as "!!", "™" as "TM", "℃" as
+// "°C", "∬" as "∫∫". Empty for any other, and for a symbol that
+// kSymbolOrder places itself ("…").
+constexpr qsizetype kMaxUnits = 6;
+QString expansion(QChar c)
+{
+    switch (c.decompositionTag()) {
+    case QChar::Compat:
+    case QChar::Super:
+    case QChar::Font:
+        break;
+    default:
+        return {};
+    }
+    if (listedIndex(c.unicode()) < kListed)
+        return {};
+    QString parts = c.decomposition();
+    if (parts.size() < 2 || parts.size() > kMaxUnits)
+        return {};
+    for (const QChar p : std::as_const(parts)) {
+        if (p.isDigit() || p.isMark() || p.isSurrogate() || !expansion(p).isEmpty())
+            return {};
+    }
+    return parts;
+}
+
+char32_t asciiUnit(char16_t u)
+{
+    // Case folding only lowers A-Z.
+    if (u >= u'A' && u <= u'Z')
+        return kLetterUnit + u + 32;
+    if (u >= u'a' && u <= u'z')
+        return kLetterUnit + u;
+    return kSymbolUnit + symbolRank(u);
+}
+
+// The unit of the single character c, the plain form of a symbol if
+// `symbol`, or else of a letter (or other character).
+char32_t unitOf(QChar c, bool symbol)
+{
+    const char16_t u = c.unicode();
+    if (u < 0x80)
+        return asciiUnit(u);
+    const char16_t folded = sortLetter(c).unicode();
+    if (!symbol)
+        return folded < 0x80 ? asciiUnit(folded) : kLetterUnit + folded;
     // "≠" sorts as "=", as its accent comes off; an ASCII letter or digit
     // never stands for a symbol.
     const bool asciiAlnum = folded < 0x80 && QChar(folded).isLetterOrNumber();
     return kSymbolUnit + symbolRank(asciiAlnum ? u : folded);
+}
+
+// The units that s[i], neither a digit nor a mark, sorts as, written to
+// `out`: one, or one for each character of a compatibility form of
+// several ("‼"). Returns how many.
+qsizetype sortUnits(const QString &s, qsizetype i, char32_t *out)
+{
+    const QChar c = s.at(i);
+    const char16_t u = c.unicode();
+    if (u < 0x80) {   // most names: plain ASCII
+        out[0] = asciiUnit(u);
+        return 1;
+    }
+    const bool symbol = isSymbolAt(s, i);
+    if (c.isSurrogate()) {   // outside the BMP: an emoji, a bold "A"
+        out[0] = symbol ? kSymbolUnit + symbolRank(u) : kLetterUnit + u;
+        return 1;
+    }
+    const QChar plain = plainForm(c, symbol);
+    if (symbol) {
+        const QString parts = expansion(plain);
+        if (!parts.isEmpty()) {
+            for (qsizetype k = 0; k < parts.size(); ++k)
+                out[k] = unitOf(parts.at(k), isSymbolCategory(parts.at(k).category()));
+            return parts.size();
+        }
+    }
+    out[0] = unitOf(plain, symbol);
+    return 1;
 }
 
 } // namespace
@@ -1171,10 +1344,18 @@ int naturalCompare(const QString &a, const QString &b)
             continue;
         }
         // A number sorts after a space or symbol, before a letter.
-        const char32_t ua = da ? kNumberUnit : sortUnit(a, i);
-        const char32_t ub = db ? kNumberUnit : sortUnit(b, j);
-        if (ua != ub)
-            return ua < ub ? -1 : 1;
+        char32_t ua[kMaxUnits] = {kNumberUnit};
+        char32_t ub[kMaxUnits] = {kNumberUnit};
+        const qsizetype na = da ? 1 : sortUnits(a, i, ua);
+        const qsizetype nb = db ? 1 : sortUnits(b, j, ub);
+        if (na != 1 || nb != 1) {
+            // A form of several characters ("‼", "™"): rare enough to
+            // compare the two names' keys whole.
+            const int byKey = naturalSortKey(a).compare(naturalSortKey(b));
+            return byKey != 0 ? (byKey < 0 ? -1 : 1) : a.compare(b);
+        }
+        if (ua[0] != ub[0])
+            return ua[0] < ub[0] ? -1 : 1;
         ++i;
         ++j;
     }
@@ -1200,8 +1381,9 @@ bool naturalLess(const QString &a, const QString &b)
 //  - a mark (an accent written as a character of its own) gives nothing;
 //  - a run of digits gives kNumberUnit, the number's length without its
 //    leading zeros (one digit at least), then each digit's value (0-9);
-//  - any other character gives its sortUnit(): a space or symbol's is below
-//    kNumberUnit, a letter's above it.
+//  - any other character gives its sortUnits() (one, or one for each
+//    character a form like "‼" stands for): a space's or symbol's are
+//    below kNumberUnit, a letter's above it.
 // Keys equal up to a token start the same kind of token, so a number's
 // length meets the other number's length, a digit meets a digit, and a
 // number comes after any symbol and before any letter, as in
@@ -1238,7 +1420,9 @@ std::u32string naturalSortKey(const QString &name)
             i = end;
             continue;
         }
-        key.push_back(sortUnit(name, i));
+        char32_t units[kMaxUnits];
+        const qsizetype count = sortUnits(name, i, units);
+        key.append(units, size_t(count));
         ++i;
     }
     return key;
