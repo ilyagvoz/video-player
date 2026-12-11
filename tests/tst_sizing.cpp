@@ -694,8 +694,8 @@ void TestSizing::fitBesideASidePanel_data()
     // A tall video on a short screen: 9:16 in 800 x 500 logical (a 1600 x
     // 1000 screen at 200 %) is 266 or so across, narrower than the panel: the
     // panel is half the window, as wide as the picture (or a pixel less).
-    const Screen small{QStringLiteral("S"), QRect(0, 0, 800, 500), QRect(0, 0, 800, 500), 2.0, true};
-    QTest::newRow("9:16 on a small screen at 200 %") << small << kDrawnFrame << QSize(720, 1280) << -1 << QSize(0, 0);
+    const Screen shortScreen{QStringLiteral("S"), QRect(0, 0, 800, 500), QRect(0, 0, 800, 500), 2.0, true};
+    QTest::newRow("9:16 on a small screen at 200 %") << shortScreen << kDrawnFrame << QSize(720, 1280) << -1 << QSize(0, 0);
     QTest::newRow("9:16 on a short 100 % screen") << Screen{QStringLiteral("T"), QRect(0, 0, 1280, 480),
                                                              QRect(0, 0, 1280, 450), 1.0, true}
                                                    << kWindowsFrame << QSize(1080, 1920) << -1 << QSize(0, 0);
@@ -1980,7 +1980,7 @@ void TestSizing::restoreFirstRunOnASmallScreen()
     // system draws then on the screen too, all round. (The client area
     // used to reach the free area's bottom edge, so a Linux window
     // manager's bottom grip, and Windows' 1 px line, hung past it.)
-    const Screen small[] = {
+    const Screen smallScreens[] = {
         // 1920 x 1080 at 175 %, Windows taskbar.
         {QStringLiteral("\\\\.\\DISPLAY1"), QRect(0, 0, 1097, 617), QRect(0, 0, 1097, 569), 1.75, true},
         // 1366 x 768 at 125 %, Windows taskbar.
@@ -1991,7 +1991,7 @@ void TestSizing::restoreFirstRunOnASmallScreen()
     const struct { const char *name; QMargins frame, hidden; } frames[] = {
         {"Windows", kWindowsFrame, kWindowsHidden}, {"openbox", QMargins(1, 12, 1, 3), QMargins()},
         {"Linux, wide borders", QMargins(4, 30, 4, 6), QMargins()}, {"macOS", kMacFrame, QMargins()}};
-    for (const Screen &screen : small) {
+    for (const Screen &screen : smallScreens) {
         const RestoredPlacement r = restorePlacement(WindowPlacement(), {screen}, kDefault, QSize(480, 270));
         const QString ctx = QStringLiteral("%1x%2 free: %3,%4 %5x%6").arg(screen.available.width())
                                 .arg(screen.available.height()).arg(r.geometry.x()).arg(r.geometry.y())

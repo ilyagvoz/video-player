@@ -179,8 +179,8 @@ private:
         // whatever mpv says its time is. (Grabbing draws mpv's frame again,
         // off screen: that draw is not a frame on screen.)
         if (m_pixels) {
-            const QImage small = m_video->grabFramebuffer().scaled(64, 36).convertToFormat(QImage::Format_RGB32);
-            m_pictures.last().look = qHashBits(small.constBits(), size_t(small.sizeInBytes()));
+            const QImage thumb = m_video->grabFramebuffer().scaled(64, 36).convertToFormat(QImage::Format_RGB32);
+            m_pictures.last().look = qHashBits(thumb.constBits(), size_t(thumb.sizeInBytes()));
             m_answered = m_video->framesAnswered();
         }
         if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))

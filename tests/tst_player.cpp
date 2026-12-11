@@ -3735,17 +3735,17 @@ private slots:
     void motionJpegPicturesAreCounted()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
-        QVERIFY(big.startsWith("\xff\xd8\xff") && small.startsWith("\xff\xd8\xff"));
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
+        QVERIFY(big.startsWith("\xff\xd8\xff") && little.startsWith("\xff\xd8\xff"));
         // An Exif segment holding a JPEG thumbnail, right after the start.
-        const QByteArray exif = QByteArray("Exif\0\0", 6) + small;
+        const QByteArray exif = QByteArray("Exif\0\0", 6) + little;
         QByteArray app1("\xff\xe1", 2);
         app1.append(char((exif.size() + 2) >> 8)).append(char((exif.size() + 2) & 0xFF)).append(exif);
         const QByteArray withThumbnail = big.left(2) + app1 + big.mid(2);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
-        QVERIFY(writeFile(path, motionJpeg({{big, 400}, {withThumbnail, 100}, {small, 250}})));
+        QVERIFY(writeFile(path, motionJpeg({{big, 400}, {withThumbnail, 100}, {little, 250}})));
         QCOMPARE(medialength::countMotionJpeg(path), std::optional<double>(750));
         const std::optional<double> estimate = medialength::estimateMotionJpeg(path);
         QVERIFY(estimate);
@@ -4267,13 +4267,13 @@ private slots:
     void rawMotionJpegEstimateIsPutRight()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
 
         // 30 s whose estimate is too long: small pictures in bursts.
         const QString longer = dir.filePath(QStringLiteral("long.mjpeg"));
-        QVERIFY(writeFile(longer, (big.repeated(50) + small.repeated(50)).repeated(7) + big.repeated(50)));
+        QVERIFY(writeFile(longer, (big.repeated(50) + little.repeated(50)).repeated(7) + big.repeated(50)));
         QCOMPARE(medialength::countMotionJpeg(longer), std::optional<double>(750));
         const double longEstimate = medialength::estimateMotionJpeg(longer).value_or(0) / 25;
         QVERIFY2(longEstimate > 31, qPrintable(QString::number(longEstimate)));
@@ -4283,7 +4283,7 @@ private slots:
         // the 21 small ones after them are never looked at.
         const QByteArray comment = QByteArray("\xff\xfe\x4e\x22", 4) + QByteArray(0x4e22 - 2, 'x');
         const QByteArray fat = big.left(2) + comment + big.mid(2);
-        const QByteArray period = small + fat + fat + small.repeated(20);
+        const QByteArray period = little + fat + fat + little.repeated(20);
         const QString shorter = dir.filePath(QStringLiteral("short.mjpeg"));
         QVERIFY(writeFile(shorter, period.repeated(256)));
         QCOMPARE(medialength::countMotionJpeg(shorter), std::optional<double>(256 * 23));
@@ -4376,7 +4376,7 @@ private slots:
     void rawMotionJpegStillBeingWrittenGrows()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
@@ -4394,7 +4394,7 @@ private slots:
         {
             QFile f(path);
             QVERIFY(f.open(QIODevice::Append));
-            const QByteArray more = small.repeated(250);   // 10 s more
+            const QByteArray more = little.repeated(250);   // 10 s more
             QCOMPARE(f.write(more), more.size());
         }
         player.seekTo(9.5, true);
@@ -4426,19 +4426,19 @@ private slots:
     void motionJpegCountOfAFileStillBeingWritten()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
         QVERIFY(writeFile(path, big.repeated(250)));
         {
-            GrowWhenOpened grow(path, small.repeated(8000));
+            GrowWhenOpened grow(path, little.repeated(8000));
             QCOMPARE(medialength::countMotionJpeg(path), std::optional<double>(250));
             QCOMPARE(grow.times(), 1);
         }
         QVERIFY(writeFile(path, big.repeated(250)));
         {
-            GrowWhenOpened grow(path, small.repeated(8000));
+            GrowWhenOpened grow(path, little.repeated(8000));
             const std::optional<double> estimate = medialength::estimateMotionJpeg(path);
             QCOMPARE(grow.times(), 1);
             QVERIFY(estimate);
@@ -4538,12 +4538,12 @@ private slots:
     void motionJpegWrittenOnAsItIsCountedPlaysOn()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
         QVERIFY(writeFile(path, big.repeated(250)));   // 10 s so far
-        GrowWhenOpened grow(path, small.repeated(8000));
+        GrowWhenOpened grow(path, little.repeated(8000));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
