@@ -121,15 +121,20 @@ bool movedInsideByHiddenFrame(const QRect &asked, const QRect &restored, const Q
 /// Under Wine, as movedInsideByHiddenFrame() says, but for a window as wide
 /// as the free area: moving it can't get its side borders, unseen by the
 /// app, inside, so the window manager makes the new window narrower by
-/// them instead (openbox: 1 px each side). True if `restored` is `asked`
-/// made narrower so: `asked` came within kSlack of both side edges of the
-/// free area, and both its sides moved in by the same 1 to kSlack. Its top
-/// and bottom stay put.
+/// them instead (openbox: 1 px each side). Each side moves in only by what
+/// its border lacks: a side with a pixel of room before the edge keeps its
+/// place (openbox, after a Fit with the playlist open on a 1920-wide
+/// screen: QRect(0,201 1919x678) came back as QRect(1,201 1918x678)).
+/// True if `restored` is `asked` made narrower so: `asked` came within
+/// kSlack of both side edges of the free area, each side moved in by 0 to
+/// kSlack, at least one by 1 or more, and none moved out. Its top and
+/// bottom stay put.
 bool shrunkAcrossByHiddenFrame(const QRect &asked, const QRect &restored, const QRect &available)
 {
     constexpr int kSlack = 3;   // side borders are thin: openbox's are 1 px
-    const int in = restored.left() - asked.left();
-    return in >= 1 && in <= kSlack && asked.right() - restored.right() == in
+    const int inLeft = restored.left() - asked.left();
+    const int inRight = asked.right() - restored.right();
+    return inLeft >= 0 && inLeft <= kSlack && inRight >= 0 && inRight <= kSlack && inLeft + inRight >= 1
         && restored.top() == asked.top() && restored.bottom() == asked.bottom()
         && asked.left() - available.left() <= kSlack && available.right() - asked.right() <= kSlack;
 }
@@ -2232,7 +2237,9 @@ private slots:
         STEP(openWindow(true));
         STEP(checkPanelRestored(true));
         const QRect restored = m_window->geometry();
-        STEP(checkRestoredAfterFit(fit, restored));
+        // The film beside the panel fits the whole screen's width, so its
+        // frame can't fit under Wine either (shrunkAcrossByHiddenFrame()).
+        STEP(checkRestoredAfterFit(fit, restored, true));
         const bool exact = restored == fit.geometry;   // (not under Wine's window manager)
         if (exact)
             QCOMPARE(m_video->size(), fit.videoArea);
