@@ -167,11 +167,17 @@ class TestOddNames : public QObject
     }
 
     // The real app, given `files` on its command line as Explorer gives them
-    // (with the system's own separators), with mpv's log in `mpvLog`.
-    std::unique_ptr<QProcess> startApp(const QString &key, const QStringList &options, const QStringList &files)
+    // (with the system's own separators), with mpv's log in `mpvLog`; and,
+    // if `startupLog` is named, its start-up timing log there
+    // (VP_STARTUP_LOG).
+    std::unique_ptr<QProcess> startApp(const QString &key, const QStringList &options, const QStringList &files,
+                                       const QString &startupLog = {})
     {
         auto p = std::make_unique<QProcess>();
-        p->setProcessEnvironment(appEnv(key));
+        QProcessEnvironment env = appEnv(key);
+        if (!startupLog.isEmpty())
+            env.insert(QStringLiteral("VP_STARTUP_LOG"), QDir::toNativeSeparators(startupLog));
+        p->setProcessEnvironment(env);
         p->setProcessChannelMode(QProcess::MergedChannels);
         QStringList args{QStringLiteral("--mpv-option"), QStringLiteral("ao=null")};
         args += options;
@@ -212,6 +218,38 @@ class TestOddNames : public QObject
                             : QStringLiteral("is still running"))
                    .arg(info.exists() ? QStringLiteral("has %1 bytes").arg(info.size()) : QStringLiteral("doesn't exist"))
                    .arg(QString::fromLocal8Bit(app->readAll()));
+        return false;
+    }
+
+    // Waits until the app's start-up timing log says its files from outside
+    // were opened as one batch ("batch complete", ExternalOpen::flush()).
+    // Until then, files another start hands over join that batch, and a
+    // batch of several starts' files plays in a drop's order, by name, not
+    // as each start gave them. mpv's log alone can't tell: a start's own
+    // single file is asked of mpv at once, while the batch still waits for
+    // others (MainWindow::openAheadFromOutside()).
+    static bool waitForBatch(QProcess *app, const QString &startupLog, int timeoutMs, QString *why)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        const auto opened = [&startupLog] {
+            QFile f(startupLog);
+            return f.open(QIODevice::ReadOnly) && f.readAll().contains(": batch complete");
+        };
+        while (!opened() && timer.elapsed() < timeoutMs) {
+            if (app->state() == QProcess::NotRunning)
+                break;
+            QTest::qWait(20);
+        }
+        if (opened()) {
+            qInfo("the first start's batch opened: after %lld ms more", qint64(timer.elapsed()));
+            return true;
+        }
+        QFile f(startupLog);
+        *why = QStringLiteral("the first start's batch didn't open within %1 ms; the app %2; its timing log:\n%3")
+                   .arg(timer.elapsed())
+                   .arg(app->state() == QProcess::NotRunning ? QStringLiteral("exited") : QStringLiteral("still runs"))
+                   .arg(f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QStringLiteral("(none)"));
         return false;
     }
 
@@ -395,13 +433,19 @@ private slots:
         // A second start while it plays: its odd files go to the open window.
         const QString key = QStringLiteral("vp-odd-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
         const QString log2 = m_root.filePath(QStringLiteral("mpv-handoff.log"));
+        const QString trace = m_root.filePath(QStringLiteral("startup-handoff.log"));
         auto first = startApp(key,
                               {QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"),
                                QStringLiteral("--mpv-option"), QStringLiteral("log-file=") + log2},
-                              {m_inFolder[4]});
+                              {m_inFolder[4]}, trace);
         QString why;
         QVERIFY2(waitForLoads(first.get(), log2, 1, kStartMs, "the first start's own file", &why), qPrintable(why));
         QCOMPARE(loadedInMpvLog(log2).first(), nfc(m_inFolder[4]));
+        // A second start while the first still gathers its batch (Explorer
+        // starting the app once per selected file) joins it, in name order:
+        // tst_open_files and tst_launch test that. This one is a later start,
+        // so it waits for the first's batch to open.
+        QVERIFY2(waitForBatch(first.get(), trace, kStartMs, &why), qPrintable(why));
 
         auto second = startApp(key, {}, {m_inFolder[9], m_inFolder[3]});
         const bool ended = second->waitForFinished(kStartMs);

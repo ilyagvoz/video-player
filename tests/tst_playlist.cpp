@@ -523,6 +523,38 @@ private slots:
         QVERIFY(media::naturalCompare("Cafe\u0301", "Café") != 0);
     }
 
+    // The order doesn't hang on the computer's language: a folder plays in
+    // the same order on a PC or Mac set to any language, and on CI. These
+    // names are where languages' own alphabets disagree (Swedish puts "Ä"
+    // and "Ö" after "Z", Czech "ch" after "h", Turkish tells "I" from "İ"),
+    // so an order taken from the language (QCollator, QLocale::compare(),
+    // which follow QLocale's default) would move them.
+    void naturalOrderIsTheSameInEveryLanguage()
+    {
+        const QStringList expected = {
+            "Apple.mp4", "Ärger.mp4", "chata.mp4", "hrad.mp4", "Istanbul.mp4", "İzmir.mp4",
+            "Öl.mp4",    "Ozean.mp4", "Zebra.mp4", "Ёлка.mp4", "Жук.mp4",    "Яблоко.mp4",
+        };
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const QString &name : expected)
+            touch(dir.path(), name);
+        const QLocale before;
+        const auto restore = qScopeGuard([&before] { QLocale::setDefault(before); });
+        for (const char *language : {"C", "en_US", "sv_SE", "cs_CZ", "tr_TR", "de_DE", "ru_RU", "ja_JP", "he_IL"}) {
+            QLocale::setDefault(QLocale(QString::fromLatin1(language)));
+            QStringList shuffled = expected;
+            std::shuffle(shuffled.begin(), shuffled.end(), *QRandomGenerator::global());
+            std::sort(shuffled.begin(), shuffled.end(), media::naturalLess);
+            const auto says = [language](const char *what, const QStringList &order) {
+                return QStringLiteral("%1 in %2: %3").arg(QLatin1String(what), QLatin1String(language), order.join(u", "));
+            };
+            QVERIFY2(shuffled == expected, qPrintable(says("sorted", shuffled)));
+            const QStringList scanned = relative(dir.path(), media::expandPaths({dir.path()}));
+            QVERIFY2(scanned == expected, qPrintable(says("a folder", scanned)));
+        }
+    }
+
     // --- what counts as media -----------------------------------------------
 
     void mediaExtensions()
