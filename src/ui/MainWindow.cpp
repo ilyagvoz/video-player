@@ -1068,7 +1068,7 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
     const int first = addFound(files, request.replace, row, playNow, true, &started,
-                               !earlierFirst && !playThere.isValid(), start);
+                               !earlierFirst && !playThere.isValid(), start, sortsIn(request));
     if (playThere.isValid() && request.playNow) {
         playRow(playThere.row());
         started = true;
@@ -1102,7 +1102,7 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
 
 void MainWindow::sortAfter(const AddRequest &request)
 {
-    if (sortsBySize() && request.skip == 0 && (request.playNow || !request.before.isValid()))
+    if (sortsIn(request))
         m_playlist->sortBySize();
 }
 
@@ -1158,7 +1158,7 @@ void MainWindow::runQueue()
 }
 
 int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
-                         bool *started, bool idleStarts, int startAt)
+                         bool *started, bool idleStarts, int startAt, bool toSort)
 {
     if (replace) {
         startAfresh();
@@ -1174,7 +1174,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
     // mpv starting it, so a drop right after opening doesn't take over. A
     // file held on its last frame has finished: what is added plays.
     const bool nothingPlaying = nothingLoaded() || listFinished();
-    const int first = m_playlist->insert(insertRow, files);
+    const int first = m_playlist->insert(insertRow, files, toSort);
     const bool start = (nothingPlaying && idleStarts) || playNow;
     if (start) {
         startAfresh();
@@ -1206,7 +1206,8 @@ void MainWindow::onScanFiles(const QStringList &files)
         // How many were added is said once all are read.
         const QPersistentModelIndex before = placeBefore(job.request);
         const int row = before.isValid() ? before.row() : -1;
-        firstRow = addFound(files, job.request.replace, row, job.request.playNow, false, &job.playing);
+        firstRow = addFound(files, job.request.replace, row, job.request.playNow, false, &job.playing, true, 0,
+                            sortsIn(job.request));
     } else {
         // The rest go right after what it added so far (where it was to go
         // if all of that was removed meanwhile).
@@ -1218,7 +1219,7 @@ void MainWindow::onScanFiles(const QStringList &files)
         // The list may have run out before these were found (a very short
         // or broken file): go on with the next one.
         const bool goOn = m_waitingForMore && m_playlist->currentIndex() == firstRow - 1;
-        m_playlist->insert(firstRow, files);
+        m_playlist->insert(firstRow, files, sortsIn(job.request));
         if (goOn && m_playlist->next())
             playCurrent();
     }
