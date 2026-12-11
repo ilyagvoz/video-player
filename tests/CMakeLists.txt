@@ -235,7 +235,8 @@ if(Python3_Interpreter_FOUND)
     # (mpv's core busy setting up a decoder) still passes a file that played,
     # a player that never answers still fails at the clip's time limit, and
     # a player stuck for 11 s, 4.9 s, twice 3 s or three times 1.5 s (or
-    # 11 s on a request it never answers) that then stops 0.05 s into an
+    # 11 s on a request it never answers, also when its first answers are
+    # slow) that then stops 0.05 s into an
     # audio file fails (the app stood in; it serves mpv's IPC on a Unix socket, so not on
     # Windows). About 12 s, almost all of it waits (the cases run at once):
     # started among the first.

@@ -47,7 +47,13 @@ as the app's --mpv-option, make it misbehave:
   stand-in-stall-after=3: the first three requests, as far as its sound
   decoder, are answered): the stalled request is never answered; the player
   plays on to 0.05 s, reports the end and quits. Must fail: a wait that ends with the app's quit counts as
-  a stall too. (Only answered requests were timed, so this passed.)
+  a stall too. (Only answered requests were timed, so this passed.) The
+  file stays at 0 s while those first requests are answered, and starts at
+  the stall: had it started at the first answer, a busy machine's three
+  round trips could reach its 0.05 s end, and it quit before the stall.
+  Its twin adds stand-in-answer-delay=0.1 (each answered request takes
+  0.1 s longer, 0.3 s in all, as on a busy machine) and must fail the same
+  way.
 - stand-in-lag=SECONDS: reports a position that lags what played by that
   much, as mpv's does on audio by up to one block (1 s on TTA, 0.5 s on
   WavPack). With stand-in-lag=0.5 and stand-in-stall=2, a file that is
@@ -112,13 +118,22 @@ stalls = [float(t) for t in opts.get("stand-in-stall", "").split(",") if t]
 LAG = float(opts.get("stand-in-lag", 0))
 no_pos = int(opts.get("stand-in-no-pos", 0))   # position requests answered "unavailable"
 answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered before them
+# Each of those answered requests takes this much longer, as on a busy
+# machine (the deterministic twin of a slow round trip).
+answer_delay = float(opts.get("stand-in-answer-delay", 0))
 paused_at = None
 paused_for = 0.0
+# The clock stands still until the stall after the answered requests: the
+# file is still opening (position 0), so the stand-in can't reach its end,
+# however slow the round trips, before it gets to that stall.
+held_at = None
 end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
 
 
 def position():
     now = paused_at if paused_at is not None else time.monotonic()
+    if held_at is not None:
+        now = min(now, held_at)
     return max(0.0, now - started - paused_for)
 
 
@@ -168,7 +183,14 @@ while True:
         continue
     if stalls and answer_first > 0:
         answer_first -= 1
+        if started is None:
+            started = held_at = time.monotonic()
+        time.sleep(answer_delay)
     elif stalls:
+        if held_at is not None:
+            # The file starts playing at the stall (and stands still in it).
+            paused_for += time.monotonic() - held_at
+            held_at = None
         # Playback stands still while the player answers nothing (mpv's
         # core is stuck), so the stall is no playing time.
         took = stalls.pop(0)
@@ -265,6 +287,9 @@ def main():
                  "3x1.5s-stall-stop": (["stand-in-stall=1.5,1.5,1.5", "stand-in-stop=0.05"], 30.0),
                  "unanswered-stall-stop": (["stand-in-stall=11", "stand-in-stall-after=3", "stand-in-no-reply",
                                             "stand-in-stop=0.05"], 30.0),
+                 "slow-answers-unanswered-stall-stop": (["stand-in-stall=11", "stand-in-stall-after=3",
+                                                         "stand-in-answer-delay=0.1", "stand-in-no-reply",
+                                                         "stand-in-stop=0.05"], 30.0),
                  "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
                  "slow-open-lag": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-lag=0.5"], 30.0),
                  "slow-open-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-stop=0.05"], 30.0),
@@ -320,6 +345,11 @@ def main():
         r = res["unanswered-stall-stop"]
         expect("... and one that answers nothing for 11 s, never answers that request, "
                "then stops 0.05 s into the file and quits",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["slow-answers-unanswered-stall-stop"]
+        expect("... also when the three requests it answers first take 0.1 s each, longer in all than "
+               "the 0.05 s it plays (as on a busy machine): it still gets to the stall",
                not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
 
         r = res["lag-short-stall"]
