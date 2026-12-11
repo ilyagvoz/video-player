@@ -749,12 +749,14 @@ endif()
 # window test started late and ended last on CI, and the busy part of the
 # run waited for them. These replace the COST values above where they name
 # the same test; a test that takes under 5 s keeps its own.
+# pc_kit_explorer_open, most of it compiling, took 26-40 s with 16 tests at
+# once (23 s with 12) and ended the busy part last, so it counts 38.
 set(vp_test_seconds
     tst_window_size 140  tst_big_folder 152  tst_window 114  tst_player 93
     tst_vanished_files 38  tst_open_files 36  tst_window_size_at_2x 35
     tst_window_size_at_1.5x 34  mac_finder_open 28  tst_black_bars 26
     tst_screens 26  tst_window_size_at_1.75x 23  tst_shipped 23
-    pc_kit_explorer_open 23  tst_window_size_at_1.25x 22
+    pc_kit_explorer_open 38  tst_window_size_at_1.25x 22
     wine_checks_sync_give_up 22  local_build_failure_causes 18
     tst_access_keys_without_system 18  generate_clips_stuck_ffmpeg 16
     tst_access 14  tst_closing 14  tst_hdr_colour 14
