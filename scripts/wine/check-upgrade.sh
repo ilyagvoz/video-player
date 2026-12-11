@@ -116,6 +116,7 @@ Xvfb "$XDISPLAY" -screen 0 "${SCREEN}x24" >/dev/null 2>&1 & XVFB_PID=$!
 export DISPLAY="$XDISPLAY"
 sleep 1
 openbox --sm-disable >/dev/null 2>&1 & OPENBOX_PID=$!
+export VP_WINE_WINDOW_MANAGER=openbox   # as in build-and-test.sh's xstart()
 sleep 1
 tint2 >/dev/null 2>&1 & TINT2_PID=$!
 sleep 2
