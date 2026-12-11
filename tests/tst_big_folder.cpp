@@ -759,6 +759,41 @@ private slots:
         QCOMPARE(m_window->player()->currentFile(), clip);
     }
 
+    // As the app starts it (useAppDefaults(): biggest first): a big folder
+    // added while something plays is read in the background, its first
+    // files at once and the rest in later batches. Its files of a size
+    // already listed take their place among them by folder and name, as
+    // if all had been opened together: "Zed/Ep 1", listed before, goes
+    // after the whole "Show" folder's files of its size. Each batch has
+    // to mark its files as joining the sort (Playlist::insert()'s
+    // `toSort`): the first one, and those after it.
+    void bigFolderTakesItsPlaceByName()
+    {
+        const QString zed = m_dir.path() + QStringLiteral("/Zed");
+        QVERIFY(QDir().mkpath(zed));
+        const auto removeZed = qScopeGuard([&] { QDir(zed).removeRecursively(); });
+        const QString listed = zed + QStringLiteral("/Ep 1.mp4");
+        QVERIFY(bigfolder::touchFile(listed));   // empty, the size of most of the folder's files
+        // Alone in its folder: opened as the app starts, a video brings the
+        // rest of its folder with it. Bigger than the folder's clip.
+        QTemporaryDir own;
+        const QString clip = own.filePath(QStringLiteral("Playing.mp4"));
+        QVERIFY(QFile::copy(kData + QStringLiteral("/clip_30s.mp4"), clip));
+        m_window->useAppDefaults();
+        m_window->openFiles({clip});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), clip, 10000);
+        m_window->addFiles({listed});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({clip, listed}), 10000);
+        m_window->addFiles({m_tree.root});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 20000);
+        // The folder's real clip is bigger than its empty files, so first
+        // of it; the rest keep the folder's order, then the one listed.
+        QCOMPARE(m_window->playlist()->files(), QStringList({clip}) + m_tree.expected + QStringList({listed}));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QCOMPARE(m_window->player()->currentFile(), clip);
+        m_window->player()->stop();   // lets go of the files
+    }
+
     // --- while a folder is still being read (slow drive) -------------------
 
     void movingRowsWhileReadingKeepsTheFolderTogether()
