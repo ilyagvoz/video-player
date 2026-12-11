@@ -74,12 +74,14 @@ in the dialog's file-type list.
   the first new one plays, or, with none new, the first of them in the
   list. `--new-instance` opens a
   separate window.
-- **Every video as large as it fits.** As a video starts, the window takes the
-  largest size with no black bars, as if you pressed Fit. Turn it off with
-  "Fit Every Video Automatically" in the right-click menu: then loading a file
-  never resizes the window, and the picture is scaled to it. The window comes back at the
+- **The window keeps the size you give it.** Loading a file never resizes
+  the window: put it on half the screen, and every video, small or huge, is
+  scaled to fill that window. The window comes back at the
   same size and place the next time the player starts (moved back onto the
-  screen if that monitor is gone).
+  screen if that monitor is gone). If you'd rather have every video as large
+  as it fits, turn on "Fit Every Video Automatically" in the right-click menu
+  (off by default; remembered): then, as a video starts, the window takes the
+  largest size with no black bars, as if you pressed Fit.
 - **One Fit button** (or **W**) resizes the window so the video fills as much
   of the screen as possible with no black bar on any side: the window takes
   the video's exact shape, as large as the screen allows above the taskbar or
