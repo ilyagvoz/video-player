@@ -48,15 +48,6 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # Formats of the format test the app refuses on purpose (it says why).
 # None now: MIDI plays through the app's own synthesizer.
 NOT_OFFERED = set()
-# File types the engines the app ships can't play: offered nowhere (Open
-# dialog, folder reading, "Open with"). Each was played with the Windows
-# build under Wine and on the Mac's libmpv built on Linux; see
-# reports/offered-types.md in the project's files.
-ENGINES_CANT_PLAY = {
-    # raw Dirac: FFmpeg decodes its frames, but mpv (0.37 to 0.42 and later)
-    # gives them no times, drops them all and ends the file at once
-    "drc": "raw Dirac video",
-}
 
 failures = []
 
@@ -77,6 +68,18 @@ def app_extensions():
     text = open(os.path.join(REPO, "src", "playlist", "MediaFiles.cpp"), encoding="utf-8").read()
     block = text[text.index("mediaExtensions()"):text.index("nonMediaExtensions()")]
     return set(re.findall(r'"([a-z0-9-]+)"', block))
+
+
+# File types the engines the app ships can't play: offered nowhere (Open
+# dialog, folder reading, "Open with"). Found on 11 December 2026 by playing
+# a sample of every offered type with the Windows build under Wine
+# (scripts/wine/check-wine.py) and with the Mac's engine pins
+# (packaging/macos/build-libmpv.sh) built on Linux.
+ENGINES_CANT_PLAY = {
+    # raw Dirac: FFmpeg decodes its frames, but mpv (0.37 to 0.42 and later)
+    # gives them no times, drops them all and ends the file at once
+    "drc": "raw Dirac video",
+}
 
 
 # ------------------------------------------------------------------ Windows --
