@@ -762,9 +762,6 @@ private slots:
         QCOMPARE(now.scale, dpr);
     }
 
-    // A very thin strip of video still gets a usable window, one the window
-    // system accepts (Windows refuses windows narrower than its title bar's
-    // buttons); the picture then has bars at the sides.
     // With the playlist open, Fit sizes the picture's part of the window,
     // beside the panel, to the video: the whole picture shows, none of it
     // under the panel, with no bar. (Before, Fit sized the whole window to
@@ -779,11 +776,13 @@ private slots:
         QTest::addColumn<QSize>("start");
         QTest::newRow("4K 16:9, larger than the screen") << "color_3840x2160.mp4" << QSize(3840, 2160) << kUserSize;
         QTest::newRow("2.39:1 film") << "color_1920x804.mp4" << QSize(1920, 804) << kUserSize;
+        QTest::newRow("4:3 PAL DVD with wide pixels") << "color_720x576_43pixels.mp4" << QSize(768, 576) << kUserSize;
         QTest::newRow("portrait phone video") << "color_720x1280.mp4" << QSize(720, 1280) << kUserSize;
         QTest::newRow("tiny 16:9, enlarged") << "color_160x90.mp4" << QSize(160, 90) << kUserSize;
         QTest::newRow("16:9 from a narrow window, half of it panel")
             << "color_3840x2160.mp4" << QSize(3840, 2160) << QSize(420, 300);
         QTest::newRow("2.39:1 from a narrow window") << "color_1920x804.mp4" << QSize(1920, 804) << QSize(420, 300);
+        QTest::newRow("4:3 from a narrow window") << "color_720x576_43pixels.mp4" << QSize(768, 576) << QSize(420, 300);
     }
 
     void fitWithThePlaylistOpen()
@@ -891,6 +890,10 @@ private slots:
         STEP(checkFittedAutomatically(fitted, 2, {3840, 2160}));
         QCOMPARE(m_video->width() + panel->width(), m_window->width());
         QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        STEP(playAlone("color_720x576_43pixels.mp4", {768, 576}));
+        STEP(checkFittedAutomatically(fitted, 3, {768, 576}));
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
     }
 
     // Keep my size with the playlist open: a new file keeps the window, and
@@ -918,6 +921,9 @@ private slots:
         QVERIFY(!isBlack(img.pixel(img.width() / 2, img.height() / 2)));
     }
 
+    // A very thin strip of video still gets a usable window, one the window
+    // system accepts (Windows refuses windows narrower than its title bar's
+    // buttons); the picture then has bars at the sides.
     void fitKeepsAUsableWindowForAStrip()
     {
         STEP(openWindow());
