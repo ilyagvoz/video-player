@@ -1600,8 +1600,9 @@ private slots:
         for (const QAction *a : m_window->actions()) {
             for (const QKeySequence &key : a->shortcuts()) {
                 const int code = key[0].key();
-                if (code >= Qt::Key_MediaPlay && code <= Qt::Key_MediaTogglePlayPause)
-                    continue;   // a keyboard's own media keys
+                if (code == Qt::Key_MediaPlay || code == Qt::Key_MediaPause || code == Qt::Key_MediaPrevious
+                    || code == Qt::Key_MediaNext || code == Qt::Key_MediaTogglePlayPause)
+                    continue;   // a keyboard's own media keys, as the list leaves them out
                 const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
                 QVERIFY2(text.contains(shown), qPrintable(a->text() + QStringLiteral(": ") + shown));
                 ++listed;
