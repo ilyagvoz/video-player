@@ -1457,8 +1457,10 @@ void MainWindow::onScanFiles(const QStringList &files)
         // or broken file): go on with the next one.
         const bool goOn = m_waitingForMore && m_playlist->currentIndex() == firstRow - 1;
         m_playlist->insert(firstRow, files, sortsIn(job.request));
+        const QString ended = m_playlist->current();
+        const double endedAt = m_player->position();
         if (goOn && m_playlist->next())
-            playCurrent();
+            playCurrentAfterEnd(ended, endedAt);
     }
     const int n = int(files.size());
     job.added += n;
@@ -1737,14 +1739,35 @@ void MainWindow::togglePlayPause()
 
 void MainWindow::playNext()
 {
+    showControls();
+    if (movingOnByItself()) {
+        // Pressed as the file ended, while the list was already on its way
+        // to the next one (the file that ended still on screen): this Next
+        // is that same move, not one more. Pressed again now, it is.
+        m_afterEnd = {};
+        return;
+    }
     if (m_playlist->next())
         playCurrent();
-    showControls();
 }
 
 void MainWindow::playPrevious()
 {
     showControls();
+    if (movingOnByItself()) {
+        // Pressed as the file ended, while the list was already on its way
+        // to the next one: meant in the file that ended, at its end. As in
+        // that file below: more than 3 s in, it plays again from its start;
+        // else the file before it, if there is one.
+        const double endedAt = m_afterEnd.fromAt;
+        m_afterEnd = {};
+        if (!m_playlist->previous())
+            return;
+        if (endedAt <= kRestartThreshold)
+            m_playlist->previous();
+        playCurrent();
+        return;
+    }
     const bool loaded = !m_player->isIdle();
     if (listFinished()) {
         // The list has finished on the last file's last frame: Previous
@@ -1778,6 +1801,15 @@ void MainWindow::playPrevious()
 void MainWindow::playPreviousItem()
 {
     showControls();
+    if (movingOnByItself()) {
+        // Meant in the file that just ended: the item before that one. With
+        // none, the list goes on as it was.
+        m_afterEnd = {};
+        const int ended = m_playlist->currentIndex() - 1;
+        if (ended > 0 && m_playlist->setCurrentIndex(ended - 1))
+            playCurrent();
+        return;
+    }
     if (m_playlist->previous())
         playCurrent();
 }
@@ -2099,6 +2131,9 @@ void MainWindow::playCurrent()
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    // Whatever asks for a file now, it is not the list moving on by itself
+    // (playCurrentAfterEnd() says so again after this).
+    m_afterEnd = {};
     // A check on the file before is of no use now.
     ++m_goneCheck;
     m_goneCheckPath.clear();
@@ -2129,10 +2164,33 @@ void MainWindow::playCurrent()
     updateNowPlaying();
 }
 
+void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
+{
+    playCurrent();
+    if (!m_loadPending)
+        return;   // nothing was asked for
+    m_afterEnd = {m_playlist->current(), ended, endedAt};
+}
+
+bool MainWindow::movingOnByItself() const
+{
+    // Until the file it moved on to has loaded: from then on its own name
+    // and, a moment later, its picture show, and a press is meant in it.
+    // Only while that file is still the one asked for, and the one that
+    // ended is still right before it.
+    if (m_afterEnd.to.isEmpty() || !m_loadPending)
+        return false;
+    const int row = m_playlist->currentIndex();
+    return m_playlist->current() == m_afterEnd.to && m_player->requestedFile() == m_afterEnd.to
+           && row > 0 && m_playlist->fileAt(row - 1) == m_afterEnd.from;
+}
+
 void MainWindow::advanceOrFinish()
 {
+    const QString ended = m_playlist->current();
+    const double endedAt = m_player->position();
     if (m_playlist->next()) {
-        playCurrent();
+        playCurrentAfterEnd(ended, endedAt);
         return;
     }
     if (isReadingFolders()) {
