@@ -102,6 +102,12 @@ as the app's --mpv-option, make it misbehave:
     length. Must pass.
   - with stand-in-stall=3 and stand-in-stop=0.05: slow to open, then stops
     0.05 s into the file. Must fail: the stall before is no playing time.
+    The file stays at 0 s until it shows its first position. (It started
+    at the request after the stall, and on a busy machine it reached its
+    end before the next round asked for the position: with none seen, the
+    case failed for the stall instead, 2 runs in 120 at 12 self-tests at
+    once.) Its twin adds stand-in-answer-delay=0.1, a round of answers
+    longer than the 0.05 s it plays, and must fail the same way.
   - with stand-in-stall=3,0,0,3 and stand-in-stop=0.05: slow to open, then
     stuck 3 s on the request that first sees a position (the fourth: the
     first round asks for the position, then the sound decoder twice), then
@@ -155,6 +161,9 @@ answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered be
 # slow round trip).
 answer_delay = float(opts.get("stand-in-answer-delay", 0))
 decoder_read = False    # its sound decoder was asked for, and answered
+# With stand-in-no-pos and stand-in-stop, the file stays at 0 s until its
+# first position is shown, so it can't reach its end before that.
+opening = "stand-in-no-pos" in opts and "stand-in-stop" in opts
 paused_at = None
 paused_for = 0.0
 # The clock stands still until the stall after the answered requests: the
@@ -244,6 +253,8 @@ while True:
             continue
     if started is None:
         started = time.monotonic()
+        if opening:
+            held_at = started
     if answer_delay and "stand-in-stall-after" not in opts:
         time.sleep(answer_delay)
     if "stand-in-garble" in opts:
@@ -271,6 +282,11 @@ while True:
             paused_at = None
     if cmd[:2] == ["get_property", "audio-codec-name"] and "data" in reply:
         decoder_read = True
+    if opening and cmd[:2] == ["get_property", "time-pos"] and "data" in reply:
+        opening = False   # the file plays on from the position shown
+        if held_at is not None:
+            paused_for += time.monotonic() - held_at
+            held_at = None
     send(json.dumps(reply).encode() + b"\n")
 '''
 
@@ -342,6 +358,8 @@ def main():
                  "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
                  "slow-open-lag": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-lag=0.5"], 30.0),
                  "slow-open-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-stop=0.05"], 30.0),
+                 "slow-open-slow-answers-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-answer-delay=0.1",
+                                                  "stand-in-stop=0.05"], 30.0),
                  "slow-open-3s-stall-stop": (["stand-in-no-pos=1", "stand-in-stall=3,0,0,3",
                                               "stand-in-stop=0.05"], 30.0),
                  "no-pos-stall": (["stand-in-no-pos=999", "stand-in-stall=3"], 30.0),
@@ -441,6 +459,11 @@ def main():
 
         r = res["slow-open-stop"]
         expect("... but one that then stops 0.05 s into the file fails: the stall before is no playing time",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
+
+        r = res["slow-open-slow-answers-stop"]
+        expect("... also when each answer takes 0.1 s (as on a busy machine), longer in all than the 0.05 s "
+               "it plays: it still shows a position before it stops",
                not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
 
         r = res["slow-open-3s-stall-stop"]
