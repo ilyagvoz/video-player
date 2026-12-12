@@ -43,6 +43,26 @@ as the app's --mpv-option, make it misbehave:
   still queued (up to 0.75 s of a 1 s WavPack clip): once that much of the
   file is left, it answers nothing more, plays it out and quits. Must pass:
   the file played to its end, though the last position seen is short of it.
+  With stand-in-drain-answer it then answers that request with "property
+  unavailable" before it quits, as mpv does at the end of TTA and WavPack
+  files (the request is answered after 0.99 s or 0.56 s). Must pass too.
+- stand-in-stall=0,1 with stand-in-stop=0.4: answers its first request
+  (the first position) at once, then nothing for 1 s (standing still),
+  then stops 0.4 s into the file. Must fail: a later stall is no playing
+  time either. (It passed while only the first answer's stall was taken
+  out of the playing time: under the stall budget, it came to 1.43 s.)
+  Played on its own after the batch, as the plain 0.4 s stop is. Its
+  sibling, stand-in-stall-after=3 with stand-in-stall=2.3 and
+  stand-in-stop=0.05: answers its first round (the file held at 0 s),
+  then nothing for 2.3 s on the next position request, then stops 0.05 s
+  in. Must fail too (it came to 2.36 s). A player that stands still and
+  then quits before it shows a position again can't be told from mpv
+  playing out the end of a file (below), and passes, as long as it stays
+  under the stall budget.
+- stand-in-stall=0,0.5 with stand-in-stall-plays, stand-in-drain=0.3 and
+  stand-in-drain-answer: answers nothing for 0.5 s while it plays on (its
+  position moves on across the stall), then plays out the end as above.
+  Must pass: a stall counts only as far as the position doesn't cover it.
 - stand-in-stall=4.9, stand-in-stall=3,3 (one stall on each of two
   requests) or stand-in-stall=1.5,1.5,1.5, with stand-in-stop=0.05:
   shorter stalls, each under the 5 s that marks a slow answer, the later
@@ -186,6 +206,10 @@ while True:
     if "stand-in-drain" in opts and started is not None \
             and position() >= DURATION - float(opts["stand-in-drain"]):
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
+        if "stand-in-drain-answer" in opts:
+            # As mpv does: once its queue has played out, it answers, but
+            # the file is gone, and the app quits.
+            send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"}).encode() + b"\n")
         continue
     if stalls and answer_first > 0:
         answer_first -= 1
@@ -201,7 +225,7 @@ while True:
         # core is stuck), so the stall is no playing time.
         took = stalls.pop(0)
         time.sleep(took)
-        if started is not None and paused_at is None:
+        if started is not None and paused_at is None and "stand-in-stall-plays" not in opts:
             paused_for += took
         if "stand-in-no-reply" in opts:
             # Never answers this request: plays on to its end and quits.
@@ -278,7 +302,8 @@ def main():
                     f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
                     f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')} "
                     f"(before playing {r.get('stuck_before_playing')}), "
-                    f"waits {r.get('long_waits')}")
+                    f"waits {r.get('long_waits')}, playing time {r.get('playing_time')} "
+                    f"(less {r.get('frozen')} s standing still)")
 
         # Every case plays at once in this process, each app's player on a
         # socket of its own: the path came from a hash of the case's name,
@@ -292,7 +317,6 @@ def main():
         cases = {"plays": ([], 30.0),
                  "stall": (["stand-in-stall=11"], 30.0),
                  "hang": (["stand-in-hang"], 4.0),
-                 "slow-first-answer-stop": (["stand-in-stall=1", "stand-in-stop=0.4"], 30.0),
                  "stall-stop": (["stand-in-stall=11", "stand-in-stop=0.05"], 30.0),
                  "6s-stall-stop": (["stand-in-stall=6", "stand-in-stop=0.05"], 30.0),
                  "4.9s-stall-stop": (["stand-in-stall=4.9", "stand-in-stop=0.05"], 30.0),
@@ -310,6 +334,11 @@ def main():
                                               "stand-in-stop=0.05"], 30.0),
                  "no-pos-stall": (["stand-in-no-pos=999", "stand-in-stall=3"], 30.0),
                  "drain": (["stand-in-drain=0.75"], 30.0),
+                 "later-2.3s-stall-stop": (["stand-in-stall-after=3", "stand-in-stall=2.3",
+                                            "stand-in-stop=0.05"], 30.0),
+                 "drain-answered": (["stand-in-drain=0.75", "stand-in-drain-answer"], 30.0),
+                 "stall-plays-drain-answered": (["stand-in-stall=0,0.5", "stand-in-stall-plays",
+                                                 "stand-in-drain=0.3", "stand-in-drain-answer"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
@@ -322,8 +351,13 @@ def main():
         # the batch, among 19 watches and the start of 19 stand-ins, on 2
         # cores with 4 CPU hogs and 12 self-tests at once, that look came
         # up to 0.37 s late, and the case passed once in 120 runs; on its
-        # own after the batch, at most 0.04 s in 360.
+        # own after the batch, at most 0.04 s in 360. So do the two others
+        # that stop at 0.4 s after a stall: their margin is the same, and with
+        # 24 watches in the batch the first of them passed 2 times in 120
+        # (playing time 0.76 and 1.1).
         res["stop"] = play("stop", ["stand-in-stop=0.4"])
+        res["slow-first-answer-stop"] = play("slow-first-answer-stop", ["stand-in-stall=1", "stand-in-stop=0.4"])
+        res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
@@ -409,6 +443,28 @@ def main():
         r = res["drain"]
         expect("a player that plays out the last 0.75 s without answering, and quits, passes",
                r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["later-1s-stall-stop"]
+        expect("a player that answers its first request, then nothing for 1 s (standing still), then stops "
+               "0.4 s into a 1 s file and says it ended, fails: a later stall is no playing time either",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("frozen", 0) >= 0.8, show(r))
+
+        r = res["later-2.3s-stall-stop"]
+        expect("... and so does one stuck 2.3 s (under the stall budget) on a later position request, "
+               "that then stops 0.05 s in",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("frozen", 0) >= 2.1, show(r))
+
+        r = res["drain-answered"]
+        expect("a player that plays out the last 0.75 s, then answers that the file is gone, and quits, "
+               "passes (as mpv does at the end of TTA and WavPack files)",
+               r["passed"] and r["played"] < 0.75 and r.get("frozen") == 0, show(r))
+
+        r = res["stall-plays-drain-answered"]
+        expect("a player that answers nothing for 0.5 s while it plays on (its position moves on across it), "
+               "then plays out the end that way, passes: only a stall the position doesn't cover counts",
+               r["passed"] and r["played"] < 0.75 and r.get("frozen", 1) < 0.1, show(r))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",
