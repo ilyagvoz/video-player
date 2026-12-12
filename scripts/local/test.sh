@@ -31,7 +31,7 @@ for arg in "$@"; do
 done
 
 lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_matroska_start tst_single_instance
-      tst_startup_trace tst_cloud_files tst_open_size)
+      tst_startup_trace tst_cloud_files tst_open_size tst_no_opengl)
 
 if [[ ! -f $build/CMakeCache.txt ]]; then
     options=(-G Ninja -DCMAKE_BUILD_TYPE=Debug -DVP_UI_TESTS=ON)
@@ -105,7 +105,7 @@ run_one() {
     [[ $t == *:* ]] && run+=("${t#*:}")
     # tst_cloud_files and tst_open_size show the window: offscreen on a Mac
     # only (tests/CMakeLists.txt, WINDOW).
-    local offscreen='tst_player|tst_keep_awake'
+    local offscreen='tst_player|tst_keep_awake|tst_no_opengl'
     [[ $(uname) == Darwin ]] && offscreen+='|tst_cloud_files|tst_open_size'
     if [[ $name =~ ^($offscreen)$ ]]; then
         export QT_QPA_PLATFORM=offscreen
@@ -202,7 +202,7 @@ else
     # shows while any named one runs.
     for t in ${only[@]+"${only[@]}"}; do
         case ${t%%:*} in
-            tst_player|tst_keep_awake|tst_cloud_files|tst_open_size) ;;
+            tst_player|tst_keep_awake|tst_cloud_files|tst_open_size|tst_no_opengl) ;;
             *) hands_off; break ;;
         esac
     done

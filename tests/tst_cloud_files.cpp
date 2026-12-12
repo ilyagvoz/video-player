@@ -4,9 +4,9 @@
 // meanwhile plays at once, and the file plays once it has come.
 //
 // Which files are "in the cloud" is made up here (cloudfiles::setForTest()),
-// so this runs on every system and downloads nothing. No display needed: the
-// window is told that it can't show video, so the files play their sound
-// alone, into nowhere (ao=null).
+// so this runs on every system and downloads nothing. No display needed on
+// a Mac: offscreen there Qt has no OpenGL, the window says it can't show
+// video, and the files play their sound alone. Sound goes nowhere (ao=null).
 
 #include "OwnSettings.h"
 #include "player/CloudFiles.h"
@@ -171,10 +171,10 @@ private:
         QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         auto *video = m_window->findChild<MpvVideoWidget *>();
         QVERIFY(video);
-        if (!video->isReady() && !video->hasFailed())
-            emit video->failed(QStringLiteral("no display"));
-        // Straight into the list: the window takes no files before its video
-        // surface is up, and here it never is.
+        // Under a display (Linux) the picture comes up; offscreen (a Mac)
+        // Qt can't start OpenGL, and the video widget says so itself.
+        QTRY_VERIFY_WITH_TIMEOUT(video->isReady() || video->hasFailed(), 10000);
+        // Straight into the list, as a double-click in it plays a file.
         m_window->playlist()->insert(0, files);
         pick(0);
         if (waitForFirst)
