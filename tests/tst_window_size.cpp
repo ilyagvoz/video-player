@@ -365,7 +365,7 @@ QString describe(const QRect &r)
     return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
 }
 
-QString describeFrame(const QMargins &m)
+[[maybe_unused]] QString describeFrame(const QMargins &m)   // the openbox tests only (not on a Mac)
 {
     return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
 }

@@ -3310,6 +3310,17 @@ private slots:
         m_window->showControls();
         QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() * 3 / 4, seek->height() / 2));
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 19 && player->position() < 26, 5000);
+
+        // A report of the old place already waiting to be read when the
+        // click comes, as mpv's often is on a busy computer: the click still
+        // takes the playback where it points (from #294).
+        const double before = player->position();
+        QMetaObject::invokeMethod(player, [player, before] { emit player->positionChanged(before); },
+                                  Qt::QueuedConnection);
+        QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() / 4, seek->height() / 2));
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 4 && player->position() < 11,
+                                  qPrintable(QStringLiteral("at %1 s, from %2 s").arg(player->position()).arg(before)),
+                                  5000);
     }
 
     // FFmpeg can't seek in some formats (raw H.264 and HEVC, Flash .swf,

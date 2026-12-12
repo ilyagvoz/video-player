@@ -40,7 +40,7 @@ namespace {
 /// 25,000, past what a bare listing of the folder costs it, as a share of
 /// the time the same thread takes, right after, to sort the same names with
 /// naturalLess() alone (firstFileOfAHugeFolderCostsLittleWork()).
-constexpr double kHugeFolderFirstFileCpuShare = 1.0;
+[[maybe_unused]] constexpr double kHugeFolderFirstFileCpuShare = 1.0;
 
 /// Creates an empty file (and its folders) under `root`.
 void touch(const QString &root, const QString &relative)
