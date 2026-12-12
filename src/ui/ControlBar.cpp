@@ -320,6 +320,13 @@ void ControlBar::setPosition(double seconds)
 {
     if (m_seek->isSliderDown())
         return;   // the user is scrubbing: don't fight the pointer
+    // Nor while the bar's own seek is on its way (the actionTriggered
+    // handler): a report of the old place that was already waiting to be
+    // read put the handle back there first, and the click's seek went to
+    // where it already was. That happens when the press and the let go come
+    // in one go (a busy computer, a quick click; tests click so).
+    if (m_actionSeekQueued)
+        return;
     m_position = std::isfinite(seconds) && seconds > 0 ? seconds : 0.0;
     const QSignalBlocker block(m_seek);
     m_seek->setValue(int(std::min(m_position * 1000.0, 2.0e9)));

@@ -1494,8 +1494,12 @@ private slots:
         // Qt calls it minimized at once; macOS takes it there (the window no
         // longer exposed) as its animation ends, and a window brought back
         // before then goes to the Dock all the same (macOS 26).
+        // On a bare X display (Linux CI's) nothing takes a window off the
+        // screen: minimized is the window manager's to do, and there is
+        // none. Qt calls it minimized all the same, and it stays in view.
+        const bool leavesTheScreen = QGuiApplication::platformName() != QLatin1String("xcb") || windowManagerRuns();
         item("&Window", "Minimize")->trigger();
-        QTRY_VERIFY(m_window->isMinimized() && !m_window->windowHandle()->isExposed());
+        QTRY_VERIFY(m_window->isMinimized() && (!leavesTheScreen || !m_window->windowHandle()->isExposed()));
         m_window->showNormal();
         QTRY_VERIFY(!m_window->isMinimized() && m_window->windowHandle()->isExposed());
         // But not out of full screen, where macOS offers no minimising.
@@ -3241,6 +3245,18 @@ private slots:
         m_window->showControls();
         QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() * 3 / 4, seek->height() / 2));
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 19 && player->position() < 26, 5000);
+
+        // A report of the old place already waiting to be read when the
+        // click comes, as mpv's often is on a busy computer (CI: the click's
+        // seek went back to where it was, once in a whole run): the click
+        // still takes the playback where it points.
+        const double before = player->position();
+        QMetaObject::invokeMethod(player, [player, before] { emit player->positionChanged(before); },
+                                  Qt::QueuedConnection);
+        QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() / 4, seek->height() / 2));
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 4 && player->position() < 11,
+                                  qPrintable(QStringLiteral("at %1 s, from %2 s").arg(player->position()).arg(before)),
+                                  5000);
     }
 
     // FFmpeg can't seek in some formats (raw H.264 and HEVC, Flash .swf,

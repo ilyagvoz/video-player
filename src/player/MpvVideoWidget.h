@@ -44,6 +44,13 @@ public:
     QSize sizeHint() const override { return {960, 540}; }
     QSize minimumSizeHint() const override { return {160, 90}; }
 
+    /// For tests: the widgets never start mpv's renderer, as where Qt can
+    /// make them no OpenGL context (its offscreen platform): no picture, and
+    /// neither ready() nor failed() comes. For the tests of the window with
+    /// no picture that run on a virtual X display, which has OpenGL (Linux:
+    /// tests/CMakeLists.txt, tst_cloud_files).
+    static void setNoRendererForTest(bool none);
+
 signals:
     void ready();
     /// No picture can be shown: OpenGL is missing or too old. Sound still

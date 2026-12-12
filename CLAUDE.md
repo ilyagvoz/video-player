@@ -47,7 +47,10 @@ What to name for the area:
   do: put files in the list with `playlist()->insert()` and `playRow()`
   (`openFiles()` waits for a picture that never comes offscreen), and stand
   in for what can't be had there with the `setForTest()` seams
-  (`cloudfiles`, `videoprobe`).
+  (`cloudfiles`, `videoprobe`). On Linux, Qt 6.4 (CI's) crashes drawing
+  such a window offscreen, so there they run on a virtual display
+  (`vp_add_test(name WINDOW)`) with `MpvVideoWidget::setNoRendererForTest(true)`
+  keeping the picture away as offscreen: a new test of this kind calls it too.
 
 # On a Mac
 

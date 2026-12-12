@@ -104,7 +104,16 @@ run_one() {
     local run=("$build/bin/$name") launcher=()
     [[ $t == *:* ]] && run+=("${t#*:}")
     case $name in
-        tst_player|tst_keep_awake|tst_cloud_files|tst_open_size) export QT_QPA_PLATFORM=offscreen ;;
+        tst_player|tst_keep_awake) export QT_QPA_PLATFORM=offscreen ;;
+        # The window with no picture: offscreen, but on Linux on a display
+        # (Qt 6.4 crashes drawing it offscreen: tests/CMakeLists.txt).
+        tst_cloud_files|tst_open_size)
+            if [[ $(uname) == Linux ]]; then
+                unset QT_QPA_PLATFORM
+                launcher=(tests/tools/with-xvfb.sh)
+            else
+                export QT_QPA_PLATFORM=offscreen
+            fi ;;
         *)  unset QT_QPA_PLATFORM
             [[ $(uname) == Linux ]] && launcher=(tests/tools/with-xvfb.sh) ;;
     esac

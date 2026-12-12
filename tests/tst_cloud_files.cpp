@@ -6,7 +6,10 @@
 // Which files are "in the cloud" is made up here (cloudfiles::setForTest()),
 // so this runs on every system and downloads nothing. No display needed: the
 // window is told that it can't show video, so the files play their sound
-// alone, into nowhere (ao=null).
+// alone, into nowhere (ao=null). On Linux it runs on a virtual X display all
+// the same, with the video's renderer kept off as offscreen
+// (MpvVideoWidget::setNoRendererForTest()): Qt 6.4, Linux CI's, crashes
+// drawing such a window offscreen (tests/CMakeLists.txt).
 
 #include "OwnSettings.h"
 #include "player/CloudFiles.h"
@@ -37,7 +40,11 @@ class TestCloudFiles : public QObject
 {
     Q_OBJECT
 private slots:
-    void initTestCase() { ownsettings::use(QStringLiteral("tst_cloud_files")); }
+    void initTestCase()
+    {
+        ownsettings::use(QStringLiteral("tst_cloud_files"));
+        MpvVideoWidget::setNoRendererForTest(true);   // as offscreen, also on a display
+    }
     void cleanupTestCase() { ownsettings::remove(); }
 
     void init()

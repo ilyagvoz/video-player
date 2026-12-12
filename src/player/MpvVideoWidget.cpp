@@ -21,7 +21,14 @@ void *getProcAddress(void * /*ctx*/, const char *name)
     return reinterpret_cast<void *>(glctx->getProcAddress(QByteArray(name)));
 }
 
+bool g_noRendererForTest = false;
+
 } // namespace
+
+void MpvVideoWidget::setNoRendererForTest(bool none)
+{
+    g_noRendererForTest = none;
+}
 
 MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     : QOpenGLWidget(parent)
@@ -61,6 +68,8 @@ void MpvVideoWidget::initializeGL()
     // initializeGL runs again if Qt recreates the GL context (e.g. after the
     // widget moves to another top-level window); free the old one first.
     destroyRenderContext();
+    if (g_noRendererForTest)
+        return;   // as if Qt had made no context: no call here at all
     startuptrace::mark("OpenGL ready");
 
     // On an OpenGL that draws on the CPU (no GPU driver, a virtual machine,

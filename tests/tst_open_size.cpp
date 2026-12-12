@@ -5,9 +5,13 @@
 // shows the picture at: turned, its pixels made square, its clean aperture
 // cut out, as the automatic Fit will see it once the video plays.
 //
-// No display needed: the window is never drawn into (offscreen).
+// No display needed: the window is never drawn into (offscreen). On Linux
+// it runs on a virtual X display all the same, with no picture either
+// (MpvVideoWidget::setNoRendererForTest()): Qt 6.4, Linux CI's, crashes
+// drawing such a window offscreen (tests/CMakeLists.txt).
 
 #include "OwnSettings.h"
+#include "player/MpvVideoWidget.h"
 #include "player/VideoProbe.h"
 #include "sizing/WindowSizing.h"
 #include "player/MpvPlayer.h"
@@ -33,7 +37,11 @@ class TestOpenSize : public QObject
 {
     Q_OBJECT
 private slots:
-    void initTestCase() { ownsettings::use(QStringLiteral("tst_open_size")); }
+    void initTestCase()
+    {
+        ownsettings::use(QStringLiteral("tst_open_size"));
+        MpvVideoWidget::setNoRendererForTest(true);   // as offscreen, also on a display
+    }
     void cleanupTestCase() { ownsettings::remove(); }
     void cleanup()
     {
