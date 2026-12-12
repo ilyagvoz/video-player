@@ -110,7 +110,9 @@ ANSWER_FLOOR = 0.1
 # stall before that adds nothing to the playing time, so a file that is
 # slow to open, then plays, can't fail for it. On 2 cores with two CPU hogs and six lanes, the most of any audio
 # file was 0.89 s (TTA, one 0.99 s answer; WavPack 0.43 s; every other file
-# under 0.1 s): 2.5 s leaves room for slower machines.
+# under 0.1 s): 2.5 s leaves room for slower machines. (TTA's and
+# WavPack's waits are mpv playing out the end of the file; answered waits
+# before that are also taken out of the playing time: see frozen_time.)
 STALL_BUDGET = 2.5
 
 
@@ -134,6 +136,7 @@ class MpvIpc:
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
         self.long_waits = []  # each wait longer than ANSWER_FLOOR, in seconds
+        self.answered_stalls = []  # (asked, answered) of each answered one of those
         self.f = None
         self.sock = None
         if IS_WINDOWS:
@@ -258,7 +261,10 @@ class MpvIpc:
                     self.events.append(msg)
                     continue
                 if msg.get("request_id") == rid:
-                    self._waited(time.monotonic() - asked)
+                    answered = time.monotonic()
+                    self._waited(answered - asked)
+                    if answered - asked > ANSWER_FLOOR:
+                        self.answered_stalls.append((asked, answered))
                     return msg
         except (OSError, ValueError) as e:
             raise IpcError(str(e))
@@ -390,6 +396,46 @@ def ipc_path_for(name):
     return os.path.join(tmp, f"vpf-{os.getpid()}-{next(_IPC_NUMBERS)}.sock")
 
 
+def frozen_time(ipc, positions, since, at):
+    """Seconds within the playing time (from `since`, where the position
+    was `at`) that the player stood still: of each answered request that
+    took longer than ANSWER_FLOOR, the time beyond that, less how far the
+    position moved on across it.
+
+    A player stuck there stands still (mpv plays on only what it had
+    queued), so the time that passed is no playing time. Without this, a
+    player that answered once, then nothing for 2.3 s, then played 0.05 s
+    of a 1 s file and said it ended, passed (playing time 2.36), and so did
+    one stuck 1 s that stopped at 0.4 s (1.43): stalls under STALL_BUDGET
+    counted as playing. The first answer's own stall is not in it: the
+    playing time starts at that answer.
+
+    The position read first after the stall shows how far the file moved
+    on across it; a player that really played through a stall is not
+    charged. A stall with no position read after it is the end of the
+    file: mpv plays out its queue there, answering nothing until that is
+    done, then says the file is gone ("property unavailable" for time-pos),
+    and the app quits. On 2 busy cores with six lanes, every real audio
+    file whose position stops short ended that way (TTA's stall 0.99 s,
+    WavPack's 0.56 s), and no real file stalled anywhere else. It counts
+    as playing, as a request still unanswered at the quit does; the stall
+    budget bounds both (STALL_BUDGET). So a player that stands still, then
+    quits before it shows a position again, can't be told from it.
+    """
+    frozen = 0.0
+    if ipc is None:
+        return frozen
+    for asked, answered in ipc.answered_stalls:
+        if asked < since:
+            continue   # before the playing time (the first answer's stall)
+        after = [p for t, p in positions if t >= answered]
+        if not after:
+            continue   # the end of the file, played out
+        moved = after[0] - max((p for t, p in positions if t <= asked), default=at)
+        frozen += max(0.0, answered - asked - ANSWER_FLOOR - max(0.0, moved))
+    return frozen
+
+
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
@@ -445,6 +491,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
         ipc = None
         first_pos = None      # (when asked, position): the first position seen
+        positions = []        # (when answered, position) of every position seen
         stuck_at_round = 0.0  # ipc.stuck at the start of this round of requests
         stuck_before = 0.0    # ipc.stuck before the playing time began (see STALL_BUDGET)
         paused = 0.0          # seconds this script held the clip paused
@@ -487,6 +534,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 pos_asked = time.monotonic()
                 pos = ipc.get("time-pos")
                 if isinstance(pos, (int, float)):
+                    positions.append((time.monotonic(), float(pos)))
                     r["played"] = max(r["played"], float(pos))
                     if first_pos is None:
                         # Where the playing time starts: when the player
@@ -619,8 +667,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # Past that, a busy machine makes this larger (the quit, and a late
         # look at the closed connection, count too); a player that stops
         # early, even one that says it reached the end, makes it small.
+        # A later stall is no playing time either, unless the position
+        # shows that the file played on through it (see frozen_time).
         since, at = first_pos if first_pos else (start, 0.0)
-        r["playing_time"] = round(at + (ended_at - since) - paused, 2)
+        r["frozen"] = round(frozen_time(ipc, positions, since, at), 2) if first_pos else 0.0
+        r["playing_time"] = round(at + (ended_at - since) - paused - r["frozen"], 2)
     if window_asked is not None:
         # The app writes the file (atomically, by rename) before it quits.
         while not os.path.exists(window_png) and time.monotonic() - window_asked < 5:
@@ -703,7 +754,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     elif r.get("playing_time", 0.0) < limit:
         r["problems"].append(
             f"ended too soon: mpv reported the end after at most {r.get('playing_time', 0.0):.2f} s "
-            f"of playing, for {clip['duration']:.1f} s of the clip (seen up to {r['played']:.2f} s)")
+            f"of playing, for {clip['duration']:.1f} s of the clip (seen up to {r['played']:.2f} s"
+            + (f"; its player stood still for {r['frozen']:.2f} s more" if r.get("frozen") else "") + ")")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
     if clip.get("cut_short"):
