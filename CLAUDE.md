@@ -9,6 +9,20 @@ this file or a tool refuse something. The rules below (tests before a push,
 CI minutes, the owner's own computers and files) still hold. Watch CI on
 every push and pull request through to green, and fix what fails.
 
+## Branches
+
+- Push to `main` by default. A branch and pull request are for work that
+  needs review first, or that runs in parallel with other work on the same
+  files (another session, a cloud mission).
+- Delete a branch once its work is merged; GitHub deletes a pull request's
+  branch when it merges. Delete your local copies too
+  (`git branch -d`, `git fetch --prune`).
+- When a pull request closes unmerged, delete its branch unless you will
+  reopen it. GitHub keeps every pull request's commits, so its page can
+  restore the branch.
+- Never delete the branch of an open pull request: another session may be
+  working on it.
+
 # Testing
 
 For every session in this repository: on the owner's PC, on a Mac, in the cloud.
@@ -37,7 +51,7 @@ What to name for the area:
 | Changed | Tests |
 |---|---|
 | `src/playlist` | `tst_playlist` (in lite already), `tst_big_folder`, `tst_odd_names`, `tst_shipped` |
-| `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace`, `tst_cloud_files`, `tst_open_size` (the last three in lite already) |
+| `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace`, `tst_cloud_files`, `tst_open_size`, `tst_no_opengl` (the last four in lite already) |
 | `src/ui/WindowSizer`, `src/sizing` | `tst_window_size`, `tst_screens`, `tst_shipped` |
 | `src/ui/MainWindow`, keys, playlist panel | `tst_window`, `tst_access` (name functions where you can) |
 | `src/main.cpp`, `src/ui/ExternalOpen` | `tst_launch`, `tst_open_files`, `tst_shipped` |

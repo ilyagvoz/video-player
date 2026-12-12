@@ -10,6 +10,7 @@
 #include <QMetaObject>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QResizeEvent>
 
 namespace {
 
@@ -149,6 +150,47 @@ void MpvVideoWidget::paintGL()
         f->glClearColor(0.f, 0.f, 0.f, 1.f);
         f->glClear(GL_COLOR_BUFFER_BIT);
     }
+}
+
+// QOpenGLWidget starts its OpenGL context when it is shown: on its first
+// resize to a size that isn't empty, and again on each paint until that
+// works. Only once it does does it call initializeGL(); if it can't (no
+// OpenGL driver, a broken one, or a window drawn with another graphics API)
+// it prints "QOpenGLWidget: Failed to create context" and tells nobody. With
+// no word from here, MainWindow would hold the files opened meanwhile for
+// ever, and nothing would play. So right after each of those tries, a
+// widget whose context still isn't valid reports that no picture can be
+// shown, as when mpv refuses the context (initializeGL()).
+void MpvVideoWidget::resizeEvent(QResizeEvent *event)
+{
+    QOpenGLWidget::resizeEvent(event);
+    if (!event->size().isEmpty())   // an empty size isn't tried
+        failIfNoContext();
+}
+
+void MpvVideoWidget::paintEvent(QPaintEvent *event)
+{
+    QOpenGLWidget::paintEvent(event);
+    failIfNoContext();
+}
+
+void MpvVideoWidget::failIfNoContext()
+{
+    if (m_failed || isValid())
+        return;
+    // Reported from the event loop, not from inside the resize or paint
+    // (one comes in the middle of the window's show()): MainWindow then
+    // starts the files it held. Until then hasFailed() stays false, so a
+    // file opened meanwhile waits with them, for vid=no to be set first.
+    // (Tries again before then queue reports of their own: the first one
+    // reports, the rest find it done.)
+    QMetaObject::invokeMethod(this, [this] {
+        if (m_failed || isValid())
+            return;   // reported already, or a later paint started it after all
+        m_failed = true;
+        qWarning("No OpenGL context for the video: no picture can be shown");
+        emit failed(tr("OpenGL could not be started"));
+    }, Qt::QueuedConnection);
 }
 
 // Note: freeing the render context while a file plays makes mpv drop that

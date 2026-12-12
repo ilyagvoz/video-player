@@ -7,9 +7,9 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 111
-   sample files, 1–2 seconds each (about 20 MB in all), plus on CI one of
-   every other type the app offers (69 more, below), and copies 10
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 124
+   sample files, 1–2 seconds each (about 23 MB in all), plus on CI one of
+   every other type the app offers (80 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
    `samples/README.md`): video in many containers and codecs, audio-only
    files, and the rarer and damaged files that commonly trip players up (see
@@ -180,6 +180,17 @@ small, so they add about 45 s to the run):
 | Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4; raw Dirac / VC-2 (.drc, 30 fps; FFmpeg stamps its pictures with wrong times, so the app plays them at its header's rate) |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
 
+What people's own disks hold (types the app already offered, with the
+codecs real files of those types carry; added 12 December 2026, 1 s each,
+about 8 s of the run):
+
+| Video | Audio-only |
+|---|---|
+| SD camcorder .MOD (JVC Everio, Panasonic, Canon: MPEG-2 program stream, 16:9, AC-3; the same type name as tracker music, which libmpv tells apart by its content) | Telegram voice message (Opus mono in .ogg) |
+| DVD rip: XviD with AC-3 5.1 in AVI | Voice recorder WAV (IMA ADPCM), recorded phone call WAV (G.711 A-law) |
+| Lossless capture in AVI: Ut Video (OBS, Bandicam), Huffyuv (VirtualDub) | RF64 WAV (field recorders, takes over 4 GB) |
+| Windows 95 CD-ROM AVI (Microsoft Video 1, 8-bit PCM), 1990s Mac QuickTime (Sorenson Video 1, IMA ADPCM) | Songs with their album cover inside: MP3 (ID3v2 picture), M4A (iTunes), FLAC (picture block) |
+
 Newest formats (what cameras, phones and streaming use today; 1 s each,
 about 15 s of the run):
 
@@ -193,9 +204,9 @@ about 15 s of the run):
 | HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
 
 Every other file type the app offers (`offered_clips.py`, made only with
-`--offered`, as the Linux CI check does; 1–2 s each, 69 files, about 25 s of
+`--offered`, as the Linux CI check does; 1–2 s each, 80 files, about 30 s of
 the run): the Open dialog and folder reading take every type in
-`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 117, and the list
+`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 127, and the list
 above samples only some of them. So a type the app offers but no engine
 plays fails here, as raw Dirac (.drc) would have (it was offered until
 11 December 2026: mpv drops all its frames). With `--offered`, or alone as
@@ -210,17 +221,22 @@ fails if an offered type has no sample and isn't named in `NO_SAMPLE` there.
 | Transport streams: .m2t .mts .tts .tod .trp | AMR-NB (.amr, made with sox) |
 | Raw streams, no sound: .h264 .h265 .hevc .m1v .m2v .mp2v .mpv .mp4v .mjpeg .mjpg .y4m, IVF (.ivf .vp8 .vp9), AV1 OBU (.obu .av1), id RoQ (.roq) | Musepack SV8 (.mpc .mpp .mp+, made with mpcenc: Ubuntu's tools no longer write the SV7 of old .mp+ files) |
 | NUT (.nut), plain Ogg under .ogm (no OGM stream headers), RealMedia under .rmvb (RealVideo 2) | MIDI under .midi .kar, RIFF MIDI (.rmi); tracker music .xm .s3m .it (written byte by byte) |
+| Security cameras and dashcams: Dahua DVR export (.dav: H.264 and A-law, written byte by byte), raw H.264 and HEVC as .264 and .265 | AMR-WB (.awb, Android's wideband voice recordings; ready-made, as no FFmpeg here encodes it) |
+| HDTV recorders' and capture cards' .tp (MPEG-TS), broadcast servers' GXF (.gxf) | Broadcast Wave (.bwf, with its bext chunk) |
+| Nullsoft video (.nsv, Winamp: written byte by byte, VP8 and MP3; real files hold VP3 or VP6, which FFmpeg can't make) | Game music: CRI ADX (.adx), Nintendo AST (.ast) |
+| Old phone video: 3GP with H.263 and AMR narrowband (sox) | |
 
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
-(.ape), Bink (.bik), Nullsoft video (.nsv), Shorten (.shn), TAK (.tak).
+(.ape), Bink (.bik), Shorten (.shn), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check doesn't play them.
 
 Not covered, because FFmpeg can't make them (no encoder) and no sample
 files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
-(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack SV7, AMR-WB, WMA
-Pro/Lossless, image subtitles (PGS, VobSub), DTS-HD MA, TrueHD's and
+(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack SV7, HE-AAC and
+xHE-AAC (Ubuntu's AAC encoders make plain AAC only), WMA
+Pro/Lossless/Voice, image subtitles (PGS, VobSub), DTS-HD MA, TrueHD's and
 E-AC-3's Atmos parts (their core plays, as Dolby TrueHD 7.1 and E-AC-3 5.1
 above), AC-4 and MPEG-H 3D Audio (no shipped FFmpeg decodes them). Also not
 covered: long files and seeking. libmpv decodes

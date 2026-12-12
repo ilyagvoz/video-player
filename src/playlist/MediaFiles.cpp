@@ -1,5 +1,7 @@
 #include "MediaFiles.h"
 
+#include "player/CloudFiles.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -38,6 +40,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // camcorder and recorder files under names of their own: JVC's .TOD
         // (MPEG-TS), DVD recorders' .VRO and .m2p (MPEG-PS), Topfield's .trp
         "tod", "vro", "m2p", "trp",
+        // security cameras and dashcams: Dahua DVR exports (.dav), raw H.264
+        // and HEVC (.264, .265); HDTV recorders' and capture cards' .tp
+        // (MPEG-TS); broadcast servers' GXF
+        "dav", "264", "265", "tp", "gxf",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -47,6 +53,9 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         "xm", "it", "s3m", "mod",
         // Samsung's voice recorder (.3ga), GSM voice memos, Musepack's old names
         "3ga", "gsm", "mpp", "mp+",
+        // Android's wideband voice recordings (AMR-WB), Broadcast Wave from
+        // field recorders, game music: CRI ADX and Nintendo's AST
+        "awb", "bwf", "adx", "ast",
         // MIDI music: notes the app plays with its own synthesizer (player/MidiStream.h)
         "mid", "midi", "kar", "rmi",
     };
@@ -1973,10 +1982,37 @@ bool hasVideoExtension(const QString &fileName)
     return hasMediaExtension(fileName) && mediaExtensions(true).contains(lowerSuffix(fileName));
 }
 
+namespace {
+
+// An SD camcorder's .MOD (JVC Everio, Panasonic, Canon, 2005-2010) is an
+// MPEG-2 program stream, a video, under the type name of tracker music
+// (ProTracker .mod, sound alone). Its first bytes tell them apart: a
+// program stream starts with a pack header, 00 00 01 BA; a module starts
+// with its title. Only a .mod is read, and never one that is only in the
+// cloud (CloudFiles.h): reading it would fetch the whole file first. Such a
+// .mod is left out, as before this look.
+bool isCamcorderMod(const QFileInfo &info)
+{
+    if (lowerSuffix(info.fileName()) != QLatin1String("mod")
+        || cloudfiles::isCloudOnly(info.absoluteFilePath()))
+        return false;
+    QFile f(info.absoluteFilePath());
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    return f.read(4) == QByteArray::fromRawData("\x00\x00\x01\xBA", 4);
+}
+
+bool isVideoFile(const QFileInfo &info)
+{
+    return hasVideoExtension(info.fileName()) || isCamcorderMod(info);
+}
+
+} // namespace
+
 QStringList videosBeside(const QString &file)
 {
     const QFileInfo info(file);
-    if (!info.isFile() || !hasVideoExtension(info.fileName()))
+    if (!info.isFile() || !isVideoFile(info))
         return {file};
     const QDir dir = info.absoluteDir();
     QStringList names{info.fileName()};
@@ -1984,7 +2020,7 @@ QStringList videosBeside(const QString &file)
     for (const QFileInfo &entry : entries) {
         // `file` itself is there already, spelled the way it was given (which
         // may differ in case from the folder's listing).
-        if (!hasVideoExtension(entry.fileName()) || entry.fileName().startsWith(QLatin1Char('.')) || isHidden(entry)
+        if (entry.fileName().startsWith(QLatin1Char('.')) || !isVideoFile(entry) || isHidden(entry)
             || (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info))
             continue;
         names.append(entry.fileName());

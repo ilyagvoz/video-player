@@ -491,6 +491,69 @@ CLIPS = [
          data=dsf_file),
     dict(name="audio_dff", dur=1.0, file="audio_dff.dff", container="DSDIFF (Philips .dff)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
          data=dff_file),
+]] + [dict(c, rare=True, disks=True) for c in [
+    # ---- what people's own disks hold (added 12 December 2026) -------------
+    # Types the app already offers, with the codecs that real files of
+    # those types carry and the list above lacked: camcorders, DVD rips,
+    # capture tools, old Windows and Mac CD-ROMs, voice and phone
+    # recordings, field recorders, and songs with their cover picture.
+    # JVC Everio, Panasonic and Canon SD camcorders (2005-2010): MPEG-2
+    # program stream named .MOD, the same type name as tracker music.
+    dict(name="mod_camcorder_mpeg2", dur=1.0, file="MOV001.MOD", container="SD camcorder .MOD (MPEG-2 program stream)",
+         vc="MPEG-2, 720x480 interlaced 16:9", ac="AC-3 stereo",
+         size=(853, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + [
+             "-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-b:v", "6M", "-aspect", "16:9",
+             "-c:a", "ac3", "-b:a", "256k", "-f", "vob"]),
+    # DVD rips of the 2000s: XviD with the DVD's AC-3 5.1 in AVI
+    dict(name="avi_xvid_ac3", dur=1.0, file="avi_xvid_ac3.avi", container="AVI (DVD rip)", vc="MPEG-4 Part 2 (XviD)", ac="AC-3 5.1",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0, layout="5.1") + [
+             "-c:v", "mpeg4", "-vtag", "XVID", "-q:v", "6", "-c:a", "ac3", "-b:a", "384k", "-f", "avi"]),
+    # Lossless capture: OBS, Bandicam and VirtualDub recordings
+    dict(name="avi_utvideo_pcm", dur=1.0, file="avi_utvideo_pcm.avi", container="AVI (lossless screen or game capture)", vc="Ut Video",
+         ac="PCM 16-bit", size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "utvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "avi"]),
+    dict(name="avi_huffyuv_pcm", dur=1.0, file="avi_huffyuv_pcm.avi", container="AVI (VirtualDub capture)", vc="Huffyuv 4:2:2",
+         ac="PCM 16-bit", size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "huffyuv", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le", "-f", "avi"]),
+    # Windows 95 and 1990s Mac CD-ROM video
+    dict(name="avi_msvideo1_pcm8", dur=1.0, file="avi_msvideo1_pcm8.avi", container="AVI (Windows 95 CD-ROM)", vc="Microsoft Video 1",
+         ac="PCM 8-bit 22 kHz mono", size=(320, 180), args=vsrc(320, 180, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-c:v", "msvideo1", "-pix_fmt", "rgb555le", "-c:a", "pcm_u8", "-f", "avi"]),
+    dict(name="mov_svq1_ima4", dur=1.0, file="mov_svq1_ima4.mov", container="QuickTime MOV (1990s Mac)", vc="Sorenson Video 1",
+         ac="IMA ADPCM (ima4)", size=(320, 176), args=vsrc(320, 176, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-c:v", "svq1", "-c:a", "adpcm_ima_qt", "-f", "mov"]),
+    # Voice: a Telegram voice message (Opus in .ogg), a voice recorder's
+    # ADPCM WAV, a recorded phone call (G.711 A-law)
+    dict(name="audio_ogg_opus_voice", dur=1.0, file="audio_ogg_opus_voice.ogg", container="Ogg (Telegram voice message)",
+         ac="Opus mono 24 kbit/s (speech)", kind="audio",
+         args=asrc(dur=1.0, layout="mono") + ["-c:a", "libopus", "-b:a", "24k", "-application", "voip", "-f", "ogg"]),
+    dict(name="audio_wav_ima_adpcm", dur=1.0, file="audio_wav_ima_adpcm.wav", container="WAV (voice recorder)",
+         ac="IMA ADPCM 16 kHz mono", kind="audio",
+         args=asrc(rate=16000, dur=1.0, layout="mono") + ["-c:a", "adpcm_ima_wav", "-f", "wav"]),
+    dict(name="audio_wav_alaw", dur=1.0, file="audio_wav_alaw.wav", container="WAV (recorded phone call)",
+         ac="G.711 A-law 8 kHz mono", kind="audio",
+         args=asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_alaw", "-f", "wav"]),
+    # Field and studio recorders write RF64 once a take passes 4 GB, under .wav
+    dict(name="audio_wav_rf64", dur=1.0, file="audio_wav_rf64.wav", container="RF64 WAV (field recorder, over 4 GB)",
+         ac="PCM 24-bit", kind="audio",
+         args=asrc(dur=1.0) + ["-c:a", "pcm_s24le", "-rf64", "always", "-f", "wav"]),
+    # Bought and ripped music: the album cover inside the file. The app
+    # shows it as a still picture (tst_mixed_folder); the check is that the
+    # song still plays to its end.
+    dict(name="audio_mp3_cover", dur=1.0, file="audio_mp3_cover.mp3", container="MP3 with its cover (ID3v2 picture)",
+         ac="MP3", kind="audio",
+         args=asrc(dur=1.0) + vsrc(300, 300, rate=1, dur=1.0) + [
+             "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:a", "libmp3lame", "-b:a", "128k",
+             "-c:v", "mjpeg", "-disposition:v", "attached_pic", "-id3v2_version", "3"]),
+    dict(name="audio_m4a_cover", dur=1.0, file="audio_m4a_cover.m4a", container="M4A with its cover (iTunes)",
+         ac="AAC", kind="audio",
+         args=asrc(dur=1.0) + vsrc(300, 300, rate=1, dur=1.0) + [
+             "-map", "0:a", "-map", "1:v", "-frames:v", "1"] + AAC + ["-c:v", "png", "-disposition:v", "attached_pic"]),
+    dict(name="audio_flac_cover", dur=1.0, file="audio_flac_cover.flac", container="FLAC with its cover (picture block)",
+         ac="FLAC", kind="audio",
+         args=asrc(dur=1.0) + vsrc(300, 300, rate=1, dur=1.0) + [
+             "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:a", "flac",
+             "-c:v", "mjpeg", "-disposition:v", "attached_pic"]),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can

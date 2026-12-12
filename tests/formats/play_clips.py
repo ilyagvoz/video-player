@@ -74,8 +74,13 @@ IS_WINDOWS = os.name == "nt"
 #   screenshot-format=jpg
 #                       a 4K PNG takes long enough to encode that a 1 s clip
 #                       ends meanwhile; JPEG is fast and fine for a black check
+#   screenshot-jpeg-source-chroma=no
+#                       by default mpv writes the JPEG with the video's own
+#                       colour subsampling, and libjpeg refuses Sorenson
+#                       Video 1's 4:1:0 ("Error writing file"); the picture
+#                       is then 4:2:0, which every frame converts to
 BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
-                "screenshot-format=jpg", "screenshot-jpeg-quality=90"]
+                "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no"]
 
 
 class IpcError(Exception):

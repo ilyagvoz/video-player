@@ -30,6 +30,7 @@ downloaded. The entries have the main list's fields (generate_clips.py), plus
 """
 
 import math
+import os
 import struct
 
 # Offered types no free encoder in Ubuntu's packages makes, and no sample of
@@ -37,7 +38,6 @@ import struct
 NO_SAMPLE = {
     "ape": "Monkey's Audio",
     "bik": "Bink video",
-    "nsv": "Nullsoft video",
     "shn": "Shorten",
     "tak": "TAK",
 }
@@ -195,6 +195,105 @@ def wrap_dtshd(out, tmp):
                 + b"STRMDATA" + struct.pack(">Q", len(data)) + data)
 
 
+# ---- Dahua DVR and security camera export (.dav), written byte by byte --------
+# FFmpeg can read DAV (its dhav demuxer) but not write it. Each chunk: "DHAV",
+# its kind (0xFD key frame, 0xFC other frame, 0xF0 sound), a running number,
+# its length, the recorder's packed date, a millisecond counter, the stream's
+# details (size, codec, frame rate; for sound its channels, codec, rate), the
+# frame, then "dhav" and the length again. As recorders write it: H.264 with
+# no B-frames and G.711 A-law sound at 8 kHz.
+def annexb_access_units(data):
+    """(bytes, is_key_frame) of each access unit of an Annex B H.264 stream
+    written with access unit delimiters (x264's aud=1)."""
+    starts, i = [], 0
+    while True:
+        j = data.find(b"\x00\x00\x01", i)
+        if j < 0 or j + 3 >= len(data):
+            break
+        if data[j + 3] & 0x1F == 9:                       # access unit delimiter
+            starts.append(j - 1 if j > 0 and data[j - 1] == 0 else j)
+        i = j + 3
+    starts.append(len(data))
+    units = [data[a:b] for a, b in zip(starts, starts[1:])]
+    return [(u, any(u[k + 3] & 0x1F == 5 for k in range(len(u) - 3) if u[k:k + 3] == b"\x00\x00\x01"))
+            for u in units]
+
+
+def dav_chunk(kind, number, ms, ext, payload):
+    length = 24 + len(ext) + len(payload) + 8
+    sec = ms // 1000
+    # 2026-12-12 10:00:ss, packed as Dahua recorders do
+    date = (sec & 0x3F) | (10 << 12) | (12 << 17) | (12 << 22) | ((2026 - 2000) << 26)
+    head = (b"DHAV" + bytes([kind, 0, 0, 0]) + struct.pack("<III", number, length, date)
+            + struct.pack("<H", ms & 0xFFFF) + bytes([len(ext), 0]))
+    return head + ext + payload + b"dhav" + struct.pack("<I", length)
+
+
+def wrap_dav(out, tmp, fps=25, w=320, h=180):
+    """{tmp}: FFmpeg's raw H.264; {out}: its raw A-law sound, replaced by the .dav."""
+    with open(tmp, "rb") as f:
+        video = annexb_access_units(f.read())
+    with open(out, "rb") as f:
+        alaw = f.read()
+    if not video:
+        raise ValueError("FFmpeg wrote no H.264 access units")
+    per = 8000 // fps                                     # A-law bytes per video frame
+    chunks = []
+    for i, (au, key) in enumerate(video):
+        ms = i * 1000 // fps
+        ext = bytes([0x82, 0, 0, 0]) + struct.pack("<HH", w, h) + bytes([0x81, 0, 0x02, fps])
+        chunks.append(dav_chunk(0xFD if key else 0xFC, len(chunks), ms, ext, au))
+        sound = alaw[i * per:(i + 1) * per]
+        if sound:                                         # mono, A-law, 8 kHz
+            chunks.append(dav_chunk(0xF0, len(chunks), ms, bytes([0x83, 1, 0x0E, 2]), sound))
+    with open(out, "wb") as f:
+        f.write(b"".join(chunks))
+
+
+# ---- Nullsoft video (.nsv), written byte by byte -------------------------------
+# Winamp's streaming video: an NSVf file header, then one chunk per video
+# frame, "NSVs" with the stream formats on each key frame and 0xBEEF on the
+# others, each carrying that frame and the MP3 bytes of its time. Real files
+# hold VP3 or VP6 video, which FFmpeg can't make; VP8 is the same family
+# and NSV's own tag for it is in both engines' demuxer.
+def ivf_frames(data):
+    if data[:4] != b"DKIF":
+        raise ValueError("FFmpeg wrote no IVF file")
+    i, frames = struct.unpack_from("<H", data, 6)[0], []
+    while i + 12 <= len(data):
+        size = struct.unpack_from("<I", data, i)[0]
+        frames.append(data[i + 12:i + 12 + size])
+        i += 12 + size
+    return frames
+
+
+def wrap_nsv(out, tmp, fps=25, w=320, h=180):
+    """{tmp}: FFmpeg's VP8 in IVF; {out}: its MP3, replaced by the .nsv."""
+    with open(tmp, "rb") as f:
+        frames = ivf_frames(f.read())
+    with open(out, "rb") as f:
+        mp3 = f.read()
+    if not frames:
+        raise ValueError("FFmpeg wrote no VP8 frames")
+    body = bytearray()
+    for i, frame in enumerate(frames):
+        sound = mp3[len(mp3) * i // len(frames):len(mp3) * (i + 1) // len(frames)]
+        if not frame[0] & 1:                              # a VP8 key frame
+            body += b"NSVs" + b"VP80" + b"MP3 " + struct.pack("<HHBh", w, h, fps, 0)
+        else:
+            body += b"\xef\xbe"
+        body += bytes([(len(frame) & 0xF) << 4]) + struct.pack("<HH", len(frame) >> 4, len(sound)) + frame + sound
+    head = b"NSVf" + struct.pack("<IIIIII", 28, 28 + len(body), len(frames) * 1000 // fps, 0, 0, 0)
+    with open(out, "wb") as f:
+        f.write(head + bytes(body))
+
+
+def remove_aside(out, tmp):
+    """Removes the file a step left beside the clip ({out}.amr)."""
+    if os.path.exists(out + ".amr"):
+        os.remove(out + ".amr")
+
+
 def rmi_file(smf):
     """RIFF MIDI (.rmi): a standard MIDI file inside a RIFF RMID chunk."""
     data = b"data" + struct.pack("<I", len(smf)) + smf + (b"\0" if len(smf) % 2 else b"")
@@ -324,6 +423,35 @@ def offered(g):
         dict(name="off_rmvb", file="off_rmvb.rmvb", container="RealMedia, named .rmvb", vc="RealVideo 2 (rv20)", ac="RealAudio 14.4",
              size=(320, 180), args=v() + a(8000, "mono") + ["-c:v", "rv20", "-b:v", "300k", "-c:a", "real_144", "-f", "rm"],
              note="RealVideo 2: no free encoder makes the RealVideo 4 that real .rmvb files hold"),
+        # Security cameras, dashcams and TV recorders (added 12 December 2026)
+        dict(name="off_dav", file="off_dav.dav", container="Dahua DVR / security camera export (.dav)", vc="H.264 (no B-frames)",
+             ac="G.711 A-law 8 kHz mono", size=(320, 180),
+             steps=[["ffmpeg"] + v() + X264 + ["-bf", "0", "-x264-params", "aud=1:keyint=25", "-an", "-f", "h264", "{tmp}"],
+                    ["ffmpeg"] + asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_alaw", "-f", "alaw", "{out}"],
+                    wrap_dav]),
+        dict(name="off_264", file="off_264.264", container="raw H.264, named .264 (security cameras, dashcams)", vc="H.264 (no B-frames)",
+             ac="(none)", size=(320, 180), args=v() + X264 + ["-bf", "0", "-an", "-f", "h264"]),
+        dict(name="off_265", file="off_265.265", container="raw HEVC, named .265 (security cameras)", vc="HEVC",
+             ac="(none)", size=(320, 180), args=v() + X265 + ["-an", "-f", "hevc"]),
+        dict(name="off_tp", file="off_tp.tp", container="MPEG-TS, named .tp (HDTV recorders and capture cards)", vc="MPEG-2 16:9",
+             ac="AC-3", size=(320, 180), args=v() + a() + MPEG2 + ["-aspect", "16:9"] + AC3 + ["-f", "mpegts"]),
+        dict(name="off_gxf", file="off_gxf.gxf", container="GXF (broadcast servers)", vc="MPEG-2, 720x576",
+             ac="PCM 16-bit mono", size=(720, 576), args=v(720, 576) + a(48000, "mono") + MPEG2 + ["-c:a", "pcm_s16le", "-f", "gxf"]),
+        dict(name="off_nsv", file="off_nsv.nsv", container="Nullsoft video (Winamp, SHOUTcast TV)", vc="VP8 (real files: VP3 or VP6)",
+             ac="MP3", size=(320, 180),
+             steps=[["ffmpeg"] + a(44100) + ["-c:a", "libmp3lame", "-b:a", "96k", "-write_xing", "0", "-id3v2_version", "0",
+                                            "-f", "mp3", "{out}"],
+                    ["ffmpeg"] + v() + ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-g", "25",
+                                        "-an", "-f", "ivf", "{tmp}"],
+                    wrap_nsv]),
+        # Old phone video: H.263 with AMR narrowband sound (sox makes the AMR;
+        # the main list's 3GP has AAC, as later phones wrote)
+        dict(name="off_3gp_amr", file="off_3gp_amr.3gp", container="3GP (2000s phone video)", vc="H.263",
+             ac="AMR narrowband (sox)", size=QCIF,
+             steps=[wav_step(8000, "mono"), ["sox", "-q", "{tmp}", "-r", "8000", "-c", "1", "-t", "amr-nb", "{out}.amr"],
+                    ["ffmpeg"] + v(*QCIF, rate=15) + ["-i", "{out}.amr", "-c:v", "h263", "-q:v", "8", "-c:a", "copy",
+                                                    "-shortest", "-f", "3gp", "{out}"],
+                    remove_aside]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -378,6 +506,17 @@ def offered(g):
              ac="tracker music (libopenmpt)", data=s3m_file),
         dict(name="off_it", dur=TRACKER_SECONDS, file="off_it.it", container="Impulse Tracker module (.it)",
              ac="tracker music (libopenmpt)", data=it_file),
+        # Broadcast, phones and games (added 12 December 2026)
+        dict(name="off_bwf", file="off_bwf.bwf", container="Broadcast Wave (.bwf, with its bext chunk)", ac="PCM 24-bit",
+             args=a() + ["-c:a", "pcm_s24le", "-write_bext", "1", "-metadata", "description=Take 3",
+                         "-metadata", "originator=Field recorder", "-metadata", "origination_date=2026-12-12",
+                         "-metadata", "origination_time=10:00:00", "-f", "wav"]),
+        dict(name="off_awb", file="off_awb.awb", container="AMR-WB (Android voice recordings)", ac="AMR wideband 23.85 kbit/s",
+             data=lambda: g.sample("audio_amrwb.awb"), note="ready-made (samples/README.md): no FFmpeg here encodes AMR-WB"),
+        dict(name="off_adx", file="off_adx.adx", container="CRI ADX (game music and voices)", ac="CRI ADX ADPCM",
+             args=a() + ["-c:a", "adpcm_adx", "-f", "adx"]),
+        dict(name="off_ast", file="off_ast.ast", container="Nintendo AST (GameCube and Wii music)", ac="PCM 16-bit big-endian",
+             args=a() + ["-c:a", "pcm_s16be_planar", "-f", "ast"]),
     ]
     for c in audio:
         c.setdefault("dur", 1.0)

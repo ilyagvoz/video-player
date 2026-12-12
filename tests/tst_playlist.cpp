@@ -1,6 +1,7 @@
 #include "BigFolder.h"
 #include "Skip.h"
 
+#include "player/CloudFiles.h"
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -1309,6 +1310,18 @@ private slots:
         for (const char *name : {"MOV001.TOD", "VR_MOVIE.VRO", "rec.m2p", "rec.trp", "Voice 001.3ga",
                                  "memo.gsm", "song.mpp", "song.mp+"})
             QVERIFY2(media::hasMediaExtension(name), name);
+        // Security cameras, dashcams, TV recorders and broadcast servers:
+        // videos, so one of them opened brings the others in its folder.
+        for (const char *name : {"ch01_20261212100000.DAV", "cam1.264", "cam1.265", "Recording.TP", "news.gxf"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        // Android's wideband voice recordings, field recorders' Broadcast
+        // Wave, game music: sound alone.
+        for (const char *name : {"Voice 002.awb", "Take 3.BWF", "bgm01.adx", "track01.ast"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
         // A WavPack correction file goes with the .wv beside it, never alone.
         QVERIFY(media::isKnownNonMedia("song.wvc"));
         QVERIFY(!media::hasMediaExtension("song.wvc"));
@@ -2025,6 +2038,45 @@ private slots:
         for (const QString &one : {dir.absoluteFilePath("song.mp3"), dir.absoluteFilePath("gone.mp4"),
                                    QStringLiteral("http://example.com/a.mp4")})
             QCOMPARE(media::videosBeside(one), QStringList{one});
+    }
+
+    void camcorderModBringsItsFolder()
+    {
+        // An SD camcorder's .MOD files are MPEG-2 videos under the type name
+        // of tracker music: by their first bytes, one opened brings the
+        // others (and the folder's other videos); a tracker module stays
+        // sound, alone.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QDir dir(tmp.path());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.absoluteFilePath(QLatin1String(name)));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        const QByteArray pack = QByteArray::fromRawData("\x00\x00\x01\xBA\x44\x00\x04\x00", 8);
+        write("MOV001.MOD", pack);
+        write("MOV002.MOD", pack);
+        write("MOV003.mod", pack);
+        write("clip.mp4", QByteArray(16, 'x'));
+        write("tune.mod", QByteArray("intro tune") + QByteArray(1070, '\0') + "M.K.");
+        write("empty.mod", QByteArray());
+        const QStringList videos = {dir.absoluteFilePath("clip.mp4"), dir.absoluteFilePath("MOV001.MOD"),
+                                    dir.absoluteFilePath("MOV002.MOD"), dir.absoluteFilePath("MOV003.mod")};
+        for (const QString &one : videos)
+            QCOMPARE(media::videosBeside(one), videos);
+        for (const char *name : {"tune.mod", "empty.mod"}) {
+            const QString one = dir.absoluteFilePath(QLatin1String(name));
+            QCOMPARE(media::videosBeside(one), QStringList{one});
+        }
+        // One only in the cloud isn't read (that would fetch all of it
+        // first), so it stays out, as every .mod did before.
+        write("MOV004.MOD", pack);
+        cloudfiles::setForTest([](const QString &path) { return QFileInfo(path).fileName() == "MOV004.MOD"; });
+        const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+        QCOMPARE(media::videosBeside(videos.first()), videos);
+        const QString inCloud = dir.absoluteFilePath("MOV004.MOD");
+        QCOMPARE(media::videosBeside(inCloud), QStringList{inCloud});
     }
 
     void biggestFirst()

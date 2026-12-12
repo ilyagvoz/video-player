@@ -7,6 +7,7 @@
 #   FF=<ffmpeg 8 with libvvenc, liboapv (0.2.0.x), liblc3, libx265 (10-bit)>
 #   X265=<x265 4.1 command line, built with ENABLE_ALPHA and ENABLE_MULTIVIEW>
 #   DOVI_TOOL=<dovi_tool>  MP4BOX=<MP4Box (GPAC)>
+#   and Ubuntu's libvo-amrwbenc0 (AMR-WB, through make_amrwb.py)
 #   bash tests/formats/samples/make_samples.sh OUT_DIR
 #
 # SECONDS_LONG=<n> makes them n seconds long instead of 1 (as for a manual
@@ -90,4 +91,9 @@ ff "${A[@]}" -c:a libopus -b:a 64k \
 
 # LC3 (Bluetooth LE Audio): Google's liblc3, in FFmpeg's raw LC3 file.
 ff "${A[@]}" -c:a liblc3 -b:a 96k "$out/audio_lc3.lc3"
+
+# AMR-WB (Android's wideband voice recordings): the VisualOn encoder
+# (Ubuntu's libvo-amrwbenc0), called by make_amrwb.py, 16 kHz mono.
+ff -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=$SECS,aformat=channel_layouts=mono" -c:a pcm_s16le "$tmp/wb.wav"
+python3 -I "$(dirname "${BASH_SOURCE[0]}")/make_amrwb.py" "$tmp/wb.wav" "$out/audio_amrwb.awb"
 ls -l "$out"

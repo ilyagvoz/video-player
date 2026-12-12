@@ -28,7 +28,8 @@ public:
     /// True once the render context exists; files loaded before this would
     /// play without a picture, so callers wait for ready() (or failed()).
     bool isReady() const { return m_ctx != nullptr; }
-    /// True if the render context could not be created (no usable OpenGL).
+    /// True if no picture can be shown: Qt could not start OpenGL for this
+    /// widget, or mpv could not make its render context on it.
     bool hasFailed() const { return m_failed; }
 
     /// How many times mpv has asked for a frame to be drawn (its update
@@ -46,17 +47,20 @@ public:
 
 signals:
     void ready();
-    /// No picture can be shown: OpenGL is missing or too old. Sound still
-    /// works if the player is told not to decode video (vid=no).
+    /// No picture can be shown: OpenGL is missing, broken or too old. Sound
+    /// still works if the player is told not to decode video (vid=no).
     void failed(const QString &reason);
 
 protected:
     void initializeGL() override;
     void paintGL() override;
+    void resizeEvent(QResizeEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
 
 private:
     void destroyRenderContext();
     void onContextAboutToBeDestroyed();
+    void failIfNoContext();
 
     MpvPlayer *m_player;
     mpv_render_context *m_ctx = nullptr;
