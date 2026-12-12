@@ -2983,6 +2983,49 @@ private slots:
         QCOMPARE(loads.count(files.at(1)), 0);
     }
 
+    // Each move the list makes by itself has its own moment
+    // (MainWindow::kMoveOnGraceMs from that file's end), not one left over
+    // from an earlier move: Next pressed as the second file of a list ends,
+    // over a second after the first move, is still that second move, and
+    // the file after the one that ended plays.
+    void nextAsTheSecondFileEndsIsThatSameMove()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("color_160x90.mp4"), data("clip_30s.mp4"),
+                                   data("tone.opus")};
+        m_window->openFiles(files);
+        // The first file (2 s) ends, and the list moves on to the second
+        // (2 s) by itself: it plays.
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 1
+                                     && holdmpv::sameFile(player->currentFile(), files.at(1))
+                                     && !player->isStarting() && player->duration() > 1,
+                                 15000);
+        QElapsedTimer sinceFirstMove;
+        sinceFirstMove.start();
+        // The second file ends, and the window asks for the third by itself.
+        auto hold = std::make_unique<holdmpv::BeforeNextFile>(*player);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 10000);
+        QVERIFY(hold->reached());
+        QVERIFY(player->isStarting());
+        QVERIFY2(sinceFirstMove.elapsed() > MainWindow::kMoveOnGraceMs,
+                 qPrintable(QStringLiteral("the second file ended %1 ms after the first move, inside the first "
+                                           "move's moment: this proves nothing")
+                                .arg(sinceFirstMove.elapsed())));
+        LoadsSince loads(*player);
+        const qint64 pressedAt = sinceFirstMove.elapsed();
+        m_window->playNext();
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.spy().size() > 0, 10000);
+        QTest::qWait(300);
+        QVERIFY2(m_window->playlist()->currentIndex() == 2 && holdmpv::sameFile(player->currentFile(), files.at(2)),
+                 qPrintable(QStringLiteral("Next as the second file ended, %1 ms after the first move, went on to "
+                                           "row %2, %3")
+                                .arg(pressedAt)
+                                .arg(m_window->playlist()->currentIndex() + 1)
+                                .arg(player->currentFile())));
+        QCOMPARE(loads.count(files.at(3)), 0);
+    }
+
     // Two presses in that moment: the first is the move already on its way,
     // the second one more.
     void nextTwiceAsAFileEndsGoesOneFurther()

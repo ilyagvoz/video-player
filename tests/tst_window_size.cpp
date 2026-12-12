@@ -365,6 +365,11 @@ QString describe(const QRect &r)
     return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
 }
 
+QString describeFrame(const QMargins &m)
+{
+    return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
+}
+
 /// The window as the user sees it, its whole frame included (on Windows
 /// 10/11 less the invisible resize border): what Fit keeps on screen.
 QRect visiblePart(const MainWindow *w)
@@ -2488,6 +2493,89 @@ private slots:
 #endif
     }
 
+    // The wait itself, where the frame the window had when it was last
+    // normal can't stand in for it: that frame is not the one the window
+    // manager gives back. Here the window starts maximised with another
+    // frame remembered (saved at another scaling, say), so only the frame
+    // that comes back 0.08 s after the state sizes the window right (on a
+    // busy computer it reaches the window 0.09-0.17 s after the state,
+    // inside the wait's 0.2 s).
+    // Without the wait, or with one shorter than that, the Fit sizes the
+    // window by the remembered frame (automaticFitWaitsForTheNormalFrame
+    // passes then: there the remembered frame is the real one).
+    void automaticFitWaitsForTheFrameItGetsBack()
+    {
+#ifndef VP_HAVE_XCB
+        VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("xcb")
+            || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
+            VP_SKIP("plays an X11 window manager: needs the X11 platform");
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        turnAutoFitOnAsThePersonDid();
+        // A first start learns this window manager's frames, and closes
+        // maximised.
+        STEP(openWindow(true));
+        if (!hasWindowManager()) {
+            if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
+                QFAIL("openbox should frame the window here (VP_XVFB_WM=openbox)");
+            VP_SKIP("needs a window manager that frames the window (VP_XVFB_WM=openbox)");
+        }
+        STEP(setUserGeometry());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QMargins normalFrame = windowFrame();
+        STEP(enterState(false));
+        // (On a busy computer the frame may read as the normal one for a
+        // moment after the size has changed.)
+        if (!QTest::qWaitFor([&] { return windowFrame() != normalFrame; }, 2000))
+            VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
+        m_window->close();
+        cleanupWindow();
+
+        // Remembered with a wider frame than this window manager's.
+        sizing::WindowPlacement saved = sizing::loadPlacement(QSettings());
+        QVERIFY(saved.isValid() && saved.maximized);
+        QCOMPARE(saved.frameMargins, normalFrame);
+        const QMargins remembered = normalFrame + QMargins(2, 6, 2, 2);
+        saved.frameMargins = remembered;
+        {
+            QSettings settings;
+            sizing::savePlacement(settings, saved);
+        }
+
+        STEP(openWindow(true));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && windowFrame() != normalFrame
+                                     && !m_window->sizer()->stateChangePending(),
+                                 WindowSizer::kStateChangeTimeoutMs + 3000);
+        // Still maximised, nothing measured a normal frame since the start.
+        QCOMPARE(sizing::loadPlacement(QSettings()).frameMargins, remembered);
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        QList<QMargins> measured;
+        QObject watch;
+        connect(m_window->sizer(), &WindowSizer::fitted, &watch,
+                [&] { measured << m_window->sizer()->lastFit().frameMargins; });
+        LateFrame late(m_window.get(), 80);
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
+        const auto checkMeasured = [&] {
+            for (const QMargins &m : std::as_const(measured)) {
+                QVERIFY2(m == normalFrame,
+                         qPrintable(QStringLiteral("a Fit measured the frame %1; the one the window got back is %2 "
+                                                   "(%3 remembered)")
+                                        .arg(describeFrame(m), describeFrame(normalFrame),
+                                             describeFrame(remembered))));
+            }
+        };
+        STEP(checkMeasured());
+        STEP(checkFittedAutomatically(fitted, 1, {3840, 2160}));
+        STEP(checkMeasured());
+        QCOMPARE(windowFrame(), normalFrame);
+#endif
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
@@ -2834,6 +2922,14 @@ private:
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
         qInfo("%s: %s", fullScreen ? "Full screen" : "Maximised",
               resized ? qPrintable(describe(m_window->geometry())) : "same size (no window manager)");
+    }
+
+    /// The window's frame as it reads now: left, title bar, right, bottom.
+    QMargins windowFrame() const
+    {
+        const QRect g = m_window->geometry();
+        const QRect f = m_window->frameGeometry();
+        return QMargins(g.left() - f.left(), g.top() - f.top(), f.right() - g.right(), f.bottom() - g.bottom());
     }
 
     /// False on a bare virtual display (Xvfb on CI): no window manager, so
