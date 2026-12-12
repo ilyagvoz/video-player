@@ -2895,6 +2895,35 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
     }
 
+    // On a slow drive or share the next file can take seconds to load, and
+    // the control bar names it at once. A Next pressed once that name has
+    // stood a while (MainWindow::kMoveOnGraceMs) answers it: it skips that
+    // file, as at any other time, and is not swallowed as the move that the
+    // list already made by itself.
+    void nextLateInASlowLoadMovesOn()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        QTest::qWait(int(MainWindow::kMoveOnGraceMs) + 500);   // the next file still held back
+        QVERIFY(player->isStarting());
+        QCOMPARE(m_window->controls()->nowPlaying(), QStringLiteral("2 of 3 · clip_30s.mp4"));
+        LoadsSince loads(*player);
+        m_window->playNext();
+        QVERIFY2(m_window->playlist()->currentIndex() == 2,
+                 qPrintable(QStringLiteral("a Next %1 ms into a slow load was swallowed: row %2")
+                                .arg(MainWindow::kMoveOnGraceMs + 500)
+                                .arg(m_window->playlist()->currentIndex() + 1)));
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)) && !player->isStarting(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QCOMPARE(loads.count(files.at(1)), 0);
+    }
+
     // Two presses in that moment: the first is the move already on its way,
     // the second one more.
     void nextTwiceAsAFileEndsGoesOneFurther()
