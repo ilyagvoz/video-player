@@ -49,7 +49,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the end of the file after at least that much playing time (real time
      from the answer that first gave a position until the app quit; a first
      answer slower than 0.1 s is stuck time, not playing, so it counts from
-     0.1 s before that answer). Its position alone
+     0.1 s before that answer). A later answer slower than 0.1 s is taken
+     out of the playing time too, as far as the next position seen doesn't
+     show that the file moved on across it: a player that answered once,
+     stood still 1 s, then stopped at 0.4 s of a 1 s file, passed with 1.43 s
+     of playing time, and one stuck 2.3 s that stopped at 0.05 s, with 2.36 s.
+     A wait with no position seen after it still counts as playing: that is
+     mpv at the very end of a file, playing out its queue answering nothing,
+     then saying the file is gone as the app quits (TTA, 0.99 s; WavPack,
+     0.56 s; no real file stalled anywhere else). Its position alone
      can stop short: mpv reports the end while the last audio is still
      queued and plays it out before the app quits (most of a 1 s WavPack
      clip, whose blocks are 0.5 s long). mpv's end report alone is not
