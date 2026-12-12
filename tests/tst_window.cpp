@@ -1019,25 +1019,47 @@ private slots:
         QTRY_VERIFY(!player->isPaused());
     }
 
+    void noWelcomeScreenBetweenFiles_data()
+    {
+        QTest::addColumn<int>("lateMs");
+        QTest::newRow("the test keeps up") << 0;
+        // What failed main's CI once: the test got to its checks after the
+        // first file's picture 0.7 s late, by when the second file had
+        // started (the first lasts 0.5 s here).
+        QTest::newRow("the test 0.7 s late, as on a busy computer") << 700;
+    }
+
     void noWelcomeScreenBetweenFiles()
     {
         // mpv may go idle for a moment between two files; the "drop files
-        // here" screen must not flash up then.
+        // here" screen must not flash up then. Watched from before the list
+        // starts, for each of the three files, however late the test itself
+        // gets to look: the first file lasts 0.5 s at this speed, and a
+        // watch that began only once its picture was up missed the second
+        // file's start on a busy computer.
+        QFETCH(int, lateMs);
+        MpvPlayer *player = m_window->player();
         auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
-        setSpeed(m_window->player(), 4);
-        m_window->openFiles({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
-        QTRY_VERIFY_WITH_TIMEOUT(!hint->isVisible(), 3000);
-        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        setSpeed(player, 4);
+        const QStringList files({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        bool started = false;   // the first file's picture is up, the start screen gone
         int flashes = 0;
         QTimer poll;
         connect(&poll, &QTimer::timeout, this, [&] {
-            if (hint->isVisible() && loaded.count() < 2)
+            if (!started)
+                started = !loaded.isEmpty() && player->videoSize().isValid() && !hint->isVisible();
+            else if (hint->isVisible() && loaded.count() < files.size())
                 ++flashes;
         });
         poll.start(10);
-        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 15000);
+        m_window->openFiles(files);
+        QTRY_VERIFY_WITH_TIMEOUT(started, 10000);
+        QTest::qWait(lateMs);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), files.size(), 15000);
         poll.stop();
+        for (int i = 0; i < files.size(); ++i)
+            QVERIFY(holdmpv::sameFile(loaded.at(i).at(0).toString(), files.at(i)));
         QCOMPARE(flashes, 0);
     }
 
