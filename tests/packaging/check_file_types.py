@@ -108,7 +108,10 @@ ENGINES_CANT_PLAY = {}
 # with a sample of its own on both engines the app ships, on 11 December
 # 2026: with the Windows build under Wine (scripts/wine/check-wine.py) and
 # with the Mac's engine pins (packaging/macos/build-libmpv.sh) built on
-# Linux. The playlists and the CUE sheet played every song they name.
+# Linux. The playlists and the CUE sheet played every song they name. The
+# second group the same way on 12 December 2026: security cameras' and
+# dashcams' .dav .264 .265, TV recorders' .tp, broadcast .gxf, Winamp's .nsv,
+# Android's .awb, Broadcast Wave .bwf, game music .adx .ast.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -116,6 +119,7 @@ PLAYED_ON_BOTH = set("""
     nut obu oga ogm qt ra rmi rmvb roq s3m snd svi thd tod trp tts voc vp8
     vp9 vro wtv xm y4m
     m3u m3u8 pls cue
+    dav 264 265 tp gxf nsv awb bwf adx ast
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both
@@ -124,7 +128,6 @@ PLAYED_ON_BOTH = set("""
 DECODER_BY_NAME = {
     "ape": "Monkey's Audio",
     "bik": "Bink video",
-    "nsv": "Nullsoft Streaming Video",
     "shn": "Shorten",
     "tak": "TAK",
 }
