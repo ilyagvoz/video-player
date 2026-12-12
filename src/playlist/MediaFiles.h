@@ -178,6 +178,13 @@ void setFolderDelayForTests(int ms);
 /// timing. Empty (the default) turns it off. Set it while nothing is read.
 void setFolderHookForTests(std::function<void(const QString &folder)> hook);
 
+/// Tests only: called on the reading thread with each list of files just
+/// before it is handed over (scanPaths()'s `deliver`), so a test can tell
+/// what the reading thread itself took to get there: tst_big_folder leaves
+/// out its waits for a CPU, the machine's and not the app's. Empty (the
+/// default) turns it off. Set it while nothing is read.
+void setHandOverHookForTests(std::function<void(const QStringList &files)> hook);
+
 /// Tests only: replaces QFileInfo::isHidden() for the files and folders
 /// read, so a test on Linux (where only a leading dot hides a name) can
 /// play a system where hidden is a mark of its own, as on Windows: there a
