@@ -17,7 +17,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 build=${BUILD:-build}
 # The CMake that scripts/local/build-macos.sh installs (deps/venv), and on
 # a Mac Homebrew's Ninja: neither need be on the PATH of the shell this runs in.
-[[ -x deps/venv/bin/cmake ]] && PATH="$PWD/deps/venv/bin:$PATH"
+# (Only one that runs here: in linux.sh's container the checkout's is the Mac's.)
+deps/venv/bin/cmake --version >/dev/null 2>&1 && PATH="$PWD/deps/venv/bin:$PATH"
 [[ $(uname) == Darwin && -d /opt/homebrew/bin ]] && PATH="$PATH:/opt/homebrew/bin"
 
 full=0
@@ -61,11 +62,30 @@ hands_on() {
 }
 trap hands_on EXIT
 
+# When the full set last passed in this build folder, and on which commit:
+# the full run isn't needed before each push (CLAUDE.md, "Testing"), so each
+# run says how long ago it was.
+stamp="$build/last-full-run"
+full_passed() {
+    echo "$(date +%s) $(git rev-parse --short HEAD 2>/dev/null || echo '?')" > "$stamp"
+}
+last_full() {
+    local when commit
+    if [[ -f $stamp ]] && read -r when commit < "$stamp"; then
+        local since=$(( ($(date +%s) - when) / 60 ))
+        echo "Last full run that passed here: $((since / 60)) h $((since % 60)) min ago, on $commit" \
+             "($(git rev-list --count "$commit..HEAD" 2>/dev/null || echo '?') commits since)"
+    else
+        echo "No full run has passed in $build yet"
+    fi
+}
+
 if ((full)); then
     cmake --build "$build"
     if [[ $(uname) == Linux ]]; then
-        VP_REQUIRE_PIXELS=1 ctest --test-dir "$build" --output-on-failure -j 12
-        exit
+        VP_REQUIRE_PIXELS=1 ctest --test-dir "$build" --output-on-failure -j 12 || exit
+        full_passed
+        exit 0
     fi
     # The tests with no window first, side by side; then those with real
     # windows, one at a time, in one block under the notice. (A test with
@@ -87,6 +107,7 @@ print("^(" + "|".join(names) + ")$" if names else "")')
     else
         ctest --test-dir "$build" --output-on-failure -j 8 || status=1
     fi
+    ((status)) || full_passed
     exit $status
 fi
 
@@ -216,3 +237,4 @@ if ((${#failed[@]})); then
     exit 1
 fi
 echo "Lite test run: no failures"
+last_full

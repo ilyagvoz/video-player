@@ -6,8 +6,10 @@ fix what is broken, push to `main` directly, open, review, approve and merge
 pull requests, tag releases and publish them. Don't ask for approval for
 the work itself. Report what was done; stop and ask only where the rules in
 this file or a tool refuse something. The rules below (tests before a push,
-CI minutes, the owner's own computers and files) still hold. Watch CI on
-every push and pull request through to green, and fix what fails.
+CI minutes, the owner's own computers and files) still hold. Every push and
+pull request must end green, but don't sit waiting for CI: start the run
+watching in the background, go on with the next piece of work, and fix a
+failure as soon as it shows, before anything else.
 
 ## Branches
 
@@ -30,8 +32,9 @@ For every session in this repository: on the owner's PC, on a Mac, in the cloud.
 | Run | Windows | Linux, cloud, Mac | When |
 |---|---|---|---|
 | Lite, seconds | `scripts/local/test.ps1` | `scripts/local/test.sh` | After each edit, and before each local commit |
-| Lite + the area, about 1 min | `scripts/local/test.ps1 -Only tst_window:keyboard,...` | `scripts/local/test.sh tst_window:keyboard ...` | When a feature or fix seems done, and before installing it for the owner to try |
-| Full, 3-5 min | `scripts/local/test.ps1 -Full` | `scripts/local/test.sh --full` | Once, before pushing to `main` or opening a PR; after merging `main` into a branch |
+| Lite + the area, 1-3 min | `scripts/local/test.ps1 -Only tst_window:keyboard,...` | `scripts/local/test.sh tst_window:keyboard ...` | Before each push to `main` (one push per batch of work), and before installing a build for the owner to try |
+| Full, about 10 min on a Mac | `scripts/local/test.ps1 -Full` | `scripts/local/test.sh --full` | By judgment, not before each push: see below |
+| All of CI's Linux tests, from a Mac: about 2 min, nothing on screen | | `scripts/local/linux.sh --full` (or the arguments of `test.sh`) | Before a push that changes `src/` or `tests/`, so CI only confirms it; and to fix a CI failure, instead of pushing and waiting |
 
 - **Windows:** the script retries a failure once on its own, and leaves out the
   failures that plain `main` has on the owner's PC too
@@ -39,7 +42,10 @@ For every session in this repository: on the owner's PC, on a Mac, in the cloud.
 - **Linux and cloud:** install what is missing first: the packages in
   `APT_PACKAGES` in `.github/workflows/ci.yml` (Ubuntu 24.04; `cmake` too). No
   failure is known there, so each one counts. If they can't be installed, say
-  that nothing was tested; don't use GitHub's CI to find out instead. The
+  that nothing was tested; don't use GitHub's CI to find out instead. On a
+  Mac, `scripts/local/linux.sh` runs the same in Ubuntu 24.04 in Docker
+  (OrbStack: `orb start` first), its windows on virtual displays, so the
+  mouse and keyboard stay free. The
   tests named for the area run side by side there, each window on a display
   of its own, as on CI (half the time of one after another).
 - A branch without these scripts is older than them: merge `main` first.
@@ -57,8 +63,24 @@ What to name for the area:
 | `src/main.cpp`, `src/ui/ExternalOpen` | `tst_launch`, `tst_open_files`, `tst_shipped` |
 | Colours, drawing | `tst_hdr_colour` |
 
-- Run the full set once, at the end: not after every fix. After fixing what it
-  found, run lite with `-Only` those functions.
+- Work in batches: make the related changes, with lite after each, then run
+  the area tests once and push once. Don't wait for CI between the pieces
+  of one batch.
+- The full set is a judgment call, not a gate before each push or pull
+  request. Run it before tagging a release; after a major refactor or a
+  change that cuts across `src/ui`, `src/sizing` and `src/player`; and when
+  the last full run is over 4 hours old and much has changed since. Within
+  4 hours of one that passed, with ordinary changes since, lite and the
+  area are enough. `test.sh` prints when the last full run passed and how
+  many commits ago (`build/last-full-run`). After fixing what a full run
+  found, run lite with `-Only` those functions, not the full set again.
+- Pull requests from other sessions: their own CI is the Linux check. On the
+  Mac, run the area tests of what they change (the table below) after
+  merging, not the full set, unless they change `src/ui` or `src/sizing`
+  widely.
+- The format check (`tests/formats/play_clips.py`, about 10 min on a Mac)
+  only when `src/player`, the offered file types, or the mpv/FFmpeg build
+  changes; Linux CI's "Format playback" runs it on other changes.
 - A new failure is yours until shown otherwise. Only if it looks unrelated,
   build plain `main` in another worktree and run that one function there; on
   Windows, if it fails there too, add it to `tests/known-failures-windows.txt`.

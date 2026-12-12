@@ -91,6 +91,8 @@ Linux is built for quick checks; Windows and macOS are the targets.
 
 `scripts/local/test.ps1` (Windows) and `scripts/local/test.sh` (Linux, macOS)
 build and run a lite set in seconds, or everything with `-Full` or `--full`.
+`scripts/local/linux.sh` runs `test.sh` as Linux CI does (Ubuntu 24.04, in
+Docker) from a Mac or any machine with Docker, with the same arguments.
 [CLAUDE.md](CLAUDE.md) says when to use which.
 
 `ctest` runs four Qt Test programs. They need no display:
