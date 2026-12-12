@@ -48,21 +48,22 @@ Phases (in this order; --phases picks some):
              a file the manifest marks expect=refused (damaged, empty, MIDI)
              must be refused: exit code 1, quickly, with no picture
   window     the window-size rules, both ways the app can work. With "Fit
-             Every Video Automatically" on, as the app starts by default:
-             each video that starts, from a size the user set, makes the
-             window what Fit makes it (inside the free screen area, as large
-             as it allows, no black bars, and Fit by hand changes nothing),
-             and the picture fills it keeping its shape. With it off (the
-             app's saved choice): the user's window size stays when the file
+             Every Video Automatically" turned on (the person's saved
+             choice): each video that starts, from a size the user set,
+             makes the window what Fit makes it (inside the free screen
+             area, as large as it allows, no black bars, and Fit by hand
+             changes nothing), and the picture fills it keeping its shape.
+             With nothing saved, as the app starts by default (it is off):
+             the user's window size stays when the file
              changes and the picture fills it keeping its shape; Fit makes
              the window as large as the free screen area allows with no
              black bars; a resize after Fit is kept. Quitting (Ctrl+Q, else
              closing the window) ends the app with exit code 0
-  restart    with automatic fitting off (as the window phase left it), the
-             size from before quitting comes back on the next start;
-             the app kept it in its own settings folder (VP_SETTINGS_DIR),
-             and changed nothing in the registry. Then with it on, as the
-             app starts by default: with no file the window comes back at
+  restart    with automatic fitting off (the default, as the window phase
+             left it), the size from before quitting comes back on the next
+             start; the app kept it in its own settings folder
+             (VP_SETTINGS_DIR), and changed nothing in the registry. Then
+             with it turned on (the person's saved choice): with no file the window comes back at
              its size and place; a video of another shape is fitted as it
              starts (as Fit makes it, no black bars); the person moves the
              fitted window, and the next start with that video brings it
@@ -293,6 +294,48 @@ def app_env(extra=None):
 REG_ROOT = "HKCU"   # where "Open with" lands: HKCU for a per-user install, HKLM for all users
 
 
+def registered_file_types():
+    """The types cmake/FileTypes.cmake has the installer offer itself for."""
+    text = open(os.path.join(REPO, "cmake", "FileTypes.cmake"), encoding="utf-8").read()
+    exts = set()
+    for name in ("VP_VIDEO_EXTENSIONS", "VP_AUDIO_EXTENSIONS", "VP_PLAYLIST_EXTENSIONS"):
+        m = re.search(r"^set\(" + name + r"\s(.*?)\)", text, re.S | re.M)
+        exts |= set(m.group(1).split()) if m else set()
+    return exts
+
+
+def open_with_types(work):
+    """The types whose "Open with" list (Software\\Classes\\.<type>\\OpenWithProgids)
+    holds Video Player, read from one export of Software\\Classes, and the
+    types listed under the app's SupportedTypes and its Default apps
+    Capabilities: (open_with, supported, capabilities), or Nones if the
+    export failed."""
+    path = os.path.join(work, "classes-export.reg")
+    if os.path.exists(path):
+        os.remove(path)
+    rc, out, _ = run(["wine", "reg", "export", REG_ROOT + r"\Software\Classes", winpath(path), "/reg:64", "/y"],
+                     timeout=180)
+    if rc != 0 or not os.path.isfile(path):
+        note(f"reg export failed: exit {rc}: {out.strip()[-300:]}")
+        return None, None, None
+    raw = open(path, "rb").read()
+    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "replace")
+    open_with, key = set(), None
+    for line in text.splitlines():
+        m = re.fullmatch(r"\[HKEY_[A-Z_]+\\Software\\Classes\\\.([^\\\]]+)\\OpenWithProgids\]", line.strip(), re.I)
+        if line.startswith("["):
+            key = m.group(1).lower() if m else None
+        elif key and line.startswith('"VideoPlayer.media"='):
+            open_with.add(key)
+
+    def values(subkey):
+        ok, out = reg_query(REG_ROOT + subkey)
+        return {v.lower()[1:] for v in re.findall(r"^\s+(\.\S+)\s+REG_", out, re.M)} if ok else set()
+
+    return (open_with, values(r"\Software\Classes\Applications\VideoPlayer.exe\SupportedTypes"),
+            values(r"\Software\VideoPlayer.App\Capabilities\FileAssociations"))
+
+
 def install(a, mode, work):
     flag = "/CURRENTUSER" if mode == "currentuser" else "/ALLUSERS"
     logpath = os.path.join(work, f"install-{mode}.log")
@@ -350,6 +393,22 @@ def phase_install(a):
 
     ok, out = reg_query(REG_ROOT + r"\Software\Classes\.mp4\OpenWithProgids", "VideoPlayer.media")
     log(ok, '.mp4 lists Video Player under "Open with"')
+    # Every type of cmake/FileTypes.cmake, and none other: those the Open
+    # dialog offers, each played on both shipped engines.
+    want = registered_file_types()
+    open_with, supported, caps = open_with_types(work)
+    for what, got in (('"Open with" (OpenWithProgids)', open_with), ("SupportedTypes", supported),
+                      ("Default apps (Capabilities)", caps)):
+        if got is None:
+            log(False, f"every type of cmake/FileTypes.cmake, and no other, is in {what}", "couldn't read the registry")
+            continue
+        missing, extra = sorted(want - got), sorted(got - want)
+        log(want and not missing and not extra,
+            f"every type of cmake/FileTypes.cmake ({len(want)}), and no other, is in {what}",
+            "; ".join(x for x in ("missing: " + " ".join(missing) if missing else "",
+                                  "not in the list: " + " ".join(extra) if extra else "") if x)
+            or f"{len(got)} types, among them .mp+ .dvr-ms .m3u8 .cue: "
+               + ", ".join(e for e in ("mp+", "dvr-ms", "m3u8", "cue") if e in got))
     ok, out = reg_query(REG_ROOT + r"\Software\Classes\VideoPlayer.media\shell\open\command")
     log(ok and "VideoPlayer.exe" in out and INSTALL_DIR_WIN.lower() in out.lower(),
         "the open command points at the installed app", out.strip().splitlines()[-1].strip() if ok else "")
@@ -383,7 +442,8 @@ def phase_install(a):
 # tst_black_bars looks for bars in real clips with a second mpv core and
 # trims them with video-crop: with the pinned Windows libmpv here, a newer
 # mpv than Linux's.
-UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_playlist", "offscreen"),
+UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_matroska_start", "offscreen"),
+              ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_startup_trace", "offscreen"),
               ("tst_keep_awake", "offscreen"),
@@ -820,8 +880,8 @@ def quit_app(w, p):
         return "hung"
 
 
-# "Fit Every Video Automatically" (the right-click menu) is on unless the
-# person turned it off; the app keeps that choice in its settings, as
+# "Fit Every Video Automatically" (the right-click menu) is off unless the
+# person turned it on; the app keeps that choice in its settings, as
 # view/autoFit. The checks set it there between starts, as the menu would
 # have left it: clicking a Qt menu through Wine isn't reliable enough.
 def settings_ini(a):
@@ -886,10 +946,11 @@ def check_fitted(w, c, v, shots, what):
 
 
 def window_auto_fit(a, shots):
-    """Fit Every Video Automatically on, as the app starts by default: each
-    video that starts resizes the window as Fit would, also from a size the
-    person set, and the picture fills it keeping its shape."""
-    set_auto_fit(a, None)   # never chosen: on by default
+    """Fit Every Video Automatically turned on, as the person can in the
+    right-click menu: each video that starts resizes the window as Fit
+    would, also from a size the person set, and the picture fills it
+    keeping its shape."""
+    set_auto_fit(a, True)   # the person's choice (off by default)
     p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-autofit-app.log")
     w = find_window(30)
     if not w:
@@ -944,8 +1005,9 @@ def phase_window(a):
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
     window_auto_fit(a, shots)
-    # Turned off: the person's window size stays (the goal's first rule).
-    set_auto_fit(a, False)
+    # As shipped, nothing saved: off, so the person's window size stays (the
+    # goal's first rule).
+    set_auto_fit(a, None)   # never chosen: off by default
     p = start_app(a, [os.path.join(a.color_clips, c) for c, _ in COLOR_CLIPS], "window-app.log")
     w = find_window(30)
     if not w:
@@ -954,7 +1016,7 @@ def phase_window(a):
         return
     time.sleep(1.5)
     log(True, "window: the app opened a window", f"{geom(w)}; {onscreen(w)[1]}")
-    note("Fit Every Video Automatically is off from here on (the app's saved choice)")
+    note("Fit Every Video Automatically is off from here on (never chosen: the app's default)")
     wx, wy, waw, wah = workarea()
     sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
     resize(w, waw // 2, wah // 2)
@@ -1023,14 +1085,14 @@ def same_place(g, want, what):
 
 
 def restart_auto_fit(a, shots, kept):
-    """Restarts with "Fit Every Video Automatically" on, as the app starts
-    by default (docs/sizing.md, rules 1 and 3): the size and place from
+    """Restarts with "Fit Every Video Automatically" turned on, as the
+    person can in the right-click menu (docs/sizing.md, rules 1 and 3): the size and place from
     before quitting come back (MainWindow restores them before any file
     plays), then a video that starts is fitted as the Fit button fits it,
     unless the window already has that size, which stays where the person
     put it. `kept` is the size and place the person gave the window last
     (the window phase's last), which the restart with it off kept."""
-    set_auto_fit(a, None)   # never chosen: on by default
+    set_auto_fit(a, True)   # the person's choice (off by default)
     # Nothing to play: nothing to fit, so the window is as it was.
     p = start_app(a, [], "restart-autofit-empty-app.log")
     w = find_window(30)
@@ -1135,7 +1197,7 @@ def phase_bars(a):
     the size that the window phase saved stays its own."""
     shots = os.path.join(a.out, "window")
     os.makedirs(shots, exist_ok=True)
-    set_auto_fit(a, None)   # as the app starts by default (the window phase left it off)
+    set_auto_fit(a, None)   # as the app starts by default: off (the restart phase left it on)
     for c, shape, settle in BAR_CLIPS:
         p = start_app(a, [os.path.join(TEST_DATA, c)], "bars-app.log")
         w = find_window(30)
@@ -1151,7 +1213,7 @@ def phase_bars(a):
             log(False, f"Fit {c}: the clip plays", title(w))
             quit_app(w, p)
             continue
-        time.sleep(2.0)   # the automatic Fit as it starts (on by default) is done
+        time.sleep(2.0)   # the clip has started (no automatic Fit: off by default)
         wx, wy, waw, wah = workarea()
         sh("xdotool", "windowmove", "--sync", w, str(wx + 30), str(wy + 40))
         resize(w, waw // 2, wah // 2)
@@ -1435,6 +1497,11 @@ def phase_uninstall(a):
                            ('Capabilities', ok5), ('RegisteredApplications value', ok6), ('.mkv entry', ok7)) if k]
     log(not left, 'uninstall removes the "Open with" and Default apps entries and the uninstall entry',
         f"left: {', '.join(left) or 'none'}")
+    open_with, _, _ = open_with_types(a.out)
+    log(open_with is not None and not open_with,
+        'uninstall removes Video Player from every type\'s "Open with" list',
+        "couldn't read the registry" if open_with is None else
+        (f"still listed for: {' '.join(sorted(open_with))}" if open_with else "none left"))
 
 
 PHASES = {"install": phase_install, "tests": phase_tests, "play": phase_play,

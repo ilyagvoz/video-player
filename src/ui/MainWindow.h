@@ -6,9 +6,12 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QDialog>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPersistentModelIndex>
 #include <QPoint>
+#include <QPointer>
 #include <QStringList>
 
 #include <deque>
@@ -33,10 +36,14 @@ class KeepAwake;
 
 /// The player window (docs/design.md, 3).
 ///
-/// The video fills the window. The controls, the playlist panel and the
-/// empty-screen hint float over it, so showing or hiding them never changes
-/// the size of the window or of the video. The controls fade out after 2 s
-/// without mouse movement, and the pointer hides with them.
+/// The video fills the window. The controls and the empty-screen hint float
+/// over it, so showing or hiding them never changes the size of the window
+/// or of the video. The playlist panel, when open, stands beside the
+/// picture on the right: the picture keeps to the rest of the window, so
+/// none of it is under the panel, and Fit sizes that part to the video
+/// (docs/sizing.md). Opening or closing the panel never resizes the window.
+/// The controls fade out after 2 s without mouse movement, and the pointer
+/// hides with them.
 ///
 /// Window size rules (owner's request, docs/sizing.md): in the app each video
 /// that starts gets the largest window with no black bars, as if the Fit
@@ -85,9 +92,12 @@ public:
     /// For scripted runs (--exit-on-end).
     void setExitOnEnd(bool on) { m_exitOnEnd = on; }
 
-    /// How the app starts, and tests of the plain window don't: each video
-    /// fitted as it starts (unless the user turned that off),
-    /// setFillFromFolder() and setBiggestFirst().
+    /// How the app starts, and tests of the plain window don't: the
+    /// automatic Fit as the person last chose it in the menu (off until
+    /// they turn it on: a new video keeps the window's size), the playlist
+    /// open or closed as they left it (closed at a first start; from then
+    /// on each opening and closing is remembered), setFillFromFolder() and
+    /// setBiggestFirst(). Call before showRestored().
     void useAppDefaults();
     /// Opening one video into an empty (or replaced) playlist also adds the
     /// other videos of its folder. Never with setExitOnEnd().
@@ -103,6 +113,16 @@ public:
     /// Seconds the previous button/key rewinds within before it goes to the
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
+
+    /// Milliseconds after a file ends, and the list moves on by itself, in
+    /// which a Next, Previous or Up is still meant in the file that ended
+    /// (movingOnByItself()). Past that, the next file's name has long been
+    /// on the control bar, and a press is meant in that file.
+    static constexpr qint64 kMoveOnGraceMs = 1000;
+
+    /// The playlist panel's width beside the picture, logical pixels; half
+    /// the window in a window narrower than twice that.
+    static constexpr int kPanelWidth = 300;
 
     /// The Open and Add dialogs' filters: "Video and audio files" (the
     /// folder reader's extensions) first, then "All files".
@@ -202,12 +222,17 @@ public slots:
     void toggleMute();
     void toggleFullscreen();
     void leaveFullscreen();
+    /// A small window that lists every key the player knows (and what the
+    /// mouse does), made from the window's own commands so it never goes
+    /// out of date. F1 on Windows and Linux, Cmd+? on a Mac.
+    void showKeyboardShortcuts();
     void setPlaylistVisible(bool visible);
     void togglePlaylist();
     /// Fit button: resizes the window so the video fills it with no bars,
     /// as large as the screen allows; the new size is remembered.
     void fitWindowToVideo();
-    /// Fit every video by itself as it starts; remembered.
+    /// Fit every video by itself as it starts; remembered. The menu item
+    /// is the only caller, so the setting holds only the person's choice.
     void setAutoFit(bool on);
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
@@ -238,6 +263,13 @@ private:
     /// Greys out the Mac's Close Window and Minimize when they can't act.
     void updateWindowItems();
     void layoutOverlays();
+    /// Opens or closes the playlist panel, with its button, menu item and
+    /// the picture's part of the window; setPlaylistVisible() also
+    /// remembers it, and moves the keyboard and the controls as a person's
+    /// opening or closing does.
+    void applyPlaylistVisible(bool visible);
+    /// The panel is open (also before the window is first shown).
+    bool panelOpen() const;
     /// Adds `paths` (files and folders) to the playlist: in place of it
     /// (`replace`), or at `insertRow` (-1: the end). With `playNow`, or if
     /// nothing plays, the first added file starts. A few files are added at
@@ -385,6 +417,15 @@ private:
     /// The screen while it is waited for.
     void showDownload();
     void advanceOrFinish();
+    /// The next file of the list plays by itself, after the current one
+    /// ended (playCurrent()); remembered as such until it has loaded, for
+    /// kMoveOnGraceMs at most (movingOnByItself()).
+    void playCurrentAfterEnd(const QString &ended, double endedAt);
+    /// The list has just moved on, by itself, from a file that ended to
+    /// the next, which hasn't loaded yet, and kMoveOnGraceMs haven't
+    /// passed: a Next, Previous or Up pressed now was meant in the file
+    /// that ended, pressed in its last moment.
+    bool movingOnByItself() const;
     /// A scripted run (--exit-on-end) at the end of its list: says so in the
     /// log (packaging/macos/finder-open-test.sh, which can't see the exit
     /// code, looks for the line), then quits, with 1 if any file failed.
@@ -468,6 +509,8 @@ private:
     int m_wheelAccum = 0;
     bool m_fillFromFolder = false;
     bool m_biggestFirst = false;
+    // useAppDefaults(): the playlist's open or closed state is remembered.
+    bool m_rememberPanel = false;
     QString m_noVideoReason;    // set if no picture can be shown at all
 
     QAction *m_actFit = nullptr;
@@ -483,6 +526,8 @@ private:
     QList<QAction *> m_viewActions;
     QAction *m_actAbout = nullptr;
     QAction *m_actNotices = nullptr;   // third-party licences (Notices)
+    QAction *m_actKeys = nullptr;      // Keyboard Shortcuts
+    QPointer<QDialog> m_keysBox;
     QAction *m_actCloseWindow = nullptr;   // the Mac's File > Close Window
     QAction *m_actMinimize = nullptr;      // the Mac's Window > Minimize
 
@@ -540,7 +585,20 @@ private:
     // The current file's, while it is fetched before it can play
     // (waitForDownload()); m_loadPending is true meanwhile.
     cloudfiles::Download *m_download = nullptr;
+
+    // playCurrentAfterEnd(): the file the list moved on to by itself, the
+    // file that ended, where that one stood when it ended, and the time
+    // since the list moved on (a steady clock, not the time of day).
+    struct MoveAfterEnd
+    {
+        QString to;
+        QString from;
+        double fromAt = 0.0;
+        QElapsedTimer since;
+    };
+    MoveAfterEnd m_afterEnd;
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
+    double m_comebackVolume = 100.0;   // the last level above 0 that stood (toggleMute())
     bool m_wasMaximized = false;
 
     // What Undo brings back after the playlist was cleared.

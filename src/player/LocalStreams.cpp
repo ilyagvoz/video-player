@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/DiskLooks.h"
+#include "player/MatroskaStart.h"
 #include "player/PlaybackPolicy.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
@@ -27,6 +28,7 @@
 #endif
 
 #include <condition_variable>
+#include <iterator>
 #include <mutex>
 
 namespace localstreams {
@@ -48,7 +50,8 @@ bool mayGoThroughAStream(const QString &path)
 {
     return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
-           || containercrop::mayHaveCrop(path);
+           || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
+           || isRawDiracFileName(path);
 }
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -99,9 +102,149 @@ Route routeFor(const QString &path)
         route.lavfFormat = QStringLiteral("mjpeg");
     if (QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0 && isSoundOnlyRoq(path))
         route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
+    if (isIamfFileName(path))
+        route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in raw IAMF
     if (containercrop::mayHaveCrop(path))
         route.crop = containercrop::cropOf(path);
+    if (mkvstart::isMatroskaFileName(path))
+        route.mkvStartAtZero = mkvstart::startsLateFile(path);
+    if (isRawDiracFileName(path))
+        route.ignoreTimes = isRawDirac(path, &route.frameRate);
     return route;
+}
+
+bool isRawDiracFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("drc"), Qt::CaseInsensitive) == 0;
+}
+
+bool isRawDirac(const QString &path, double *frameRate)
+{
+    if (frameRate)
+        *frameRate = 0;
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // The sequence header comes first, a few dozen bytes long; a parse
+    // unit or two of other data (padding, auxiliary data) may come before
+    // it.
+    const QByteArray head = file.read(64 * 1024);
+    if (!head.startsWith("BBCD"))
+        return false;
+    if (frameRate)
+        *frameRate = rawDiracFrameRate(head);
+    return true;
+}
+
+double rawDiracFrameRate(const QByteArray &head)
+{
+    // Dirac's numbers: "interleaved exp-Golomb", each bit of the number
+    // (plus 1, its leading 1 left out) after a 0 bit, then a 1 bit to end
+    // it (specification 9.4, read_uint).
+    struct Bits {
+        const QByteArray &bytes;
+        qsizetype at;   // in bits
+        bool over = false;
+        bool bit()
+        {
+            if (at >= bytes.size() * 8) {
+                over = true;
+                return true;   // ends every number: the loop below stops
+            }
+            const bool b = (quint8(bytes[at / 8]) >> (7 - at % 8)) & 1;
+            ++at;
+            return b;
+        }
+        quint32 number()
+        {
+            quint64 value = 1;
+            while (!bit()) {
+                value = value << 1 | (bit() ? 1 : 0);
+                if (value > 0xFFFFFFFFu) {
+                    over = true;
+                    return 0;
+                }
+            }
+            return quint32(value - 1);
+        }
+    };
+    const auto be32 = [&](qsizetype at) {
+        quint32 v = 0;
+        for (int i = 0; i < 4; ++i)
+            v = v << 8 | quint8(head[at + i]);
+        return v;
+    };
+    // Parse units: "BBCD", the parse code (0x00: sequence header), the
+    // offset of the next unit and of the previous one, then the unit's
+    // data (specification 9.6, parse_info).
+    constexpr int kParseInfo = 13;
+    qsizetype unit = 0;
+    for (int n = 0; n < 8; ++n) {
+        if (unit + kParseInfo > head.size() || head.mid(unit, 4) != "BBCD")
+            return 0;
+        const quint32 next = be32(unit + 5);
+        if (quint8(head[unit + 4]) == 0x00)
+            break;
+        // Past what was read (also on a 32-bit build, where qsizetype is
+        // 32 bits): no header there to read.
+        if (next < quint32(kParseInfo) || quint64(next) >= quint64(head.size() - unit))
+            return 0;
+        unit += next;
+        if (n == 7)
+            return 0;
+    }
+    Bits bits{head, (unit + kParseInfo) * 8};
+    // parse_parameters: version (major, minor), profile, level.
+    for (int i = 0; i < 4; ++i)
+        bits.number();
+    // The base video format (table 10.1): each sets a frame rate, by its
+    // index in the table of rates below (table 10.3), unless the header
+    // then sets one of its own.
+    static constexpr quint8 kBaseRate[] = {1, 9, 10, 9, 10, 9, 10, 4, 3, 7, 6,
+                                           4, 3, 7, 6, 2, 2, 7, 6, 7, 6};
+    const quint32 base = bits.number();
+    if (bits.over || base >= std::size(kBaseRate))
+        return 0;
+    quint32 rateIndex = kBaseRate[base];
+    // source_parameters: the frame size, chroma format and scan format,
+    // each a flag and, if set, its values (10.3.2-10.3.4).
+    if (bits.bit()) {
+        bits.number();   // width
+        bits.number();   // height
+    }
+    if (bits.bit())
+        bits.number();   // chroma format
+    if (bits.bit())
+        bits.number();   // progressive or interlaced
+    // The frame rate (10.3.5): an index in the table, or 0 and a fraction.
+    double numerator = 0, denominator = 0;
+    if (bits.bit()) {
+        rateIndex = bits.number();
+        if (rateIndex == 0) {
+            numerator = bits.number();
+            denominator = bits.number();
+        }
+    }
+    if (bits.over)
+        return 0;
+    static constexpr struct { int numerator, denominator; } kRates[] = {
+        {24000, 1001}, {24, 1}, {25, 1}, {30000, 1001}, {30, 1},
+        {50, 1}, {60000, 1001}, {60, 1}, {15000, 1001}, {25, 2}};
+    if (rateIndex > std::size(kRates))
+        return 0;
+    if (rateIndex > 0) {
+        numerator = kRates[rateIndex - 1].numerator;
+        denominator = kRates[rateIndex - 1].denominator;
+    }
+    if (denominator <= 0)
+        return 0;
+    const double rate = numerator / denominator;
+    return rate >= 1 && rate <= 1000 ? rate : 0;
+}
+
+bool isIamfFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("iamf"), Qt::CaseInsensitive) == 0;
 }
 
 bool isMotionJpegFileName(const QString &path)
@@ -312,6 +455,14 @@ void OnLoad::run()
                     }
                     if (route.crop.isValid())
                         applyCrop(m_client, route.crop);
+                    if (route.mkvStartAtZero)
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
+                    if (route.ignoreTimes) {
+                        mpv_set_property_string(m_client, "file-local-options/correct-pts", "no");
+                        if (route.frameRate > 0)
+                            mpv_set_property_string(m_client, "file-local-options/container-fps-override",
+                                                    QByteArray::number(route.frameRate, 'g', 17).constData());
+                    }
                 }
             }
             mpv_hook_continue(m_client, id);

@@ -16,9 +16,10 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 
 1. **Nothing between the user and the picture.** No permanent toolbars, no
    status bar. The controls float over the bottom of the video and fade away.
-2. **The window fits the video.** Each video that starts gets the largest
-   window with no black bars, unless the user turned that off; then only the
-   Fit button (or fullscreen) resizes it. Because the controls
+2. **The window keeps the size you give it.** Opening a video never resizes
+   it; the picture scales into it. The Fit button sizes the window to the
+   video with no black bars; "Fit Every Video Automatically" in the
+   right-click menu, off by default, does that for each video as it starts. Because the controls
    and the playlist float *over* the video, opening or hiding them never
    changes the window or the video size either.
 3. **One obvious way to do each thing**, with a tooltip that names the
@@ -31,7 +32,7 @@ zoom, crop), equalisers, speed control, skins, a library or media database.
 | Token | Value | Used for |
 |---|---|---|
 | window | `#0E0F13` | window background, letterbox area |
-| panel | `#16181E` (94 % opaque over video) | playlist panel |
+| panel | `#16181E` (94 % opaque, over the window background) | playlist panel |
 | surface | `#1F222A` | tooltips, menus, buttons on the empty screen |
 | line | `rgba(255,255,255,0.08)` | separators, panel edge |
 | text | `#ECECEC` | primary text and icons (`#F2F2F2`) |
@@ -45,13 +46,18 @@ Type is the system UI font (Segoe UI on Windows, San Francisco on macOS) at
 
 Layers from bottom to top, all children of the central widget:
 
-1. **Video** (`MpvVideoWidget`) fills the window. Letterbox bars, when the
+1. **Video** (`MpvVideoWidget`) fills the window (beside the playlist panel
+   when it is open). Letterbox bars, when the
    window and video shapes differ, are `window` black.
 2. **Control bar** (`ControlBar`, object name `ControlBar`) overlaid on the
    bottom edge, full width (minus the playlist panel when it is open),
    ~100 px tall including a transparent-to-black gradient so it reads on
    bright video.
-3. **Playlist panel** (`PlaylistPanel`) overlaid on the right edge, 300 px wide.
+3. **Playlist panel** (`PlaylistPanel`) on the right edge, 300 px wide (half
+   the window in a window under 600 px). It stands beside the picture, not
+   over it: while it is open the video widget ends where the panel starts,
+   so the whole picture shows, and Fit sizes that part to the video
+   (docs/sizing.md, rule 2). Opening or closing it never resizes the window.
 4. **Empty-state hint** (centred) when nothing is loaded.
 
 On **Windows** hide the menu bar (it would put a permanent strip above the
@@ -72,7 +78,7 @@ system title bar, which keeps the Fit rule simple.
 | Previous | `PreviousButton` | `previous` | Previous (B) | Restart the item if more than 3 s in, else go to the previous item; once the list has finished, play the previous item |
 | Play/Pause | `PlayPauseButton` | `play` / `pause` | Play/Pause (Space) | 28 px icon, the one larger button |
 | Next | `NextButton` | `next` | Next (N) | Disabled on the last item |
-| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute. Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
+| Mute | `MuteButton` | `volume-high` / `volume-low` (< 50 %) / `volume-muted` | Mute (M) | Click toggles mute; at 0 % (where it shows `volume-muted`) it brings the sound back instead, at the last level that stood, at least 25 % (50 % after a start at 0). Never hidden: in a window too narrow for the slider, pointing at it opens the volume pop-up |
 | Volume | `VolumeSlider` | | Volume: 70 % | 84 px slider, 0-100 %; a click jumps to the clicked level (like the seek bar); mouse wheel over it or over the video changes it by 5 % |
 | Time | `TimeLabel` | | | `position / duration`, `h:mm:ss` once over an hour |
 | Seek | `SeekSlider` | | the time under the pointer | Click jumps there, drag scrubs; full width above the buttons |
@@ -303,8 +309,8 @@ disabled. The window size does not change.
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Previous / next item |
-| Ctrl+Up / Ctrl+Down, mouse wheel | Volume up / down 5 % |
-| M | Mute on/off |
+| Ctrl+Up / Ctrl+Down, mouse wheel (over the video, the seek bar or the volume slider) | Volume up / down 5 % |
+| M | Mute on/off; at 0 % it brings the sound back, as the volume button does |
 | F, F11, Enter (Return) | Fullscreen on/off; also Alt+Enter on Windows and Linux, Ctrl+Cmd+F on macOS |
 | W | Fit window to video ("window"; F is fullscreen, as in most players) |
 | Esc | Leave fullscreen |

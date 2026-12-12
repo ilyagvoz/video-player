@@ -1,15 +1,22 @@
 # Format playback test
 
 Proves the player plays the files people actually have, and that the picture
-really appears in its window. CI runs it on Linux for each pull request
-(`.github/workflows/formats.yml`: one job, about 2-3 minutes). GitHub's macOS
+really appears in its window. CI runs it on Linux for each push to `main` and each pull request that
+changes the player, its start or its build (`.github/workflows/formats.yml`,
+list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's macOS
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 99
-   sample files, 1–2 seconds each (about 19 MB in all): video in many
-   containers and codecs, audio-only files, and the rarer and damaged files
-   that commonly trip players up (see "What is covered"). The same files then go to
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 111
+   sample files, 1–2 seconds each (about 20 MB in all), plus on CI one of
+   every other type the app offers (69 more, below), and copies 10
+   ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
+   `samples/README.md`): video in many containers and codecs, audio-only
+   files, and the rarer and damaged files that commonly trip players up (see
+   "What is covered"). CI runs on Ubuntu 26.04, whose FFmpeg 8.0 and mpv 0.41
+   decode what the app's own builds decode (the Mac's libmpv is built on
+   FFmpeg 8.0, the Windows build's on a newer one); Ubuntu 24.04's FFmpeg 6.1
+   can't decode H.266 / VVC, APV or IAMF. The same files then go to
    every system, so a difference between systems is the player's, not the
    samples'. CI makes them on the same machine that plays them. If FFmpeg can't make one of them, the run fails, unless that
    clip is named in `--allow-skip` (none is today). Each FFmpeg call has a
@@ -25,6 +32,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
    play), `--mpv-option ao=null` (no sound card on CI) and `--test-hooks`
    (below). It also turns on the app's mpv IPC
    (`--mpv-option input-ipc-server=…`) to watch the app's own player.
+   mpv answers nothing while its core is busy, as when it sets up a
+   decoder (FFV1's Vulkan decoder, on a machine with no graphics card and
+   Mesa's software Vulkan: 3 s on 2 cores, over 10 s with six lanes on 2
+   cores), so the watch waits for each answer as long as the app runs; the
+   clip's time limit bounds that wait. An answer slower than 5 s is named
+   as a "slow to answer" warning. A connection lost while the app still
+   runs fails the clip and says so (`play_clips_test.py`, in ctest, stands
+   in for the app to prove each case).
 3. **Check.** A file passes when all of these hold:
    - the app played it to the end by itself (exit code 0) and at least 75%
      of its length played. A **video** file must be seen playing that far:
@@ -32,7 +47,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
      (81–98% of every sample clip, also on a busy machine). An
      **audio-only** file passes that way too, or when mpv reported
      the end of the file after at least that much playing time (real time
-     from the first position seen until the app quit). Its position alone
+     from the answer that first gave a position until the app quit; a first
+     answer slower than 0.1 s is stuck time, not playing, so it counts from
+     0.1 s before that answer). Its position alone
      can stop short: mpv reports the end while the last audio is still
      queued and plays it out before the app quits (most of a 1 s WavPack
      clip, whose blocks are 0.5 s long). mpv's end report alone is not
@@ -40,7 +57,20 @@ same scripts run on the owner's own computers (see "Run it yourself").
      playing time is too short. That playing time runs until the app quit,
      so it counts the quit too (about 0.2 s): on video, with the picture
      requests, that was 0.2–0.45 s, enough for a 1 s video stopped at 50–70%
-     to pass, which is why video goes by its position alone;
+     to pass, which is why video goes by its position alone. The playing
+     time doesn't count either once the app's player was stuck, answering
+     nothing, for more than 2.5 s in all during that playing time: every
+     wait for an answer beyond 0.1 s adds up, also a request still
+     unanswered when the app quit, from the round of requests that first
+     saw a position (or from the app's start, if none was seen). Waits
+     before it, as when a file is slow to open, add nothing to the playing
+     time, so they don't count. The
+     time it was stuck counted as playing: a player stuck for 11 s, 4.9 s
+     or twice 3 s that then stopped 0.05 s into a 1 s file passed. Such a
+     file must be seen playing 75% of its length. (On 2 cores with two CPU
+     hogs and six lanes, the most any audio file was stuck was 0.89 s, TTA;
+     mpv's position can lag what it played by a whole block, 1 s on TTA,
+     so it can't bound the time instead);
    - an audio decoder ran (when the file has sound);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
@@ -114,14 +144,53 @@ small, so they add about 45 s to the run):
 | H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV and MP4 cut off halfway (play to the cut, say "ended early") |
 | VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index, MP4 with its first 4 KB destroyed, empty file (refused with a message) |
 | DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1, MIDI (played by the app's own synthesizer), tracker music (.mod, through libopenmpt; written byte by byte, as FFmpeg can't make one) | |
-| Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4 |
+| Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4; raw Dirac / VC-2 (.drc, 30 fps; FFmpeg stamps its pictures with wrong times, so the app plays them at its header's rate) |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |
+
+Newest formats (what cameras, phones and streaming use today; 1 s each,
+about 15 s of the run):
+
+| Video | Audio-only |
+|---|---|
+| H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf) and IAMF in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
+| APV 4:2:2 10-bit (Samsung's camera codec, ready-made) | Opus 7.1; Opus ambisonics (refused with a message: mpv can't take its channel layout) |
+| AV1 10-bit HDR10 with film grain (MKV) | FLAC in MP4 |
+| Dolby Vision profile 5 (MP4) and 8.1 (MKV, E-AC-3 5.1), ready-made | DSD: DSF and DFF (written byte by byte) |
+| HEVC with alpha (Apple), MV-HEVC spatial video (iPhone), both ready-made | LC3 (Bluetooth LE Audio, ready-made): refused, as no shipped FFmpeg decodes it, and the app doesn't offer .lc3 |
+| HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
+
+Every other file type the app offers (`offered_clips.py`, made only with
+`--offered`, as the Linux CI check does; 1–2 s each, 69 files, about 25 s of
+the run): the Open dialog and folder reading take every type in
+`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 117, and the list
+above samples only some of them. So a type the app offers but no engine
+plays fails here, as raw Dirac (.drc) would have (it was offered until
+11 December 2026: mpv drops all its frames). With `--offered`, or alone as
+`--check-offered` (ctest's `offered_types_have_samples`), the generator also
+fails if an offered type has no sample and isn't named in `NO_SAMPLE` there.
+
+| Video | Audio-only |
+|---|---|
+| 3GPP/3GPP2 (.3g2 .3gp2 .3gpp), MP4 under other names (.m4v .svi .f4v), QuickTime as .qt, .mk3d | .3ga, .adts, .aif, AIFF-C (.aifc), .alac, .m4r, .mpa, MPEG layer I (.mp1, written bit by bit) |
+| ASF (MS-MPEG4 v2/WMA 1), plain ASF as .dvr-ms, Media Center .wtv, .divx, AMV | Ogg FLAC (.oga), .snd, Creative .voc, GSM (.gsm), RealAudio 14.4 in a RealMedia file as .ra |
+| Program streams: .mpeg .mpe .m2p .vro, and .evo (MPEG-2, not HD DVD's VC-1 or H.264) | MLP (.mlp), TrueHD (.thd), DTS-HD file (.dtshd, a DTS core) |
+| Transport streams: .m2t .mts .tts .tod .trp | AMR-NB (.amr, made with sox) |
+| Raw streams, no sound: .h264 .h265 .hevc .m1v .m2v .mp2v .mpv .mp4v .mjpeg .mjpg .y4m, IVF (.ivf .vp8 .vp9), AV1 OBU (.obu .av1), id RoQ (.roq) | Musepack SV8 (.mpc .mpp .mp+, made with mpcenc: Ubuntu's tools no longer write the SV7 of old .mp+ files) |
+| NUT (.nut), plain Ogg under .ogm (no OGM stream headers), RealMedia under .rmvb (RealVideo 2) | MIDI under .midi .kar, RIFF MIDI (.rmi); tracker music .xm .s3m .it (written byte by byte) |
+
+Offered, with no sample, as no free encoder makes them: Monkey's Audio
+(.ape), Bink (.bik), Nullsoft video (.nsv), Shorten (.shn), TAK (.tak).
+The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
+.cue) are files that name media, not media: `tst_playlist` reads them; this
+check doesn't play them.
 
 Not covered, because FFmpeg can't make them (no encoder) and no sample
 files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
-(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack, DSD (DSF/DFF),
-AMR, WMA Pro/Lossless, image subtitles (PGS, VobSub), Dolby Vision. Also
-not covered: DTS-HD MA, H.266/VVC, long files and seeking. libmpv decodes
+(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack SV7, AMR-WB, WMA
+Pro/Lossless, image subtitles (PGS, VobSub), DTS-HD MA, TrueHD's and
+E-AC-3's Atmos parts (their core plays, as Dolby TrueHD 7.1 and E-AC-3 5.1
+above), AC-4 and MPEG-H 3D Audio (no shipped FFmpeg decodes them). Also not
+covered: long files and seeking. libmpv decodes
 most of these; they are not tested here. MIDI needs a synthesizer, which
 libmpv doesn't have: the app plays MIDI notes with its own
 (src/player/MidiStream.h, TinySoundFont with the TimGM6mb instruments).
@@ -131,6 +200,8 @@ libmpv doesn't have: the app plays MIDI notes with its own
 ```sh
 python3 tests/formats/generate_clips.py --check-encoders      # does this ffmpeg have every encoder?
 python3 tests/formats/generate_clips.py /tmp/clips            # needs ffmpeg
+#   --offered: every offered type too (needs sox and mpcenc: Ubuntu's sox,
+#   musepack-tools); --jobs 4: four clips at a time
 #   macOS: Homebrew's plain ffmpeg has no Vorbis, Theora or Speex encoder;
 #   use ffmpeg-full:  --ffmpeg "$(brew --prefix ffmpeg-full)/bin/ffmpeg"
 #   (scripts/local/build-macos.sh finds, installs or builds one by itself)

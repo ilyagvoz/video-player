@@ -83,8 +83,9 @@ started):
 | `mpv: first picture ready` | 457 | the first frame decoded and handed over |
 | `picture on screen` | 460 | drawn in the window |
 
-The first start's Fit (auto-fit, on by default) runs when the picture's size
-is known, between the last two steps, and costs no visible time. The folder
+With "Fit Every Video Automatically" turned on (it is off by default), the
+automatic Fit runs when the picture's size is known, between the last two
+steps, and costs no visible time. The folder
 of 300 clips is read in 9 ms; one of 3,000 in about 30 ms; and the list is
 sorted biggest first as it is read.
 

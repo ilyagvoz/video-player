@@ -18,6 +18,7 @@
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
+#include "ui/JumpSlider.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/UiTiming.h"
@@ -26,6 +27,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -42,6 +44,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QTreeView>
 #include <QSettings>
@@ -53,11 +57,24 @@
 #include <QTextLayout>
 #include <QTest>
 #include <QTimer>
+#include <QtTest/qtestspontaneevent.h>
 #include <QUrl>
 #include <QWheelEvent>
+#include <QWindow>
+#include <QScopeGuard>
 
+#ifdef VP_HAVE_XCB
+#include <QtGui/qguiapplication_platform.h>
+#include <xcb/xcb.h>
+
+#include <cstdlib>
+#endif
+
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -191,6 +208,20 @@ public:
     QuickerMessages &operator=(const QuickerMessages &) = delete;
 };
 
+/// One notch of the mouse wheel over the middle of `w`, as the system hands
+/// it over: spontaneous, so Qt passes it on to the parents while the widget
+/// under the pointer leaves it, up to the window (QTest has no wheel, and a
+/// plain sendEvent stops at the widget it is sent to). The way QTest itself
+/// sends its key presses.
+void systemWheel(QWidget *w, int dy)
+{
+    const QPointF at(w->width() / 2.0, w->height() / 2.0);
+    QWheelEvent e(at, w->mapToGlobal(at), QPoint(), QPoint(0, dy), Qt::NoButton, Qt::NoModifier,
+                  Qt::NoScrollPhase, false);
+    QSpontaneKeyEvent::setSpontaneous(&e);
+    QApplication::instance()->notify(w, &e);
+}
+
 /// Plays at `speed` times normal speed, for checks that wait for a file to
 /// play to its end: mpv gets there sooner, and the end, the next file and
 /// the hold on the last frame happen as they do at normal speed. Each test
@@ -206,6 +237,35 @@ QStringList names(const Playlist *p)
     for (const QString &f : p->files())
         out.append(QFileInfo(f).fileName());
     return out;
+}
+
+/// Right-clicks the playlist row `row` and returns the menu that opens.
+QMenu *rightClickRow(PlaylistView *view, int row)
+{
+    const QPoint pos = view->visualRect(view->model()->index(row, 0)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view->viewport()->mapToGlobal(pos));
+    QApplication::sendEvent(view->viewport(), &event);
+    QMenu *menu = nullptr;
+    QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); }, 2000);
+    return menu;
+}
+
+/// The Keyboard Shortcuts list's text: its columns, one after another.
+QString keysListText(const QWidget *list)
+{
+    QString text;
+    for (const QLabel *column : list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn")))
+        text += column->text();
+    return text;
+}
+
+QAction *menuAction(QMenu *menu, const char *name)
+{
+    for (QAction *a : menu->actions()) {
+        if (a->objectName() == QLatin1String(name))
+            return a;
+    }
+    return nullptr;
 }
 
 /// Plays the person at the app's own Open Files or Add to Playlist window,
@@ -353,6 +413,249 @@ void pressKey(QWidget *window, Qt::Key code)
     QTest::sendKeyEvent(QTest::Release, window, code, QString(), Qt::NoModifier);
 }
 
+#ifdef VP_HAVE_XCB
+/// The X server's time now, as a real key press carries it: read from a
+/// property change on a window of a connection of its own. Qt asks the
+/// window manager or the X server to activate a window with the time of the
+/// last X event it saw; the server ignores a request older than the last
+/// focus change, so a key that carries no time can leave Qt asking with a
+/// stale one, as a keyboard's own key never does.
+xcb_timestamp_t serverTime()
+{
+    xcb_connection_t *c = xcb_connect(nullptr, nullptr);
+    xcb_timestamp_t time = XCB_CURRENT_TIME;
+    if (c && !xcb_connection_has_error(c)) {
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        const xcb_window_t w = xcb_generate_id(c);
+        const uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_create_window(c, XCB_COPY_FROM_PARENT, w, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
+                          XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
+        xcb_change_property(c, XCB_PROP_MODE_APPEND, w, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, 0, nullptr);
+        xcb_flush(c);
+        while (xcb_generic_event_t *event = xcb_wait_for_event(c)) {
+            const bool property = (event->response_type & ~0x80) == XCB_PROPERTY_NOTIFY;
+            if (property)
+                time = reinterpret_cast<xcb_property_notify_event_t *>(event)->time;
+            free(event);
+            if (property)
+                break;
+        }
+    }
+    if (c)
+        xcb_disconnect(c);
+    return time;
+}
+#endif
+
+/// Brings `window` to the front with the keyboard, as a click on it does: a
+/// click carries the X server's time, which the window manager weighs
+/// against the time of the window in front (openbox refuses an older
+/// request), so Qt first sees an X event of now on that window (an empty
+/// property change) and asks with that time.
+void activateAsAClickDoes(QWidget *window)
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        static const char name[] = "_VP_TEST_NOW";
+        xcb_intern_atom_reply_t *atom =
+            xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, uint16_t(sizeof name - 1), name), nullptr);
+        if (atom) {
+            xcb_change_property(c, XCB_PROP_MODE_APPEND, xcb_window_t(window->winId()), atom->atom,
+                                XCB_ATOM_STRING, 8, 0, nullptr);
+            xcb_flush(c);
+            free(atom);
+            QTest::qWait(50);   // Qt reads the change, and its time
+        }
+    }
+#endif
+    window->windowHandle()->requestActivate();
+}
+
+/// Whether `upper` stands in front of `lower`, by the system's own stacking
+/// order: on Linux the X server's (the root window's children, bottom to
+/// top: each window itself, or the frame a window manager put around it).
+/// Says in `seen` what it found. No answer where the test can't ask the
+/// system (not X11).
+std::optional<bool> stackedInFront(QWidget *upper, QWidget *lower, QString *seen)
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        const auto topLevel = [c](xcb_window_t w) {
+            for (;;) {
+                xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, w), nullptr);
+                if (!tree)
+                    return xcb_window_t(XCB_NONE);
+                const xcb_window_t parent = tree->parent;
+                const xcb_window_t root = tree->root;
+                free(tree);
+                if (parent == root || parent == XCB_NONE)
+                    return w;
+                w = parent;
+            }
+        };
+        const xcb_window_t up = topLevel(xcb_window_t(upper->winId()));
+        const xcb_window_t low = topLevel(xcb_window_t(lower->winId()));
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, root), nullptr);
+        int upAt = -1;
+        int lowAt = -1;
+        if (tree) {
+            const xcb_window_t *kids = xcb_query_tree_children(tree);
+            const int count = xcb_query_tree_children_length(tree);
+            for (int i = 0; i < count; ++i) {
+                if (kids[i] == up)
+                    upAt = i;
+                if (kids[i] == low)
+                    lowAt = i;
+            }
+            free(tree);
+        }
+        *seen = QStringLiteral("X stacking, bottom to top: %1 at %2, %3 at %4")
+                    .arg(upper->objectName())
+                    .arg(upAt)
+                    .arg(lower->objectName().isEmpty() ? QString::fromLatin1(lower->metaObject()->className())
+                                                       : lower->objectName())
+                    .arg(lowAt);
+        if (upAt < 0 || lowAt < 0)
+            return false;
+        return upAt > lowAt;
+    }
+#endif
+    Q_UNUSED(upper);
+    Q_UNUSED(lower);
+    *seen = QStringLiteral("no stacking order to read here");
+    return std::nullopt;
+}
+
+/// Whether a window manager runs on this X display (it names its own
+/// window in _NET_SUPPORTING_WM_CHECK on the root). False off X11.
+bool windowManagerRuns()
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        static const char name[] = "_NET_SUPPORTING_WM_CHECK";
+        xcb_intern_atom_reply_t *atom =
+            xcb_intern_atom_reply(c, xcb_intern_atom(c, 1, uint16_t(sizeof name - 1), name), nullptr);
+        if (!atom)
+            return false;
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+        xcb_get_property_reply_t *prop = xcb_get_property_reply(
+            c, xcb_get_property(c, 0, root, atom->atom, XCB_ATOM_WINDOW, 0, 1), nullptr);
+        free(atom);
+        const bool runs = prop && xcb_get_property_value_length(prop) >= 4;
+        free(prop);
+        return runs;
+    }
+#endif
+    return false;
+}
+
+/// Presses and lets go of `key` (F1, Return, keypad Enter or Esc) the way a
+/// keyboard's own key arrives: at the window that the system gives the
+/// keyboard to, not at a widget the test picks. On Linux that window is the
+/// X server's: the key goes to the X input focus window as an X key event
+/// with the server's time, through Qt's X11 support like a real one (a
+/// keyboard's key that the X server delivers there, as an event of its own
+/// sent from this program). Elsewhere it goes to the window Qt says the
+/// system gave the keyboard (QGuiApplication::focusWindow()). Says in
+/// `where` which window took it. False if the system gives the keyboard to
+/// no window of this program.
+///
+/// systemKeyboardWindow() is that window (null if none of this program's),
+/// and says in `where` which it is.
+QWindow *systemKeyboardWindow(QString *where)
+{
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+        if (!x11) {
+            *where = QStringLiteral("no X11 connection");
+            return nullptr;
+        }
+        xcb_connection_t *c = x11->connection();
+        xcb_get_input_focus_reply_t *focus = xcb_get_input_focus_reply(c, xcb_get_input_focus(c), nullptr);
+        const xcb_window_t focused = focus ? focus->focus : xcb_window_t(XCB_NONE);
+        free(focus);
+        for (QWindow *w : QGuiApplication::allWindows()) {
+            if (w->handle() && xcb_window_t(w->winId()) == focused) {
+                *where = QStringLiteral("X input focus: %1 (0x%2)").arg(w->objectName()).arg(focused, 0, 16);
+                return w;
+            }
+        }
+        *where = QStringLiteral("X input focus: 0x%1, no window of this program").arg(focused, 0, 16);
+        return nullptr;
+    }
+#endif
+    QWindow *w = QGuiApplication::focusWindow();
+    *where = w ? QStringLiteral("the system's focus window: ") + w->objectName()
+               : QStringLiteral("no window of this program has the keyboard");
+    return w;
+}
+
+bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
+{
+    QWindow *target = systemKeyboardWindow(where);
+    if (!target)
+        return false;
+#ifdef VP_HAVE_XCB
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+        xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        const xcb_window_t focused = xcb_window_t(target->winId());
+        // The key's code in the X server's keyboard map.
+        uint32_t keysym = 0;
+        switch (key) {
+        case Qt::Key_Return: keysym = 0xff0d; break;   // XK_Return
+        case Qt::Key_Enter: keysym = 0xff8d; break;    // XK_KP_Enter
+        case Qt::Key_Escape: keysym = 0xff1b; break;   // XK_Escape
+        case Qt::Key_F1: keysym = 0xffbe; break;       // XK_F1
+        default: *where = QStringLiteral("a key this helper doesn't know"); return false;
+        }
+        const xcb_setup_t *setup = xcb_get_setup(c);
+        const uint8_t first = setup->min_keycode;
+        xcb_get_keyboard_mapping_reply_t *map = xcb_get_keyboard_mapping_reply(
+            c, xcb_get_keyboard_mapping(c, first, uint8_t(setup->max_keycode - first + 1)), nullptr);
+        xcb_keycode_t code = 0;
+        if (map) {
+            const xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(map);
+            const int per = map->keysyms_per_keycode;
+            const int count = xcb_get_keyboard_mapping_keysyms_length(map);
+            for (int i = 0; i < count && !code; ++i) {
+                if (syms[i] == keysym)
+                    code = xcb_keycode_t(first + i / per);
+            }
+            free(map);
+        }
+        if (!code) {
+            *where += QStringLiteral(", but the key isn't on the X server's keyboard");
+            return false;
+        }
+        const xcb_window_t root = xcb_setup_roots_iterator(setup).data->root;
+        const xcb_timestamp_t time = serverTime();
+        for (const uint8_t type : {uint8_t(XCB_KEY_PRESS), uint8_t(XCB_KEY_RELEASE)}) {
+            xcb_key_press_event_t event{};
+            event.response_type = type;
+            event.detail = code;
+            event.time = time;
+            event.root = root;
+            event.event = focused;
+            event.child = XCB_NONE;
+            event.same_screen = 1;
+            xcb_send_event(c, 0, focused,
+                           type == XCB_KEY_PRESS ? XCB_EVENT_MASK_KEY_PRESS : XCB_EVENT_MASK_KEY_RELEASE,
+                           reinterpret_cast<const char *>(&event));
+        }
+        xcb_flush(c);
+        return true;
+    }
+#endif
+    QTest::sendKeyEvent(QTest::Press, target, key, QString(), Qt::NoModifier);
+    QTest::sendKeyEvent(QTest::Release, target, key, QString(), Qt::NoModifier);
+    return true;
+}
+
 } // namespace
 
 class TestWindow : public QObject
@@ -422,6 +725,9 @@ private slots:
     {
         m_window.reset();
         QApplication::setPalette(m_systemPalette);
+        // A window as the app starts (useAppDefaults()) remembers its
+        // playlist open or closed: the next test's starts closed.
+        QSettings().remove(QStringLiteral("view/playlistOpen"));
     }
 
     void emptyWindowInvitesToOpen()
@@ -556,8 +862,154 @@ private slots:
         QTest::qWait(400);
         QVERIFY(!player->isIdle());
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        // Held there, forward has nowhere to go: the file stays at its end.
+        // A seek there stopped mpv on the last frame, no longer at its end,
+        // so the list no longer counted as finished.
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QTest::qWait(400);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(),
+                 qPrintable(QStringLiteral("forward at the end left it, at %1 s").arg(player->position())));
         QTest::keyClick(m_window.get(), Qt::Key_Left);   // back 5 s from the end
         QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && player->position() > 23 && player->position() < 27, 5000);
+
+        // The same on a busy computer, where the window reads mpv's news
+        // late (CI, with this test first in its share). Shift+Right during
+        // the seek to 20 s goes to a keyframe first: mpv lands on the last
+        // one and plays on to the end, and the exact seek that follows went
+        // only once the window read that landing, after mpv had reached the
+        // end. Here the window reads nothing until mpv is at the end.
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isSeeking(), 5000);
+        QTest::qWait(300);   // a press of its own, not a held key
+        player->seek(20);
+        QVERIFY(player->isSeeking());
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);   // +30 s
+        QVERIFY2(holdmpv::untilEnd(*player), "mpv never reached the end");
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 5000);
+        QTest::qWait(400);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(),
+                 qPrintable(QStringLiteral("the seek's end left it, at %1 s").arg(player->position())));
+
+        // Back, and forward past the end again before mpv has made the step
+        // back (mpv still holds the end): forward, the last one asked for,
+        // is not dropped; the picture ends up on the last frame. mpv,
+        // paused there, doesn't call that the end, but the list has
+        // finished all the same: a file dropped then plays at once.
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);
+        QTest::qWait(600);   // the held key's exact seek follows its keyframe seek (MainWindow::seekBy())
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() > 29,
+                                  qPrintable(QStringLiteral("back and forward past the end stopped at %1 s")
+                                                 .arg(player->position())),
+                                  5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isAtEnd(),
+                                  qPrintable(QStringLiteral("back and forward past the end: not at the end, at %1 s")
+                                                 .arg(player->position())),
+                                  3000);
+        drop(m_window.get(), {data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
+    // After the last file of the list, held at its end, the seek bar taken
+    // to its right end (End on the bar, or dragged all the way): the list
+    // stays finished. The bar counts whole milliseconds, and this clip,
+    // like most films, doesn't last a whole number of them (211 frames at
+    // 30 a second: 7.0333 s): its right end asked for 7.033 s, and mpv,
+    // paused, stopped on the last frame without calling it the end, so a
+    // file dropped then joined the list and waited, and Previous started
+    // the file again rather than going back one.
+    void seekBarToTheEndFinishesTheList()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        setSpeed(player, 4);
+        m_window->openFiles({data("clip_160x90.mp4"), data("clip_211f_30fps.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 1 && player->duration() > 7, 20000);
+        QVERIFY2(player->duration() * 1000 != std::floor(player->duration() * 1000),
+                 qPrintable(QString::number(player->duration(), 'f', 6)));
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(300);
+        m_window->showControls();
+
+        // End on the bar, held at the end.
+        seek->setFocus();
+        QTest::keyClick(seek, Qt::Key_End);
+        QTest::qWait(400);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(),
+                 qPrintable(QStringLiteral("End on the bar left the end, at %1 s").arg(player->position(), 0, 'f', 4)));
+
+        // Dragged all the way, from part way in, paused.
+        player->seek(3.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && !player->isSeeking() && std::abs(player->position() - 3.0) < 0.1,
+                                 5000);
+        QVERIFY(player->isPaused());
+        seek->setSliderDown(true);
+        seek->setSliderPosition(seek->maximum());
+        seek->setSliderDown(false);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isAtEnd() && !player->isSeeking(),
+                                  qPrintable(QStringLiteral("dragged to the end, at %1 s")
+                                                 .arg(player->position(), 0, 'f', 4)),
+                                  5000);
+        // Finished: Previous goes back a file.
+        QTest::keyClick(m_window.get(), Qt::Key_B);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+    }
+
+    // Paused before the end of the list's last file, then skipped past it:
+    // mpv stops on the last frame without calling it the end. The list has
+    // finished there all the same: a file dropped then plays at once. Paused
+    // short of the end, it hasn't: a drop joins the list and waits.
+    void pausedSkipPastTheEndFinishesTheList()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(26.0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking() && player->position() > 25.5, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);   // +5 s: past the end
+        QTest::qWait(600);   // the key's exact seek follows its keyframe seek (MainWindow::seekBy())
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > 29, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isAtEnd(),
+                                  qPrintable(QStringLiteral("paused and skipped past the end: not at the end, at %1 s")
+                                                 .arg(player->position())),
+                                  3000);
+        QVERIFY(player->isPaused());
+        // Forward again has nowhere to go: no seek, the end stays.
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QVERIFY2(player->isAtEnd() && !player->isSeeking(), "forward at the end made a seek");
+        // Back from there leaves the end; past it again comes back to it.
+        QTest::keyClick(m_window.get(), Qt::Key_Left);   // -5 s
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() > 24 && player->position() < 26,
+                                  qPrintable(QStringLiteral("back from the end: at %1 s").arg(player->position())), 5000);
+        QVERIFY2(!player->isAtEnd(), "back from the end: still at the end");
+        QTest::keyClick(m_window.get(), Qt::Key_Right, Qt::ShiftModifier);   // +30 s
+        QTest::qWait(600);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->isAtEnd(), 5000);
+        drop(m_window.get(), {data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_VERIFY(!player->isPaused());
+        QVERIFY(!player->isAtEnd());   // the new file plays from its start
+
+        // Paused a second short of the last file's end: not finished.
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == QStringLiteral("clip_30s.mp4")
+                                     && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(29.0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking() && player->position() > 28.5, 5000);
+        QTest::qWait(300);
+        QVERIFY(!player->isAtEnd());
+        drop(m_window.get(), {data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 5000);
+        QTest::qWait(300);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QVERIFY(player->isPaused());
     }
 
     void filesAddedAtTheEndPlay()
@@ -573,25 +1025,47 @@ private slots:
         QTRY_VERIFY(!player->isPaused());
     }
 
+    void noWelcomeScreenBetweenFiles_data()
+    {
+        QTest::addColumn<int>("lateMs");
+        QTest::newRow("the test keeps up") << 0;
+        // What failed main's CI once: the test got to its checks after the
+        // first file's picture 0.7 s late, by when the second file had
+        // started (the first lasts 0.5 s here).
+        QTest::newRow("the test 0.7 s late, as on a busy computer") << 700;
+    }
+
     void noWelcomeScreenBetweenFiles()
     {
         // mpv may go idle for a moment between two files; the "drop files
-        // here" screen must not flash up then.
+        // here" screen must not flash up then. Watched from before the list
+        // starts, for each of the three files, however late the test itself
+        // gets to look: the first file lasts 0.5 s at this speed, and a
+        // watch that began only once its picture was up missed the second
+        // file's start on a busy computer.
+        QFETCH(int, lateMs);
+        MpvPlayer *player = m_window->player();
         auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
-        setSpeed(m_window->player(), 4);
-        m_window->openFiles({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
-        QTRY_VERIFY_WITH_TIMEOUT(!hint->isVisible(), 3000);
-        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        setSpeed(player, 4);
+        const QStringList files({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        bool started = false;   // the first file's picture is up, the start screen gone
         int flashes = 0;
         QTimer poll;
         connect(&poll, &QTimer::timeout, this, [&] {
-            if (hint->isVisible() && loaded.count() < 2)
+            if (!started)
+                started = !loaded.isEmpty() && player->videoSize().isValid() && !hint->isVisible();
+            else if (hint->isVisible() && loaded.count() < files.size())
                 ++flashes;
         });
         poll.start(10);
-        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 15000);
+        m_window->openFiles(files);
+        QTRY_VERIFY_WITH_TIMEOUT(started, 10000);
+        QTest::qWait(lateMs);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), files.size(), 15000);
         poll.stop();
+        for (int i = 0; i < files.size(); ++i)
+            QVERIFY(holdmpv::sameFile(loaded.at(i).at(0).toString(), files.at(i)));
         QCOMPARE(flashes, 0);
     }
 
@@ -1421,6 +1895,472 @@ private slots:
         }
     }
 
+    void rightClickOnARowOffersPlayAndRemove()
+    {
+        // The first-use walk of 11 December: a right-click on a row, to
+        // remove that file, opened the window's menu, which says nothing
+        // about the row. A row's own menu plays it or removes it; off the
+        // rows the window's menu still opens; the hint says so.
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("tone.opus")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        const QStringList before = names(m_window->playlist());
+
+        // Right-clicks `row` (-1: below the last row) and returns the menu.
+        const auto rightClick = [view](int row) -> QMenu * {
+            const QPoint pos = row >= 0 ? view->visualRect(view->model()->index(row, 0)).center()
+                                        : QPoint(view->viewport()->width() / 2, view->viewport()->height() - 4);
+            QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view->viewport()->mapToGlobal(pos));
+            QApplication::sendEvent(view->viewport(), &event);
+            QMenu *menu = nullptr;
+            QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); },
+                            2000);
+            return menu;
+        };
+        const auto named = [](QMenu *menu, const char *name) -> QAction * {
+            for (QAction *a : menu->actions()) {
+                if (a->objectName() == QLatin1String(name))
+                    return a;
+            }
+            return nullptr;
+        };
+
+        // Remove: that row goes, whichever row was chosen before.
+        view->selectionModel()->setCurrentIndex(view->model()->index(0, 0), QItemSelectionModel::ClearAndSelect);
+        QMenu *menu = rightClick(2);
+        QVERIFY(menu);
+        QCOMPARE(menu->objectName(), QStringLiteral("PlaylistRowMenu"));
+        QCOMPARE(view->selectedRows(), QList<int>({2}));
+        QAction *remove = named(menu, "PlaylistRowRemove");
+        QVERIFY(remove);
+        QVERIFY2(!remove->shortcut().isEmpty(), "the menu shows the key that does the same");
+        remove->trigger();
+        menu->close();
+        QTRY_COMPARE(names(m_window->playlist()), before.mid(0, 2));
+
+        // Play: that file plays.
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        menu = rightClick(1);
+        QVERIFY(menu);
+        QAction *play = named(menu, "PlaylistRowPlay");
+        QVERIFY(play);
+        play->trigger();
+        menu->close();
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 1);
+
+        // Below the last row: the window's menu, as before.
+        menu = rightClick(-1);
+        QVERIFY(menu);
+        QVERIFY(menu->objectName() != QStringLiteral("PlaylistRowMenu"));
+        QVERIFY(!named(menu, "PlaylistRowRemove"));
+        menu->close();
+
+        // The panel's hint names both ways to remove, and double-click.
+        auto *hint = m_window->findChild<QLabel *>(QStringLiteral("PlaylistDropHint"));
+        QVERIFY(hint);
+        QVERIFY2(hint->text().contains(QStringLiteral("Right-click")), qPrintable(hint->text()));
+        QVERIFY2(hint->text().contains(QStringLiteral("Double-click")), qPrintable(hint->text()));
+    }
+
+    void rowMenuActsOnTheClickedFileWhenTheListChanges()
+    {
+        // The check of #252: the row menu kept plain row numbers, and the
+        // list can change while the menu is open (a big folder's later batch
+        // sorts in, biggest first). Remove then took out the playing file,
+        // not the one clicked. The menu acts on the file clicked, wherever
+        // it has moved, and on nothing once that file is gone.
+        // Sizes: seek_longgop > clip_30s > chirp_30s > clip_160x90.
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}));
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 0);
+
+        // Remove, after a bigger file sorted in above the clicked one.
+        QMenu *menu = rightClickRow(view, 1);   // clip_160x90
+        QVERIFY(menu);
+        m_window->addFiles({data("seek_longgop.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        QVERIFY(menu->isVisible());
+        menuAction(menu, "PlaylistRowRemove")->trigger();
+        menu->close();
+        QTRY_COMPARE(names(m_window->playlist()), QStringList({"seek_longgop.mp4", "clip_30s.mp4"}));
+
+        // Play, after a file sorted in above the clicked one.
+        m_window->addFiles({data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        const int playing = m_window->playlist()->currentIndex();
+        menu = rightClickRow(view, 2);   // clip_160x90
+        QVERIFY(menu);
+        m_window->addFiles({data("chirp_30s.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
+        QCOMPARE(names(m_window->playlist()),
+                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "chirp_30s.mp4", "clip_160x90.mp4"}));
+        QCOMPARE(m_window->playlist()->currentIndex(), playing);
+        menuAction(menu, "PlaylistRowPlay")->trigger();
+        menu->close();
+        QTRY_COMPARE(m_window->playlist()->currentIndex(), 3);
+
+        // The clicked file is gone before the menu is used: it does nothing.
+        menu = rightClickRow(view, 2);   // chirp_30s
+        QVERIFY(menu);
+        m_window->playlist()->remove({2});
+        const QStringList left = names(m_window->playlist());
+        QCOMPARE(left, QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        const int current = m_window->playlist()->currentIndex();
+        menuAction(menu, "PlaylistRowRemove")->trigger();
+        menuAction(menu, "PlaylistRowPlay")->trigger();
+        menu->close();
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), left);
+        QCOMPARE(m_window->playlist()->currentIndex(), current);
+    }
+
+    void rowMenuRemoveSparesTheOthersOnceTheClickedFileIsGone()
+    {
+        // The check of #252 found this guard with no test: two files chosen,
+        // the menu opened on one of them, and that one leaves the list while
+        // the menu is open. The menu was about it, so Remove does nothing;
+        // without the guard it would take out the other chosen file, which
+        // is still in the list.
+        m_window->openFiles({data("clip_30s.mp4"), data("chirp_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        const QStringList all = names(m_window->playlist());
+        const QString kept = all.at(0);
+        const QString clickedName = all.at(2);
+
+        // The first and the last chosen; the menu opens on the last, which
+        // keeps both chosen and offers to remove the two.
+        view->selectionModel()->select(view->model()->index(0, 0),
+                                       QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        view->selectionModel()->select(view->model()->index(2, 0),
+                                       QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QMenu *menu = rightClickRow(view, 2);
+        QVERIFY(menu);
+        QAction *remove = menuAction(menu, "PlaylistRowRemove");
+        QVERIFY(remove);
+        QCOMPARE(remove->text(), QStringLiteral("Remove 2 Files from Playlist"));
+
+        // The clicked file goes while the menu is open; the other chosen one stays.
+        m_window->playlist()->remove({2});
+        QCOMPARE(names(m_window->playlist()), QStringList({kept, all.at(1)}));
+        QVERIFY(!names(m_window->playlist()).contains(clickedName));
+        remove->trigger();
+        menu->close();
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), QStringList({kept, all.at(1)}));
+    }
+
+    void keyboardShortcutsListEveryKey()
+    {
+        // The first-use walk of 11 December pressed Up for louder and got the
+        // next file: the keys were listed nowhere but a Mac's menu bar. The
+        // right-click menu has Keyboard Shortcuts (F1, Cmd+? on a Mac), a
+        // list made from the window's own commands: every key of every
+        // command is in it.
+        QAction *keys = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Keyboard Shortcuts"))
+                keys = a;
+        }
+        QVERIFY2(keys, "a Keyboard Shortcuts command");
+        QCOMPARE(keys->shortcut(), QKeySequence(QKeySequence::HelpContents));
+
+        // In the right-click menu.
+        const QPoint pos(m_window->width() / 2, m_window->height() / 3);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, pos, m_window->mapToGlobal(pos));
+        QApplication::sendEvent(m_window.get(), &event);
+        QMenu *menu = nullptr;
+        QVERIFY(QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); },
+                                2000));
+        QVERIFY(menu->actions().contains(keys));
+        menu->close();
+
+        // Its key opens the list.
+        const auto box = [this]() -> QDialog * {
+            const auto boxes = m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts"));
+            return boxes.size() == 1 && boxes.first()->isVisible() ? boxes.first() : nullptr;
+        };
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+        QTRY_VERIFY(box());
+        QDialog *list = box();
+        // Not modal: the player still takes clicks and keys.
+        QVERIFY(!list->isModal());
+        const QString text = keysListText(list);
+        int listed = 0;
+        for (const QAction *a : m_window->actions()) {
+            for (const QKeySequence &key : a->shortcuts()) {
+                const int code = key[0].key();
+                if (code == Qt::Key_MediaPlay || code == Qt::Key_MediaPause || code == Qt::Key_MediaPrevious
+                    || code == Qt::Key_MediaNext || code == Qt::Key_MediaTogglePlayPause)
+                    continue;   // a keyboard's own media keys, as the list leaves them out
+                const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+                QVERIFY2(text.contains(shown), qPrintable(a->text() + QStringLiteral(": ") + shown));
+                ++listed;
+            }
+        }
+        QVERIFY(listed >= 20);
+        // Up and B are both "previous", but not the same: the list tells.
+        QVERIFY(text.contains(QStringLiteral("Previous file")));
+        QVERIFY(text.contains(QStringLiteral("Back to the start, or the previous file")));
+        QVERIFY(text.contains(QStringLiteral("Mouse wheel")));
+        // The playlist's own keys too (the check of #252 found them left
+        // out): every key of its table, and by name the ones it acts on.
+        QVERIFY(text.contains(QStringLiteral("In the playlist")));
+        for (const PlaylistView::KeyHelp &help : PlaylistView::keyHelp()) {
+            QVERIFY2(text.contains(help.what.toHtmlEscaped()), qPrintable(help.what));
+            QVERIFY(!help.keys.isEmpty());
+            for (const QKeySequence &key : help.keys) {
+                const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+                QVERIFY2(text.contains(shown), qPrintable(help.what + QStringLiteral(": ") + shown));
+            }
+        }
+        for (const QKeySequence &key : {QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace),
+                                        QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter),
+                                        QKeySequence(Qt::ALT | Qt::Key_Up), QKeySequence(Qt::ALT | Qt::Key_Down)}) {
+            const QString shown = key.toString(QKeySequence::NativeText).toHtmlEscaped();
+            QVERIFY2(text.contains(shown), qPrintable(shown));
+        }
+
+        // Asked again: the same list, not a second one.
+        keys->trigger();
+        QApplication::processEvents();
+        QCOMPARE(m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")).size(), 1);
+        list->close();
+    }
+
+    void keyboardShortcutsListFitsTheScreen()
+    {
+        // The check of #252: the list was 625x781 px, taller than a
+        // 1366x768 laptop screen at 125 % (614 logical px), so its Close
+        // button fell off the bottom. It fits the screen it opens on now,
+        // all of it in view and Close in reach; ctest runs this at 1366x768
+        // and 125 %, and at 1920x1080 and 100 %, under a window manager.
+        // The player in the screen's top left corner, where the list,
+        // centred over it, would start furthest out.
+        const QRect room = m_window->screen()->availableGeometry();
+        m_window->move(room.topLeft());
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+        QDialog *list = nullptr;
+        QTRY_VERIFY((list = m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")))
+                    && list->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(list));
+        QTest::qWait(300);   // the window manager places and frames it
+        const QRect frame = list->frameGeometry();
+        qInfo() << "screen" << m_window->screen()->geometry() << "room" << room << "list" << frame
+                << "columns" << list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn")).size();
+        QVERIFY2(room.contains(frame), "the whole list on the screen");
+
+        // Close in reach, on the screen, and Return or Esc close the list.
+        auto *buttons = list->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QPushButton *close = buttons->button(QDialogButtonBox::Close);
+        QVERIFY(close && close->isVisible());
+        const QRect closeRect(close->mapToGlobal(QPoint(0, 0)), close->size());
+        QVERIFY2(room.contains(closeRect), "Close on the screen");
+
+        // Every row in view, nothing scrolled away, on these screens.
+        auto *scroll = list->findChild<QScrollArea *>(QStringLiteral("KeyboardShortcutsScroll"));
+        QVERIFY(scroll);
+        QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
+        QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+        for (QLabel *column : list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn"))) {
+            const QRect shown(column->mapTo(scroll->viewport(), QPoint(0, 0)), column->sizeHint());
+            QVERIFY2(scroll->viewport()->rect().contains(shown), "a column cut off");
+        }
+        // And the playlist's heading starts a column or sits under others,
+        // never last in one, away from its rows.
+        for (QLabel *column : list->findChildren<QLabel *>(QStringLiteral("KeyboardShortcutsColumn")))
+            QVERIFY(!column->text().endsWith(QStringLiteral("<b>In the playlist</b></td></tr></table>")));
+
+        // In front with the keyboard, so Return reaches it, not the player's
+        // Fullscreen behind it.
+        QVERIFY(QTest::qWaitForWindowActive(list));
+        QTest::keyClick(close, Qt::Key_Return);
+        QVERIFY(!m_window->isFullScreen());
+        QTRY_VERIFY(!m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")));
+    }
+
+    void keyboardShortcutsListTakesTheKeys()
+    {
+        // The list opens in front of the player and takes the keyboard, so
+        // Return, keypad Enter and Esc close it, and never reach the player
+        // behind it, where Return and Enter are Fullscreen. A window manager
+        // gives a new window the keyboard by itself; without one (the check
+        // of #256: a bare X display) only the list's own raise and activate
+        // do, and with them left out Return went to the player while every
+        // test passed. So keys are pressed here as a keyboard's are, at the
+        // window that the system gives the keyboard (not straight at Close),
+        // and ctest runs this with a window manager and without (tst_window's
+        // own shares and tst_window_keys_1366x768_1.25x_no_wm have none).
+        //
+        // A list left open behind the player comes to the front when asked
+        // for again, by the system's stacking order, not only Qt's word: on
+        // a Mac only raise() brings a window forward (activateWindow() there
+        // makes it take the keys wherever it stands), and a click on the
+        // player can put the player in front of the list. A bare X display
+        // is like a Mac here: nothing but raise() restacks the list, so the
+        // order is read from the X server (with openbox, which keeps a
+        // dialog in front of its window, it holds anyway). So too a list
+        // that was minimized.
+
+        // Which window has the keyboard, by Qt and by the system (on Linux
+        // the X server's input focus); empty if `window` has it by both.
+        const auto keyboardNotOn = [](QWidget *window) -> QString {
+            const auto name = [](const QObject *o) {
+                return o ? (o->objectName().isEmpty() ? QString::fromLatin1(o->metaObject()->className())
+                                                      : o->objectName())
+                         : QStringLiteral("none");
+            };
+            QStringList seen;
+            if (QApplication::activeWindow() != window)
+                seen << QStringLiteral("Qt's active window: ") + name(QApplication::activeWindow());
+            if (QGuiApplication::focusWindow() != window->windowHandle())
+                seen << QStringLiteral("Qt's focus window: ") + name(QGuiApplication::focusWindow());
+            QString where;
+            if (systemKeyboardWindow(&where) != window->windowHandle())
+                seen << where;
+            return seen.join(QStringLiteral(", "));
+        };
+        const auto waitForKeyboardOn = [&](QWidget *window) {
+            QTest::qWaitFor([&] { return keyboardNotOn(window).isEmpty(); }, 3000);
+            return keyboardNotOn(window);
+        };
+        // The player in front with the keyboard, as a click on it does:
+        // on top too, as on a Mac. (Asked of its QWindow:
+        // QWidget::activateWindow() does nothing while the list, its own
+        // dialog, has the keyboard.)
+        const auto playerInFront = [&] {
+            activateAsAClickDoes(m_window.get());
+            m_window->windowHandle()->raise();
+            return waitForKeyboardOn(m_window.get());
+        };
+        // The list in front of the player by the system's stacking order,
+        // where the test can read it; empty if so.
+        const auto listNotInFront = [this](QWidget *list) -> QString {
+            QString seen;
+            const bool inFront =
+                QTest::qWaitFor([&] { return stackedInFront(list, m_window.get(), &seen).value_or(true); }, 3000);
+            return inFront ? QString() : seen;
+        };
+        // F1 (Cmd+? on a Mac): on Linux pressed as the keyboard does too.
+        const auto pressF1 = [this] {
+            QString where;
+            if (QKeySequence(QKeySequence::HelpContents) != QKeySequence(Qt::Key_F1)
+                || !pressAsTheKeyboardDoes(Qt::Key_F1, &where))
+                QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+        };
+        const auto lists = [this] { return m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")); };
+
+        QString notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the player has no keyboard to start with: ") + notOn));
+
+        // F1: the list is the active window, with the keyboard on Close.
+        pressF1();
+        QTRY_COMPARE(lists().size(), 1);
+        QPointer<QDialog> list = lists().first();
+        QVERIFY(QTest::qWaitForWindowExposed(list));
+        auto *buttons = list->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QPushButton *close = buttons->button(QDialogButtonBox::Close);
+        QVERIFY(close);
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
+        QCOMPARE(QApplication::focusWidget(), close);
+        notOn = listNotInFront(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list opened behind the player: ") + notOn));
+
+        // Return, as the keyboard sends it: the list closes, the player
+        // stays as it was.
+        QString where;
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Return, &where), qPrintable(where));
+        qInfo("Return went to %s", qPrintable(where));
+        QTRY_VERIFY2(!list, "Return left the list open");
+        QVERIFY2(!m_window->isFullScreen(), "Return reached the player behind the list");
+
+        // Open again, then the player back in front, the list left open
+        // behind it: F1 brings the same list to the front, with the
+        // keyboard, and keypad Enter closes it. (With no window manager
+        // nothing gives the player the keyboard back once the list is gone:
+        // the test does, as a click would.)
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        pressF1();
+        QTRY_COMPARE(lists().size(), 1);
+        list = lists().first();
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        QVERIFY(list && list->isVisible());
+        // With no window manager the click's raise put the player in front:
+        // the list is hidden behind it now, so the check below means
+        // something.
+        QString seen;
+        const std::optional<bool> listOnTop = stackedInFront(list, m_window.get(), &seen);
+        qInfo("Before F1 again: %s", qPrintable(seen));
+        if (listOnTop && !windowManagerRuns())
+            QVERIFY2(!*listOnTop, qPrintable(QStringLiteral("the player didn't come in front of the list: ") + seen));
+        pressF1();
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(),
+                 qPrintable(QStringLiteral("F1 left the open list behind the player: ") + notOn));
+        notOn = listNotInFront(list);
+        QVERIFY2(notOn.isEmpty(),
+                 qPrintable(QStringLiteral("F1 gave the list the keys but left it behind the player: ") + notOn));
+        QCOMPARE(lists().size(), 1);
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Enter, &where), qPrintable(where));
+        qInfo("keypad Enter went to %s", qPrintable(where));
+        QTRY_VERIFY2(!list, "keypad Enter left the list open");
+        QVERIFY2(!m_window->isFullScreen(), "keypad Enter reached the player behind the list");
+
+        // Minimized (in the Dock or taskbar), then asked for again: the
+        // same list comes back, in front, with the keyboard; Esc closes it.
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        pressF1();
+        QTRY_COMPARE(lists().size(), 1);
+        list = lists().first();
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
+        list->showMinimized();
+        QTRY_VERIFY(list->isMinimized());
+        // openbox minimizes the player with its dialog: back it comes, as
+        // from its taskbar button (and the list with it there; without a
+        // window manager, as on a Mac or Windows, the list stays minimized).
+        if (windowManagerRuns() && QTest::qWaitFor([this] { return m_window->isMinimized(); }, 1000)) {
+            qInfo("The window manager minimized the player with the list");
+            m_window->showNormal();
+            QTRY_VERIFY(!m_window->isMinimized());
+        }
+        notOn = playerInFront();
+        QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
+        pressF1();
+        QTRY_VERIFY2(list && !list->isMinimized(), "F1 left the list minimized");
+        QVERIFY(list->isVisible());
+        notOn = waitForKeyboardOn(list);
+        QVERIFY2(notOn.isEmpty(),
+                 qPrintable(QStringLiteral("F1 didn't give the minimized list the keyboard: ") + notOn));
+        notOn = listNotInFront(list);
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("F1 left the minimized list behind the player: ") + notOn));
+        QCOMPARE(lists().size(), 1);
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Escape, &where), qPrintable(where));
+        QTRY_VERIFY2(!list, "Esc left the list open");
+        QVERIFY2(!m_window->isFullScreen(), "Esc reached the player behind the list");
+    }
+
     void unplayableFileIsMarkedInThePlaylist()
     {
         // Random bytes named .mp4: the player says it can't play it and goes
@@ -1944,6 +2884,143 @@ private slots:
         QVERIFY(holdmpv::sameFile(loads.spy().last().first().toString(), m_show + QStringLiteral("/Ep 2.mp4")));
     }
 
+    // Next pressed in a file's last moment, as the list was already on its
+    // way to the next file (seen under Wine: a 0.4 s clip's end, then N,
+    // and the file after it was passed over unseen). That Next is the same
+    // move, not one more: the file right after the one that ended plays.
+    // A Next pressed once that file has started is one of its own.
+    void nextAsAFileEndsIsThatSameMove()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        LoadsSince loads(*player);
+        m_window->playNext();
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.spy().size() > 0, 10000);
+        QVERIFY(loads.onlyOnce(files.at(1)));
+        QVERIFY2(m_window->playlist()->currentIndex() == 1 && holdmpv::sameFile(player->currentFile(), files.at(1)),
+                 qPrintable(QStringLiteral("Next as the file ended went on to row %1, %2")
+                                .arg(m_window->playlist()->currentIndex() + 1)
+                                .arg(player->currentFile())));
+        QCOMPARE(loads.count(files.at(2)), 0);
+
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
+    }
+
+    // Once the file the list moved on to has started, Next is a press of
+    // its own, also when nothing was pressed while it was on its way.
+    void nextOnceTheNextFileHasStartedIsOneMore()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        LoadsSince loads(*player);
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(loads.count(files.at(1)) == 1 && !player->isStarting(), 10000);
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
+    }
+
+    // On a slow drive or share the next file can take seconds to load, and
+    // the control bar names it at once. A Next pressed once that name has
+    // stood a while (MainWindow::kMoveOnGraceMs) answers it: it skips that
+    // file, as at any other time, and is not swallowed as the move that the
+    // list already made by itself.
+    void nextLateInASlowLoadMovesOn()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        QTest::qWait(int(MainWindow::kMoveOnGraceMs) + 500);   // the next file still held back
+        QVERIFY(player->isStarting());
+        QCOMPARE(m_window->controls()->nowPlaying(), QStringLiteral("2 of 3 · clip_30s.mp4"));
+        LoadsSince loads(*player);
+        m_window->playNext();
+        QVERIFY2(m_window->playlist()->currentIndex() == 2,
+                 qPrintable(QStringLiteral("a Next %1 ms into a slow load was swallowed: row %2")
+                                .arg(MainWindow::kMoveOnGraceMs + 500)
+                                .arg(m_window->playlist()->currentIndex() + 1)));
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)) && !player->isStarting(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QCOMPARE(loads.count(files.at(1)), 0);
+    }
+
+    // Two presses in that moment: the first is the move already on its way,
+    // the second one more.
+    void nextTwiceAsAFileEndsGoesOneFurther()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus"),
+                                   data("color_160x90.mp4")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        m_window->playNext();
+        m_window->playNext();
+        hold->release();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)) && !player->isStarting(), 10000);
+    }
+
+    // Previous and Up pressed in that moment are meant in the file that
+    // ended, at its end: Previous plays it again if it ran over 3 s, else
+    // the file before it; Up goes to the file before it.
+    void previousAsAFileEndsIsMeantInIt_data()
+    {
+        QTest::addColumn<QString>("ended");
+        QTest::addColumn<double>("from");
+        QTest::addColumn<bool>("up");
+        QTest::addColumn<int>("row");   // where the list ends up: 0 the file before, 1 the one that ended
+        QTest::newRow("Previous, long file") << data("clip_30s.mp4") << 28.0 << false << 1;
+        QTest::newRow("Previous, short file") << data("color_160x90.mp4") << 0.0 << false << 0;
+        QTest::newRow("Up") << data("clip_30s.mp4") << 28.0 << true << 0;
+    }
+
+    void previousAsAFileEndsIsMeantInIt()
+    {
+        QFETCH(QString, ended);
+        QFETCH(double, from);
+        QFETCH(bool, up);
+        QFETCH(int, row);
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), ended, data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 1, from, hold);
+        if (QTest::currentTestFailed())
+            return;
+        LoadsSince loads(*player);
+        if (up)
+            m_window->playPreviousItem();
+        else
+            m_window->playPrevious();
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.spy().size() > 0, 10000);
+        QTest::qWait(300);
+        QVERIFY2(m_window->playlist()->currentIndex() == row && holdmpv::sameFile(player->currentFile(), files.at(row)),
+                 qPrintable(QStringLiteral("went to row %1, %2; expected row %3")
+                                .arg(m_window->playlist()->currentIndex() + 1)
+                                .arg(player->currentFile())
+                                .arg(row + 1)));
+        QVERIFY2(player->position() < 5, qPrintable(QString::number(player->position())));
+        QCOMPARE(loads.count(files.at(2)), 0);
+    }
+
     void volumeIsRemembered()
     {
         m_window->setVolumeLevel(35);
@@ -1977,6 +3054,155 @@ private slots:
         QCOMPARE(slider->value(), 55);
         wheel(-120, false);  // towards you
         QCOMPARE(slider->value(), 50);
+        m_window->setVolumeLevel(100);
+    }
+
+    // The wheel over the volume slider, the seek bar and a narrow window's
+    // volume pop-up turns the volume as over the video, 5 % a notch, and
+    // says the level. The walk of 11 December found the slider taking it
+    // itself: 10 % a notch, the level unsaid, unlike everywhere else.
+    void wheelOverTheControlsTurnsTheVolumeAsOverTheVideo()
+    {
+        m_window->openFiles({data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(15);   // mid-film, so the bar could move either way
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking()
+                                     && std::abs(player->position() - 15) < 0.5, 5000);
+        m_window->setVolumeLevel(50);
+        m_window->showControls();
+        auto *volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(volume && seek);
+        QTRY_VERIFY(volume->isVisible() && seek->isVisible());
+        QTRY_VERIFY(std::abs(seek->value() - 15000) < 500);
+
+        systemWheel(volume, 120);   // away from you: louder
+        QCOMPARE(volume->value(), 55);
+        QTRY_COMPARE(player->volume(), 55.0);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 55 %"));
+        systemWheel(volume, -120);
+        systemWheel(volume, -120);
+        QCOMPARE(volume->value(), 45);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
+        // Over the seek bar too, and the film stays where it is.
+        const int at = seek->value();
+        systemWheel(seek, -120);
+        QCOMPARE(volume->value(), 40);
+        QCOMPARE(seek->value(), at);
+        QTest::qWait(100);
+        QVERIFY(std::abs(player->position() - 15) < 0.5);
+
+        // A window too narrow for the slider: the pop-up's upright slider.
+        // (Its size is remembered: the next test's window gets the old one.)
+        const QSize wide = m_window->size();
+        const auto widen = qScopeGuard([&] { m_window->resize(wide); });
+        m_window->resize(560, m_window->height());
+        QTRY_VERIFY(!volume->isVisible());
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = m_window->findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = m_window->findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(button && popup && upright);
+        QCursor::setPos(button->mapToGlobal(button->rect().center()));
+        const QPointF mid(button->width() / 2.0, button->height() / 2.0);
+        QEnterEvent enter(mid, mid, button->mapToGlobal(mid));
+        QApplication::sendEvent(button, &enter);
+        QTRY_VERIFY(popup->isVisible());
+        QCursor::setPos(upright->mapToGlobal(upright->rect().center()));
+        systemWheel(upright, 120);
+        QCOMPARE(upright->value(), 45);
+        QTRY_COMPARE(player->volume(), 45.0);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
+        m_window->setVolumeLevel(100);
+    }
+
+    // At 0 the volume button shows a muted speaker, but muting or unmuting
+    // left the volume at 0: the walk of 11 December pressed it, and M, again
+    // and again, and the sound never came back, nor the speaker's look. Now
+    // both bring back the level that stood before (not one passed on the
+    // way down to 0), and never less than 25 %, and unmute; a start at 0
+    // comes back at 50 %. At any other level they mute and unmute as ever.
+    void muteAtZeroBringsTheSoundBack()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->showControls();
+        auto *volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        QAction *muteAction = nullptr;
+        for (QAction *a : m_window->findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Mute"))
+                muteAction = a;
+        QVERIFY(volume && button && muteAction);
+        QTRY_VERIFY(volume->isVisible() && button->isVisible());
+        m_window->setVolumeLevel(70);
+        QTest::qWait(700);   // it stands: longer than the wait before it is saved
+
+        // Dragged down to 0, past every low level on the way.
+        const int y = volume->height() / 2;
+        QTest::mousePress(volume, Qt::LeftButton, {}, QPoint(volume->width() * 7 / 10, y));
+        for (int x = volume->width() * 6 / 10; x > -20; x -= volume->width() / 10)
+            QTest::mouseMove(volume, QPoint(x, y));
+        QTest::mouseRelease(volume, Qt::LeftButton, {}, QPoint(-20, y));
+        QCOMPARE(volume->value(), 0);
+        QTRY_COMPARE(player->volume(), 0.0);
+        QTest::mouseClick(button, Qt::LeftButton);
+        QCOMPARE(volume->value(), 70);
+        QTRY_COMPARE(player->volume(), 70.0);
+        QVERIFY(!player->isMuted());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 70 %"));
+        // From there the button mutes and unmutes, the level kept.
+        QTest::mouseClick(button, Qt::LeftButton);
+        QTRY_VERIFY(player->isMuted());
+        QCOMPARE(volume->value(), 70);
+        QTest::mouseClick(button, Qt::LeftButton);
+        QTRY_VERIFY(!player->isMuted());
+
+        // Muted, then down to 0: M brings the sound back, unmuted, and the
+        // menu's Mute isn't left ticked.
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QTRY_VERIFY(player->isMuted());
+        QTRY_VERIFY(muteAction->isChecked());
+        m_window->setVolumeLevel(0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 70);
+        QTRY_VERIFY(!player->isMuted());
+        QTRY_COMPARE(player->volume(), 70.0);
+        QVERIFY(!muteAction->isChecked());
+        // At 0 and not muted, M too, and its tick stays off.
+        m_window->setVolumeLevel(0);
+        QTRY_COMPARE(player->volume(), 0.0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 70);
+        QTest::qWait(100);   // mpv's word that it isn't muted would come by now
+        QVERIFY(!muteAction->isChecked());
+        QVERIFY(!player->isMuted());
+
+        // A low level that stood: it comes back at 25 %, to be heard.
+        m_window->setVolumeLevel(10);
+        QTest::qWait(700);
+        m_window->setVolumeLevel(0);
+        QTest::qWait(700);   // 0 is saved too
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 25);
+        // The level it came back at is saved, as any other: the next start
+        // has it, not the 0 before it.
+        QTest::qWait(700);
+        m_window.reset();
+        init();
+        volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        QCOMPARE(volume->value(), 25);
+
+        // Left at 0 when the player closed: the next start comes back at 50 %.
+        m_window->setVolumeLevel(0);
+        m_window.reset();
+        init();
+        volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        QCOMPARE(volume->value(), 0);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(volume->value(), 50);
         m_window->setVolumeLevel(100);
     }
 
@@ -2887,13 +4113,18 @@ private slots:
         QTest::mouseMove(upright, QPoint(upright->width() / 2, upright->height() * 8 / 10));
         QTest::mouseRelease(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() * 8 / 10));
         QVERIFY2(requested.last().first().toDouble() <= 35, qPrintable(QString::number(upright->value())));
+        // The wheel over it is left to the window, which turns the volume
+        // by 5 % a notch, as over the video (the window's own test,
+        // wheelOverTheControlsTurnsTheVolumeAsOverTheVideo).
         const int before = upright->value();
+        const qsizetype asked = requested.size();
         QWheelEvent wheel(QPointF(upright->width() / 2.0, upright->height() / 2.0),
                           upright->mapToGlobal(QPointF(upright->width() / 2.0, upright->height() / 2.0)), QPoint(),
                           QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         QApplication::sendEvent(upright, &wheel);
-        QVERIFY2(upright->value() > before, qPrintable(QString::number(upright->value())));
-        QCOMPARE(requested.last().first().toDouble(), double(upright->value()));
+        QVERIFY(!wheel.isAccepted());
+        QCOMPARE(upright->value(), before);
+        QCOMPARE(requested.size(), asked);
         // The level set elsewhere (keys, the wheel over the video) shows in it.
         bar->setVolume(70);
         QCOMPARE(upright->value(), 70);
@@ -2950,6 +4181,325 @@ private slots:
         QVERIFY(popup->isVisible());
         bar->hide();
         QVERIFY(!popup->isVisible());
+    }
+
+    void sliderDragsLastThroughMessages()
+    {
+        // A drag of the volume slider, or of the seek bar, goes on to where
+        // it is let go, also when a message or a new file's label shows
+        // meanwhile: the next file starts, a file can't be played, or the
+        // level is said ("Volume 40 %"). Making room for those, the bar hid
+        // the volume slider and showed it again, which let go of the
+        // pointer: the level stayed where the message came (the volume and
+        // seeking walk, at 0.456 of 1).
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const auto place = [&](int width) {
+            bar->setGeometry(0, host.height() - bar->sizeHint().height(), width, bar->sizeHint().height());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        const QString first = QStringLiteral("2 of 7 · Day 2 - Phone.mp4");
+        bar->setNowPlaying(first, QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setDuration(600);
+        bar->setSeekable(true);
+        bar->setPosition(60);
+        bar->setVolume(20);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        auto *seek = bar->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        auto *popup = host.findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        QVERIFY(volume && seek && popup);
+        QSignalSpy volumeAsked(bar, &ControlBar::volumeRequested);
+        QSignalSpy seekAsked(bar, &ControlBar::seekRequested);
+
+        // What can come mid-drag: each one re-lays out the bar.
+        const QString longMessage =
+            QStringLiteral("Couldn't play \"A rather long file name that wants a lot of room in the bar.mkv\"");
+        const QList<std::pair<const char *, std::function<void()>>> interruptions = {
+            {"the level said", [&] { bar->showMessage(QStringLiteral("Volume 40 %"), 1500); }},
+            {"the next file's label", [&] { bar->setNowPlaying(QStringLiteral("3 of 7 · Day 3 - Beach.mp4"), QStringLiteral("Day 3 - Beach.mp4")); }},
+            {"a long message", [&] { bar->showMessage(longMessage); }},
+            {"the message gone", [&] { bar->showMessage(QString(), 0); }},
+            {"the first label again", [&] { bar->setNowPlaying(first, QStringLiteral("Day 2 - Phone.mp4")); }},
+        };
+
+        // Presses on `slider` at fraction `from` of its width, then moves on
+        // through `to` (one move per interruption, each after it), and lets
+        // go at the last; past either end counts too, as a person's hand
+        // overshoots. Through the window, as the system's mouse comes: only
+        // so does Qt pick the widget that gets each move (sent straight to
+        // the slider, a move reaches it however the bar was laid out).
+        // Fails at the first move the slider doesn't follow.
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        const auto drag = [&](JumpSlider *slider, double from, const QList<double> &to, const QByteArray &what) {
+            const auto at = [&](double f) { return QPoint(int(f * slider->width()), slider->height() / 2); };
+            const auto inWindow = [&](double f) { return slider->mapTo(&host, at(f)); };
+            const auto expected = [&](double f) {
+                return std::clamp(slider->valueAt(at(f).x()), slider->minimum(), slider->maximum());
+            };
+            // Within a pixel's worth of value.
+            const int slack = std::max(1, (slider->maximum() - slider->minimum()) / std::max(1, slider->width() - 20));
+            QTest::mousePress(window, Qt::LeftButton, {}, inWindow(from));
+            QVERIFY2(slider->isSliderDown(), what.constData());
+            for (qsizetype i = 0; i < to.size(); ++i) {
+                const QByteArray step = what + ", after " + interruptions.at(i % interruptions.size()).first;
+                interruptions.at(i % interruptions.size()).second();
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+                QVERIFY2(slider->isVisible() && slider->isSliderDown(), step.constData());
+                QTest::mouseMove(window, inWindow(to.at(i)));
+                QVERIFY2(std::abs(slider->sliderPosition() - expected(to.at(i))) <= slack,
+                         qPrintable(QString::fromUtf8(step) + QStringLiteral(": at %1, wanted %2")
+                                                                   .arg(slider->sliderPosition())
+                                                                   .arg(expected(to.at(i)))));
+            }
+            QTest::mouseRelease(window, Qt::LeftButton, {}, inWindow(to.last()));
+            QVERIFY2(!slider->isSliderDown(), what.constData());
+            QVERIFY2(std::abs(slider->value() - expected(to.last())) <= slack,
+                     qPrintable(QString::fromUtf8(what) + QStringLiteral(": let go at %1, wanted %2")
+                                                              .arg(slider->value())
+                                                              .arg(expected(to.last()))));
+        };
+
+        // The volume, wide: the slider stays where it is, and the sound
+        // follows the hand to the end, past it, and back.
+        drag(volume, 0.3, {0.45, 0.6, 0.8, 1.2, 0.7}, "volume");
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(volume->value(), volume->valueAt(int(0.7 * volume->width())));
+        QCOMPARE(volumeAsked.last().first().toDouble(), double(volume->value()));
+        QVERIFY(!popup->isVisible());
+        drag(volume, 0.7, {0.5, 0.3, 0.1, -0.5, -0.2}, "volume down to 0");
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(volume->value(), 0);
+        QCOMPARE(volumeAsked.last().first().toDouble(), 0.0);
+
+        // The seek bar, the same: let go, it seeks to where the hand is.
+        drag(seek, 0.2, {0.3, 0.5, 0.6, 0.9, 0.75}, "seek bar");
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY(!seekAsked.isEmpty());
+        QCOMPARE(seekAsked.last().at(1).toBool(), true);   // an exact seek on letting go
+        QVERIFY2(std::abs(seekAsked.last().first().toDouble() - seek->value() / 1000.0) < 0.01,
+                 qPrintable(QString::number(seekAsked.last().first().toDouble())));
+
+        // Narrower, where a long message leaves the slider no room: while it
+        // is held, it stays; let go, the bar makes room as without a drag,
+        // and the volume button's pop-up stands in for it.
+        bar->showMessage(QString(), 0);
+        bar->setNowPlaying(first, QStringLiteral("Day 2 - Phone.mp4"));
+        int narrow = 0;
+        for (int width = 1000; width >= bar->essentialWidth(); width -= 4) {
+            place(width);
+            if (!volume->isVisible())
+                break;
+            bar->showMessage(longMessage);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            const bool hidden = !volume->isVisible();
+            bar->showMessage(QString(), 0);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            if (hidden) {
+                narrow = width;
+                break;
+            }
+        }
+        QVERIFY2(narrow > 0, "no width where a message hides the slider");
+        QVERIFY(volume->isVisible());
+        const auto onVolume = [&](int x) { return volume->mapTo(&host, QPoint(x, volume->height() / 2)); };
+        QTest::mousePress(window, Qt::LeftButton, {}, onVolume(volume->width() / 2));
+        bar->showMessage(longMessage);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY2(volume->isVisible() && volume->isSliderDown(), QByteArray::number(narrow).constData());
+        QVERIFY(bar->rect().contains(volume->geometry()));
+        QVERIFY(!popup->isVisible());
+        QTest::mouseMove(window, onVolume(volume->width() * 9 / 10));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, onVolume(volume->width() * 9 / 10));
+        QCOMPARE(volume->value(), volume->valueAt(volume->width() * 9 / 10));
+        QTRY_VERIFY2(!volume->isVisible(), "the slider kept after the drag, with no room for it");
+        QCOMPARE(volumeAsked.last().first().toDouble(), double(volume->value()));
+    }
+
+    void heldSliderStaysWholeOnANarrowingBar()
+    {
+        // The bar narrows while the volume slider is held (auto-fit to a
+        // narrow video with the playlist open): the slider stays whole and
+        // in use down to the narrowest bar the window allows. It shrinks to
+        // the room left; where even that is too little, previous and next
+        // step aside until it is let go. The sound never jumps when the
+        // slider changes under the hand: each move turns it by as much as
+        // the hand moved. Let go, the bar is as a fresh one would be.
+        // (The review of #275: under about 290 px the held slider was cut
+        // off at the bar's right edge.)
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const int barHeight = bar->sizeHint().height();
+        const auto place = [&](ControlBar *b, int width) {
+            b->setGeometry(0, host.height() - barHeight, width, barHeight);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(bar, 1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        const QString playing = QStringLiteral("2 of 7 · Day 2 - Phone.mp4");
+        const QString name = QStringLiteral("Day 2 - Phone.mp4");
+        bar->setNowPlaying(playing, name);
+        bar->setVolume(50);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(volume);
+        const int fullWidth = volume->width();
+        const int essential = bar->essentialWidth();
+        const QList<QWidget *> row = {bar->findChild<QWidget *>(QStringLiteral("PreviousButton")),
+                                      bar->findChild<QWidget *>(QStringLiteral("PlayPauseButton")),
+                                      bar->findChild<QWidget *>(QStringLiteral("NextButton")),
+                                      bar->findChild<QWidget *>(QStringLiteral("MuteButton"))};
+        QVERIFY(!row.contains(nullptr));
+
+        // A fresh bar with the same text at `width`: which controls it shows.
+        const auto shownBy = [&](ControlBar *b) {
+            QStringList shown;
+            for (QWidget *w : b->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) {
+                if (w->isVisibleTo(b))
+                    shown << w->objectName() + QLatin1Char(':') + QString::number(w->width());
+            }
+            shown.sort();
+            return shown;
+        };
+        const auto sameAsFresh = [&](int width, const QByteArray &what) {
+            ControlBar fresh(&host);
+            fresh.setNowPlaying(playing, name);
+            fresh.show();
+            place(&fresh, width);
+            QCOMPARE(shownBy(bar), shownBy(&fresh));
+            QVERIFY2(!QTest::currentTestFailed(), what.constData());
+        };
+
+        // Pressed in its middle, through the window as the system's mouse
+        // comes (only so does Qt keep the grab Qt gives a pressed slider).
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = volume->mapTo(&host, QPoint(volume->width() / 2, volume->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        // The hand moves 4 px; the level follows by about as much, in the
+        // same direction, wherever the slider is now: never a jump.
+        int step = 4;
+        const auto moveAndCheck = [&](const QByteArray &where) {
+            const int before = volume->value();
+            if (before > 80)
+                step = -4;
+            else if (before < 20)
+                step = 4;
+            hand.rx() += step;
+            QTest::mouseMove(window, hand);
+            const int moved = volume->value() - before;
+            // A pixel's worth is under 3 % on the smallest slider; 4 px
+            // turn it by no more than 4 of those, give or take one.
+            QVERIFY2(step > 0 ? moved > 0 && moved <= 14 : moved < 0 && moved >= -14,
+                     qPrintable(QString::fromUtf8(where) + QStringLiteral(": the hand moved %1 px, the level %2 (from %3)")
+                                                               .arg(step).arg(moved).arg(before)));
+        };
+
+        for (int width = 640; width >= essential; width -= 3) {
+            place(bar, width);
+            const QByteArray at = "at " + QByteArray::number(width) + " px";
+            QVERIFY2(volume->isVisible() && volume->isSliderDown(), at.constData());
+            // Whole: inside the bar, as wide as the smallest usable slider,
+            // and over none of the buttons beside it.
+            QVERIFY2(bar->rect().contains(volume->geometry()), qPrintable(at + ": cut off at the bar's edge"));
+            QVERIFY2(volume->width() >= 48, at.constData());
+            for (QWidget *w : row) {
+                QVERIFY2(!w->isVisible() || !w->geometry().intersects(volume->geometry()),
+                         qPrintable(at + ": over " + w->objectName().toUtf8()));
+            }
+            // Play and the volume button stay, and so does the window's
+            // room for previous and next.
+            QVERIFY2(row.at(1)->isVisible() && row.at(3)->isVisible(), at.constData());
+            QVERIFY2(bar->essentialWidth() == essential, at.constData());
+            moveAndCheck(at);
+        }
+        // Wider again, still held: the slider grows back to its own width
+        // and previous and next return.
+        place(bar, 900);
+        QVERIFY(volume->isSliderDown());
+        QCOMPARE(volume->width(), fullWidth);
+        QVERIFY(row.at(0)->isVisible() && row.at(2)->isVisible());
+        moveAndCheck("widened again");
+        // And narrow once more, then let go there: the bar is as a fresh one.
+        place(bar, essential);
+        moveAndCheck("narrowest again");
+        const int level = volume->value();
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!volume->isSliderDown());
+        QCOMPARE(volume->value(), level);
+        QVERIFY(!volume->isVisible());   // no room: the volume button's pop-up stands in
+        QVERIFY(row.at(0)->isVisible() && row.at(2)->isVisible());
+        sameAsFresh(essential, "let go at the narrowest");
+        place(bar, 1000);
+        QVERIFY(volume->isVisible());
+        QCOMPARE(volume->width(), fullWidth);
+        sameAsFresh(1000, "widened after letting go");
+    }
+
+    void heldSliderStaysThroughANarrowingWithAMessage()
+    {
+        // The safeguard that keeps a held slider when it no longer leaves a
+        // message its room: the bar narrows mid-drag while a message shows.
+        // At 420 px the slider still fits whole beside the volume button,
+        // but not with the message's room too, which hides it without a
+        // drag. Held, it stays, at its own width, and follows the hand; let
+        // go, it makes room.
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const int barHeight = bar->sizeHint().height();
+        const auto place = [&](int width) {
+            bar->setGeometry(0, host.height() - barHeight, width, barHeight);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setNowPlaying(QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setVolume(50);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(volume);
+        const int fullWidth = volume->width();
+        const QString longMessage =
+            QStringLiteral("Couldn't play \"A rather long file name that wants a lot of room in the bar.mkv\"");
+
+        // Without a drag, 420 px and the message leave no room for the slider.
+        place(420);
+        bar->showMessage(longMessage);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY(!volume->isVisible());
+        bar->showMessage(QString(), 0);
+        place(1000);
+        QVERIFY(volume->isVisible());
+
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = volume->mapTo(&host, QPoint(volume->width() / 2, volume->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        bar->showMessage(longMessage);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        for (int width : {900, 700, 560, 480, 420}) {
+            place(width);
+            const QByteArray at = "at " + QByteArray::number(width) + " px";
+            QVERIFY2(volume->isVisible() && volume->isSliderDown(), at.constData());
+            QVERIFY2(volume->width() == fullWidth, at.constData());   // not squeezed: room enough
+            QVERIFY2(bar->rect().contains(volume->geometry()), at.constData());
+            const int before = volume->value();
+            hand.rx() += 6;
+            QTest::mouseMove(window, hand);
+            QVERIFY2(volume->value() > before, qPrintable(at + ": the level didn't follow the hand"));
+        }
+        QVERIFY(!bar->shownMessage().isEmpty());
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!volume->isSliderDown());
+        QTRY_VERIFY2(!volume->isVisible(), "the slider kept after the drag, with no room for it");
     }
 
     void nowPlayingReadsAtEveryWidth()
@@ -3462,6 +5012,35 @@ private slots:
     }
 
 private:
+    // The list moves on by itself as a file ends; on a busy computer mpv
+    // starts the next file some time after it was asked for, and the file
+    // that ended stays on screen meanwhile. Plays `files` from `row`, from
+    // `from` seconds in, and holds mpv before it starts the file after it,
+    // once the window has asked for that one: a key pressed then was meant
+    // in the file that ended.
+    void playToTheEndOfRow(const QStringList &files, int row, double from,
+                           std::unique_ptr<holdmpv::BeforeNextFile> &hold)
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles(files);
+        if (row > 0) {
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
+            m_window->playRow(row);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(row)) && !player->isStarting()
+                                     && player->duration() > 1,
+                                 10000);
+        if (from > 0) {
+            player->seek(from);
+            QTRY_VERIFY_WITH_TIMEOUT(player->position() > from - 0.5 && !player->isSeeking(), 5000);
+        }
+        hold = std::make_unique<holdmpv::BeforeNextFile>(*player);
+        // The file ends, and the window asks for the next one by itself.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), row + 1, 10000);
+        QVERIFY(hold->reached());
+        QVERIFY(player->isStarting());
+    }
+
     /// A folder of picks for the file windows: videos and songs, names that
     /// sort differently as text and as numbers, names in French and
     /// Russian, a broken file, and a text file the window doesn't list.

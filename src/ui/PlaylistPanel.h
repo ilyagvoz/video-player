@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QKeySequence>
 #include <QListView>
 #include <QWidget>
 
@@ -20,6 +21,14 @@ public:
     explicit PlaylistView(QWidget *parent = nullptr);
 
     QList<int> selectedRows() const;
+    /// The list's own keys, for the Keyboard Shortcuts list: what each
+    /// does, and its keys. The same table drives the keys themselves.
+    struct KeyHelp
+    {
+        QString what;
+        QList<QKeySequence> keys;
+    };
+    static QList<KeyHelp> keyHelp();
     /// Row a drop at `pos` (viewport coordinates) inserts before.
     int dropRow(const QPoint &pos) const;
 
@@ -33,6 +42,7 @@ protected:
     bool event(QEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void startDrag(Qt::DropActions supportedActions) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;

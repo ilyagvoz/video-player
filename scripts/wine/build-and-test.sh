@@ -4,7 +4,7 @@
 # then, under Wine, installs it silently, runs the unit tests and the
 # big-folder, odd-names and HDR colour window tests, plays the format test's
 # sample clips with the installed app, checks the window-size and Fit rules, checks that the size
-# comes back after a restart (with "Fit Every Video Automatically" off and on), and uninstalls. Prints PASS/FAIL per check and the time of every step.
+# comes back after a restart (with "Fit Every Video Automatically" off, as shipped, and turned on), and uninstalls. Prints PASS/FAIL per check and the time of every step.
 #
 #   scripts/wine/build-and-test.sh            # everything
 #   scripts/wine/build-and-test.sh --no-apt   # don't install Ubuntu packages
@@ -291,6 +291,12 @@ xstart() {
     export DISPLAY="$XDISPLAY"
     sleep 1
     openbox --sm-disable >/dev/null 2>&1 & OPENBOX_PID=$!
+    # Windows programs can't see Linux's window manager: this tells the
+    # window-size test that one runs, so it allows for the frame openbox
+    # draws (tests/tst_window_size.cpp, wineWindowManagerRuns()). A run
+    # without a window manager leaves it unset, and the test wants windows
+    # exactly where they were asked.
+    export VP_WINE_WINDOW_MANAGER=openbox
     sleep 1
     tint2 >/dev/null 2>&1 & TINT2_PID=$!   # a taskbar, so the screen's free area is smaller than the screen
     sleep 2
@@ -298,6 +304,7 @@ xstart() {
 xstop() {
     wineserver -k 2>/dev/null || true
     kill "${TINT2_PID:-}" "${OPENBOX_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
+    unset VP_WINE_WINDOW_MANAGER
 }
 wine_prefix() {
     if [ ! -f "$WINEPREFIX/system.reg" ]; then wineboot -i >/dev/null 2>&1; wineserver -w; fi

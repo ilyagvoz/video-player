@@ -90,8 +90,9 @@ public:
     /// asked for again: mpv may report a file's end some time after it.
     bool isStarting() const { return m_starting; }
     /// The file played to its end and is held there, paused on its last
-    /// frame (only with setHoldAtEnd(true); mpv's eof-reached).
-    bool isAtEnd() const { return m_atEnd; }
+    /// frame (only with setHoldAtEnd(true); mpv's eof-reached), or, paused,
+    /// a seek to its end landed there (m_endBySeek).
+    bool isAtEnd() const { return m_atEnd || m_endBySeek; }
     /// Seconds, 0 if unknown. Where the file's own header is wrong, the
     /// length counted from its frames (VBR MP3 without a length header) or
     /// estimated from its bitrate (an AVI that claims years), see
@@ -399,6 +400,8 @@ private:
     void finishFailure(const Failure &failure, const FileLook &look);
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
+    /// mpv holds the file at its end now (its eof-reached, read at once).
+    bool mpvHoldsTheEnd() const;
     void checkLength();
     void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
@@ -484,6 +487,12 @@ private:
     bool m_paused = false;
     bool m_idle = true;
     bool m_atEnd = false;
+    // Paused, with the end held (setHoldAtEnd()), an exact seek to the
+    // file's end landed: mpv stops on the last frame without calling it the
+    // end (eof-reached stays off until it plays again), but there is nothing
+    // left to play, as at the end it holds. Until the next seek or file
+    // (resetSeeking()); Play there starts the file again (MainWindow).
+    bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
     double m_duration = 0.0;
@@ -521,6 +530,16 @@ private:
     // to be elsewhere, kHeldShortfall short of it or more), or the next
     // seek or file.
     bool m_resumeHeld = false;
+    // mpv's time was read at once as a seek ended (endSeek()), and its next
+    // report of the time hasn't come yet. That report can be one mpv took
+    // while it was still seeking (its time then: the seek's target), as mpv
+    // sends changed properties only once all its other reports are read,
+    // and so after the seek's playback-restart; mpv's next time follows
+    // about 50 ms later, on a busy computer much later. So the time in that
+    // report is checked against mpv's time now. Not across files
+    // (resetSeeking()): the next file's first time would be read while mpv
+    // starts its decoders, and that read waits for them.
+    bool m_checkNextTime = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
     QTimer *m_fallbackCheck = nullptr;  // checkDecoderAfterFallback()
@@ -570,6 +589,7 @@ private:
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
     quint64 m_colourCheckedGeneration = 0;   // file whose colour tags were checked (checkUntaggedHdr())
+    bool m_formatFilterTakesHdrData = true;   // playback::formatFilterTakesHdrData() of this mpv
 
     // Reads asked by readMpvProperty(), by their number, until mpv answers.
     struct PendingRead

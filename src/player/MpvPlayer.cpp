@@ -424,6 +424,18 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "input-vo-keyboard", "no");
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
+    // IAMF sound (YouTube's and Android's 3D audio, raw .iamf or in an MP4)
+    // reaches mpv as an IAMF audio element's sub-streams, which mpv 0.42 and
+    // later (the Mac's and the Windows build's libmpv) mark as "dependent"
+    // and hide, as not playable on their own: with no other track, nothing
+    // played ("No video or audio streams selected"). Shown, they are chosen
+    // as mpv 0.41 and older choose them: the first sub-stream plays (all of
+    // a stereo IAMF, the front pair of a 5.1 one), since mpv has no IAMF
+    // mixer yet. Other files keep their tracks: mpv prefers a track that
+    // isn't dependent (a Dolby Vision file's base layer, which still brings
+    // its enhancement layer along). Older mpv lacks the option: nothing to
+    // show there.
+    mpv_set_option_string(m_mpv, "show-dependent-tracks", "yes");
 
     m_pictureTrimCheck = new QTimer(this);
     m_pictureTrimCheck->setSingleShot(true);
@@ -479,6 +491,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
     startuptrace::mark("mpv initialized");
+    if (char *version = mpv_get_property_string(m_mpv, "mpv-version")) {
+        m_formatFilterTakesHdrData = playback::formatFilterTakesHdrData(QString::fromUtf8(version));
+        mpv_free(version);
+    }
 
     // MIDI files play through the app's own synthesizer (MidiStream.h).
     if (!midi::registerProtocol(m_mpv))
@@ -1332,11 +1348,40 @@ void MpvPlayer::startSeek(double target, bool exact)
         m_seekWatchdog->stop();
         return;
     }
+    // The end, asked for while mpv holds the file there (the list's last
+    // file stops on its last frame, setHoldAtEnd()): there is nothing to
+    // do, and the seek would undo the end. mpv pauses at an end it holds, and
+    // a seek while paused stops on the last frame without mpv calling it the
+    // end: the list would no longer count as finished, so a file added then
+    // would wait instead of playing, and Previous would not go back a file.
+    // Forward, once held at the end, came to this; and so did one seek past
+    // the end on a busy computer: a key that comes during a seek goes to a
+    // keyframe first, which lands on the last keyframe and plays on to the
+    // end, and the exact seek that follows (finishSeek()) went once the
+    // window read that landing, after mpv had played to the end
+    // (tst_window seekingPastTheEndHolds). mpv is read at once: its report
+    // that it reached the end comes after the landing.
+    // Only with no seek running: one that mpv hasn't made yet leaves the end.
+    if (!m_seeking && m_duration > 0 && !m_durationEstimated && target >= m_duration && mpvHoldsTheEnd()) {
+        qCDebug(lcSeek, "[%05lld] seek to %.3f s not made: mpv holds the file at its end", seekLogClock(), target);
+        m_seekWatchdog->stop();
+        m_lastSeekWasKeyframe = false;   // nothing to finish (finishSeek())
+        return;
+    }
     sendSeek(target, exact);
+}
+
+bool MpvPlayer::mpvHoldsTheEnd() const
+{
+    if (m_endBySeek)
+        return true;   // on the last frame, paused, after a seek there
+    int eof = 0;
+    return mpv_get_property(m_mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0 && eof;
 }
 
 void MpvPlayer::sendSeek(double target, bool exact)
 {
+    m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
     if (exact)
@@ -1423,8 +1468,10 @@ void MpvPlayer::endSeek(bool landed)
     // time-pos changes that came during the seek were not passed on; this
     // is where the picture is now (it may not change again while paused).
     double pos = 0.0;
-    if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0)
+    if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0) {
         m_position = pos;
+        m_checkNextTime = true;   // mpv's report of its time may still be the seek's target
+    }
     qCDebug(lcSeek, "[%05lld] #%llu %s: target %.3f s, picture at %.3f s%s", seekLogClock(), m_seekSerial,
             landed ? "done" : "not made", m_seekTarget, m_position, m_seekPending ? ", the waiting seek goes next" : "");
     // An exact seek that landed on a later keyframe: start further back and
@@ -1443,6 +1490,15 @@ void MpvPlayer::endSeek(bool landed)
     m_seeking = false;
     m_seekWatchdog->stop();
     m_seekCheck->stop();
+    // Paused, an exact seek to the end of a file whose end is held stops on
+    // its last frame, and mpv doesn't call that the end: paused there before
+    // the end and skipping past it, or back from the end and at once past it
+    // again. Nothing is left to play, as at the end mpv holds: the list has
+    // finished, so a file added then plays, and Previous goes back a file
+    // (tst_window pausedSkipPastTheEndFinishesTheList, seekingPastTheEndHolds).
+    // Playing, mpv goes on to its end, and holds it.
+    const bool endLanded = landed && m_seekExact && !m_seekPending && m_paused && m_holdAtEnd && m_duration > 0
+                           && !m_durationEstimated && m_seekTarget >= m_duration;
     // Paused on sound alone, mpv's time reads short of an exact seek that
     // landed (see m_seekHeld): the place is the target. One that landed
     // late (no more retries above) is where mpv says.
@@ -1460,6 +1516,11 @@ void MpvPlayer::endSeek(bool landed)
     }
     if (!m_seeking)
         emit positionChanged(position());
+    if (endLanded && !m_atEnd && !m_endBySeek) {
+        qCDebug(lcSeek, "[%05lld] paused at the end: held there", seekLogClock());
+        m_endBySeek = true;
+        emit reachedEnd();
+    }
 }
 
 void MpvPlayer::checkLength()
@@ -1761,7 +1822,9 @@ void MpvPlayer::resetSeeking()
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;
+    m_checkNextTime = false;
     m_seekWaitsForFirstPicture = false;
+    m_endBySeek = false;
 }
 
 void MpvPlayer::setVolume(double volume)
@@ -2181,6 +2244,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 m_seekHeld = false;
                 m_resumeHeld = true;
             }
+
             emit pausedChanged(v);
         }
         break;
@@ -2189,7 +2253,21 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         applyDuration(has ? *static_cast<double *>(prop->data) : 0.0);
         break;
     case PropTimePos: {
-        const double v = has ? *static_cast<double *>(prop->data) : 0.0;
+        double v = has ? *static_cast<double *>(prop->data) : 0.0;
+        // The first report of the time after a seek ended may be one mpv
+        // took while it was seeking (see m_checkNextTime): where mpv is now
+        // goes. Paused on a song after an exact seek, that report said the
+        // target while mpv read 0.2 s short of it, until its next time came
+        // (tst_player seekEndsAtMpvsOwnTime).
+        if (m_checkNextTime) {
+            m_checkNextTime = false;
+            double now = 0.0;
+            if (has && mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &now) >= 0 && now != v) {
+                qCDebug(lcSeek, "[%05lld] mpv's report of its time, %.3f s, is from before the seek ended: it is at %.3f s",
+                        seekLogClock(), v, now);
+                v = now;
+            }
+        }
         if (v != m_position) {
             m_position = v;
             // An estimated length that playback passes was too short.
@@ -2284,7 +2362,10 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
         return;
     const quint64 generation = m_fileGeneration;
     m_colourCheckedGeneration = generation;
-    if (playback::untaggedHdr10Filter(decoderParams, false).isEmpty())
+    // An mpv that refuses the filter (before 0.41) shows the same picture
+    // without it, and 0.37 crashed on the next file after a refused one
+    // (playback::formatFilterTakesHdrData()).
+    if (!m_formatFilterTakesHdrData || playback::untaggedHdr10Filter(decoderParams, false).isEmpty())
         return;
     // Dolby Vision decides its own colours: ask without waiting (mpv 0.38
     // and newer name its profile; older ones have no such property).

@@ -26,6 +26,7 @@
 #include "ui/ControlBar.h"
 #include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
+#include "ui/PlaylistPanel.h"
 #include "ui/WindowSizer.h"
 
 #include <QAbstractButton>
@@ -39,6 +40,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QMap>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
@@ -60,6 +62,15 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#endif
+
+#ifdef VP_HAVE_XCB
+#include <QAbstractNativeEventFilter>
+#include <QtGui/qguiapplication_platform.h>
+#include <xcb/xcb.h>
+
+#include <cstdlib>
+#include <cstring>
 #endif
 
 namespace {
@@ -119,17 +130,87 @@ bool movedInsideByHiddenFrame(const QRect &asked, const QRect &restored, const Q
 /// Under Wine, as movedInsideByHiddenFrame() says, but for a window as wide
 /// as the free area: moving it can't get its side borders, unseen by the
 /// app, inside, so the window manager makes the new window narrower by
-/// them instead (openbox: 1 px each side). True if `restored` is `asked`
-/// made narrower so: `asked` came within kSlack of both side edges of the
-/// free area, and both its sides moved in by the same 1 to kSlack. Its top
-/// and bottom stay put.
+/// them instead (openbox: 1 px each side). Each side moves in only by what
+/// its border lacks: a side with a pixel of room before the edge keeps its
+/// place (openbox, after a Fit with the playlist open on a 1920-wide
+/// screen: QRect(0,201 1919x678) came back as QRect(1,201 1918x678); a
+/// window the whole 1920 wide came back 1 px in on both sides).
+/// True if `restored` is `asked` made narrower so: each side moved in by
+/// exactly what a kBorder-wide border lacks between `asked` and that side's
+/// edge of the free area (none where it has the room), at least one side
+/// moved, and its top and bottom stay put. So a slip of ours of 2 px or
+/// more, or of 1 px on a side that had room, fails.
 bool shrunkAcrossByHiddenFrame(const QRect &asked, const QRect &restored, const QRect &available)
 {
-    constexpr int kSlack = 3;   // side borders are thin: openbox's are 1 px
-    const int in = restored.left() - asked.left();
-    return in >= 1 && in <= kSlack && asked.right() - restored.right() == in
-        && restored.top() == asked.top() && restored.bottom() == asked.bottom()
-        && asked.left() - available.left() <= kSlack && available.right() - asked.right() <= kSlack;
+    static constexpr int kBorder = 1;   // openbox's side borders; every squeeze seen under Wine is 1 px a side
+    // What the border lacks where `room` pixels lie between the window and the edge.
+    const auto lacks = [](int room) { return room >= kBorder ? 0 : room <= 0 ? kBorder : kBorder - room; };
+    const int inLeft = restored.left() - asked.left();
+    const int inRight = asked.right() - restored.right();
+    return inLeft + inRight >= 1
+        && inLeft == lacks(asked.left() - available.left())
+        && inRight == lacks(available.right() - asked.right())
+        && restored.top() == asked.top() && restored.bottom() == asked.bottom();
+}
+
+/// Under Wine, as shrunkAcrossByHiddenFrame() says, but for a window that is
+/// already up and is made wider in place: when one side of a window grows
+/// and the other stays where it was, openbox keeps the side that grew,
+/// border included, inside the free area (client_find_onscreen() for a
+/// ConfigureRequest is "rude" on that side only). A window made as wide as
+/// the free area can't have its 1 px side borders, unseen by the app,
+/// inside it, so openbox puts its frame's left edge on the free area's and
+/// the window 1 px right: on a 1366-wide screen the automatic Fit made
+/// QRect(0,161 1365x446) into QRect(0,84 1366x600), and openbox granted it
+/// at QRect(1,84 1366x600). A bare X window asking the same does the same
+/// under openbox; with no window manager it stays where it asked.
+/// True if `placed` is `asked` moved sideways, same size and height, to
+/// exactly where that rule puts it, with kBorder-wide side borders, for a
+/// window that was at `before`: the left border pulled inside if the left
+/// side grew and the right one stayed, then the right border pulled inside,
+/// but the frame's left edge no further left than the free area's, if the
+/// right side grew and the left one stayed. So a slip of ours of any size
+/// where the rule doesn't apply, of a pixel more or less than it gives, or
+/// up or down, fails.
+bool movedAcrossByHiddenBorders(const QRect &before, const QRect &asked, const QRect &placed, const QRect &available)
+{
+    static constexpr int kBorder = 1;   // openbox's side borders, as in shrunkAcrossByHiddenFrame()
+    if (!before.isValid() || placed == asked || placed.size() != asked.size() || placed.y() != asked.y())
+        return false;
+    const bool leftGrew = asked.right() == before.right() && asked.left() < before.left();
+    const bool rightGrew = asked.left() == before.left() && asked.right() > before.right();
+    // The frame's left edge and width, as openbox counts them.
+    int frameLeft = asked.left() - kBorder;
+    const int frameWidth = asked.width() + 2 * kBorder;
+    if (leftGrew && frameLeft < available.left())
+        frameLeft = available.left();
+    if (rightGrew && frameLeft + frameWidth > available.left() + available.width())
+        frameLeft = available.left() + std::max(0, available.width() - frameWidth);
+    return frameLeft + kBorder != asked.left() && placed.x() == frameLeft + kBorder;
+}
+
+/// Under Wine with a Linux window manager running (the Wine runners'
+/// openbox), whose frame the Windows program can't see. The program can't
+/// see the window manager either, so whoever starts one beside Wine says so
+/// by setting VP_WINE_WINDOW_MANAGER to its name (scripts/wine). Unset or
+/// empty: no window manager, and Wine puts every window exactly where it is
+/// asked, so the allowances for that frame (movedInsideByHiddenFrame(),
+/// shrunkAcrossByHiddenFrame()) are off. Never on a real PC, nor on Linux
+/// or the Mac (runsUnderWine()).
+bool wineWindowManagerRuns()
+{
+    return runsUnderWine() && !qEnvironmentVariable("VP_WINE_WINDOW_MANAGER").isEmpty();
+}
+
+/// For a failure message under Wine with VP_WINE_WINDOW_MANAGER unset: the
+/// test then wants every window exactly where it was asked, which a Linux
+/// window manager started beside Wine doesn't do. Empty elsewhere.
+QString wineWindowManagerHint()
+{
+    if (!runsUnderWine() || wineWindowManagerRuns())
+        return QString();
+    return QStringLiteral(" (under Wine with VP_WINE_WINDOW_MANAGER unset, so no window manager is expected: if one"
+                          " runs beside Wine, set it to its name, as scripts/wine/build-and-test.sh does)");
 }
 
 bool isBlack(QRgb c)
@@ -320,6 +401,120 @@ private:
     std::function<void()> m_then;
 };
 
+#ifdef VP_HAVE_XCB
+/// Plays a window manager that reports a window normal again before it
+/// gives the window its normal frame and geometry, as openbox did on a
+/// busy computer (0.12 s later): from its making on, the X events that tell
+/// Qt the window's frame or geometry changed (ConfigureNotify, and the
+/// PropertyNotify of _NET_FRAME_EXTENTS) are held back, while those of its
+/// state (_NET_WM_STATE) go through. release() then tells Qt the window's
+/// frame and geometry as they are by then, in one ConfigureNotify, as a
+/// window manager may send one (Qt reads the frame again on each), and lets
+/// later events through. With `afterStateMs` >= 0 that happens by itself so
+/// many ms after the first change of the window's state.
+class LateFrame : public QAbstractNativeEventFilter
+{
+public:
+    LateFrame(QWidget *window, int afterStateMs)
+        : m_window(xcb_window_t(window->winId()))
+        , m_afterStateMs(afterStateMs)
+    {
+        m_connection = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        m_frameExtents = atom("_NET_FRAME_EXTENTS");
+        m_state = atom("_NET_WM_STATE");
+        qGuiApp->installNativeEventFilter(this);
+    }
+    ~LateFrame() override { qGuiApp->removeNativeEventFilter(this); }
+
+    /// Events held back so far.
+    int held() const { return m_held; }
+    bool released() const { return m_released; }
+
+    void release()
+    {
+        if (m_released)
+            return;
+        m_released = true;
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(m_connection)).data->root;
+        xcb_get_geometry_reply_t *size =
+            xcb_get_geometry_reply(m_connection, xcb_get_geometry(m_connection, m_window), nullptr);
+        xcb_translate_coordinates_reply_t *place = xcb_translate_coordinates_reply(
+            m_connection, xcb_translate_coordinates(m_connection, m_window, root, 0, 0), nullptr);
+        if (size && place) {
+            // Sent, so in the root window's coordinates (ICCCM 4.1.5).
+            xcb_configure_notify_event_t event{};
+            event.response_type = XCB_CONFIGURE_NOTIFY;
+            event.event = m_window;
+            event.window = m_window;
+            event.x = place->dst_x;
+            event.y = place->dst_y;
+            event.width = size->width;
+            event.height = size->height;
+            event.border_width = size->border_width;
+            xcb_send_event(m_connection, 0, m_window, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
+                           reinterpret_cast<const char *>(&event));
+            xcb_flush(m_connection);
+            qInfo("A window manager slow to give the frame back: %d events held, now the window at %d,%d %dx%d",
+                  m_held, place->dst_x, place->dst_y, size->width, size->height);
+        } else {
+            qWarning("Could not read the window's geometry to give it back");
+        }
+        free(size);
+        free(place);
+    }
+
+    bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override
+    {
+        if (m_released)
+            return false;
+        const auto *event = static_cast<const xcb_generic_event_t *>(message);
+        switch (event->response_type & 0x7f) {
+        case XCB_CONFIGURE_NOTIFY:
+            if (reinterpret_cast<const xcb_configure_notify_event_t *>(event)->window != m_window)
+                return false;
+            ++m_held;
+            return true;
+        case XCB_PROPERTY_NOTIFY: {
+            const auto *change = reinterpret_cast<const xcb_property_notify_event_t *>(event);
+            if (change->window != m_window)
+                return false;
+            if (change->atom == m_frameExtents) {
+                ++m_held;
+                return true;
+            }
+            if (change->atom == m_state && m_afterStateMs >= 0 && !m_timing) {
+                m_timing = true;
+                QTimer::singleShot(m_afterStateMs, &m_context, [this] { release(); });
+            }
+            return false;
+        }
+        default:
+            return false;
+        }
+    }
+
+private:
+    xcb_atom_t atom(const char *name) const
+    {
+        xcb_intern_atom_reply_t *reply = xcb_intern_atom_reply(
+            m_connection, xcb_intern_atom(m_connection, 0, uint16_t(strlen(name)), name), nullptr);
+        const xcb_atom_t a = reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE);
+        free(reply);
+        return a;
+    }
+
+    xcb_connection_t *m_connection = nullptr;
+    xcb_window_t m_window;
+    int m_afterStateMs;
+    xcb_atom_t m_frameExtents = XCB_ATOM_NONE;
+    xcb_atom_t m_state = XCB_ATOM_NONE;
+    int m_held = 0;
+    bool m_timing = false;
+    bool m_released = false;
+    QObject m_context;   // the timed release goes with this
+};
+#endif
+
 } // namespace
 
 /// Runs a helper and ends the test function if the helper failed or skipped
@@ -372,6 +567,7 @@ private slots:
         m_alone.reset();
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
         QSettings().remove(QStringLiteral("view/autoFit"));   // a test that turned it on and failed
+        QSettings().remove(QStringLiteral("view/playlistOpen"));   // a window as the app starts left it
     }
 
     void firstStartGetsTheDefaultSize()
@@ -386,8 +582,8 @@ private slots:
                                      describe(available))));
     }
 
-    // As the app starts (MainWindow::useAppDefaults()): each video is fitted
-    // as it starts; audio, and a full-screen window, are left alone.
+    // With the automatic Fit on (the menu item): each video is fitted as it
+    // starts; audio, and a full-screen window, are left alone.
     void automaticFit()
     {
         STEP(openWindow());
@@ -766,6 +962,245 @@ private slots:
         now = sizing::loadPlacement(QSettings());
         QCOMPARE(now.geometry, m_window->normalGeometry());
         QCOMPARE(now.scale, dpr);
+    }
+
+    // With the playlist open, Fit sizes the picture's part of the window,
+    // beside the panel, to the video: the whole picture shows, none of it
+    // under the panel, with no bar. (Before, Fit sized the whole window to
+    // the video and the panel covered about a sixth of a 16:9 picture.) The
+    // panel has its full width at the fitted size, also when the window was
+    // too narrow for it before; the window, panel included, stays on the
+    // screen's free area, and is as large as that allows.
+    void fitWithThePlaylistOpen_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("video");
+        QTest::addColumn<QSize>("start");
+        QTest::newRow("4K 16:9, larger than the screen") << "color_3840x2160.mp4" << QSize(3840, 2160) << kUserSize;
+        QTest::newRow("2.39:1 film") << "color_1920x804.mp4" << QSize(1920, 804) << kUserSize;
+        QTest::newRow("4:3 PAL DVD with wide pixels") << "color_720x576_43pixels.mp4" << QSize(768, 576) << kUserSize;
+        QTest::newRow("portrait phone video") << "color_720x1280.mp4" << QSize(720, 1280) << kUserSize;
+        QTest::newRow("tiny 16:9, enlarged") << "color_160x90.mp4" << QSize(160, 90) << kUserSize;
+        QTest::newRow("16:9 from a narrow window, half of it panel")
+            << "color_3840x2160.mp4" << QSize(3840, 2160) << QSize(420, 300);
+        QTest::newRow("2.39:1 from a narrow window") << "color_1920x804.mp4" << QSize(1920, 804) << QSize(420, 300);
+        QTest::newRow("4:3 from a narrow window") << "color_720x576_43pixels.mp4" << QSize(768, 576) << QSize(420, 300);
+    }
+
+    void fitWithThePlaylistOpen()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, video);
+        QFETCH(QSize, start);
+        // The sizer checks the video widget, beside the panel, against the
+        // size Fit asked for: no warning that the window system made
+        // another.
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        STEP(openWindow());
+        STEP(setUserGeometry(QPoint(40, 60), start));
+        STEP(play(file, video));
+        m_window->setPlaylistVisible(true);
+        PlaylistPanel *panel = m_window->playlistPanel();
+        QVERIFY(panel->isVisible());
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 1);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid);
+        QVERIFY(fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        if (QByteArray(QTest::currentDataTag()) == "2.39:1 film")
+            QTest::qWait(WindowSizer::kSettleCheckMs + 200);   // once: the check after a Fit
+        // openbox may nudge a window by a pixel: a second Fit puts it right
+        // and changes nothing else.
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 2);
+        QCOMPARE(m_window->sizer()->lastFit().geometry, fit.geometry);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+
+        // The picture's part is the video area Fit made, and the panel takes
+        // the rest: side by side, not on top. The panel has its full width,
+        // or, beside a picture narrower than that (a tall video on a small
+        // screen), is half the window, as wide as the picture.
+        if (m_video->width() >= MainWindow::kPanelWidth)
+            QCOMPARE(panel->width(), MainWindow::kPanelWidth);
+        else
+            QVERIFY2(panel->width() == m_video->width() || panel->width() == m_video->width() - 1,
+                     qPrintable(QStringLiteral("panel %1 px beside a picture %2 px across")
+                                    .arg(panel->width()).arg(m_video->width())));
+        QCOMPARE(m_video->size(), fit.videoArea);
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY2(!m_video->geometry().intersects(panel->geometry()),
+                 qPrintable(QStringLiteral("picture %1 under the panel %2")
+                                .arg(describe(m_video->geometry()), describe(panel->geometry()))));
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        QCOMPARE(fb, fit.framebuffer);
+        QVERIFY(sizing::mpvFillsFramebuffer(video, fb, m_window->player()->videoSourceHeight()));
+
+        // On the screen, as large as it allows.
+        const QRect available = m_window->screen()->availableGeometry();
+        const QRect visible = visiblePart(m_window.get());
+        QVERIFY2(available.contains(visible), qPrintable(QStringLiteral("window %1 not inside the free area %2")
+                                                             .arg(describe(visible), describe(available))));
+        const int slackW = available.width() - visible.width();
+        const int slackH = available.height() - visible.height();
+        QVERIFY2(std::min(slackW, slackH) <= sizing::fitSearchRange(m_window->devicePixelRatio()),
+                 qPrintable(QStringLiteral("not as large as the screen allows: %1 px spare across, %2 down")
+                                .arg(slackW).arg(slackH)));
+
+        // And in the pixels mpv drew: no black row or column at any edge.
+        checkNoBarsDrawn(video, fb);
+        if (QTest::currentTestFailed())
+            return;
+
+        // Closing the panel leaves the window as it is (rule 1): the
+        // picture gets the whole window again, with bars at its sides.
+        const QRect fittedGeometry = m_window->geometry();
+        m_window->setPlaylistVisible(false);
+        QTest::qWait(100);
+        QCOMPARE(m_window->geometry(), fittedGeometry);
+        QCOMPARE(m_video->size(), m_window->size());
+
+        // Fit with it closed is the plain Fit, as it was before the panel.
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE(fitted.count(), 3);
+        const sizing::FitResult closed = m_window->sizer()->lastFit();
+        QVERIFY(closed.valid && closed.exact);
+        QCOMPARE(m_window->sizer()->lastFitRequest().chrome, QMargins());
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), closed.geometry, 5000);
+        QCOMPARE(m_video->size(), m_window->size());
+        QCOMPARE(m_video->size(), closed.videoArea);
+    }
+
+    // A second after a Fit the sizer checks that the window system made the
+    // video area Fit asked for, and says so in the log if not. The playlist
+    // opened or closed in that second gives the picture another part of the
+    // window by the person's hand: no mismatch to report. (Closed within the
+    // second, it was reported as the window system's: "made the video area
+    // 1599x731, not the 1299x731 asked for", when fitWithThePlaylistOpen's
+    // look at a 4K picture took long enough on a busy CI machine.)
+    void playlistToggledRightAfterAFitIsNoMismatch_data()
+    {
+        QTest::addColumn<bool>("openAtFit");
+        QTest::newRow("closed right after a Fit beside it") << true;
+        QTest::newRow("opened right after a Fit without it") << false;
+    }
+
+    void playlistToggledRightAfterAFitIsNoMismatch()
+    {
+        QFETCH(bool, openAtFit);
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
+        m_window->setPlaylistVisible(openAtFit);
+        sizing::FitResult fit;
+        STEP(fitAndSettle(fit));
+
+        m_window->setPlaylistVisible(!openAtFit);
+        // Before the check, or this proves nothing.
+        QVERIFY2(m_fittedAt.elapsed() < WindowSizer::kSettleCheckMs - 100,
+                 qPrintable(QStringLiteral("the playlist changed %1 ms after the Fit, too late")
+                                .arg(m_fittedAt.elapsed())));
+        QVERIFY(m_video->size() != fit.videoArea);
+        QTest::qWait(WindowSizer::kSettleCheckMs + 300);
+        // The window stays as Fit made it (rule 1); only the picture's part
+        // of it changed.
+        QCOMPARE(m_window->geometry(), fit.geometry);
+        QCOMPARE(m_video->width() + (openAtFit ? 0 : m_window->playlistPanel()->width()), m_window->width());
+    }
+
+    // ... and a video area that is not what Fit asked for, with the playlist
+    // as it was, is still said: here the window is made narrower right after
+    // the Fit, as a window manager's resize steps or a screen's edge would.
+    void anotherSizeRightAfterAFitIsSaid_data()
+    {
+        QTest::addColumn<bool>("panelOpen");
+        QTest::newRow("with the playlist open") << true;
+        QTest::newRow("without the playlist") << false;
+    }
+
+    void anotherSizeRightAfterAFitIsSaid()
+    {
+        QFETCH(bool, panelOpen);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
+        m_window->setPlaylistVisible(panelOpen);
+        sizing::FitResult fit;
+        STEP(fitAndSettle(fit));
+
+        const QSize other = fit.geometry.size() - QSize(40, 0);
+        const QSize area = fit.videoArea - QSize(40, 0);
+        QTest::ignoreMessage(QtWarningMsg,
+                             qPrintable(QStringLiteral("Fit: the window system made the video area %1x%2, not the "
+                                                       "%3x%4 asked for")
+                                            .arg(area.width()).arg(area.height())
+                                            .arg(fit.videoArea.width()).arg(fit.videoArea.height())));
+        m_window->resize(other);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), other, 2000);
+        QVERIFY2(m_fittedAt.elapsed() < WindowSizer::kSettleCheckMs - 100,
+                 qPrintable(QStringLiteral("the window changed %1 ms after the Fit, too late")
+                                .arg(m_fittedAt.elapsed())));
+        QCOMPARE(m_video->size(), area);
+        QTest::qWait(WindowSizer::kSettleCheckMs + 300);   // the warning, once
+    }
+
+    // The automatic Fit, turned on, with the playlist open: each video gets
+    // the picture's part beside the panel in its shape, as the Fit button
+    // gives it.
+    void automaticFitWithThePlaylistOpen()
+    {
+        turnAutoFitOnAsThePersonDid();
+        STEP(openWindow(true));
+        STEP(setUserGeometry());
+        m_window->setPlaylistVisible(true);
+        PlaylistPanel *panel = m_window->playlistPanel();
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        // Where the window is before each Fit: on a screen 1366 wide, the
+        // second Fit makes the first one's window wider in place, which
+        // openbox under Wine answers in its own way (movedAcrossByHiddenBorders()).
+        QRect before = m_window->geometry();
+        STEP(playAlone("color_1920x804.mp4", {1920, 804}));
+        STEP(checkFittedAutomatically(fitted, 1, {1920, 804}, before));
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        before = m_window->geometry();
+        STEP(playAlone("color_3840x2160.mp4", {3840, 2160}));
+        STEP(checkFittedAutomatically(fitted, 2, {3840, 2160}, before));
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        before = m_window->geometry();
+        STEP(playAlone("color_720x576_43pixels.mp4", {768, 576}));
+        STEP(checkFittedAutomatically(fitted, 3, {768, 576}, before));
+        QCOMPARE(m_video->width() + panel->width(), m_window->width());
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+    }
+
+    // Keep my size with the playlist open: a new file keeps the window, and
+    // its picture keeps to the part beside the panel, scaled to fit there,
+    // none of it under the panel.
+    void keepSizeWithThePlaylistOpen()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        m_window->setPlaylistVisible(true);
+        PlaylistPanel *panel = m_window->playlistPanel();
+        const QRect before = m_window->geometry();
+        QTRY_COMPARE(m_video->width(), m_window->width() - panel->width());
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        QTest::qWait(150);
+        QCOMPARE(m_window->geometry(), before);
+        QCOMPARE(m_video->geometry(), QRect(0, 0, m_window->width() - panel->width(), m_window->height()));
+        QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        if (!m_rendering)
+            return;
+        // The tall picture is centred in the part beside the panel: its
+        // middle column has the picture's colour, not black.
+        const QImage img = grabPicture();
+        QVERIFY(!isBlack(img.pixel(img.width() / 2, img.height() / 2)));
     }
 
     // A very thin strip of video still gets a usable window, one the window
@@ -1683,26 +2118,48 @@ private slots:
     }
 
     // ---------------------------------------------------------------------
-    // The automatic Fit as the app starts: on, unless the person turned it
-    // off (docs/sizing.md, rule 1). The tests above that don't turn it on
-    // run as with it off.
+    // The automatic Fit as the app starts: off, so a new video keeps the
+    // window's size, until the person turns it on in the menu, which is
+    // remembered (docs/sizing.md, rule 1). The tests below that want it on
+    // save it as that menu item does (turnAutoFitOnAsThePersonDid()).
 
-    // A first start: the automatic Fit is on and ticked in the menu, and a
-    // video of another shape than the window is fitted: no bar on any side,
-    // the whole window on the screen.
-    void automaticFitIsOnAtFirstStart()
+    // A first start, nothing saved: the automatic Fit is off and not ticked
+    // in the menu. The person gives the window a size; videos of other
+    // shapes, a huge one and a tiny one, keep it, and the picture is scaled
+    // into it. Ticked in the menu, the video showing is fitted at once.
+    void windowKeepsItsSizeAtFirstStart()
     {
         STEP(openWindow(true));
-        QVERIFY2(m_window->sizer()->autoFit(), "the automatic Fit is on at a first start");
+        QVERIFY2(!m_window->sizer()->autoFit(), "the automatic Fit is off at a first start");
         QAction *menu = autoFitAction();
         QVERIFY(menu);
-        QVERIFY(menu->isChecked());
+        QVERIFY2(!menu->isChecked(), "the menu shows it off");
+        QVERIFY2(!QSettings().contains(QStringLiteral("view/autoFit")), "a start alone saves no choice");
         STEP(setUserGeometry());
+        const QRect mine = m_window->geometry();
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
-        STEP(playAlone(QStringLiteral("color_720x1280.mp4"), {720, 1280}));
-        STEP(checkFittedAutomatically(fitted, 1, {720, 1280}));
-        STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
-        STEP(checkFittedAutomatically(fitted, 2, {1920, 804}));
+        struct Clip { const char *file; QSize video; };
+        for (const Clip &clip : {Clip{"color_720x1280.mp4", {720, 1280}}, Clip{"color_3840x2160.mp4", {3840, 2160}},
+                                 Clip{"color_1920x804.mp4", {1920, 804}}, Clip{"color_160x90.mp4", {160, 90}}}) {
+            STEP(playAlone(QLatin1String(clip.file), clip.video));
+            QTest::qWait(500);   // an automatic Fit would have come by now
+            QVERIFY2(m_window->geometry() == mine,
+                     qPrintable(QStringLiteral("%1: the window kept the size the person gave it: now %2, given %3")
+                                    .arg(QLatin1String(clip.file), describe(m_window->geometry()), describe(mine))));
+            QCOMPARE(fitted.count(), 0);
+            const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+            if (m_rendering)
+                STEP(checkPictureDrawnAt(
+                    sizing::mpvPictureRect(clip.video, fb, m_window->player()->videoSourceHeight()), fb));
+        }
+        QVERIFY(!QSettings().contains(QStringLiteral("view/autoFit")));
+
+        // Ticked in the menu: on, saved, and the video showing is fitted.
+        menu->trigger();
+        QVERIFY(m_window->sizer()->autoFit());
+        QVERIFY(menu->isChecked());
+        QCOMPARE(QSettings().value(QStringLiteral("view/autoFit")).toBool(), true);
+        STEP(checkFittedAutomatically(fitted, 1, {160, 90}));   // the last one opened
     }
 
     // Each shape as it opens, with the automatic Fit on: the window fitted
@@ -1725,6 +2182,7 @@ private slots:
     {
         QFETCH(QString, file);
         QFETCH(QSize, video);
+        turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
@@ -1744,7 +2202,9 @@ private slots:
         STEP(fitAndCheckNoBars(video));
     }
 
-    // Restarts: the automatic Fit stays on, and the window comes back at
+    // Restarts: off at a first start, a video keeps the window's size, and
+    // it stays off after a restart. Turned on in the menu, it fits the
+    // video showing, and stays on after a restart: the window comes back at
     // the size the last video was fitted to, so the next one of that shape
     // keeps it; one of another shape is fitted. Turned off in the menu, it
     // stays off after a restart: the window comes back at the size the
@@ -1753,11 +2213,33 @@ private slots:
     void automaticFitAcrossRestarts()
     {
         STEP(openWindow(true));
+        QVERIFY2(!m_window->sizer()->autoFit(), "off at a first start");
         STEP(setUserGeometry());
+        const QRect given = m_window->geometry();
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+            QTest::qWait(500);
+            QCOMPARE(m_window->geometry(), given);
+            QCOMPARE(fitted.count(), 0);
+        }
+        cleanupWindow();   // quit
+
+        STEP(openWindow(true));
+        QVERIFY2(!m_window->sizer()->autoFit(), "still off after a restart, never turned on");
+        QVERIFY(!autoFitAction()->isChecked());
+        QCOMPARE(m_window->geometry(), given);
         sizing::FitResult fit;
         {
             QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
             STEP(playAlone(QStringLiteral("color_720x1280.mp4"), {720, 1280}));
+            QTest::qWait(500);
+            QCOMPARE(m_window->geometry(), given);
+            QCOMPARE(fitted.count(), 0);
+            // On, in the menu: the video showing is fitted at once.
+            autoFitAction()->trigger();
+            QVERIFY(m_window->sizer()->autoFit());
+            QVERIFY(autoFitAction()->isChecked());
             STEP(checkFittedAutomatically(fitted, 1, {720, 1280}));
             fit = m_window->sizer()->lastFit();
         }
@@ -1825,6 +2307,7 @@ private slots:
     // and the picture is scaled into it.
     void automaticFitTurnedOffKeepsTheSize()
     {
+        turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
         STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
@@ -1862,6 +2345,7 @@ private slots:
     // fitted.
     void automaticFitThroughAPlaylist()
     {
+        turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
@@ -1900,6 +2384,93 @@ private slots:
         STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
         STEP(checkFittedAutomatically(fitted, 3, {3840, 2160}));
+    }
+
+    // Leaving maximised for the automatic Fit, a window manager may report
+    // the window normal before it gives back the side and bottom borders
+    // it leaves off a maximised window: openbox on a busy computer, 0.12 s
+    // later. Fitted with the maximised frame, the window with its real
+    // borders reached past the screen's bottom, the check after a monitor
+    // change shrank it, and the picture got a thin bar
+    // (automaticFitThroughAPlaylist under openbox at 1920 x 1080: 2 runs in
+    // 5). The Fit waits for a normal window's frame, or else uses the one
+    // the window had when it was last normal. Here the window manager is
+    // that slow every time (LateFrame): its frame comes back while the Fit
+    // waits, or only after it.
+    void automaticFitWaitsForTheNormalFrame_data()
+    {
+        QTest::addColumn<int>("afterStateMs");
+        QTest::newRow("frame back 0.12 s after the state") << 120;
+        QTest::newRow("frame back only after the Fit") << -1;
+    }
+
+    void automaticFitWaitsForTheNormalFrame()
+    {
+#ifndef VP_HAVE_XCB
+        VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
+#else
+        QFETCH(int, afterStateMs);
+        // LateFrame needs Qt's X11 connection.
+        if (QGuiApplication::platformName() != QLatin1String("xcb")
+            || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
+            VP_SKIP("plays an X11 window manager: needs the X11 platform");
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        turnAutoFitOnAsThePersonDid();
+        STEP(openWindow(true));
+        if (!hasWindowManager()) {
+            if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
+                QFAIL("openbox should frame the window here (VP_XVFB_WM=openbox)");
+            VP_SKIP("needs a window manager that frames the window (VP_XVFB_WM=openbox)");
+        }
+        const auto frame = [this] {
+            const QRect g = m_window->geometry();
+            const QRect f = m_window->frameGeometry();
+            return QMargins(g.left() - f.left(), g.top() - f.top(), f.right() - g.right(), f.bottom() - g.bottom());
+        };
+        STEP(setUserGeometry());
+        // Once the window keeps still, its normal frame is the one known.
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QMargins normalFrame = frame();
+        STEP(enterState(false));
+        if (frame() == normalFrame)
+            VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
+        qInfo("Frame: %d,%d,%d,%d normal, %d,%d,%d,%d maximised", normalFrame.left(), normalFrame.top(),
+              normalFrame.right(), normalFrame.bottom(), frame().left(), frame().top(), frame().right(),
+              frame().bottom());
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        // The frame each Fit measured (a second Fit too: openbox itself
+        // may put its own size back after the Fit's, and the check after
+        // the Fit then fits again).
+        QList<QMargins> measured;
+        QObject watch;
+        connect(m_window->sizer(), &WindowSizer::fitted, &watch,
+                [&] { measured << m_window->sizer()->lastFit().frameMargins; });
+        LateFrame late(m_window.get(), afterStateMs);
+        if (afterStateMs < 0)
+            connect(m_window->sizer(), &WindowSizer::fitted, &watch, [&late] { late.release(); });
+        const auto describeFrame = [](const QMargins &m) {
+            return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
+        };
+        const auto checkMeasured = [&] {
+            for (const QMargins &m : std::as_const(measured)) {
+                QVERIFY2(m == normalFrame,
+                         qPrintable(QStringLiteral("a Fit measured the frame %1; a normal window's is %2")
+                                        .arg(describeFrame(m), describeFrame(normalFrame))));
+            }
+        };
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
+        STEP(checkMeasured());
+        STEP(checkFittedAutomatically(fitted, 1, {3840, 2160}));
+        STEP(checkMeasured());
+        QCOMPARE(frame(), normalFrame);
+        // And the video area stays as Fit asked (the sizer's own check, a
+        // second after the Fit, warns otherwise).
+        QTest::qWait(WindowSizer::kSettleCheckMs);
+#endif
     }
 
     // Rule 3: the size and place the user gave the window come back after a
@@ -1999,6 +2570,139 @@ private slots:
         STEP(checkRestoredAfterFit(fit, m_window->geometry(), true));
     }
 
+    // The playlist comes back open or closed as the person left it, as the
+    // app starts (useAppDefaults()). The open panel takes its part of the
+    // window beside the picture, so with the window back at its size, the
+    // picture is back at its size too: a window fitted with the playlist
+    // open comes back with the picture bar-free beside it, and one closed
+    // comes back with the picture filling the window. Bringing the panel
+    // back resizes and fits nothing, and the keyboard stays on the video.
+    // Closed at a first start.
+    void playlistComesBackAsLeft()
+    {
+        // A first start: closed, the picture the whole window.
+        STEP(openWindow(true));
+        QVERIFY2(!m_window->playlistPanel()->isVisible(), "closed at a first start");
+        QCOMPARE(m_video->size(), m_window->size());
+
+        // Opened, and the window fitted to a film beside it.
+        STEP(setUserGeometry());
+        STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+        m_window->togglePlaylist();
+        QVERIFY(m_window->playlistPanel()->isVisible());
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            m_window->fitWindowToVideo();
+            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        }
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QTRY_COMPARE(m_video->size(), fit.videoArea);
+        m_window->sizer()->flush();
+        cleanupWindow();   // quit
+
+        // Back open, the window at the fitted size, the picture's part of it
+        // the size Fit gave it, and no bar round the film.
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(true));
+        const QRect restored = m_window->geometry();
+        // The film beside the panel fits the whole screen's width, so its
+        // frame can't fit under Wine either (shrunkAcrossByHiddenFrame()).
+        STEP(checkRestoredAfterFit(fit, restored, true));
+        const bool exact = restored == fit.geometry;   // (not under Wine's window manager)
+        if (exact)
+            QCOMPARE(m_video->size(), fit.videoArea);
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+            QTest::qWait(150);
+            QCOMPARE(fitted.count(), 0);   // Keep my size: nothing fitted it
+        }
+        QCOMPARE(m_window->geometry(), restored);
+        STEP(checkPanelRestored(true));
+        if (exact) {
+            QCOMPARE(m_video->size(), fit.videoArea);
+            checkNoBarsDrawn({1920, 804}, fit.framebuffer);
+            if (QTest::currentTestFailed())
+                return;
+        }
+
+        // Closed, at a size the person gave it: back closed, at that size,
+        // the picture the whole window.
+        m_window->togglePlaylist();
+        QVERIFY(!m_window->playlistPanel()->isVisible());
+        STEP(setUserGeometry(QPoint(70, 80), QSize(720, 450)));
+        const QRect chosen = m_window->geometry();
+        cleanupWindow();   // quit (closing saves the size)
+
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(false));
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), chosen.size());
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+            QTest::qWait(150);
+            QCOMPARE(fitted.count(), 0);
+        }
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), chosen.size());
+
+        // Opened again at that size, and quit: back open, the picture's part
+        // as it was.
+        m_window->togglePlaylist();
+        QTRY_COMPARE(m_video->width(), chosen.width() - MainWindow::kPanelWidth);
+        const QSize picture = m_video->size();
+        cleanupWindow();
+
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(true));
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), picture);
+        // Keep my size with the panel back open too: a film of a shape far
+        // from the picture's part of the window (narrower than tall there)
+        // is scaled into it, and nothing fits the window to it. A restore
+        // that turned on the automatic Fit would fit it.
+        {
+            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+            QTest::qWait(300);
+            QCOMPARE(fitted.count(), 0);
+        }
+        QCOMPARE(m_window->geometry(), chosen);
+        QCOMPARE(m_video->size(), picture);
+
+        // A window under twice the panel's width, the panel open (half of
+        // the window there): Fit places the panel itself, at the full width
+        // it has in the fitted window, and only does that right when the
+        // size logic knows the panel is open. Measured on screen alone, the
+        // narrower panel would leave the fitted picture too wide for its
+        // part once the panel grows back, with bars. So after a restart in
+        // that window, Fit makes the picture's part bar-free beside the
+        // panel at its full width.
+        STEP(setUserGeometry(QPoint(70, 80), QSize(2 * MainWindow::kPanelWidth - 80, 400)));
+        const QRect narrow = m_window->geometry();
+        QVERIFY2(narrow.width() < 2 * MainWindow::kPanelWidth, qPrintable(describe(narrow)));
+        QTRY_VERIFY(m_window->playlistPanel()->width() < MainWindow::kPanelWidth);
+        cleanupWindow();   // quit (closing saves the size)
+
+        STEP(openWindow(true));
+        STEP(checkPanelRestored(true));
+        QCOMPARE(m_window->geometry(), narrow);
+        QVERIFY(m_window->playlistPanel()->width() < MainWindow::kPanelWidth);
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        STEP(fitAndCheckNoBars({3840, 2160}));
+        QVERIFY2(m_window->width() >= 2 * MainWindow::kPanelWidth, qPrintable(describe(m_window->geometry())));
+        STEP(checkPanelRestored(true));   // the panel at its full width beside it
+
+        // A plain window (tests of the window alone) keeps the panel closed,
+        // whatever the app's last start left.
+        cleanupWindow();
+        STEP(openWindow());
+        QVERIFY(!m_window->playlistPanel()->isVisible());
+    }
+
 private:
     /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
     /// test function too.
@@ -2065,8 +2769,8 @@ private:
     }
 
     /// `asApp`: with the app's own defaults, as main.cpp starts it (the
-    /// automatic Fit as its setting says, on unless turned off; a file
-    /// opened alone brings its folder's files).
+    /// automatic Fit as its setting says, off until the person turns it on;
+    /// a file opened alone brings its folder's files).
     void openWindow(bool asApp = false)
     {
         m_window = std::make_unique<MainWindow>();
@@ -2202,21 +2906,68 @@ private:
                      qPrintable(QStringLiteral("%1 after %2").arg(describe(restored), describe(fit.geometry))));
             QVERIFY(qAbs(double(restored.width()) / restored.height()
                          - double(fit.geometry.width()) / fit.geometry.height()) < 0.01);
-        } else if (runsUnderWine()
+        } else if (wineWindowManagerRuns()
                    && movedInsideByHiddenFrame(fit.geometry, restored, m_window->screen()->availableGeometry())) {
             // Wine's window manager, not the app (see movedInsideByHiddenFrame()).
             // The third start in fitIsRememberedAcrossRestarts() shows that
             // it doesn't add up.
             qInfo("Under Wine: Linux's window manager moved the new window from %d,%d to %d,%d, inside the free area",
                   fit.geometry.x(), fit.geometry.y(), restored.x(), restored.y());
-        } else if (wineShrink && runsUnderWine()
+        } else if (wineShrink && wineWindowManagerRuns()
                    && shrunkAcrossByHiddenFrame(fit.geometry, restored, m_window->screen()->availableGeometry())) {
             qInfo("Under Wine: Linux's window manager made the new window %s, not %s, to fit its side borders"
                   " in the free area",
                   qPrintable(describe(restored)), qPrintable(describe(fit.geometry)));
         } else {
-            QCOMPARE(restored, fit.geometry);
+            QVERIFY2(restored == fit.geometry,
+                     qPrintable(QStringLiteral("the window came back at %1, not at %2 as Fit left it (free area %3)%4")
+                                    .arg(describe(restored), describe(fit.geometry),
+                                         describe(m_window->screen()->availableGeometry()),
+                                         wineWindowManagerHint())));
         }
+    }
+
+    /// Just after a start: the playlist panel is open (`open`) or closed,
+    /// with its menu item ticked to match; the picture takes the window
+    /// less the open panel, side by side; and the keyboard rests on the
+    /// video, not in the list.
+    void checkPanelRestored(bool open)
+    {
+        PlaylistPanel *panel = m_window->playlistPanel();
+        QVERIFY2(panel->isVisible() == open, open ? "the playlist comes back open" : "the playlist comes back closed");
+        QAction *item = nullptr;
+        for (QAction *action : m_window->findChildren<QAction *>()) {
+            if (action->text() == QLatin1String("Show Playlist"))
+                item = action;
+        }
+        QVERIFY(item);
+        QCOMPARE(item->isChecked(), open);
+        if (open) {
+            if (m_window->width() >= 2 * MainWindow::kPanelWidth)
+                QCOMPARE(panel->width(), MainWindow::kPanelWidth);
+            QCOMPARE(m_video->width() + panel->width(), m_window->width());
+            QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        } else {
+            QCOMPARE(m_video->size(), m_window->size());
+        }
+        QCOMPARE(m_video->height(), m_window->height());
+        QCOMPARE(m_window->focusWidget(), m_window->centralWidget());
+        // The size logic told of the panel (Fit places it beside the
+        // picture), and the automatic Fit left as the person set it: off,
+        // as the menu shows, unless they ticked it.
+        QCOMPARE(m_window->sizer()->sidePanel(), open ? MainWindow::kPanelWidth : 0);
+        QAction *autoFit = autoFitAction();
+        QVERIFY(autoFit);
+        QCOMPARE(m_window->sizer()->autoFit(), autoFit->isChecked());
+        QCOMPARE(autoFit->isChecked(), QSettings().value(QStringLiteral("view/autoFit"), false).toBool());
+    }
+
+    /// The setting as the menu's "Fit Every Video Automatically" leaves it
+    /// when the person ticks it (MainWindow::setAutoFit()), for a test that
+    /// starts with it on.
+    static void turnAutoFitOnAsThePersonDid()
+    {
+        QSettings().setValue(QStringLiteral("view/autoFit"), true);
     }
 
     /// The menu's "Fit Every Video Automatically".
@@ -2260,7 +3011,7 @@ private:
     /// the picture of display size `video` showing now: the window has the
     /// fitted geometry, wholly on the screen, and mpv draws the picture
     /// over all of it, with no bar on any side.
-    void checkFittedAutomatically(QSignalSpy &fitted, int fits, const QSize &video)
+    void checkFittedAutomatically(QSignalSpy &fitted, int fits, const QSize &video, const QRect &before = QRect())
     {
         QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
         // After leaving maximised or full screen: once the check that the
@@ -2269,12 +3020,38 @@ private:
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        // Exactly where Fit asked, but for openbox's own pull of a window it
+        // made wider in place under Wine (movedAcrossByHiddenBorders()), from
+        // `before`, where the window was just before this Fit, if given.
+        const QRect available = m_window->screen()->availableGeometry();
+        const auto placed = [&] {
+            const QRect now = m_window->geometry();
+            return now == fit.geometry
+                || (wineWindowManagerRuns() && movedAcrossByHiddenBorders(before, fit.geometry, now, available));
+        };
+        const auto why = [&] {
+            return QStringLiteral("the automatic Fit asked for %1 and the window is at %2 (free area %3)%4")
+                .arg(describe(fit.geometry), describe(m_window->geometry()), describe(available),
+                     wineWindowManagerHint());
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(placed(), qPrintable(why()), 5000);
+        if (wineWindowManagerRuns()) {
+            QTest::qWait(100);   // the window manager's pull may come just after
+            QVERIFY2(placed(), qPrintable(why()));
+        }
+        // What Fit asked for lies on the free area, frame that shows
+        // included: where openbox pulled the window by the borders the app
+        // can't see, it is where Fit put it that counts.
+        const QPoint pulled = m_window->geometry().topLeft() - fit.geometry.topLeft();
+        if (!pulled.isNull())
+            qInfo("Under Wine: Linux's window manager pulled the window Fit made wider from %d,%d to %d,%d, to get"
+                  " its side borders inside the free area",
+                  fit.geometry.x(), fit.geometry.y(), m_window->geometry().x(), m_window->geometry().y());
+        const QRect asked = visiblePart(m_window.get()).translated(-pulled);
         QVERIFY(!m_window->isMaximized() && !m_window->isFullScreen());
-        QVERIFY2(m_window->screen()->availableGeometry().contains(visiblePart(m_window.get())),
+        QVERIFY2(available.contains(asked),
                  qPrintable(QStringLiteral("the fitted window %1 is on the screen's free area %2")
-                                .arg(describe(visiblePart(m_window.get())),
-                                     describe(m_window->screen()->availableGeometry()))));
+                                .arg(describe(asked), describe(available))));
         const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
         QCOMPARE(fb, fit.framebuffer);
         STEP(checkNoBarsDrawn(video, fb));
@@ -2299,7 +3076,7 @@ private:
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
-        if (wineFrame && runsUnderWine()) {
+        if (wineFrame && wineWindowManagerRuns()) {
             const QRect available = m_window->screen()->availableGeometry();
             const auto placed = [&] {
                 const QRect now = m_window->geometry();
@@ -2342,6 +3119,24 @@ private:
                                    + describe(bars)));
         if (qEnvironmentVariableIntValue("VP_SCREEN_PIXELS"))
             checkScreenHasNoBars(fb, seamPixels);
+    }
+
+    /// Presses Fit for the plain picture playing now (no bars to look for)
+    /// and waits until the window has the fitted size and the video area
+    /// the size Fit asked for. m_fittedAt starts as the Fit is made
+    /// (WindowSizer::fitted()), when the sizer's check after a Fit is set
+    /// off (WindowSizer::kSettleCheckMs).
+    void fitAndSettle(sizing::FitResult &fit)
+    {
+        QObject scope;   // ends the connection with this function
+        connect(m_window->sizer(), &WindowSizer::fitted, &scope, [this] { m_fittedAt.start(); });
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_video->size(), fit.videoArea, 5000);
     }
 
     /// Opens `file` and waits until its picture shows.
@@ -2430,8 +3225,13 @@ private:
                                 .arg(describe(physical)).arg(screenPixels.width()).arg(screenPixels.height())));
         QImage img;
         EdgeBars bars;
+        // With the playlist open the picture is the window's left part, as
+        // wide as its framebuffer; the panel takes the rest.
+        const bool besidePanel = m_window->playlistPanel()->isVisible();
         const bool clean = QTest::qWaitFor([&] {
             img = m_window->screen()->grabWindow(m_window->winId()).toImage().convertToFormat(QImage::Format_RGB32);
+            if (besidePanel && img.width() > framebuffer.width())
+                img = img.copy(0, 0, framebuffer.width(), img.height());
             bars = blackEdges(img, seam);
             return img.size() == framebuffer && bars.total() == 0;
         }, 3000);
@@ -2500,6 +3300,7 @@ private:
     bool m_renderChecked = false;
     bool m_rendering = false;
     bool m_stopped = false;
+    QElapsedTimer m_fittedAt;   // fitAndSettle()
 };
 
 QTEST_MAIN(TestWindowSize)

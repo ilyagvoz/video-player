@@ -8,6 +8,7 @@
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
+#include "sizing/WindowSizing.h"
 #include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
@@ -21,26 +22,35 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
-#include <QDragEnterEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QDropEvent>
-#include <QFileDialog>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsOpacityEffect>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPropertyAnimation>
+#include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTimer>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWindow>
 
@@ -54,6 +64,12 @@ constexpr int kHideDelayMs = 2000;
 constexpr int kFadeInMs = 120;
 constexpr int kFadeOutMs = 250;
 constexpr double kVolumeStep = 5.0;
+// Mute (button or M) at a volume of 0 brings the sound back at the level
+// last left standing, and never below this (on mpv's cubic scale 25 % is
+// quiet, but heard): a level passed on the way down to 0 can be 1 %.
+constexpr double kComebackFloor = 25.0;
+// With no level known to come back to (a start at 0): about half as loud.
+constexpr double kComebackDefault = 50.0;
 constexpr double kShortSeek = 5.0;
 constexpr double kLongSeek = 30.0;
 // Seek keys closer together than this are one burst (a key held down
@@ -69,6 +85,11 @@ constexpr int kCantSeekMessageMs = 2500;
 constexpr int kGoneLookAheadMs = 250;
 const char kVolumeKey[] = "playback/volume";
 const char kAutoFitKey[] = "view/autoFit";
+/// Whether the playlist panel was open when the person last opened or
+/// closed it (MainWindow::useAppDefaults(), setPlaylistVisible()).
+const char kPlaylistOpenKey[] = "view/playlistOpen";
+/// The owner chose "keep my size": no automatic Fit until the person turns it on.
+constexpr bool kAutoFitByDefault = false;
 constexpr int kMinWidth = 200;   // the window's smallest size
 constexpr int kMinHeight = 150;
 
@@ -137,6 +158,36 @@ QPersistentModelIndex placeAfter(const std::deque<QPersistentModelIndex> &recent
             return *it;
     }
     return {};
+}
+
+// Brings a window of the app that is open already (the player, when another
+// copy hands it files; the Keyboard Shortcuts list, asked for again) to the
+// front with the keyboard, on Windows, macOS and Linux alike, the way Qt has
+// it done. Each step does a part that no other one does:
+// - Out of the Dock or taskbar, if minimized: show() leaves a minimized
+//   window there (on a Mac, a double-click on a title bar can minimize the
+//   list too, by a system setting). Qt's Mac support deminiaturizes it.
+// - raise(): to the top of the stack. On a Mac nothing else brings it
+//   forward: Qt's Cocoa support orders the window front (NSWindow
+//   orderFront:) and makes the app the active one, while activateWindow()
+//   only makes it the key window (makeKeyWindow) wherever it stands, so a
+//   list behind the player would take the keys and stay hidden. And on a
+//   Mac a click on the player can put it in front of the list (Qt doesn't
+//   tie the list to it as a child window); Windows and window managers such
+//   as openbox keep a dialog in front of its own window. On Linux with no
+//   window manager raise() is the only thing that stacks it either, which
+//   tst_window's keyboardShortcutsListTakesTheKeys checks.
+// - activateWindow(): the keyboard, so Return and Esc reach it.
+// (From Qt 6.10's qcocoawindow.mm: raise(), requestActivateWindow(), and
+// the panel a dialog becomes there, which moves to the Space in view, so
+// it should come over the player in full screen too: unchecked on a Mac.)
+void bringForward(QWidget *window)
+{
+    if (window->isMinimized())
+        window->setWindowState((window->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    window->show();
+    window->raise();
+    window->activateWindow();
 }
 
 } // namespace
@@ -406,13 +457,17 @@ MainWindow::MainWindow(QWidget *parent)
     // The volume the user last chose.
     const double volume = std::clamp(QSettings().value(QLatin1String(kVolumeKey), 100.0).toDouble(), 0.0, 100.0);
     m_volume = volume;
+    m_comebackVolume = volume > 0 ? volume : kComebackDefault;
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
 
     // The size and place the window had last time (the default size on the
     // first start). This window never resizes itself when a file loads; only
     // the Fit button does (WindowSizer, docs/sizing.md).
-    m_sizer = new WindowSizer(this, m_area, m_player);
+    // The sizer measures what is around the video widget: the open playlist
+    // beside it counts (setSidePanel()).
+    m_sizer = new WindowSizer(this, m_video, m_player);
+    m_sizer->setSidePanel(panelOpen() ? kPanelWidth : 0);
     m_sizer->restore();
     updatePictureState();
     updateNavigation();
@@ -496,6 +551,11 @@ void MainWindow::createActions()
     m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
     m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
     QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
+    // How the list of keys names them (showKeyboardShortcuts): Previous and
+    // Next alone would hide that Up and B do different things.
+    m_actPrevious->setProperty("keysLabel", tr("Back to the start, or the previous file"));
+    m_actNext->setProperty("keysLabel", tr("Next file"));
+    previousItem->setProperty("keysLabel", tr("Previous file"));
     // Holding the key down must not race through the list.
     m_actNext->setAutoRepeat(false);
     previousItem->setAutoRepeat(false);
@@ -556,6 +616,13 @@ void MainWindow::createActions()
     // NoRole keeps it in the Help menu on macOS, where Qt otherwise guesses
     // from the text whether an item belongs in the application menu.
     m_actNotices->setMenuRole(QAction::NoRole);
+    // The keys were in no window of the player but a Mac's menu bar: the
+    // first-use walk of 11 December pressed Up for louder and got the next
+    // file, and found no list that says Up and Down change the file and
+    // Ctrl+Up and Ctrl+Down the volume.
+    m_actKeys = make(tr("&Keyboard Shortcuts"), &MainWindow::showKeyboardShortcuts,
+                     {QKeySequence::HelpContents});
+    m_actKeys->setMenuRole(QAction::NoRole);
 
     // The Mac's own window commands (Apple's menu conventions): Close Window
     // (Cmd+W) in the File menu, as a window's close button does, and
@@ -602,6 +669,164 @@ void MainWindow::createActions()
 #endif
 }
 
+void MainWindow::showKeyboardShortcuts()
+{
+    if (m_keysBox) {
+        // Open already, maybe behind the player or minimized: the same list
+        // comes to the front.
+        bringForward(m_keysBox);
+        return;
+    }
+    // Media keys (a keyboard's own play and next keys) need no list.
+    const auto isMediaKey = [](const QKeySequence &key) {
+        switch (key[0].key()) {
+        case Qt::Key_MediaTogglePlayPause:
+        case Qt::Key_MediaPlay:
+        case Qt::Key_MediaPause:
+        case Qt::Key_MediaPrevious:
+        case Qt::Key_MediaNext:
+            return true;
+        default:
+            return false;
+        }
+    };
+    QStringList rows;
+    const auto row = [&rows](const QString &what, const QString &keys) {
+        rows += QStringLiteral("<tr><td style=\"padding-right:18px\">%1</td><td><b>%2</b></td></tr>")
+                    .arg(what.toHtmlEscaped(), keys.toHtmlEscaped());
+    };
+    // Every command of the window that has a key, in the order they were
+    // made (open, play, seek, volume, view), Quit last.
+    QList<QAction *> commands = actions();
+    const QAction *quit = m_fileActions.last();
+    commands.removeAll(const_cast<QAction *>(quit));
+    commands.append(const_cast<QAction *>(quit));
+    for (const QAction *action : std::as_const(commands)) {
+        QStringList keys;
+        for (const QKeySequence &key : action->shortcuts()) {
+            if (!key.isEmpty() && !isMediaKey(key))
+                keys.append(key.toString(QKeySequence::NativeText));
+        }
+        if (keys.isEmpty())
+            continue;
+        QString what = action->property("keysLabel").toString();
+        if (what.isEmpty()) {
+            what = action->text();
+            what.remove(QLatin1Char('&'));
+            what.remove(QChar(0x2026));   // "…"
+        }
+        row(what, keys.join(QStringLiteral(", ")));
+    }
+    // What the mouse does over the video.
+    row(tr("Click the video"), tr("Play/Pause"));
+    row(tr("Double-click the video"), tr("Fullscreen"));
+    row(tr("Mouse wheel over the video"), tr("Volume"));
+    // The playlist's own keys, while it has the keyboard (a click in it,
+    // or Tab), from the table that drives them. Its heading row is marked,
+    // so a column never ends on it.
+    const QString heading = QStringLiteral("<tr><td colspan=\"2\" style=\"padding-top:8px\"><b>%1</b></td></tr>")
+                                .arg(tr("In the playlist").toHtmlEscaped());
+    rows += heading;
+    for (const PlaylistView::KeyHelp &help : PlaylistView::keyHelp()) {
+        QStringList keys;
+        for (const QKeySequence &key : help.keys)
+            keys.append(key.toString(QKeySequence::NativeText));
+        row(help.what, keys.join(QStringLiteral(", ")));
+    }
+
+    auto *box = new QDialog(this);
+    box->setObjectName(QStringLiteral("KeyboardShortcuts"));
+    box->setWindowTitle(tr("Keyboard Shortcuts"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    // Not modal: the player goes on taking clicks and keys with the list open.
+    box->setWindowModality(Qt::NonModal);
+    auto *page = new QWidget;
+    auto *columns = new QHBoxLayout(page);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(box->fontMetrics().height() * 2);
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName(QStringLiteral("KeyboardShortcutsScroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(page);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::rejected, box, &QDialog::reject);
+    // Return closes it, as it did when the list was a message box.
+    QPushButton *close = buttons->button(QDialogButtonBox::Close);
+    close->setDefault(true);
+    auto *layout = new QVBoxLayout(box);
+    layout->addWidget(scroll, 1);
+    layout->addWidget(buttons);
+
+    // The list is about 780 px tall in one column: taller than a 1366x768
+    // laptop screen at 125 % (614 logical px, less the taskbar), where the
+    // check of #252 saw Close fall off the bottom. So it takes as many
+    // columns (up to three) as it needs to fit the screen it opens on, all
+    // of it in view; only a screen too small even for that scrolls it, and
+    // Close stays in reach below the scrolling part.
+    const auto fill = [&](int count) {
+        while (QLayoutItem *item = columns->takeAt(0)) {
+            delete item->widget();
+            delete item;
+        }
+        const int perColumn = (int(rows.size()) + count - 1) / count;
+        int from = 0;
+        for (int c = 0; c < count && from < rows.size(); ++c) {
+            int to = c == count - 1 ? int(rows.size()) : std::min(int(rows.size()), from + perColumn);
+            if (to < rows.size() && rows.at(to - 1) == heading)
+                --to;   // the heading goes with its rows
+            auto *label = new QLabel(QStringLiteral("<table>%1</table>").arg(rows.mid(from, to - from).join(QString())));
+            label->setObjectName(QStringLiteral("KeyboardShortcutsColumn"));
+            label->setTextFormat(Qt::RichText);
+            label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            columns->addWidget(label, 0, Qt::AlignTop);
+            from = to;
+        }
+        columns->addStretch(1);
+        page->adjustSize();
+        layout->activate();
+    };
+    // The room on the screen the player is on, less the list's own title
+    // bar and edges (not known before it is shown: the player's, or a
+    // usual title bar's, whichever is more).
+    const QScreen *screen = this->screen() ? this->screen() : QGuiApplication::primaryScreen();
+    const QSize frame(std::max(frameGeometry().width() - width(), 16),
+                      std::max(frameGeometry().height() - height(), 48));
+    const QSize room = screen ? screen->availableGeometry().size() - frame : QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    const QMargins margins = layout->contentsMargins();
+    const auto needed = [&] {
+        const QSize content = page->sizeHint();
+        return QSize(content.width() + margins.left() + margins.right(),
+                     content.height() + margins.top() + margins.bottom() + layout->spacing()
+                         + buttons->sizeHint().height());
+    };
+    QSize size;
+    for (int count = 1; count <= 3; ++count) {
+        fill(count);
+        size = needed();
+        if (size.height() <= room.height() || count == 3)
+            break;
+        // Wider than the screen with one more column: stay at this many.
+        fill(count + 1);
+        if (needed().width() > room.width()) {
+            fill(count);
+            break;
+        }
+        fill(count);
+    }
+    size = needed();
+    if (size.height() > room.height())   // scrolls: room for its bar
+        size.rwidth() += scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    if (size.width() > room.width())
+        size.rheight() += scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    box->resize(size.boundedTo(room));
+    m_keysBox = box;
+    // In front, with the keyboard, so Return and Esc reach it and not the
+    // player behind (where Return is Fullscreen).
+    bringForward(box);
+    close->setFocus();
+}
+
 QWidget *MainWindow::windowInFront() const
 {
     // A minimized window isn't in front, whatever Qt still calls active.
@@ -644,6 +869,7 @@ void MainWindow::fillMenuBar(QMenuBar *bar)
     fill(bar->addMenu(tr("&View")), m_viewActions);
     bar->addMenu(tr("&Window"))->addAction(m_actMinimize);
     QMenu *help = bar->addMenu(tr("&Help"));
+    help->addAction(m_actKeys);
     help->addAction(m_actAbout);
     help->addAction(m_actNotices);
 }
@@ -661,6 +887,7 @@ QMenu *MainWindow::buildContextMenu()
     for (QAction *a : m_viewActions)
         menu->addAction(a);
     menu->addSeparator();
+    menu->addAction(m_actKeys);
     menu->addAction(m_actAbout);
     menu->addAction(m_actNotices);
 #ifndef Q_OS_MACOS
@@ -704,9 +931,23 @@ void MainWindow::useAppDefaults()
 {
     m_fillFromFolder = true;
     m_biggestFirst = true;
-    const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), true).toBool();
+    // Off unless the person ticked "Fit Every Video Automatically": a new
+    // video keeps the window's size (docs/sizing.md, rule 1). Only that
+    // menu item writes the setting (setAutoFit()), so a saved value is
+    // always the person's own choice and is kept as it is.
+    const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), kAutoFitByDefault).toBool();
     m_actAutoFit->setChecked(autoFit);
     m_sizer->setAutoFit(autoFit);
+    // The playlist open or closed as the person left it (closed at a first
+    // start). The open panel takes its part of the window beside the
+    // picture, so with it back as it was, the window's remembered size
+    // (WindowSizer::restore()) gives the picture its size of last time too.
+    // Only where the picture ends changes: nothing resizes or fits the
+    // window, and the keyboard stays on the video.
+    m_rememberPanel = true;
+    const bool open = QSettings().value(QLatin1String(kPlaylistOpenKey), false).toBool();
+    if (open != panelOpen())
+        applyPlaylistVisible(open);
 }
 
 void MainWindow::openFiles(const QStringList &paths)
@@ -856,11 +1097,7 @@ void MainWindow::bringToFront()
 {
     if (!isVisible())
         return;   // not shown yet: it comes up in front anyway
-    if (isMinimized())
-        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
-    show();
-    raise();
-    activateWindow();
+    bringForward(this);
 }
 
 void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
@@ -1229,8 +1466,10 @@ void MainWindow::onScanFiles(const QStringList &files)
         // or broken file): go on with the next one.
         const bool goOn = m_waitingForMore && m_playlist->currentIndex() == firstRow - 1;
         m_playlist->insert(firstRow, files, sortsIn(job.request));
+        const QString ended = m_playlist->current();
+        const double endedAt = m_player->position();
         if (goOn && m_playlist->next())
-            playCurrent();
+            playCurrentAfterEnd(ended, endedAt);
     }
     const int n = int(files.size());
     job.added += n;
@@ -1511,14 +1750,35 @@ void MainWindow::togglePlayPause()
 
 void MainWindow::playNext()
 {
+    showControls();
+    if (movingOnByItself()) {
+        // Pressed as the file ended, while the list was already on its way
+        // to the next one (the file that ended still on screen): this Next
+        // is that same move, not one more. Pressed again now, it is.
+        m_afterEnd = {};
+        return;
+    }
     if (m_playlist->next())
         playCurrent();
-    showControls();
 }
 
 void MainWindow::playPrevious()
 {
     showControls();
+    if (movingOnByItself()) {
+        // Pressed as the file ended, while the list was already on its way
+        // to the next one: meant in the file that ended, at its end. As in
+        // that file below: more than 3 s in, it plays again from its start;
+        // else the file before it, if there is one.
+        const double endedAt = m_afterEnd.fromAt;
+        m_afterEnd = {};
+        if (!m_playlist->previous())
+            return;
+        if (endedAt <= kRestartThreshold)
+            m_playlist->previous();
+        playCurrent();
+        return;
+    }
     const bool loaded = !m_player->isIdle();
     if (listFinished()) {
         // The list has finished on the last file's last frame: Previous
@@ -1552,6 +1812,15 @@ void MainWindow::playPrevious()
 void MainWindow::playPreviousItem()
 {
     showControls();
+    if (movingOnByItself()) {
+        // Meant in the file that just ended: the item before that one. With
+        // none, the list goes on as it was.
+        m_afterEnd = {};
+        const int ended = m_playlist->currentIndex() - 1;
+        if (ended > 0 && m_playlist->setCurrentIndex(ended - 1))
+            playCurrent();
+        return;
+    }
     if (m_playlist->previous())
         playCurrent();
 }
@@ -1627,6 +1896,10 @@ void MainWindow::setVolumeLevel(double volume)
 void MainWindow::saveVolume()
 {
     QSettings().setValue(QLatin1String(kVolumeKey), m_volume);
+    // A level that stood (the save waits for the slider to settle), not one
+    // passed on the way down to 0: Mute brings it back from 0.
+    if (m_volume > 0)
+        m_comebackVolume = m_volume;
 }
 
 void MainWindow::changeVolume(double delta)
@@ -1640,6 +1913,18 @@ void MainWindow::changeVolume(double delta)
 
 void MainWindow::toggleMute()
 {
+    if (m_volume <= 0) {
+        // At 0 the button shows a muted speaker, and muting or unmuting
+        // alone left it silent and unchanged, however often it was pressed:
+        // it brings the sound back instead, as a speaker that shows muted
+        // promises (and unmutes, if mpv was muted too). The menu's Mute,
+        // ticked by this press, goes back to mpv's word: not muted.
+        setVolumeLevel(std::max(m_comebackVolume, kComebackFloor));
+        m_actMute->setChecked(false);
+        m_controls->showMessage(tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
+        showControls();
+        return;
+    }
     const bool mute = !m_player->isMuted();
     m_player->setMuted(mute);
     m_controls->showMessage(mute ? tr("Muted") : tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
@@ -1669,10 +1954,10 @@ void MainWindow::leaveFullscreen()
 void MainWindow::setPlaylistVisible(bool visible)
 {
     const bool hadFocus = m_panel->isAncestorOf(QApplication::focusWidget());
-    m_panel->setVisible(visible);
-    m_controls->setPlaylistVisible(visible);
-    m_actPlaylist->setChecked(visible);
-    layoutOverlays();
+    applyPlaylistVisible(visible);
+    // Remembered for the next start, as the app starts (useAppDefaults()).
+    if (m_rememberPanel)
+        QSettings().setValue(QLatin1String(kPlaylistOpenKey), visible);
     if (visible)
         m_panel->revealCurrent();
     else if (hadFocus)
@@ -1680,9 +1965,27 @@ void MainWindow::setPlaylistVisible(bool visible)
     showControls();
 }
 
+void MainWindow::applyPlaylistVisible(bool visible)
+{
+    m_panel->setVisible(visible);
+    if (m_sizer)
+        m_sizer->setSidePanel(visible ? kPanelWidth : 0);
+    m_controls->setPlaylistVisible(visible);
+    m_actPlaylist->setChecked(visible);
+    layoutOverlays();
+}
+
+bool MainWindow::panelOpen() const
+{
+    // Not isVisible(): before the window is first shown nothing in it is
+    // visible, and the panel restored open (useAppDefaults()) must take its
+    // part from the first layout on.
+    return !m_panel->isHidden();
+}
+
 void MainWindow::togglePlaylist()
 {
-    setPlaylistVisible(!m_panel->isVisible());
+    setPlaylistVisible(!panelOpen());
 }
 
 void MainWindow::clearPlaylist()
@@ -1856,6 +2159,9 @@ void MainWindow::playCurrent()
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    // Whatever asks for a file now, it is not the list moving on by itself
+    // (playCurrentAfterEnd() says so again after this).
+    m_afterEnd = {};
     // A check on the file before is of no use now.
     ++m_goneCheck;
     m_goneCheckPath.clear();
@@ -1975,10 +2281,39 @@ void MainWindow::showDownload()
                           detail, fraction);
 }
 
+void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
+{
+    playCurrent();
+    if (!m_loadPending)
+        return;   // nothing was asked for
+    m_afterEnd = {m_playlist->current(), ended, endedAt, {}};
+    m_afterEnd.since.start();
+}
+
+bool MainWindow::movingOnByItself() const
+{
+    // The control bar names the file it moved on to at once, while the
+    // picture of the file that ended stays until the new one has loaded.
+    // A press in the first moment was meant in the file that ended: too
+    // quick to be an answer to the new name. Later, on a slow drive or
+    // share where the new file takes seconds to load, it answers that
+    // name (a Next skips that file), and once the file has loaded it is
+    // meant in it anyway. Only while that file is still the one asked
+    // for, and the one that ended is still right before it.
+    if (m_afterEnd.to.isEmpty() || !m_loadPending || !m_afterEnd.since.isValid()
+        || m_afterEnd.since.elapsed() > kMoveOnGraceMs)
+        return false;
+    const int row = m_playlist->currentIndex();
+    return m_playlist->current() == m_afterEnd.to && m_player->requestedFile() == m_afterEnd.to
+           && row > 0 && m_playlist->fileAt(row - 1) == m_afterEnd.from;
+}
+
 void MainWindow::advanceOrFinish()
 {
+    const QString ended = m_playlist->current();
+    const double endedAt = m_player->position();
     if (m_playlist->next()) {
-        playCurrent();
+        playCurrentAfterEnd(ended, endedAt);
         return;
     }
     if (isReadingFolders()) {
@@ -2361,13 +2696,17 @@ void MainWindow::showStoppedList()
 void MainWindow::layoutOverlays()
 {
     const QRect r = m_area->rect();
-    m_video->setGeometry(r);
-    const int panelWidth = m_panel->isVisible() ? std::min(300, r.width() / 2) : 0;
+    // The open playlist stands beside the picture, not over it: the video
+    // widget ends where the panel starts, so the whole picture shows, and
+    // Fit sizes the picture's part of the window to the video
+    // (WindowSizer::setSidePanel()).
+    const int panelWidth = panelOpen() ? sizing::sidePanelWidth(r.width(), kPanelWidth) : 0;
+    m_video->setGeometry(0, 0, r.width() - panelWidth, r.height());
     const int barHeight = m_controls->sizeHint().height();
     // In a narrow window the controls keep the full width, and the panel
     // stops above them, so play, previous and next stay in reach.
     const bool barUnderPanel = r.width() - panelWidth < m_controls->essentialWidth();
-    if (m_panel->isVisible())
+    if (panelOpen())
         m_panel->setGeometry(r.width() - panelWidth, 0, panelWidth,
                              barUnderPanel ? std::max(0, r.height() - barHeight) : r.height());
     m_controls->setGeometry(0, r.height() - barHeight, barUnderPanel ? r.width() : r.width() - panelWidth, barHeight);

@@ -115,6 +115,13 @@ QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision)
     return filter;
 }
 
+bool formatFilterTakesHdrData(const QString &mpvVersion)
+{
+    static const QRegularExpression kVersion(QStringLiteral("(\\d+)\\.(\\d+)"));
+    const QRegularExpressionMatch v = kVersion.match(mpvVersion);
+    return !(v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 41);
+}
+
 QVariantMap mpvFilterEntry(const QString &filter)
 {
     const qsizetype eq = filter.indexOf(QLatin1Char('='));

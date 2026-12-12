@@ -77,6 +77,17 @@ bool isSoftwareGlRenderer(const QByteArray &glRenderer);
 /// stream, whose own metadata decides its colours; left alone.
 QString untaggedHdr10Filter(const QVariantMap &decoderParams, bool dolbyVision);
 
+/// Whether the mpv of `mpvVersion` (its mpv-version property, like
+/// "mpv 0.37.0" or "mpv v0.40.0-dirty") takes untaggedHdr10Filter()'s
+/// filter. mpv's `format` filter has the HDR data options (min-luma,
+/// max-luma, max_cll, max_fall) from 0.41 on; before that it refuses the
+/// filter, which then changes nothing on screen. mpv 0.38 to 0.40 log an
+/// error for each such file; 0.37 and older also free the refused filter's
+/// settings twice when the next file starts: the player crashed on Next
+/// from one such file to another. An unknown version is taken as new (the
+/// Windows and macOS builds have newer mpv).
+bool formatFilterTakesHdrData(const QString &mpvVersion);
+
 /// `filter` ("name=key=value:key=value", as untaggedHdr10Filter() gives it)
 /// as one entry of mpv's video filter list in node form ({name, params}),
 /// to add to the filters a file already has; empty for an empty `filter`.

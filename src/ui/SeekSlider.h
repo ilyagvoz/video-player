@@ -6,7 +6,7 @@
 ///
 /// A click jumps straight to the clicked time (JumpSlider, which keeps the
 /// handle for dragging), hovering shows the time under the pointer, and the
-/// mouse wheel is left to the window (it changes the volume there).
+/// mouse wheel is left to the window (JumpSlider: it changes the volume).
 class SeekSlider : public JumpSlider
 {
     Q_OBJECT
@@ -28,7 +28,6 @@ public:
 protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
-    void wheelEvent(QWheelEvent *event) override;
 
 private:
     bool m_seekable = true;

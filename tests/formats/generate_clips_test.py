@@ -191,6 +191,22 @@ def main():
                json.dumps(skipped, indent=1))
         expect("stuck on every clip: nothing left running", not left, "still running %s" % left)
 
+        # The same, four clips at a time (--jobs 4, as the Linux format check
+        # makes them): the four first calls hang together, the run stops, the
+        # clips not yet started are not tried, and every clip is listed once.
+        eight = five + ",mpg_mpeg2_mp2_dvd,3gp_h263_aac,ogv_theora_vorbis"
+        rc, log, took, man, started, left = run_tool(work, "hang", "--only", eight, "--call-limit", "1",
+                                                     "--max-stuck", "3", "--jobs", "4")
+        skipped = {s["name"]: s["reason"] for s in man.get("skipped", [])}
+        expect("four at a time, stuck on every clip: the run fails in seconds",
+               rc == 1 and took < 10 and "error: stopped after" in log,
+               "exit %s, %.1f s\n%s" % (rc, took, log))
+        expect("four at a time, stuck on every clip: each clip is skipped exactly once, the later ones not tried",
+               len(man.get("skipped", [])) == 8 and sorted(skipped) == sorted(eight.split(","))
+               and all(skipped[n].startswith("not tried") for n in eight.split(",")[4:]),
+               json.dumps(man.get("skipped"), indent=1))
+        expect("four at a time, stuck on every clip: nothing left running", not left, "still running %s" % left)
+
         # Exits 0 with part of the file while its child holds the pipe.
         rc, log, took, man, started, left = run_tool(work, "exits0", "--only", "mp4_h264_aac", "--call-limit", "1")
         skipped = {s["name"]: s["reason"] for s in man.get("skipped", [])}

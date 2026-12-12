@@ -3,11 +3,16 @@
 #
 #   tests/tools/qtest-shard.sh INDEX COUNT PROGRAM [QTEST-ARGS...]
 #
-# Lists PROGRAM's test functions (PROGRAM -functions) and runs every
-# COUNT-th one, starting at INDEX (1-based): with COUNT=2, share 1 runs the
-# 1st, 3rd, 5th... function and share 2 the 2nd, 4th... Every function lands
-# in exactly one share, including functions added later, so the shares
-# together run the whole program. initTestCase/cleanupTestCase run in each
+# Lists PROGRAM's test functions (PROGRAM -functions) and runs share INDEX
+# (1-based) of COUNT. The shares get about the same seconds each: by the
+# seconds that tests/shard-seconds.txt gives each function (a function not
+# in it counts as the program's average there), longest first, each function
+# goes to the share with the fewest seconds so far (the lowest INDEX on a
+# tie). Without any seconds for PROGRAM that is every COUNT-th function:
+# with COUNT=2, share 1 runs the 1st, 3rd, 5th... and share 2 the 2nd,
+# 4th... Every function lands in exactly one share, including functions
+# added later, so the shares together run the whole program, each share's
+# in the program's own order. initTestCase/cleanupTestCase run in each
 # share, as Qt Test always runs them.
 #
 # Used by ctest when the build is configured with -DVP_TEST_SHARDS=N (Linux
@@ -36,10 +41,34 @@ if [ "${#all[@]}" -eq 0 ]; then
     exit 1
 fi
 
-mine=()
-for i in "${!all[@]}"; do
-    if [ $(( i % count + 1 )) -eq "$index" ]; then mine+=("${all[$i]}"); fi
-done
+seconds="$(dirname "$0")/../shard-seconds.txt"
+[ -r "$seconds" ] || seconds=/dev/null
+mapfile -t mine < <(printf '%s\n' "${all[@]}" | awk \
+    -v program="$(basename "$program")" -v count="$count" -v share="$index" -v seconds="$seconds" '
+    BEGIN {
+        while ((getline line < seconds) > 0) {
+            if (line ~ /^#/) continue
+            split(line, f, " ")
+            if (f[1] == program && f[3] + 0 > 0) { known[f[2]] = f[3] + 0; sum += f[3]; n++ }
+        }
+        average = n ? sum / n : 1
+    }
+    { name[NR] = $0; cost[NR] = ($0 in known) ? known[$0] : average; order[NR] = NR }
+    END {
+        # Longest first; a stable insertion sort keeps equal ones in order.
+        for (i = 2; i <= NR; i++) {
+            k = order[i]
+            for (j = i - 1; j >= 1 && cost[order[j]] < cost[k]; j--) order[j + 1] = order[j]
+            order[j + 1] = k
+        }
+        for (s = 1; s <= count; s++) load[s] = 0
+        for (i = 1; i <= NR; i++) {
+            k = order[i]; best = 1
+            for (s = 2; s <= count; s++) if (load[s] < load[best]) best = s
+            load[best] += cost[k]; owner[k] = best
+        }
+        for (i = 1; i <= NR; i++) if (owner[i] == share) print name[i]
+    }')
 
 # The shares of one program run at the same time and would share its saved
 # settings (Qt Test's test-mode folder is under $HOME): each gets a home of

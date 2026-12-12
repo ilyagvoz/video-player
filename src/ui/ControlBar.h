@@ -155,6 +155,9 @@ private:
     bool pointerOnVolume() const;
 
     QToolButton *addButton(const QString &objectName, const QString &toolTip);
+    /// The place the seek bar's `ms` stands for: the file's whole length at
+    /// the bar's right end, else the milliseconds (see setDuration()).
+    double seekBarSeconds(int ms) const;
     void updateTime();
     void updateVolumeIcon();
     void updateInfo();

@@ -14,7 +14,9 @@ For every session in this repository: on the owner's PC, on a Mac, in the cloud.
 - **Linux and cloud:** install what is missing first: the packages in
   `APT_PACKAGES` in `.github/workflows/ci.yml` (Ubuntu 24.04; `cmake` too). No
   failure is known there, so each one counts. If they can't be installed, say
-  that nothing was tested; don't use GitHub's CI to find out instead.
+  that nothing was tested; don't use GitHub's CI to find out instead. The
+  tests named for the area run side by side there, each window on a display
+  of its own, as on CI (half the time of one after another).
 - A branch without these scripts is older than them: merge `main` first.
 
 Times are without the build. Docs-only changes need no run.

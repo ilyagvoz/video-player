@@ -1,8 +1,9 @@
 // The app as the owner gets it: the built VideoPlayer program, started with
 // its shipped defaults on (MainWindow::useAppDefaults(), which main.cpp
 // calls): every list sorted from the biggest file to the smallest, one video
-// bringing its folder's files, and every video fitted as it starts. Most
-// other tests turn those off (VP_PLAIN_OPEN, --exit-on-end, or a plain
+// bringing its folder's files, and the window keeping the size the person
+// gave it as new videos open (the automatic Fit off until they turn it on).
+// Most other tests turn those off (VP_PLAIN_OPEN, --exit-on-end, or a plain
 // MainWindow), so a rule could hold there and not in the app; these don't.
 //
 //  - Opening a folder lists its playable files, biggest first, files of
@@ -11,10 +12,12 @@
 //  - Opening one video brings its folder's files and starts with itself.
 //  - Several files on one command line play biggest first, files of the
 //    same size in a file manager's order.
-//  - Each new video resizes the window to it, with no bars, as large as the
-//    screen allows and fully on it.
-//  - With the automatic Fit turned off by its setting, the window keeps the
-//    size the person gave it, and each video, small or huge, scales into it.
+//  - With nothing saved (a fresh install), the window keeps the size the
+//    person gave it as new videos open, and each video, small or huge,
+//    scales into it.
+//  - With the automatic Fit turned on by its setting (the menu item), each
+//    new video resizes the window to it, with no bars, as large as the
+//    screen allows and fully on it; turned off again, the size is kept.
 //  - The Fit key (W) sizes the window to the video with no bars, on screen.
 //
 // Nothing here sets VP_PLAIN_OPEN or --exit-on-end. What it does set, it
@@ -62,6 +65,21 @@
         waitForWindow(app, x, QStringLiteral(file), &TestShipped::fitted, &pic, &win);       \
         if (QTest::currentTestFailed())                                                      \
             return;                                                                          \
+    } while (0)
+
+/// Waits for `file` to play in a window whose client area keeps `size`,
+/// the picture as wide or as tall as it (TestShipped::keptAt), still so a
+/// second later (an automatic Fit would have come by then); else ends the
+/// test function there.
+#define STEP_KEPT(app, x, file, size, pic, win)                                                   \
+    do {                                                                                           \
+        for (int round_ = 0; round_ < 2; ++round_) {                                               \
+            if (round_)                                                                            \
+                QTest::qWait(1000);                                                                \
+            waitForWindow(app, x, QStringLiteral(file), TestShipped::keptAt(size), &pic, &win);    \
+            if (QTest::currentTestFailed())                                                        \
+                return;                                                                            \
+        }                                                                                          \
     } while (0)
 
 namespace {
@@ -529,6 +547,16 @@ class TestShipped : public QObject
         QVERIFY2(heldFor >= 3, qPrintable(QStringLiteral("%1: %2; %3").arg(file, pic.describe(), win.describe())));
     }
 
+    /// The window's client area at `size`, and the picture as wide or as
+    /// tall as it (scaled into the window, larger or smaller than stored).
+    static auto keptAt(QSize size)
+    {
+        return [size](const Picture &p, const WindowOnScreen &s) {
+            return s.client.size() == size
+                   && (p.pictureWidth() >= size.width() - 2 || p.pictureHeight() >= size.height() - 2);
+        };
+    }
+
     /// The window fitted to a video of `video`'s shape: no bars, fully on
     /// the screen, and as large as the screen allows (at least 90 % of its
     /// width or height, frame included).
@@ -639,11 +667,13 @@ private slots:
                                              QStringLiteral("10 b.mp4"), QStringLiteral("a.mp4")}));
     }
 
-    // As shipped, with nothing saved: each new video (here, each opened
-    // from Explorer or Finder while the app is open) resizes the window to
-    // its shape, with no bars, as large as the screen allows, on screen.
-    // Then the person resizes the window, and W fits it again.
-    void everyVideoFitsTheWindow()
+    // As shipped, with nothing saved (a fresh install): the window opens at
+    // its first-start size and keeps it as the video changes. The person
+    // gives it a size of their own (as one drags it to half the screen);
+    // each new video (here, each opened from Explorer or Finder while the
+    // app is open), huge, tiny or tall, keeps that size and scales into it.
+    // W (Fit) then sizes the window to the video, with no bars, on screen.
+    void freshInstallKeepsTheWindowSize()
     {
 #ifndef VP_HAVE_XCB
         QSKIP("Needs X11 (libxcb) to see the window from outside");
@@ -652,6 +682,66 @@ private slots:
             QSKIP("No X display (DISPLAY is not set)");
         X11 &x = *m_x;
         QVERIFY2(x.ok(), "Can't connect to the X display in DISPLAY");
+        QVERIFY2(!QFile::exists(m_settings + QStringLiteral("/VideoPlayer/Video Player.ini")), "nothing saved");
+        auto app = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"),
+                          shape("color_1920x804.mp4.d/color_1920x804.mp4")}, true);
+        Picture pic;
+        WindowOnScreen win;
+        // The first start's size (WindowSizer::kDefaultSize), the wide film
+        // inside it with bars above and below: not fitted to the film.
+        const QSize first(960, 600);
+        STEP_KEPT(app.get(), x, "color_1920x804.mp4", first, pic, win);
+        QVERIFY2(pic.top > 10 && pic.bottom > 10, qPrintable(pic.describe()));
+
+        // The person's own size.
+        const QSize mine(700, 600);
+        x.resize(x.findWindow(app->pid()), mine);
+        STEP_KEPT(app.get(), x, "color_1920x804.mp4", mine, pic, win);
+
+        // 4K: shrunk into it.
+        handOver(shape("color_3840x2160.mp4.d/color_3840x2160.mp4"));
+        if (QTest::currentTestFailed())
+            return;
+        STEP_KEPT(app.get(), x, "color_3840x2160.mp4", mine, pic, win);
+        QVERIFY2(pic.pictureWidth() <= mine.width() && pic.top > 80, qPrintable(pic.describe()));
+
+        // A tiny video: scaled up to the window's width (160x90 shown 700x394).
+        handOver(shape("color_160x90.mp4.d/color_160x90.mp4"));
+        if (QTest::currentTestFailed())
+            return;
+        STEP_KEPT(app.get(), x, "color_160x90.mp4", mine, pic, win);
+        QVERIFY2(pic.pictureWidth() >= mine.width() - 2, qPrintable(pic.describe()));
+
+        // A portrait video: as tall as the window, bars at the sides.
+        handOver(shape("color_720x1280.mp4.d/color_720x1280.mp4"));
+        if (QTest::currentTestFailed())
+            return;
+        STEP_KEPT(app.get(), x, "color_720x1280.mp4", mine, pic, win);
+        QVERIFY2(pic.left > 100 && pic.right > 100, qPrintable(pic.describe()));
+
+        // W: the window fits the portrait video, no bars, on screen.
+        QVERIFY(x.pressKey(x.findWindow(app->pid()), 'w'));
+        STEP_FIT(app.get(), x, "color_720x1280.mp4", pic, win);
+        QVERIFY2(win.client.height() > win.client.width(), qPrintable(win.describe()));
+#endif
+    }
+
+    // With the automatic Fit turned on by its setting, as the person does
+    // with "Fit Every Video Automatically" in the right-click menu: each
+    // new video (here, each opened from Explorer or Finder while the app
+    // is open) resizes the window to its shape, with no bars, as large as
+    // the screen allows, on screen. Then the person resizes the window,
+    // and W fits it again.
+    void everyVideoFitsWithAutomaticFitOn()
+    {
+#ifndef VP_HAVE_XCB
+        QSKIP("Needs X11 (libxcb) to see the window from outside");
+#else
+        if (qEnvironmentVariableIsEmpty("DISPLAY"))
+            QSKIP("No X display (DISPLAY is not set)");
+        X11 &x = *m_x;
+        QVERIFY2(x.ok(), "Can't connect to the X display in DISPLAY");
+        writeSettings("[view]\nautoFit=true\n");
         auto app = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf"),
                           shape("color_1920x804.mp4.d/color_1920x804.mp4")}, true);
         Picture pic;
@@ -690,7 +780,7 @@ private slots:
     }
 
     // With the automatic Fit turned off by its setting, as a person does in
-    // the View menu: the window keeps the size they gave it, whatever video
+    // the right-click menu after turning it on: the window keeps the size they gave it, whatever video
     // comes, and the video scales into it (a small one up, a huge one
     // down). W still fits the window to the video, with no bars, on screen.
     void keptSizeWithAutomaticFitOff()

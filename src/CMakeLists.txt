@@ -34,6 +34,8 @@ add_library(vp_core_parts OBJECT
     player/EngineClose.h
     player/LocalStreams.cpp
     player/LocalStreams.h
+    player/MatroskaStart.cpp
+    player/MatroskaStart.h
     player/MediaLength.cpp
     player/MediaLength.h
     player/MidiStream.cpp

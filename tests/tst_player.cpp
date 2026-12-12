@@ -277,22 +277,33 @@ QString shownTransfer(MpvPlayer &player)
     return player.getMpvProperty(QStringLiteral("video-out-params/gamma")).toString();
 }
 
-// The colour tests: libmpv before 0.38 keeps the colours it first showed a
-// picture with when only the colours change, and its "format" filter has
-// none of the brightness options (max_cll, max_fall) that the app gives an
-// HDR10 file without colour tags (playback::untaggedHdr10Filter()), so there
-// the app's filter never shows. Ubuntu 24.04 (Linux CI) has 0.37; the
-// Windows and macOS builds have newer. Those tests skip there, and say why.
-bool showsColourChanges(MpvPlayer &player)
+// Whether this libmpv is a 0.x older than 0.`minor` (an unknown version is
+// taken as new, as the app does).
+bool mpvBefore(MpvPlayer &player, int minor)
 {
     const QString version = player.getMpvProperty(QStringLiteral("mpv-version")).toString();
     const QRegularExpressionMatch v = QRegularExpression(QStringLiteral("(\\d+)\\.(\\d+)")).match(version);
-    return !(v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < 38);
+    return v.hasMatch() && v.captured(1).toInt() == 0 && v.captured(2).toInt() < minor;
 }
-#define VP_NEEDS_COLOUR_CHANGES(player)                                                                \
-    do {                                                                                               \
-        if (!showsColourChanges(player))                                                               \
-            VP_SKIP("this mpv keeps the colours it first showed (colour changes came with mpv 0.38)"); \
+
+// libmpv's "format" filter has the brightness options (min-luma, max-luma,
+// max_cll, max_fall) that the app gives an HDR10 file without colour tags
+// (playback::untaggedHdr10Filter()) from 0.41 on; before that it refuses
+// the filter, so the app sets none (playback::formatFilterTakesHdrData()).
+// Worked out here on its own, from mpv's source, not by asking the app.
+// Such an mpv also shows a change of colours alone from file to file (mpv
+// before 0.38 kept the first file's). Ubuntu 24.04 (Linux CI) has 0.37; the
+// Windows and macOS builds have newer. Tests that need the filter skip on
+// older mpv, and say why.
+bool takesHdrDataFilter(MpvPlayer &player)
+{
+    return !mpvBefore(player, 41);
+}
+#define VP_NEEDS_HDR_DATA_FILTER(player)                                                                     \
+    do {                                                                                                     \
+        if (!takesHdrDataFilter(player))                                                                     \
+            VP_SKIP("this mpv refuses the colour filter for untagged HDR10 (its HDR data options came with " \
+                    "mpv 0.41)");                                                                            \
     } while (false)
 
 // Plays the HDR10 clip whose colour tags were lost, paused, with the answers
@@ -2557,6 +2568,57 @@ private slots:
                  qPrintable(QStringLiteral("went to %1, not %2").arg(sent).arg(target + 5)));
     }
 
+    // As a seek ends, and after, the picture's place (shownPosition()) is
+    // where mpv is. mpv sends changed properties only once its other
+    // reports are read, so its first report of the time can come after the
+    // seek's end, with the time it had while it was seeking: the target.
+    // Paused on a song, mpv reads short of an exact seek's target, so that
+    // report put the place at the target until mpv's next time, about 50 ms
+    // later, and on a busy computer much later (newFileAsPlayStartsHasItsOwnTime
+    // then failed: "not held"). Read every 2 ms from the seek's end, as a
+    // window would.
+    void seekEndsAtMpvsOwnTime()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 0.3, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(100);
+        for (const double target : {0.9, 5.0, 2.0}) {
+            player.seek(target);
+            QElapsedTimer clock;
+            clock.start();
+            while (player.isSeeking() && clock.elapsed() < kTimeoutMs) {
+                QCoreApplication::processEvents();
+                QThread::msleep(2);
+            }
+            QVERIFY(!player.isSeeking());
+            clock.restart();
+            int reads = 0;
+            while (clock.elapsed() < 300) {
+                const double mpvTime = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+                QVERIFY2(std::abs(player.shownPosition() - mpvTime) < 0.001,
+                         qPrintable(QStringLiteral("%1 ms after the seek to %2 ended: the place is %3, mpv is at %4")
+                                        .arg(clock.elapsed()).arg(target).arg(player.shownPosition()).arg(mpvTime)));
+                ++reads;
+                QCoreApplication::processEvents();
+                QThread::msleep(2);
+            }
+            QVERIFY(reads > 10);
+            // Held: the time is the target, the picture's place mpv's.
+            QVERIFY2(target - player.shownPosition() > 0.05, "mpv's time doesn't read short here: nothing to check");
+            QCOMPARE(player.position(), target);
+        }
+    }
+
     // Played on from a held jump, a new file the moment playback starts
     // goes by its own time at once, not by the last file's target until
     // its time gets there.
@@ -3599,6 +3661,108 @@ private slots:
         QVERIFY2(furthest > 0.85, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
     }
 
+    // Raw Dirac (.drc: Dirac or SMPTE VC-2 pictures with no container, as
+    // the BBC's tools and FFmpeg's VC-2 encoder write them). FFmpeg stamps
+    // each picture with its number but counts in 1/1,200,000 s, so mpv
+    // dropped every picture and ended the file at once, on Ubuntu's mpv
+    // and on the Windows and Mac engines alike. The app reads the rate the
+    // stream's sequence header states (LocalStreams.h, rawDiracFrameRate()),
+    // and mpv plays the pictures one after another at that rate, their
+    // times ignored.
+    void rawDiracFrameRateIsReadFromItsHeader_data()
+    {
+        QTest::addColumn<QByteArray>("head");
+        QTest::addColumn<double>("rate");
+        // The first parse units FFmpeg's VC-2 encoder wrote, at these rates.
+        QTest::newRow("24000/1001") << QByteArray::fromHex("42424344000000001c000000007087001823bf1515001aa889c95ffc")
+                                    << 24000.0 / 1001;
+        QTest::newRow("25") << QByteArray::fromHex("424243440000000018000000007087001823bf449c95ffc0") << 25.0;
+        QTest::newRow("50") << QByteArray::fromHex("424243440000000018000000007087001823bf4167257ff0") << 50.0;
+        QTest::newRow("12.5") << QByteArray::fromHex("424243440000000018000000007087001823bf44bc95ffc0") << 12.5;
+        QTest::newRow("7, as a fraction of its own")
+            << QByteArray::fromHex("424243440000000017000000007087001823bf027257ff") << 7.0;
+        // No rate of its own: its base video format's (720p at 60000/1001,
+        // format 9 of the specification's table 10.1), written by hand.
+        QTest::newRow("720p60, its base format's") << QByteArray::fromHex("4242434400000000110000000070844801")
+                                                   << 60000.0 / 1001;
+        // A padding unit first (parse code 0x30, 13 bytes): the sequence
+        // header is the next one.
+        QTest::newRow("after padding")
+            << QByteArray::fromHex("42424344300000000d00000000"
+                                   "424243440000000018000000007087001823bf4167257ff0")
+            << 50.0;
+        // No header to read: another format, cut short, a unit that points
+        // nowhere, a base video format the specification doesn't have.
+        QTest::newRow("not Dirac") << QByteArray::fromHex("000000186674797069736f6d") << 0.0;
+        QTest::newRow("cut short") << QByteArray::fromHex("424243440000000018000000007087") << 0.0;
+        QTest::newRow("next unit at 0") << QByteArray::fromHex("42424344300000000000000000") << 0.0;
+        QTest::newRow("next unit far past the end")
+            << QByteArray::fromHex("4242434430fffffff000000000"
+                                   "424243440000000018000000007087001823bf4167257ff0")
+            << 0.0;
+        QTest::newRow("unknown base format")
+            << QByteArray::fromHex("4242434400000000180000000070870018ff") << 0.0;
+    }
+
+    void rawDiracFrameRateIsReadFromItsHeader()
+    {
+        QFETCH(QByteArray, head);
+        QFETCH(double, rate);
+        QCOMPARE(localstreams::rawDiracFrameRate(head), rate);
+    }
+
+    void rawDiracPlaysEveryPictureAtItsRate()
+    {
+        const QString path = media("dirac_64x36_30fps.drc");   // 30 pictures, 30 a second
+        QVERIFY(localstreams::isRawDiracFileName(path));
+        double rate = 0;
+        QVERIFY(localstreams::isRawDirac(path, &rate));
+        QCOMPARE(rate, 30.0);
+        const localstreams::Route route = localstreams::routeFor(path);
+        QVERIFY(route.ignoreTimes);
+        QCOMPARE(route.frameRate, 30.0);
+        QVERIFY(route.url.isEmpty());
+        // Another file named .drc is opened as it is.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mp4 = dir.filePath(QStringLiteral("not dirac.DRC"));
+        QVERIFY(QFile::copy(media("clip_160x90.mp4"), mp4));
+        QVERIFY(localstreams::isRawDiracFileName(mp4));
+        QVERIFY(!localstreams::isRawDirac(mp4));
+        QVERIFY(!localstreams::routeFor(mp4).ignoreTimes);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        double furthest = -1;
+        connect(&player, &MpvPlayer::positionChanged, this, [&](double s) { furthest = std::max(furthest, s); });
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("dirac"), kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("correct-pts")).toBool(), false);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("container-fps")).toDouble(), 30.0);
+        // No length and no seek, like the other raw streams
+        // (fileThatCantSeekPlaysOnThroughASeek).
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // The last picture shows at 29/30 s: at mpv's own guess of 25 a
+        // second it would at 1.16 s, and with the file's own times at 0.
+        QVERIFY2(furthest > 0.8 && furthest < 1.0, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
+
+        // The next file plays by its times again.
+        loaded.clear();
+        player.load(media("clip_160x90.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("correct-pts")).toBool(), true);
+        QVERIFY(player.getMpvProperty(QStringLiteral("container-fps")).toDouble() != 30.0);
+        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek(), kTimeoutMs);
+        player.stop();
+    }
+
     // Raw Motion JPEG for the tests below: `pictures` of the pictures in
     // tests/data, one after another, as a camera writes them.
     static QByteArray motionJpeg(const QList<QPair<QByteArray, int>> &pictures)
@@ -3625,17 +3789,17 @@ private slots:
     void motionJpegPicturesAreCounted()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
-        QVERIFY(big.startsWith("\xff\xd8\xff") && small.startsWith("\xff\xd8\xff"));
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
+        QVERIFY(big.startsWith("\xff\xd8\xff") && little.startsWith("\xff\xd8\xff"));
         // An Exif segment holding a JPEG thumbnail, right after the start.
-        const QByteArray exif = QByteArray("Exif\0\0", 6) + small;
+        const QByteArray exif = QByteArray("Exif\0\0", 6) + little;
         QByteArray app1("\xff\xe1", 2);
         app1.append(char((exif.size() + 2) >> 8)).append(char((exif.size() + 2) & 0xFF)).append(exif);
         const QByteArray withThumbnail = big.left(2) + app1 + big.mid(2);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
-        QVERIFY(writeFile(path, motionJpeg({{big, 400}, {withThumbnail, 100}, {small, 250}})));
+        QVERIFY(writeFile(path, motionJpeg({{big, 400}, {withThumbnail, 100}, {little, 250}})));
         QCOMPARE(medialength::countMotionJpeg(path), std::optional<double>(750));
         const std::optional<double> estimate = medialength::estimateMotionJpeg(path);
         QVERIFY(estimate);
@@ -4165,13 +4329,13 @@ private slots:
     void rawMotionJpegEstimateIsPutRight()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
 
         // 30 s whose estimate is too long: small pictures in bursts.
         const QString longer = dir.filePath(QStringLiteral("long.mjpeg"));
-        QVERIFY(writeFile(longer, (big.repeated(50) + small.repeated(50)).repeated(7) + big.repeated(50)));
+        QVERIFY(writeFile(longer, (big.repeated(50) + little.repeated(50)).repeated(7) + big.repeated(50)));
         QCOMPARE(medialength::countMotionJpeg(longer), std::optional<double>(750));
         const double longEstimate = medialength::estimateMotionJpeg(longer).value_or(0) / 25;
         QVERIFY2(longEstimate > 31, qPrintable(QString::number(longEstimate)));
@@ -4181,7 +4345,7 @@ private slots:
         // the 21 small ones after them are never looked at.
         const QByteArray comment = QByteArray("\xff\xfe\x4e\x22", 4) + QByteArray(0x4e22 - 2, 'x');
         const QByteArray fat = big.left(2) + comment + big.mid(2);
-        const QByteArray period = small + fat + fat + small.repeated(20);
+        const QByteArray period = little + fat + fat + little.repeated(20);
         const QString shorter = dir.filePath(QStringLiteral("short.mjpeg"));
         QVERIFY(writeFile(shorter, period.repeated(256)));
         QCOMPARE(medialength::countMotionJpeg(shorter), std::optional<double>(256 * 23));
@@ -4274,7 +4438,7 @@ private slots:
     void rawMotionJpegStillBeingWrittenGrows()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
@@ -4292,7 +4456,7 @@ private slots:
         {
             QFile f(path);
             QVERIFY(f.open(QIODevice::Append));
-            const QByteArray more = small.repeated(250);   // 10 s more
+            const QByteArray more = little.repeated(250);   // 10 s more
             QCOMPARE(f.write(more), more.size());
         }
         player.seekTo(9.5, true);
@@ -4324,19 +4488,19 @@ private slots:
     void motionJpegCountOfAFileStillBeingWritten()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
         QVERIFY(writeFile(path, big.repeated(250)));
         {
-            GrowWhenOpened grow(path, small.repeated(8000));
+            GrowWhenOpened grow(path, little.repeated(8000));
             QCOMPARE(medialength::countMotionJpeg(path), std::optional<double>(250));
             QCOMPARE(grow.times(), 1);
         }
         QVERIFY(writeFile(path, big.repeated(250)));
         {
-            GrowWhenOpened grow(path, small.repeated(8000));
+            GrowWhenOpened grow(path, little.repeated(8000));
             const std::optional<double> estimate = medialength::estimateMotionJpeg(path);
             QCOMPARE(grow.times(), 1);
             QVERIFY(estimate);
@@ -4436,12 +4600,12 @@ private slots:
     void motionJpegWrittenOnAsItIsCountedPlaysOn()
     {
         const QByteArray big = picture("jpeg_160x90.mjpeg");
-        const QByteArray small = picture("jpeg_64x36.mjpeg");
+        const QByteArray little = picture("jpeg_64x36.mjpeg");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
         QVERIFY(writeFile(path, big.repeated(250)));   // 10 s so far
-        GrowWhenOpened grow(path, small.repeated(8000));
+        GrowWhenOpened grow(path, little.repeated(8000));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -4647,7 +4811,7 @@ private slots:
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         const QString sdr = media("hdr_sdr_control.mp4");
         untaggedHdrAnswerAfter(
             player, [&] { player.load(sdr); }, [&] { return holdmpv::untilPlaying(player, sdr, 100); });
@@ -4666,7 +4830,7 @@ private slots:
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         untaggedHdrAnswerAfter(
             player, [&] { player.stop(); },
             // mpv says idle as it takes the stop, before it has closed the
@@ -4696,7 +4860,7 @@ private slots:
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
         player.load(media("hdr_pq_untagged.mkv"));
         QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
@@ -4751,7 +4915,7 @@ private slots:
         }
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
-        VP_NEEDS_COLOUR_CHANGES(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
         player.pause();
         player.load(path);
         QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
@@ -4761,6 +4925,38 @@ private slots:
                        player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt()),
                  shown);
         QCOMPARE(player.videoSize(), shown);
+    }
+
+    /// libmpv before 0.41 refuses the colour filter of an untagged HDR10
+    /// file (its "format" filter has no brightness options: min-luma,
+    /// max-luma, max_cll, max_fall), with an error line for each file, and
+    /// mpv 0.37 then frees the refused filter's settings twice when the next
+    /// file starts: the player crashed now and then on Next from one such
+    /// file to another (seen walking a folder of the test clips). There the
+    /// app leaves the file's colours to mpv, as they would show anyway;
+    /// newer mpv gets the filter (the tests above), and takes it.
+    void untaggedHdrColoursLeftToAnMpvThatRefusesThem()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        bool refused = false;
+        QObject::connect(&player, &MpvPlayer::logMessage, [&](const QString &, const QString &text) {
+            if (text.contains(QLatin1String("Creating filter 'format' failed")))
+                refused = true;
+        });
+        const bool takesFilter = takesHdrDataFilter(player);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle(), kTimeoutMs);
+        const QString files[] = {media("hdr_pq_untagged_pixelcrop.mkv"), media("hdr_pq_untagged_wide_pixelcrop.mkv")};
+        for (int round = 0; round < 6; ++round) {
+            for (const QString &file : files) {
+                player.load(file);
+                QVERIFY(holdmpv::untilPlaying(player, file));
+                QTRY_VERIFY_WITH_TIMEOUT(!shownTransfer(player).isEmpty(), kTimeoutMs);
+                QTest::qWait(150);   // the app's colour look is over by now
+                QCOMPARE(videoFilters(player).contains(QLatin1String("format")), takesFilter);
+            }
+        }
+        QVERIFY(!refused);
     }
 
     void volumeAndMute()

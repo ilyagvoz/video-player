@@ -22,6 +22,12 @@
 # folder) fails the test. This Mac may well have Homebrew, where an app that
 # still points at it would start and play anyway.
 #
+# Then open-with-test.py asks Launch Services which types Finder's Open With
+# offers the installed app for: every type its Info.plist lists, and none of
+# .m4p .aa .aax (copy-protected iTunes music, Audible audiobooks), which it
+# can't play. It prints a "not tested:" line instead when
+# it can't ask.
+#
 # Last, finder-open-test.sh opens the first media file in the installed app
 # the way Finder does (open -a: LaunchServices and an open-documents Apple
 # Event, not the command line), with this run's own settings folder, and
@@ -135,5 +141,7 @@ run_once() {   # run_once <label>
 show_log() { grep -Ev '^dyld\[[0-9]+\]: ' "$1" || true; }
 
 run_once native
+echo "== Finder's Open With list"
+"$PY" -I "$(dirname "$0")/open-with-test.py" "$APP"
 "$(dirname "$0")/finder-open-test.sh" "$APP" "${MEDIA[0]}"
 rm -rf "${WORK:?}"

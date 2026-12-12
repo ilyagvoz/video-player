@@ -99,6 +99,22 @@ inline bool untilSeeking(MpvPlayer &player, bool seeking, int ms = 10000)
     return false;
 }
 
+/// Holds this thread, without reading the player's reports, until mpv
+/// holds the file at its end (its "eof-reached"; only with
+/// MpvPlayer::setHoldAtEnd(true)). Whatever mpv reported before then waits
+/// unread. True if mpv got there within `ms`.
+inline bool untilEnd(MpvPlayer &player, int ms = 10000)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < ms) {
+        if (player.getMpvProperty(QStringLiteral("eof-reached")).toBool())
+            return true;
+        QThread::msleep(2);
+    }
+    return false;
+}
+
 /// Holds mpv before it starts the next file it is asked for, as a busy
 /// computer can: the file waits, not started, until release() or the end
 /// of this object. Meanwhile the window reads what mpv reported before

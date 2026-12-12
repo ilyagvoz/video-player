@@ -21,8 +21,11 @@ A clip passes when all of these hold:
   * the app exits by itself with code 0 (it reached the end, no error),
   * it played at least --min-played (default 75%) of the clip: seen playing
     that far, or, for audio-only files, mpv reported the end of the file
-    after at least that much playing time (real time, from the first
-    position seen to the app's quit),
+    after at least that much playing time (real time, from the answer
+    that first gave a position to the app's quit), and its player was
+    stuck, answering nothing, for no more than 2.5 s in all over that time
+    (STALL_BUDGET: from the round of requests that first saw a position, or
+    from the app's start if none was seen),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -40,6 +43,7 @@ Needs Pillow (pip install pillow) for the frame check.
 """
 
 import argparse
+import itertools
 import json
 import os
 import socket
@@ -75,6 +79,41 @@ class IpcError(Exception):
     pass
 
 
+# How long one read of the app's player waits before it looks whether the
+# app still runs. mpv answers nothing while its core is busy, as when it
+# sets up a decoder: FFV1's Vulkan decoder, which mpv picks on a machine
+# with no graphics card when Mesa's software Vulkan (lavapipe) is installed,
+# held every answer for 3 s while its shaders were made (2 cores), and for
+# over 10 s with six lanes playing on 2 cores. A request waits for its
+# answer as long as the app runs: the clip's time limit (--timeout) bounds
+# it, as the app is killed there, which closes the connection. (A 10 s read
+# limit once ended the watch there as if the app had quit: the clip, which
+# then played to its end, failed as "played only 0.00 s".)
+READ_WAIT = 1.0
+# An answer that took longer than this is named in the results: a warning,
+# not a failure. (On an audio-only file, STALL_BUDGET below, which counts
+# every stall, decides whether the time that passed shows how much played.)
+SLOW_ANSWER = 5.0
+# mpv answers within a few milliseconds while it plays; a wait longer than
+# this is time its core was stuck (busy, or frozen), and playback stood
+# still with it but for its tiny audio queue (BASE_OPTIONS). Each wait's
+# time beyond this, and that of a request still unanswered when the app
+# quit, adds up to the time the player was stuck.
+ANSWER_FLOOR = 0.1
+# On an audio-only file, the most stuck time, in all, that the playing time
+# may hold: more, and the file must be seen playing far enough (see the
+# verdict in play_one). Shorter stalls add up: two of 3 s each, or one of
+# 4.9 s, that then stopped 0.05 s into a 1 s file, passed with the 5 s rule
+# alone. Only stalls within the playing time count: from the round of
+# requests that first saw a position (that round's start is where the
+# playing time starts), or, with no position seen, from the app's start. A
+# stall before that adds nothing to the playing time, so a file that is
+# slow to open, then plays, can't fail for it. On 2 cores with two CPU hogs and six lanes, the most of any audio
+# file was 0.89 s (TTA, one 0.99 s answer; WavPack 0.43 s; every other file
+# under 0.1 s): 2.5 s leaves room for slower machines.
+STALL_BUDGET = 2.5
+
+
 class MpvIpc:
     """Minimal synchronous client for mpv's JSON IPC (one request at a time).
 
@@ -84,20 +123,28 @@ class MpvIpc:
     dropping event lines on the way.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, alive=None):
         self.path = path
+        self.alive = alive    # the app still runs (None: assume it does)
         self.buf = b""
         self.next_id = 1
         self.events = []
         self.closed = False   # the app's end of the connection is gone
+        self.slowest = 0.0    # seconds, the longest wait for an answer
+        self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
+        self.unanswered = 0.0 # seconds the last request waited, if never answered
+        self.long_waits = []  # each wait longer than ANSWER_FLOOR, in seconds
         self.f = None
         self.sock = None
         if IS_WINDOWS:
+            # Reads block until the app answers or its pipe closes (when it
+            # quits or is killed at the clip's time limit).
             self.f = open(path, "r+b", buffering=0)
         else:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.settimeout(10)
             self.sock.connect(path)
+            self.sock.settimeout(READ_WAIT)
 
     def close(self):
         try:
@@ -120,17 +167,28 @@ class MpvIpc:
             self.closed = True   # a pipe or socket the app has closed
             raise
 
-    def _recv(self):
-        try:
-            if self.sock:
-                data = self.sock.recv(65536)
-            else:
-                data = self.f.read(65536)
-        except socket.timeout:
-            raise
-        except OSError:
-            self.closed = True   # a pipe or socket the app has closed
-            raise
+    def _recv(self, wait=True):
+        """The next bytes from the app. With `wait`, for as long as the app
+        runs (READ_WAIT); else a read that finds nothing for a while raises
+        socket.timeout."""
+        while True:
+            try:
+                if self.sock:
+                    data = self.sock.recv(65536)
+                else:
+                    data = self.f.read(65536)
+                break
+            except socket.timeout:
+                if not wait:
+                    raise
+                if self.alive is not None and not self.alive():
+                    # The app is gone, yet its end of the connection isn't.
+                    self.closed = True
+                    raise IpcError("connection closed (the app has quit)")
+                continue   # mpv is busy: its answer comes later
+            except OSError:
+                self.closed = True   # a pipe or socket the app has closed
+                raise
         if not data:
             self.closed = True
             raise IpcError("connection closed")
@@ -149,7 +207,7 @@ class MpvIpc:
                 if self.sock:
                     self.sock.settimeout(1.0)
                 for _ in range(64):
-                    self.buf += self._recv()
+                    self.buf += self._recv(wait=False)
             except (IpcError, OSError):
                 pass
         for line in self.buf.split(b"\n"):
@@ -161,9 +219,32 @@ class MpvIpc:
                 self.events.append(msg)
         self.buf = b""
 
+    def _waited(self, seconds, answered=True):
+        """Count one wait for an answer: an answered one, or the one in
+        flight when the connection closed (the app quit or was killed)."""
+        if answered:
+            self.slowest = max(self.slowest, seconds)
+        else:
+            self.unanswered = seconds
+        if seconds > ANSWER_FLOOR:
+            self.stuck += seconds - ANSWER_FLOOR
+            self.long_waits.append(round(seconds, 2))
+
     def command(self, *args):
         rid = self.next_id
         self.next_id += 1
+        asked = time.monotonic()
+        try:
+            return self._command(rid, args, asked)
+        except IpcError:
+            # The request in flight when the app closed the connection: its
+            # wait counts too. An app that answered nothing for 11 s, then
+            # quit at the end of a file it played 0.05 s of, never answered
+            # that request, and only answered ones were timed.
+            self._waited(time.monotonic() - asked, answered=False)
+            raise
+
+    def _command(self, rid, args, asked):
         try:
             self._send((json.dumps({"command": list(args), "request_id": rid}) + "\n").encode())
             while True:
@@ -177,6 +258,7 @@ class MpvIpc:
                     self.events.append(msg)
                     continue
                 if msg.get("request_id") == rid:
+                    self._waited(time.monotonic() - asked)
                     return msg
         except (OSError, ValueError) as e:
             raise IpcError(str(e))
@@ -194,7 +276,7 @@ def connect_ipc(path, proc, deadline):
         try:
             if not IS_WINDOWS and not os.path.exists(path):
                 raise FileNotFoundError(path)
-            return MpvIpc(path)
+            return MpvIpc(path, alive=lambda: proc.poll() is None)
         except OSError as e:
             last = e
             time.sleep(0.02)
@@ -289,6 +371,25 @@ def grab_screen(dest, r):
         r["screen_error"] = str(e)[:200]
 
 
+# Numbers the app's player sockets within this process (see ipc_path_for).
+_IPC_NUMBERS = itertools.count(1)
+
+
+def ipc_path_for(name):
+    """Where the app's player serves its IPC for one clip: a new path on
+    every call. The format check's self-test plays its cases at once, in one
+    process; the path once came from a hash of the clip's name, cut to 5
+    digits, and two of its 18 names got the same one in about 1 run in 650:
+    the second app's player then took over the first's socket, and a case
+    failed with nothing wrong."""
+    if IS_WINDOWS:
+        return rf"\\.\pipe\vp-formats-{os.getpid()}-{name}"
+    # Unix socket paths are limited to ~104 bytes, and macOS's $TMPDIR is
+    # long: prefer /tmp and keep the name short.
+    tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+    return os.path.join(tmp, f"vpf-{os.getpid()}-{next(_IPC_NUMBERS)}.sock")
+
+
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
@@ -297,15 +398,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     if os.path.exists(window_png):
         os.remove(window_png)
     log_path = os.path.join(out_dir, "logs", name + ".log")
-    if IS_WINDOWS:
-        ipc_path = rf"\\.\pipe\vp-formats-{os.getpid()}-{name}"
-    else:
-        # Unix socket paths are limited to ~104 bytes, and macOS's $TMPDIR is
-        # long: prefer /tmp and keep the name short.
-        tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
-        ipc_path = os.path.join(tmp, f"vpf-{os.getpid()}-{abs(hash(name)) % 100000}.sock")
-        if os.path.exists(ipc_path):
-            os.remove(ipc_path)
+    ipc_path = ipc_path_for(name)
+    if not IS_WINDOWS and os.path.exists(ipc_path):
+        os.remove(ipc_path)
 
     cmd = [app, "--exit-on-end", "--test-hooks", "--mpv-option", f"input-ipc-server={ipc_path}"]
     for o in BASE_OPTIONS:
@@ -350,6 +445,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
         ipc = None
         first_pos = None      # (when asked, position): the first position seen
+        stuck_at_round = 0.0  # ipc.stuck at the start of this round of requests
+        stuck_before = 0.0    # ipc.stuck before the playing time began (see STALL_BUDGET)
         paused = 0.0          # seconds this script held the clip paused
         ended_at = None       # when the app closed its player's connection
         shot_taken = False
@@ -361,6 +458,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             ipc = connect_ipc(ipc_path, proc, start + timeout)
             while True:
                 asked = time.monotonic()
+                if first_pos is None:
+                    # Until a position is seen: this round may be the one
+                    # that sees it, where the playing time starts (asked).
+                    stuck_at_round = ipc.stuck
                 # One-frame clip, once its picture was checked: is the
                 # player idle, that is, has the file ended and nothing is
                 # loaded? Then the picture is gone and the app only has to
@@ -383,11 +484,30 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         f"(its player's image-display-duration: {r['image_display_duration']})")
                     proc.kill()
                     break
+                pos_asked = time.monotonic()
                 pos = ipc.get("time-pos")
                 if isinstance(pos, (int, float)):
                     r["played"] = max(r["played"], float(pos))
                     if first_pos is None:
-                        first_pos = (asked, float(pos))
+                        # Where the playing time starts: when the player
+                        # gave this position, which is no earlier than
+                        # ANSWER_FLOOR before its answer came. A slower
+                        # answer is time its core was stuck (see
+                        # ANSWER_FLOOR), no playing time. From the request
+                        # instead, a busy machine's slow first answer
+                        # counted as playing: a player that stopped 0.4 s
+                        # into a 1 s file passed, as did one stuck 1 s on
+                        # that answer. (It still counts against
+                        # STALL_BUDGET, from the start of this round.) An
+                        # answer only slow to arrive, the position read at
+                        # once, makes the playing time short by its delay
+                        # beyond ANSWER_FLOOR: on 2 cores with 4 CPU hogs
+                        # and 12 self-tests at once, the files that play
+                        # through still kept over 0.2 s to spare.
+                        answered = time.monotonic()
+                        first_pos = (max(pos_asked, answered - ANSWER_FLOOR), float(pos))
+                        r["first_answer"] = round(answered - pos_asked, 2)
+                        stuck_before = stuck_at_round
                 if r["decoder_video"] is None and want_video:
                     r["decoder_video"] = ipc.get("video-format")
                 if want_video and not hw_settled:
@@ -449,12 +569,24 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 time.sleep(0.03)
         except IpcError as e:
             # Normal end: the app quit at the end of the file and closed the
-            # connection. Anything before a connection is a problem.
+            # connection. Anything before a connection is a problem, and so
+            # is losing the connection while the app's end of it is still
+            # open (an answer this script can't read): the watch ended, not
+            # the file.
             ended_at = time.monotonic()
             if ipc is None:
                 r["problems"].append(str(e))
+            elif not ipc.closed and proc.poll() is None:
+                r["problems"].append(f"lost the watch on the app's player while it ran: {e}")
         finally:
             if ipc:
+                r["slowest_answer"] = round(ipc.slowest, 2)
+                # Stuck within the playing time, the one judged; with no
+                # position seen, all of it (stuck_before stays 0).
+                r["stuck"] = round(ipc.stuck - stuck_before, 2)
+                r["stuck_before_playing"] = round(stuck_before, 2)
+                r["unanswered"] = round(ipc.unanswered, 2)
+                r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
                 for ev in ipc.events:
                     if ev.get("event") == "end-file":
@@ -482,9 +614,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # position seen it can have moved on by no more than the time that
         # passed, less the time this script held it paused, until the app
         # closed its player. Without a position seen, from the app's start.
-        # A busy machine only makes this larger, never smaller; a player
-        # that stops early, even one that says it reached the end, makes it
-        # small.
+        # The first position counts from its answer, less ANSWER_FLOOR (see
+        # where it is read): a slow first answer is stuck time, not playing.
+        # Past that, a busy machine makes this larger (the quit, and a late
+        # look at the closed connection, count too); a player that stops
+        # early, even one that says it reached the end, makes it small.
         since, at = first_pos if first_pos else (start, 0.0)
         r["playing_time"] = round(at + (ended_at - since) - paused, 2)
     if window_asked is not None:
@@ -548,6 +682,24 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                              + (" (mpv reported the end of the file)" if r["reached_end"] else ""))
     elif not r["reached_end"]:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
+    elif r.get("stuck", 0.0) > STALL_BUDGET:
+        # The playing time counts real time, also the time mpv answered
+        # nothing because its core was stuck, when it plays on only what it
+        # had queued. Stalls would then stand in for the file: a player
+        # stuck for 11 s, or for 4.9 s, or twice for 3 s, that then stopped
+        # 0.05 s into a 1 s file passed, and so did one whose stalled
+        # request was never answered before the app quit. Its time can't be
+        # told from the stalls' (mpv's position can lag what it played by
+        # its queue, a whole 1 s block on TTA, so it can't bound the time
+        # either), so the file must be seen playing far enough. Every stall
+        # within the playing time, answered or not, adds up against
+        # STALL_BUDGET: no real audio file came near it (at most 0.89 s, on
+        # 2 busy cores with six lanes). Stalls before it (a file slow to
+        # open) can't stand in for the file, and don't count.
+        r["problems"].append(
+            f"played only {r['played']:.2f} of {clip['duration']:.1f} s: mpv reported the end of "
+            f"the file, but its player answered nothing for {r['stuck']:.1f} s in all, so the "
+            "time that passed doesn't show how much played")
     elif r.get("playing_time", 0.0) < limit:
         r["problems"].append(
             f"ended too soon: mpv reported the end after at most {r.get('playing_time', 0.0):.2f} s "
@@ -675,6 +827,9 @@ def add_warnings(r):
         r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
     if r["passed"] and r.get("quit_seconds", 0) > SLOW_QUIT:
         r["warnings"].append(f"slow to quit: {r['quit_seconds']:.0f} s after the file ended")
+    if r.get("slowest_answer", 0) > SLOW_ANSWER:
+        r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
+                             "to answer one request (busy, as when it sets up a decoder)")
 
 
 def markdown(results, label, skipped, meta):

@@ -1,5 +1,24 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# On Windows, <windows.h> turns some everyday words into macros, and the
+# tests see it through Qt's OpenGL headers (qopengl.h, behind QOpenGLWidget
+# and the player's video widget) or include it themselves (tst_playback):
+#   near, far   empty words (every Windows compiler)
+#   interface   `struct` (every Windows compiler: the Wine build too)
+#   small       `char` (Microsoft's SDK, rpcndr.h: the owner's MSVC build
+#               only; llvm-mingw, and so the Wine build, leaves it out)
+# A test that names a variable with one of them builds on Linux and macOS
+# but not on Windows, where the owner's PC build
+# (scripts/local/build-windows.ps1) builds every test before it makes the
+# installer: it stopped there once (tst_window, `near`, "expected
+# unqualified-id"). Elsewhere the tests get the same macros, so Linux CI
+# fails such a name at once. The app's own code (src/) is built without
+# them: files there that leave <windows.h> out on purpose may use these
+# names (WindowSizing.cpp does).
+if(NOT WIN32)
+    add_compile_definitions(near= far= interface=struct small=char)
+endif()
+
 # Sample media used by the tests (a few KB each, generated with ffmpeg; see
 # tests/data/README.md).
 set(VP_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -22,10 +41,11 @@ set(VP_DISPLAY_LAUNCHER "")
 if(VP_TEST_OWN_DISPLAY)
     set(VP_DISPLAY_LAUNCHER "${CMAKE_CURRENT_SOURCE_DIR}/tools/with-xvfb.sh")
 endif()
-# Linux CI: the two longest window tests (about 50 s each, mostly real-time
-# waits for timers and playback) run as this many processes each, every one
-# taking every N-th test function (tests/tools/qtest-shard.sh), so together
-# they still run every function. 1 (the default) runs each as one process.
+# Linux CI: the longest window tests (mostly real-time waits for timers and
+# playback) run as this many processes each, every one taking a share of the
+# test functions of about the same seconds (tests/tools/qtest-shard.sh,
+# tests/shard-seconds.txt), so together they still run every function.
+# 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 
 # A stand-in for a network share whose server went silent: from a given
@@ -108,6 +128,7 @@ vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no medi
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
+vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
@@ -153,6 +174,12 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME mac_bundle_libs
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/check_bundle_libs_test.py")
         set_tests_properties(mac_bundle_libs PROPERTIES TIMEOUT 60)
+        # The Mac smoke test's check of Finder's Open With list
+        # (packaging/macos/open-with-test.py), with stand-ins for osascript
+        # and lsregister: passes, fails and says "not tested" when it should.
+        add_test(NAME mac_open_with_list
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/open_with_test_test.py")
+        set_tests_properties(mac_open_with_list PROPERTIES TIMEOUT 60)
     endif()
     # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
     # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
@@ -226,6 +253,28 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME generate_clips_stuck_ffmpeg
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips_test.py")
     set_tests_properties(generate_clips_stuck_ffmpeg PROPERTIES TIMEOUT 60)
+    # The format check's watch on the app (tests/formats/play_clips.py) waits
+    # for its player's answer as long as the app runs: an answer 11 s late
+    # (mpv's core busy setting up a decoder) still passes a file that played,
+    # a player that never answers still fails at the clip's time limit, and
+    # a player stuck for 11 s, 4.9 s, twice 3 s or three times 1.5 s (or
+    # 11 s on a request it never answers, also when its first answers are
+    # slow) that then stops 0.05 s into an
+    # audio file fails (the app stood in; it serves mpv's IPC on a Unix socket, so not on
+    # Windows). About 12 s, almost all of it waits (the cases run at once):
+    # started among the first.
+    if(NOT WIN32)
+        add_test(NAME play_clips_slow_answer
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_clips_test.py")
+        set_tests_properties(play_clips_slow_answer PROPERTIES TIMEOUT 90 COST 100)
+    endif()
+    # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
+    # sample in the format check (tests/formats/offered_clips.py), or is named
+    # there as one no free encoder makes: a type added to the Open dialog
+    # without a sample fails here, before the format check would miss it.
+    add_test(NAME offered_types_have_samples
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/generate_clips.py" --check-offered)
+    set_tests_properties(offered_types_have_samples PROPERTIES TIMEOUT 60)
     # A test that didn't run on the owner's PC shows in the PC summary as
     # "not tested", under its step, never as a pass: scripts/local/test-notes.py
     # on ctest's logs (made up, and a real ctest run's), the same lines as the
@@ -439,10 +488,14 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run.
-        # tst_seek too (about 19 s alone): its shares run beside each other,
+        # tst_seek too (about 35 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
         # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
         # most of it waiting for a slow drive's stand-in or for playback).
+        # tst_seek's shares run in the quiet part of the run, at its end:
+        # with its tests of taps during a slow seek (about 35 s alone), two
+        # shares took 16 and 21 s there and three 12-15 s (4 cores, ctest
+        # -j 16), and the timing tests beside them still passed.
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
@@ -541,9 +594,10 @@ if(VP_UI_TESTS)
         # At 200 % a fitted phone video's window is the narrowest Fit makes
         # (about 270 px here): the volume pop-up still opens inside it. And
         # the automatic Fit through a playlist (about 9 s): leaving
-        # maximised, the window manager gives the window's borders back
-        # after the Fit had measured the maximised frame, which left it past
-        # the screen's edges until the Fit was checked again (WindowSizer).
+        # maximised, the window manager may give the window's borders back
+        # after it reports the window normal, and a Fit with the maximised
+        # frame would leave the window past the screen's edges (WindowSizer
+        # waits for the frame; tst_window_size_openbox below).
         if(scale STREQUAL "2")
             set(extra fitOnAPhoneVideoKeepsVolumeInReach automaticFitThroughAPlaylist)
         endif()
@@ -562,6 +616,24 @@ if(VP_UI_TESTS)
     # among the first, so it doesn't end long after the others.
     if(NOT APPLE)
         set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
+    endif()
+
+    # Leaving maximised for the automatic Fit at 100 % under openbox on a
+    # 1920 x 1080 screen, where a 4K video's window spans the screen's
+    # height: openbox may report the window normal before it gives back the
+    # borders it leaves off a maximised window, and a Fit with the maximised
+    # frame put the window past the screen's bottom, where it was shrunk,
+    # with a bar (2 runs in 5). The playlist walk as it comes, and its twin
+    # that makes openbox that slow every time (WindowSizer waits for the
+    # frame). About 3 s and 7 s, beside the others. Only on a display of
+    # its own, whose size it sets.
+    if(VP_TEST_OWN_DISPLAY)
+        add_test(NAME tst_window_size_openbox
+                 COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
+                         automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame)
+        set_tests_properties(tst_window_size_openbox PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
+            TIMEOUT 120 COST 50)
     endif()
 
     # The same rules on a small laptop's screen, 1600 x 1000, where Qt's
@@ -588,6 +660,65 @@ if(VP_UI_TESTS)
         set_tests_properties(tst_window_size_small_1.75x PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1600x1000x24"
             TIMEOUT 120 COST 50)
+
+        # Fit with the playlist open on a short screen, 480 logical px tall:
+        # a phone video's picture is narrower than the panel there, so the
+        # panel is half the window, as wide as the picture. Only here does
+        # the real window rest on fitWindowToVideo()'s rule that a window
+        # with the panel at its full width is at least twice the panel
+        # across: without it Fit made a window too narrow for the full
+        # panel, the panel shrank, and the picture came out wider than Fit
+        # had sized it (285 px for 270), with bars. On 1600 x 1000 the
+        # picture is wider than the panel and never meets the rule. At
+        # 100 % with no window manager, and at 150 % under openbox (its
+        # frame and resize steps, Qt's rounded logical pixels). About 3 s
+        # each, beside the others.
+        foreach(case "1024x480:1:none" "1536x720:1.5:openbox")
+            string(REPLACE ":" ";" parts "${case}")
+            list(GET parts 0 screen)
+            list(GET parts 1 scale)
+            list(GET parts 2 wm)
+            if(wm STREQUAL "none")
+                set(wm "")
+            endif()
+            set(test "tst_window_size_short_${scale}x")
+            add_test(NAME ${test}
+                     COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                             $<TARGET_FILE:tst_window_size> "fitWithThePlaylistOpen:portrait phone video")
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=${wm};VP_XVFB_SCREEN=${screen}x24"
+                TIMEOUT 120)
+        endforeach()
+
+        # The Keyboard Shortcuts list (F1) on a small laptop's screen,
+        # 1366x768 at 125 % (614 logical px tall, where the check of #252
+        # saw its Close button fall off the bottom), and on a 1920x1080 one
+        # at 100 %, under a window manager that frames it: all of it on the
+        # screen, every row in view, Close in reach; and it takes the
+        # keyboard, so Return closes it and never reaches the player. About
+        # 3 s each. The small laptop once more with no window manager
+        # (_no_wm): there nothing but the list's own raise and activate
+        # gives it the keyboard (the check of #256 found Return reaching the
+        # player's Fullscreen without them, with every test passing).
+        foreach(case "1366x768:1.25:openbox" "1920x1080:1:openbox" "1366x768:1.25:none")
+            string(REPLACE ":" ";" parts "${case}")
+            list(GET parts 0 screen)
+            list(GET parts 1 scale)
+            list(GET parts 2 wm)
+            set(suffix "")
+            if(wm STREQUAL "none")
+                set(wm "")
+                set(suffix "_no_wm")
+            endif()
+            set(test "tst_window_keys_${screen}_${scale}x${suffix}")
+            add_test(NAME ${test}
+                     COMMAND ${VP_DISPLAY_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/tools/scaled.sh" ${scale}
+                             $<TARGET_FILE:tst_window> keyboardShortcutsListFitsTheScreen
+                             keyboardShortcutsListEveryKey keyboardShortcutsListTakesTheKeys)
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=${wm};VP_XVFB_SCREEN=${screen}x24"
+                TIMEOUT 120)
+        endforeach()
     endif()
 
     # tst_mixed_folder checks that the window keeps its size through every
@@ -651,6 +782,15 @@ if(VP_UI_TESTS)
         if(VP_XCB_FOUND)
             target_link_libraries(tst_screens PRIVATE PkgConfig::VP_XCB)
             target_compile_definitions(tst_screens PRIVATE VP_HAVE_XCB=1)
+            # tst_window presses keys as the X server routes a keyboard's:
+            # to its input focus window (keyboardShortcutsListTakesTheKeys).
+            target_link_libraries(tst_window PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_window PRIVATE VP_HAVE_XCB=1)
+            # tst_window_size plays a window manager slow to give a window
+            # its normal frame back after maximised, by holding back the X
+            # events that bring it (automaticFitWaitsForTheNormalFrame).
+            target_link_libraries(tst_window_size PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_window_size PRIVATE VP_HAVE_XCB=1)
         endif()
     endif()
 
@@ -732,10 +872,11 @@ if(VP_UI_TESTS)
 
     # tst_shipped: the app program as the owner gets it, with its shipped
     # defaults on (MainWindow::useAppDefaults(): biggest file first, a video
-    # brings its folder, every video fitted), which most other tests turn
-    # off. A folder, one video, a command line of several files; each video
-    # fitted with no bar and on screen; the person's size kept with the
-    # automatic Fit off; and the W key's Fit. It sees the window from
+    # brings its folder, the window keeps its size), which most other tests
+    # turn off. A folder, one video, a command line of several files; the
+    # person's size kept as videos change on a fresh install; each video
+    # fitted with no bar and on screen with the automatic Fit turned on,
+    # the size kept with it off again; and the W key's Fit. It sees the window from
     # outside: the app's log, mpv's IPC socket and the X server (libxcb), on
     # a smaller screen under openbox, as a desktop would. About 15 s, beside
     # the other tests.
@@ -755,13 +896,80 @@ if(VP_UI_TESTS)
         TIMEOUT 180 COST 50)
 endif()
 
+# The order ctest starts the tests in (COST, highest first): how long each
+# test took on GitHub's 4-core runner beside the others, in seconds (the
+# median of 34 CI runs on 11 December 2026); for a program split into shares
+# (VP_TEST_SHARDS), its whole time over the number of shares. The longest
+# start first, so they end with the others rather than after them: in
+# declaration order, with COST 100 or 50 each, tst_black_bars and the 200 %
+# window test started late and ended last on CI, and the busy part of the
+# run waited for them. These replace the COST values above where they name
+# the same test; a test that takes under 5 s keeps its own.
+# pc_kit_explorer_open, most of it compiling, took 26-40 s with 16 tests at
+# once (23 s with 12) and ended the busy part last, so it counts 38.
+set(vp_test_seconds
+    tst_window_size 140  tst_big_folder 152  tst_window 114  tst_player 93
+    tst_vanished_files 38  tst_open_files 36  tst_window_size_at_2x 35
+    tst_window_size_at_1.5x 34  mac_finder_open 28  tst_black_bars 26
+    tst_screens 26  tst_window_size_at_1.75x 23  tst_shipped 23
+    pc_kit_explorer_open 38  tst_window_size_at_1.25x 22
+    wine_checks_sync_give_up 22  local_build_failure_causes 18
+    tst_access_keys_without_system 18  generate_clips_stuck_ffmpeg 16
+    tst_access 14  tst_closing 14  tst_hdr_colour 14
+    tst_window_size_small_1.5x 13  tst_mixed_folder 11  tst_odd_names 10
+    sound_follows_output 9  tst_keep_awake 8  app_quit_during_count 6
+    display_launcher_start 6)
+get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
+list(LENGTH vp_test_seconds vp_test_seconds_length)
+math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
+foreach(i RANGE 0 ${vp_test_seconds_last} 2)
+    math(EXPR j "${i} + 1")
+    list(GET vp_test_seconds ${i} name)
+    list(GET vp_test_seconds ${j} seconds)
+    foreach(test IN LISTS vp_tests_to_order)
+        if(test STREQUAL name)
+            set_tests_properties(${test} PROPERTIES COST ${seconds})
+        elseif(test MATCHES "^${name}_[0-9]+of([0-9]+)$")
+            math(EXPR share "${seconds} / ${CMAKE_MATCH_1}")
+            set_tests_properties(${test} PROPERTIES COST ${share})
+        endif()
+    endforeach()
+endforeach()
+
 # The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must
 # not run beside the busy window tests, which keep every core of a CI machine
 # at work. With a display of their own each (Linux CI), they run together,
-# after every other test has ended (DEPENDS orders them; it doesn't need the
+# after every busy test has ended (DEPENDS orders them; it doesn't need the
 # others to pass): they leave most of the machine idle, as they did one after
 # another, but no longer wait for each other. Otherwise (one shared display,
 # or a desktop) each still runs alone.
+#
+# They don't wait for the tests that mostly wait themselves (vp_light_tests):
+# no window, and a few per cent of one core over their run (measured alone:
+# tst_player's shares 5 %, the script checks 1-18 %, tst_keep_awake 8 %).
+# Those may still be running, or start, beside them. On GitHub the busy
+# tests' last few seconds, with only such tests left, kept the machine half
+# idle before the timing tests could start (docs/ci.md). A test not named
+# here counts as busy.
+set(vp_light_tests
+    local_build_failure_causes wine_checks_sync_give_up mac_finder_open
+    generate_clips_stuck_ffmpeg play_clips_slow_answer offered_types_have_samples display_launcher_start tst_keep_awake
+    tst_keep_awake_dbus tst_single_instance local_build_not_tested
+    local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
+    windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
+    mac_build_script_guards silent_drive_release_in_looks)
+get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)
+foreach(test IN LISTS vp_all_tests_so_far)
+    if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")
+        list(APPEND vp_light_tests ${test})
+    endif()
+endforeach()
+set(vp_light_tests_here "")
+foreach(test IN LISTS vp_light_tests)
+    if(test IN_LIST vp_all_tests_so_far)
+        list(APPEND vp_light_tests_here ${test})
+    endif()
+endforeach()
 set(vp_quiet_tests tst_playlist)
 if(VP_UI_TESTS)
     if(VP_TEST_SHARDS GREATER 1)
@@ -778,8 +986,17 @@ if(VP_UI_TESTS)
 endif()
 if(VP_TEST_OWN_DISPLAY)
     get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
-    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests})
+    list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests} ${vp_light_tests_here})
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
+    # ctest starts the tests that others wait for first, the most waited-for
+    # (deepest) first: the busy tests, which the timing tests wait for. The
+    # light tests, which only the quit checks below wait for, would start
+    # after every busy test had started, at the end. This step, which does
+    # nothing, waits for them, so they start with the busy tests, by COST.
+    if(vp_light_tests_here)
+        add_test(NAME light_tests_done COMMAND ${CMAKE_COMMAND} -E true)
+        set_tests_properties(light_tests_done PROPERTIES DEPENDS "${vp_light_tests_here}")
+    endif()
 else()
     set_tests_properties(${vp_quiet_tests} PROPERTIES RUN_SERIAL TRUE)
 endif()

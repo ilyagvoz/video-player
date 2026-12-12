@@ -17,6 +17,19 @@ against them.
 
 Usage:
     python3 tests/formats/generate_clips.py OUT_DIR [--ffmpeg PATH] [--only NAME,...]
+        [--offered] [--jobs N]
+
+--offered adds a sample of every other file type the app offers
+(offered_clips.py: the Linux format check uses it; some of those need sox and
+mpcenc besides FFmpeg), and fails if an offered type has no sample and is not
+named in offered_clips.NO_SAMPLE. --jobs N makes N clips at a time (default
+1: one after another).
+
+    python3 tests/formats/generate_clips.py --check-offered
+
+makes no clips: it only checks that every type the app offers
+(src/playlist/MediaFiles.cpp) has a sample here or in offered_clips.py, or
+is named in its NO_SAMPLE, and exits 1 if not.
 
 A clip that this FFmpeg can't encode (no such encoder) is listed under
 "skipped" with FFmpeg's reason, and the script fails, unless that clip is
@@ -38,14 +51,19 @@ encoder).
 """
 
 import argparse
+import importlib.util
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 # Moving, colourful pattern: never black, so a black frame means a fault.
 # (testsrc2 rounds odd sizes down; scale afterwards for an odd-sized clip.)
@@ -63,6 +81,77 @@ def test_data(name):
     """The bytes of a file in tests/data (one not made with FFmpeg)."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", name), "rb") as f:
         return f.read()
+
+
+def sample(name):
+    """The bytes of a ready-made sample in tests/formats/samples: a format
+    that FFmpeg can play but not make (or only with an encoder that the
+    machines making the clips don't have). samples/README.md says how each
+    was made."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", name), "rb") as f:
+        return f.read()
+
+
+# ---- DSD (Super Audio CD) files, written byte by byte ------------------------
+# No FFmpeg can encode DSD, so these two are made here: a 441 Hz tone at
+# -6 dB, through a second-order delta-sigma modulator as in a DSD recorder,
+# at DSD64 (2.8224 MHz, 1 bit). 2822400 / 441 = 6400 bits make one period, so
+# one settled period is made and repeated (about 0.1 s in Python).
+DSD64 = 2822400
+
+
+def dsd_bits(seconds, freq=441):
+    per = DSD64 // freq
+    i1 = i2 = 0.0
+    y = 1.0
+    period = []
+    for n in range(per * 3):                # two periods to settle, then one kept
+        x = 0.5 * math.sin(2 * math.pi * n / per)
+        i1 += x - y
+        i2 += i1 - y
+        y = 1.0 if i2 >= 0 else -1.0
+        if n >= per * 2:
+            period.append(1 if y > 0 else 0)
+    total = int(DSD64 * seconds)
+    return (period * (total // per + 1))[:total]
+
+
+def pack_bits(bits, lsb_first):
+    weights = [1 << k for k in range(8)] if lsb_first else [0x80 >> k for k in range(8)]
+    return bytes(sum(w for w, b in zip(weights, bits[i:i + 8]) if b) for i in range(0, len(bits), 8))
+
+
+def dsf_file(seconds=1.0, channels=2):
+    """Sony's DSD stream file (.dsf): 4096-byte blocks per channel, each
+    channel's bytes least significant bit first."""
+    bits = dsd_bits(seconds)
+    ch = pack_bits(bits, lsb_first=True)
+    block = 4096
+    nblocks = -(-len(ch) // block)
+    ch += b"\0" * (nblocks * block - len(ch))
+    data = b"".join(ch[i * block:(i + 1) * block] * channels for i in range(nblocks))
+    # version 1, format 0 (raw DSD), channel type (2: stereo), channels,
+    # rate, 1 bit, samples per channel, block size, reserved
+    fmt = struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, 2 if channels == 2 else 1, channels,
+                      DSD64, 1, len(bits), block, 0)
+    body = fmt + struct.pack("<4sQ", b"data", 12 + len(data)) + data
+    return struct.pack("<4sQQQ", b"DSD ", 28, 28 + len(body), 0) + body
+
+
+def dff_file(seconds=1.0, channels=2):
+    """Philips' DSDIFF file (.dff): one uncompressed DSD chunk, the channels'
+    bytes interleaved, most significant bit first; big-endian chunk sizes."""
+    ch = pack_bits(dsd_bits(seconds), lsb_first=False)
+    data = bytes(b for byte in ch for b in (byte,) * channels)
+
+    def chunk(cid, body):
+        return cid + struct.pack(">Q", len(body)) + body + (b"\0" if len(body) % 2 else b"")
+    names = [b"SLFT", b"SRGT"] if channels == 2 else [b"C   "]
+    prop = b"SND " + chunk(b"FS  ", struct.pack(">I", DSD64)) \
+        + chunk(b"CHNL", struct.pack(">H", channels) + b"".join(names)) \
+        + chunk(b"CMPR", b"DSD " + bytes([14]) + b"not compressed" + b"\0")
+    return chunk(b"FRM8", b"DSD " + chunk(b"FVER", struct.pack(">I", 0x01050000))
+                 + chunk(b"PROP", prop) + chunk(b"DSD ", data))
 
 
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
@@ -244,6 +333,12 @@ CLIPS = [
          size=(320, 180), args=vsrc(320, 180, rate=240, dur=1.0) + asrc(dur=1.0) + X264 + AAC),
     dict(name="mkv_h264_vfr", file="mkv_h264_vfr.mkv", container="Matroska MKV", vc="H.264, variable frame rate (30 fps, then 7.5 fps)", ac="AAC",
          size=(320, 180), args=vsrc(320, 180, rate=30) + asrc() + ["-vf", "select='lt(n\\,30)+not(mod(n\\,4))'", "-fps_mode", "vfr"] + X264 + AAC),
+    # Raw Dirac / SMPTE VC-2 (BBC), at 30 fps: FFmpeg stamps its pictures
+    # with times that put them all within 0.1 ms, and mpv dropped them and
+    # ended at once; the app plays it frame by frame at the rate its header
+    # states (src/player/LocalStreams.h, isRawDirac()).
+    dict(name="drc_dirac_raw", dur=1.0, file="drc_dirac_raw.drc", container="raw Dirac (no container)", vc="Dirac / SMPTE VC-2, 30 fps", ac="(none)",
+         size=(320, 180), args=vsrc(320, 180, rate=30, dur=1.0) + ["-c:v", "vc2", "-an", "-f", "dirac"]),
     dict(name="mp4_h264_1frame", dur=0.04, file="mp4_h264_1frame.mp4", container="MP4", vc="H.264, a single frame", ac="(none)",
          size=(320, 180), one_frame=True, args=vsrc(320, 180, dur=1.0) + ["-frames:v", "1"] + X264 + ["-an"]),
     dict(name="mkv_h264_ass", dur=1.0, file="mkv_h264_ass.mkv", container="Matroska MKV", vc="H.264, with styled ASS subtitles (anime releases)", ac="AAC",
@@ -325,6 +420,77 @@ CLIPS = [
     # The same file as the smoke tests' (tests/data/make_tune_mod.py).
     dict(name="audio_mod_tracker", dur=1.9, file="audio_mod_tracker.mod", container="ProTracker module (tracker music)", ac="tracker music (libopenmpt)", kind="audio",
          data=test_data("tune.mod")),
+]] + [dict(c, rare=True, newest=True) for c in [
+    # ---- today's codecs and containers (added December 2026) --------------
+    # Phones, cameras, streaming downloads and hi-res music of today. The
+    # ones that FFmpeg plays but can't make are ready-made files in
+    # tests/formats/samples (each a few KB; samples/README.md says how each
+    # was made and with which encoder).
+    # Video codecs of today
+    dict(name="mp4_vvc_aac", dur=1.0, file="mp4_vvc_aac.mp4", container="MP4", vc="H.266 / VVC (vvenc)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mp4_vvc_aac.mp4")),
+    dict(name="mkv_vvc_opus", dur=1.0, file="mkv_vvc_opus.mkv", container="Matroska MKV", vc="H.266 / VVC 10-bit (vvenc)", ac="Opus",
+         size=(320, 180), data=lambda: sample("mkv_vvc_opus.mkv")),
+    dict(name="mp4_apv_aac", dur=1.0, file="mp4_apv_aac.mp4", container="MP4", vc="APV 4:2:2 10-bit (Samsung pro video, OpenAPV)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mp4_apv_aac.mp4")),
+    dict(name="mkv_av1_hdr10_grain", dur=1.0, file="mkv_av1_hdr10_grain.mkv", container="Matroska MKV", vc="AV1 10-bit HDR10 with film grain synthesis", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "libsvtav1", "-preset", "12", "-crf", "45", "-pix_fmt", "yuv420p10le",
+             "-svtav1-params", "film-grain=8:color-primaries=9:transfer-characteristics=16:matrix-coefficients=9:"
+             "mastering-display=G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.329)L(1000,0.0001):content-light=1000,400",
+             "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+             "-c:a", "libopus", "-b:a", "48k"]),
+    # Dolby Vision (streaming downloads and phones): profile 5 has no HDR10
+    # picture underneath, so a player that ignores its colour data shows it
+    # green and purple; profile 8.1 falls back to HDR10.
+    dict(name="mp4_hevc_dv5", dur=1.0, file="mp4_hevc_dv5.mp4", container="MP4", vc="HEVC Dolby Vision profile 5 (streaming)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mp4_hevc_dv5.mp4")),
+    dict(name="mkv_hevc_dv81", dur=1.0, file="mkv_hevc_dv81.mkv", container="Matroska MKV", vc="HEVC Dolby Vision profile 8.1 (HDR10 base)", ac="E-AC-3 5.1",
+         size=(320, 180), data=lambda: sample("mkv_hevc_dv81.mkv")),
+    # Apple: transparency and spatial (3D) video in HEVC
+    dict(name="mov_hevc_alpha", dur=1.0, file="mov_hevc_alpha.mov", container="QuickTime MOV", vc="HEVC with transparency (alpha layer, Apple)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mov_hevc_alpha.mov")),
+    dict(name="mov_mvhevc_spatial", dur=1.0, file="mov_mvhevc_spatial.mov", container="QuickTime MOV", vc="MV-HEVC, two views (iPhone spatial video)", ac="AAC",
+         size=(320, 180), data=lambda: sample("mov_mvhevc_spatial.mov")),
+    # Cameras
+    dict(name="mov_hevc_422_10bit", dur=1.0, file="mov_hevc_422_10bit.mov", container="QuickTime MOV", vc="HEVC 4:2:2 10-bit (mirrorless camera)", ac="PCM 24-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv422p10le", "-tag:v", "hvc1", "-c:a", "pcm_s24le"]),
+    dict(name="mxf_xavc_intra", dur=1.0, file="mxf_xavc_intra.mxf", container="MXF (Sony XAVC style)", vc="H.264 High 4:2:2 Intra 10-bit", ac="PCM 24-bit",
+         size=(640, 360), args=vsrc(640, 360, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv422p10le", "-profile:v", "high422",
+             "-x264-params", "keyint=1", "-c:a", "pcm_s24le"]),
+    # Containers written in pieces: screen recorders (OBS), live streams, CMAF
+    dict(name="mp4_fragmented", dur=1.0, file="mp4_fragmented.mp4", container="MP4, fragmented (CMAF / streaming)", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC
+         + ["-movflags", "frag_keyframe+empty_moov+default_base_moof"]),
+    dict(name="mov_fragmented", dur=1.0, file="mov_fragmented.mov", container="MOV, fragmented (OBS recording)", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-movflags", "frag_keyframe+empty_moov", "-f", "mov"]),
+    dict(name="mp4_h264_opus", dur=1.0, file="mp4_h264_opus.mp4", container="MP4", vc="H.264", ac="Opus (Opus in MP4)",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k"]),
+    # Audio of today
+    dict(name="audio_opus_71", dur=1.0, file="audio_opus_71.opus", container="Ogg Opus", ac="Opus 7.1", kind="audio",
+         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "libopus", "-b:a", "256k"]),
+    # Plays on no system yet: mpv takes no ambisonic channel layout ("Converting
+    # libavcodec frame to mpv frame failed", mpv 0.41 to its December 2026
+    # master), so the app must at least refuse it at once, with a message.
+    # When a newer mpv plays it, this clip fails: then make it a normal one.
+    dict(name="audio_opus_ambisonics", dur=1.0, file="audio_opus_ambisonics.opus", container="Ogg Opus", ac="Opus ambisonics (first order, 360° video sound)", kind="audio",
+         expect="refused", args=asrc(dur=1.0, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
+    dict(name="audio_flac_mp4", dur=1.0, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
+         args=asrc(dur=1.0) + ["-c:a", "flac", "-f", "mp4"]),
+    dict(name="audio_iamf", dur=1.0, file="audio_iamf.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus 5.1 (YouTube, Android)", kind="audio",
+         data=lambda: sample("audio_iamf.iamf")),
+    dict(name="audio_iamf_mp4", dur=1.0, file="audio_iamf_mp4.mp4", container="MP4", ac="IAMF, Opus stereo", kind="audio",
+         data=lambda: sample("audio_iamf_mp4.mp4")),
+    # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
+    # neither the Windows nor the Mac build has, so the app must refuse it at
+    # once, with a message.
+    dict(name="audio_lc3", dur=1.0, file="audio_lc3.lc3", container="LC3 file", ac="LC3 (Bluetooth LE Audio)", kind="audio",
+         expect="refused", data=lambda: sample("audio_lc3.lc3")),
+    dict(name="audio_dsf", dur=1.0, file="audio_dsf.dsf", container="DSF (Sony DSD stream file)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
+         data=dsf_file),
+    dict(name="audio_dff", dur=1.0, file="audio_dff.dff", container="DSDIFF (Philips .dff)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
+         data=dff_file),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can
@@ -419,6 +585,7 @@ class Runner:
 
     def __init__(self, log, limit, max_stuck):
         self.log = log
+        self.lock = threading.Lock()   # clips may be made several at a time (--jobs)
         self.limit = limit if limit and limit > 0 else None
         self.max_stuck = max_stuck
         self.stuck = []          # the clip of each call killed at the limit
@@ -432,20 +599,24 @@ class Runner:
             start = time.monotonic()
             p, stuck = run_once(cmd, self.limit)
             took = time.monotonic() - start
-            self.log.write("$ " + " ".join(cmd) + "\n" + p.stdout + "\n")
+            with self.lock:
+                self.log.write("$ " + " ".join(cmd) + "\n" + p.stdout + "\n")
             if not stuck and p.returncode >= 0:
-                if took > self.slowest[0]:
-                    self.slowest = (took, what)
+                with self.lock:
+                    if took > self.slowest[0]:
+                        self.slowest = (took, what)
                 if attempt == 2:
                     print(f"{what}: made on the second try ({took:.1f} s)", flush=True)
                 return p
             if stuck:
-                self.stuck.append(what)
+                with self.lock:
+                    self.stuck.append(what)
                 msg = (f"FFmpeg call for {what} still running after {self.limit:g} s "
                        f"(try {attempt} of 2), killed")
             else:
                 msg = f"FFmpeg call for {what} was killed by signal {-p.returncode} (try {attempt} of 2)"
-            self.log.write(msg + "\n$ " + " ".join(cmd) + "\n")
+            with self.lock:
+                self.log.write(msg + "\n$ " + " ".join(cmd) + "\n")
             print(msg + ": " + " ".join(cmd), file=sys.stderr, flush=True)
             if attempt == 1 and not self.gave_up():
                 continue
@@ -508,6 +679,149 @@ def check_encoders(ffmpeg):
     return 0
 
 
+def make_clip(c, args, run):
+    """Makes one clip. Returns ("clip" | "control" | "skip", its manifest entry
+    or its skip line)."""
+    if run.gave_up():
+        reason = f"not tried: stopped after {len(run.stuck)} stuck FFmpeg calls"
+        print(f"SKIP {c['name']}: {reason}")
+        return "skip", {"name": c["name"], "reason": reason}
+    kind = c.get("kind", "video")
+    out = os.path.join(args.out_dir, c["file"])
+    # -nostdin: FFmpeg reads no keys (its stdin is empty anyway).
+    base = [args.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    helpers = []
+    for fname, text in c.get("files", {}).items():   # e.g. a subtitle file
+        fpath = os.path.join(args.out_dir, fname)
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(text)
+        helpers.append(fpath)
+    c = dict(c, args=[a.replace("{dir}", args.out_dir) for a in c.get("args", [])])
+    if "text" in c or "data" in c:
+        data = c.get("data")
+        with open(out, "wb") as f:
+            # data: bytes, or a function that makes them (DSD files)
+            f.write((data() if callable(data) else data) if "data" in c else c["text"].encode("utf-8"))
+        p = subprocess.CompletedProcess([], 0, "")
+    elif "steps" in c:
+        # More than one command (offered_clips.py): FFmpeg, then a tool
+        # such as sox, or a Python function that wraps FFmpeg's output.
+        tmp = out + ".tmp.wav"   # mpcenc reads a WAV only by that name
+        p = subprocess.CompletedProcess([], 0, "")
+        for step in c["steps"]:
+            if callable(step):
+                try:
+                    step(out, tmp)
+                except Exception as e:  # noqa: BLE001 -- any fault skips this clip alone
+                    p = subprocess.CompletedProcess([], 1, f"{c['name']}: {type(e).__name__}: {e}")
+            else:
+                cmd = [x.replace("{out}", out).replace("{tmp}", tmp) for x in step]
+                if cmd[0] == "ffmpeg":
+                    cmd = base + cmd[1:]
+                elif shutil.which(cmd[0]) is None:
+                    p = subprocess.CompletedProcess(cmd, 1, f"{cmd[0]} not found (needed for {c['file']})")
+                    break
+                p = run(cmd, c["name"])
+            if p.returncode != 0 or getattr(p, "failure", None):
+                break
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    elif c.get("pre") == "rotate":
+        # Encode upright, then copy into a new file whose display
+        # matrix says "rotate 90°" (what phones write).
+        plain = out + ".plain.mp4"
+        p = run(base + c["args"] + ["-shortest", plain], c["name"])
+        if p.returncode == 0:
+            p = run(base + ["-display_rotation", "90", "-i", plain, "-c", "copy", out], c["name"] + " (rotation)")
+        if os.path.exists(plain):
+            os.remove(plain)
+    else:
+        p = run(base + c["args"] + (["-shortest"] if kind == "video" and "-an" not in c["args"] else []) + [out], c["name"])
+    for fpath in helpers:
+        os.remove(fpath)
+    if p.returncode == 0 and os.path.exists(out) and c.get("post"):
+        damage(out, c["post"])
+    made = os.path.exists(out) and (os.path.getsize(out) > 0 or c.get("data") == b"")
+    if p.returncode != 0 or not made or getattr(p, "failure", None):
+        reason = getattr(p, "failure", None) or last_error(p.stdout)
+        print(f"SKIP {c['name']}: {reason}")
+        if os.path.exists(out):
+            os.remove(out)
+        return "skip", {"name": c["name"], "reason": reason}
+    w, h = c.get("size", (0, 0))
+    dur = c.get("dur", 2.0)
+    entry = {
+        "name": c["name"], "file": c["file"], "kind": kind,
+        "container": c["container"], "video_codec": c.get("vc", ""),
+        "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
+        "duration": dur, "bytes": os.path.getsize(out),
+    }
+    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has"):
+        if key in c:
+            entry[key] = c[key]
+    print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
+    if c.get("expect") == "refused":
+        # Damaged or unplayable on purpose: a test of how the app
+        # refuses it (quickly, with a message), listed with the clips.
+        entry["expect"] = "refused"
+        return "clip", entry
+    if "expect" in c:
+        entry["control"] = c["expect"]
+        return "control", entry
+    return "clip", entry
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def offered_module():
+    """offered_clips.py, loaded by its path: under python -I this script's
+    folder is not on the import path."""
+    spec = importlib.util.spec_from_file_location("offered_clips", os.path.join(HERE, "offered_clips.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def app_offers():
+    """The file types the Open dialog and folder reading take
+    (mediaExtensions() in src/playlist/MediaFiles.cpp)."""
+    with open(os.path.join(HERE, "..", "..", "src", "playlist", "MediaFiles.cpp"), encoding="utf-8") as f:
+        text = f.read()
+    block = text[text.index("mediaExtensions(bool"):text.index("nonMediaExtensions()")]
+    quoted = re.findall(r'"([^"\n]*)"', block)
+    odd = [q for q in quoted if not re.fullmatch(r"[a-z0-9+\-]+", q)]
+    found = set(quoted)
+    # A list read wrong would let every check below pass: so few types, or
+    # one in a form this reading doesn't expect, is a fault of its own.
+    if odd or len(found) < 80:
+        raise ValueError(f"MediaFiles.cpp's mediaExtensions() read as {len(found)} types"
+                         + (f", with unexpected entries {odd[:5]}" if odd else "")
+                         + ": the reading in generate_clips.py needs updating")
+    return found
+
+
+def check_offered(clips, mod):
+    """Every type the app offers has a sample (or is named in NO_SAMPLE).
+    Returns the lines to print and whether it holds."""
+    have = {c["file"].rsplit(".", 1)[1].lower() for c in clips if c.get("expect") != "refused"}
+    try:
+        offered = app_offers()
+    except ValueError as e:
+        return [f"error: {e}"], False
+    missing = sorted(offered - have - set(mod.NO_SAMPLE))
+    stale = sorted(set(mod.NO_SAMPLE) & have | set(mod.NO_SAMPLE) - offered)
+    lines = [f"the app offers {len(offered)} file types; {len(offered & have)} have a sample here, "
+             f"{len(offered & set(mod.NO_SAMPLE))} have none ("
+             + ", ".join(f".{e} ({mod.NO_SAMPLE[e]})" for e in sorted(offered & set(mod.NO_SAMPLE))) + ")"]
+    if missing:
+        lines.append("error: offered, with no sample: " + " ".join("." + e for e in missing)
+                     + " (add one to tests/formats/offered_clips.py, or name it in NO_SAMPLE there)")
+    if stale:
+        lines.append("error: named in NO_SAMPLE but sampled, or no longer offered: "
+                     + " ".join("." + e for e in stale))
+    return lines, not missing and not stale
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out_dir", nargs="?")
@@ -523,6 +837,12 @@ def main():
                          f"and tried once more (default {CALL_LIMIT:g}; 0: no limit)")
     ap.add_argument("--max-stuck", type=int, default=MAX_STUCK,
                     help=f"after this many stuck calls, make no more clips and fail (default {MAX_STUCK}; 0: never)")
+    ap.add_argument("--offered", action="store_true",
+                    help="also a sample of every other type the app offers (offered_clips.py); "
+                         "fails if an offered type has none")
+    ap.add_argument("--check-offered", action="store_true",
+                    help="make no clips: check that every type the app offers has a sample")
+    ap.add_argument("--jobs", type=int, default=1, help="clips made at a time (default 1)")
     args = ap.parse_args()
     # On Windows, output to a pipe is in the ANSI code page, and one letter
     # outside it (say, of a user name in a path) would stop this script.
@@ -531,85 +851,52 @@ def main():
     sys.stdout.reconfigure(errors="replace", line_buffering=True)
     if args.check_encoders:
         return check_encoders(args.ffmpeg)
+    offered = []
+    if args.offered or args.check_offered:
+        mod = offered_module()
+        offered = mod.offered(sys.modules[__name__])
+        lines, ok = check_offered(CLIPS + offered, mod)
+        print("\n".join(lines))
+        if args.check_offered:
+            return 0 if ok else 1
+        if not ok:
+            return 1
     if not args.out_dir:
-        ap.error("OUT_DIR is needed (or --check-encoders)")
+        ap.error("OUT_DIR is needed (or --check-encoders, --check-offered)")
 
     os.makedirs(args.out_dir, exist_ok=True)
     only = {n for n in args.only.split(",") if n}
-    clips, controls, skipped = [], [], []
+    todo = CLIPS + offered + CONTROLS
+    todo = [c for c in todo if not only or c["name"] in only]
     log_path = os.path.join(args.out_dir, "generate.log")
     with open(log_path, "w", encoding="utf-8") as log:
         run = Runner(log, args.call_limit, args.max_stuck)
         ver = run([args.ffmpeg, "-hide_banner", "-version"], "ffmpeg -version").stdout.splitlines()
         print(ver[0] if ver else "ffmpeg: version unknown")
-        for c in CLIPS + CONTROLS:
-            if only and c["name"] not in only:
-                continue
-            if run.gave_up():
-                reason = f"not tried: stopped after {len(run.stuck)} stuck FFmpeg calls"
-                skipped.append({"name": c["name"], "reason": reason})
-                print(f"SKIP {c['name']}: {reason}")
-                continue
-            kind = c.get("kind", "video")
-            out = os.path.join(args.out_dir, c["file"])
-            # -nostdin: FFmpeg reads no keys (its stdin is empty anyway).
-            base = [args.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
-            helpers = []
-            for fname, text in c.get("files", {}).items():   # e.g. a subtitle file
-                fpath = os.path.join(args.out_dir, fname)
-                with open(fpath, "w", encoding="utf-8") as f:
-                    f.write(text)
-                helpers.append(fpath)
-            c = dict(c, args=[a.replace("{dir}", args.out_dir) for a in c.get("args", [])])
-            if "text" in c or "data" in c:
-                with open(out, "wb") as f:
-                    f.write(c["data"] if "data" in c else c["text"].encode("utf-8"))
-                p = subprocess.CompletedProcess([], 0, "")
-            elif c.get("pre") == "rotate":
-                # Encode upright, then copy into a new file whose display
-                # matrix says "rotate 90°" (what phones write).
-                plain = out + ".plain.mp4"
-                p = run(base + c["args"] + ["-shortest", plain], c["name"])
-                if p.returncode == 0:
-                    p = run(base + ["-display_rotation", "90", "-i", plain, "-c", "copy", out], c["name"] + " (rotation)")
-                if os.path.exists(plain):
-                    os.remove(plain)
-            else:
-                p = run(base + c["args"] + (["-shortest"] if kind == "video" and "-an" not in c["args"] else []) + [out], c["name"])
-            for fpath in helpers:
-                os.remove(fpath)
-            if p.returncode == 0 and os.path.exists(out) and c.get("post"):
-                damage(out, c["post"])
-            made = os.path.exists(out) and (os.path.getsize(out) > 0 or c.get("data") == b"")
-            if p.returncode != 0 or not made or getattr(p, "failure", None):
-                reason = getattr(p, "failure", None) or last_error(p.stdout)
-                skipped.append({"name": c["name"], "reason": reason})
-                print(f"SKIP {c['name']}: {reason}")
-                if os.path.exists(out):
-                    os.remove(out)
-                continue
-            w, h = c.get("size", (0, 0))
-            dur = c.get("dur", 2.0)
-            entry = {
-                "name": c["name"], "file": c["file"], "kind": kind,
-                "container": c["container"], "video_codec": c.get("vc", ""),
-                "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
-                "duration": dur, "bytes": os.path.getsize(out),
-            }
-            for key in ("subtitle", "rare", "min_played", "one_frame", "cut_short", "message_has"):
-                if key in c:
-                    entry[key] = c[key]
-            if c.get("expect") == "refused":
-                # Damaged or unplayable on purpose: a test of how the app
-                # refuses it (quickly, with a message), listed with the clips.
-                entry["expect"] = "refused"
-                clips.append(entry)
-            elif "expect" in c:
-                entry["control"] = c["expect"]
-                controls.append(entry)
-            else:
-                clips.append(entry)
-            print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
+        made = [None] * len(todo)
+
+        def one(i):
+            try:
+                made[i] = make_clip(todo[i], args, run)
+            except Exception as e:  # noqa: BLE001
+                # A fault in Python (a data function, a full disk): this clip
+                # is skipped, with why, and the run fails as for any skip,
+                # instead of a traceback after the other clips.
+                reason = f"{type(e).__name__}: {e}"
+                print(f"SKIP {todo[i]['name']}: {reason}")
+                made[i] = ("skip", {"name": todo[i]["name"], "reason": reason})
+
+        if args.jobs > 1:
+            # Threads: each clip is a separate FFmpeg (or tool) process; the
+            # manifest keeps the list's order whatever finishes first.
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                list(pool.map(one, range(len(todo))))
+        else:
+            for i in range(len(todo)):
+                one(i)
+    clips = [e for k, e in made if k == "clip"]
+    controls = [e for k, e in made if k == "control"]
+    skipped = [e for k, e in made if k == "skip"]
 
     with open(os.path.join(args.out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump({"clips": clips, "controls": controls, "skipped": skipped}, f, indent=2)

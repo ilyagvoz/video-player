@@ -53,6 +53,17 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
   short of it (mpv was moved without the player asking), or the next seek
   or file comes.
+- **mpv's late report of its time:** mpv sends changed properties only
+  once its other reports are read, so its first report of the time after
+  a seek can come after the seek's end (playback-restart), with the time it
+  had while seeking: the target. The player reads mpv's time at once as a
+  seek ends, so that late report put the picture's place
+  (`MpvPlayer::shownPosition()`) back at the target until mpv's next time,
+  about 50 ms later, and on a busy computer much later. Paused on a song,
+  that hid the hold's short reading (a full parallel test run failed so).
+  The first time report after a seek ends is now checked against mpv's time
+  read then (`MpvPlayer::m_checkNextTime`; tst_player
+  `seekEndsAtMpvsOwnTime`).
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the
@@ -191,11 +202,33 @@ at once when mpv's log says so, and otherwise a second after mpv took the
 seek, once mpv is no longer seeking (`MpvPlayer::checkSeekIgnored`; a long
 exact seek keeps mpv "seeking" the whole time, so it isn't cut short).
 
+## Past the end
+
+The list's last file stops on its last frame (`MpvPlayer::setHoldAtEnd`),
+and mpv pauses there. A seek while paused stops on the last frame without
+mpv calling it the end, so a seek to the end of a file mpv holds there would
+undo the end: the list would no longer count as finished (a file added then
+waits instead of playing, and Previous restarts the file instead of going
+back one). So a seek to the end is not made while mpv holds the file there
+and no other seek runs (`MpvPlayer::startSeek`). Forward at the held end
+came to this every time. So did one Shift+Right on a busy machine: a press
+during a seek goes to a keyframe first, the last one, from which mpv plays on
+to the end, and the exact seek that follows went only once the window read
+that landing; if mpv was at the end by then, the file was no longer held
+(CI failed `tst_window seekingPastTheEndHolds` so, with that test first in
+its share). mpv's own `eof-reached` is read at once for this: its report of
+reaching the end comes after the landing. A seek that is still running
+leaves the end, so a seek to the end asked for meanwhile is made: back, then
+at once forward past the end, ends on the last frame, paused.
+
 ## Files no seek works in
 
 Some formats have no index and no timestamps to find a place by, and
 FFmpeg can't seek in them at all, though mpv calls every local file
-seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac,
+seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac
+(.drc, which plays frame by frame at the rate its header states, the times
+FFmpeg stamps on it ignored: `localstreams::isRawDirac`; a seek past its
+start ended playback on mpv 0.37 and on the Windows build's libmpv),
 MJPEG under another name than .mjpeg/.mjpg (FFmpeg's guess, "jpeg_pipe";
 see above for those two), Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
 files that start ".ra" 0xfd: 14.4 sound with no packets, an older format

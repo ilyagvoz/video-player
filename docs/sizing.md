@@ -2,9 +2,10 @@
 
 The player has two unusual sizing features, asked for by its owner:
 
-1. **Every video is fitted as it starts**, as if Fit were pressed. With that
-   turned off (right-click menu), **the window keeps the size you give it**:
-   opening another file never resizes it; the picture is scaled to fill it.
+1. **The window keeps the size you give it**: opening another file never
+   resizes it; the picture is scaled to fill it. This is how the app starts.
+   Turned on in the right-click menu ("Fit Every Video Automatically"),
+   every video is fitted as it starts instead, as if Fit were pressed.
 2. **One Fit button** resizes the window so the video fills as much of the
    screen as possible with no black bars at all.
 
@@ -35,8 +36,13 @@ title bar on screen: a window the user snapped half off the edge stays there.)
 
 ## Rule 1: the automatic Fit, and keep-size
 
-The app starts with the automatic Fit on (`WindowSizer::setAutoFit()`, kept in
-the setting `view/autoFit`): each video is fitted (rule 2) once its size is
+The app starts with the automatic Fit off: keep-size, below, is the default,
+as the owner chose. The person turns it on with "Fit Every Video
+Automatically" in the right-click menu (`WindowSizer::setAutoFit()`), which
+is remembered in the setting `view/autoFit`. Only that menu item writes the
+setting, so a saved value is always the person's own choice: one saved by a
+build that had it on by default was ticked or unticked by hand, and is kept.
+With it on, each video is fitted (rule 2) once its size is
 known. Not an audio file's cover art; a window that already has the fitted
 size stays where it is; full screen and minimised stay, and the video is
 fitted when the window leaves them. It fits the picture as stored: it never
@@ -48,14 +54,15 @@ window of the fitted size would.
 
 ### Before the first picture
 
-Waiting for mpv's size means the new video's first picture shows at the last
-one's size, then the window resizes, black, to fit it. So the size is read
-from the file's header first (`videoprobe::displaySize()`, in
-`src/player/VideoProbe.h`: Matroska and WebM everywhere, QuickTime and MP4 on
-macOS through AVFoundation; a few milliseconds, never a decode), as mpv will
-show it: turned by the rotation, its pixels made square (wide ones widen the
-picture, tall ones heighten it, cut to whole pixels as mpv does) and cut to
-the part the container says to show (a clean aperture, a PixelCrop).
+With the automatic Fit on, waiting for mpv's size means the new video's first
+picture shows at the last one's size, then the window resizes, black, to fit
+it. So the size is read from the file's header first
+(`videoprobe::displaySize()`, in `src/player/VideoProbe.h`: Matroska and WebM
+everywhere, QuickTime and MP4 on macOS through AVFoundation; a few
+milliseconds, never a decode), as mpv will show it: turned by the rotation,
+its pixels made square (wide ones widen the picture, tall ones heighten it,
+cut to whole pixels as mpv does) and cut to the part the container says to
+show (a clean aperture, a PixelCrop).
 
 - **The first video** (one file opened with the app): the window opens at
   the fitted size (`WindowSizer::showFittedTo()`), not at the remembered one.
@@ -71,7 +78,7 @@ it; for a header that was wrong it fits again, as before. Files only in
 iCloud aren't read (it would wait for the download). `tst_open_size` checks
 the header's size against mpv's for 27 clips and both early fits.
 
-With it off, and for everything it doesn't fit, keep-size applies:
+With it off (the default), and for everything it doesn't fit, keep-size applies:
 
 - Loading a file, or moving to the next one, never changes the window.
 - The picture is the largest rectangle with the video's shape that fits in the
@@ -108,6 +115,21 @@ has exactly the video's shape, so the picture fills it to the last pixel.
   menu bar), minus the frame that shows (title bar and borders), minus any
   part of the window that is not video (a menu bar inside the window, a
   docked control bar). Controls that overlay the video take no space.
+- **With the playlist open:** the panel stands beside the picture on the
+  window's right, not over it, so the video area is the window less the
+  panel, and that is what gets the video's shape: the whole picture shows,
+  with no bar, and the window is the picture plus the panel
+  (`FitRequest::sidePanel`). The panel is 300 px wide in a window at least
+  twice as wide, and half the window in a narrower one
+  (`sidePanelWidth()`); Fit makes the window at least 600 px wide, so the
+  panel has its full width there whatever it had before. A picture
+  narrower than 300 px (a tall video on a small screen) gets a window
+  twice its width instead, the panel as wide as the picture. Very wide
+  films on a narrow screen fit across the width the panel leaves, which
+  makes them less tall: under the window's minimum height (150 px) they get
+  a thin bar, as they would in a window that narrow anyway. With the
+  playlist closed Fit is as it was. Closing the panel leaves the window as
+  it is (keep-size), and the picture takes the whole window again.
 - **Size:** the video's shape decides which side limits. A video relatively
   wider than the free space gets the full width; a taller one the full
   height. That side is made as long as possible; the other follows from the
@@ -488,6 +510,20 @@ scaling and top-left corner, and whether it was maximised. At start-up,
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
 
+**The playlist comes back as it was left.** The open panel takes its part
+of the window beside the picture (rule 2, "With the playlist open"), so the
+picture's size depends on it as much as on the window's. Each opening and
+closing is remembered in the setting `view/playlistOpen`, and the app's
+start (`MainWindow::useAppDefaults()`) opens or closes the panel before the
+window shows. The window comes back at its remembered size as above, and the
+picture at the part of it the panel leaves, as it was: after a Fit with the
+playlist open, the film comes back whole beside the panel with no bar.
+Bringing the panel back only moves where the picture ends: nothing resizes
+or fits the window, and the keyboard rests on the video, not in the list. A
+first start, or a setting that was never written, keeps it closed. The
+panel's width is fixed (300 px, half of a narrower window), so there is no
+width to remember.
+
 **While the player runs**, a monitor can go too (a laptop unplugged from its
 big screen, a resolution lowered, the screens rearranged). Windows and macOS
 move windows off a monitor that is gone; X11 window managers may not. So
@@ -568,9 +604,12 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
   window's own state event), the change counts as done straight away, so a
   Fit from maximised doesn't wait the 2 s.
 - **Fit** (the control bar's button, **W**, the right-click and macOS menus):
-  - Nothing inside the window counts as chrome: the controls and the
-    playlist float over the video. Chrome is measured as whatever the window holds around
-    the video area, so a menu bar or a docked panel would be counted.
+  - The controls float over the video and count for nothing. Chrome is
+    measured as whatever the window holds around the video widget, so a
+    menu bar would be counted. The open playlist is passed apart, as
+    `FitRequest::sidePanel` (`WindowSizer::setSidePanel()`), because its
+    width depends on the window's: Fit places it at the width it will have
+    in the fitted window.
   - `sourceHeight` comes from mpv's `video-out-params` (`h`, or `w` when the
     video is turned by 90 or 270 degrees): what the video output uses.
   - The minimum size passed is the window's own minimum, at least a
@@ -586,6 +625,22 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     Fit runs once that change is confirmed (above). If another file starts
     meanwhile, with a video of another size, the Fit is dropped: it was
     for the other file.
+  - The window system may report the window normal before the window has
+    a normal window's frame. openbox draws no side or bottom border on a
+    maximised window (frame 0,19,0,0 against 1,20,1,5 at 100 %), reports
+    the state first, and gives the borders back with the window's normal
+    geometry: in the same moment, or 0.05-0.12 s later on a busy computer.
+    Fitted with the maximised frame, a 4K video's window on a 1920 x 1080
+    screen was 6 px taller than the free area once its borders came back;
+    the check after a monitor change then shrank it, and the picture had a
+    thin bar (2 runs in 5 under Xvfb). So when the frame
+    still reads as that of the state left, and the window had another one
+    when it was last normal, the Fit waits for the window to move or
+    resize with another frame, for at most 0.2 s (`kFrameWaitMs`), and
+    then uses the frame it had when it was last normal: the one the window
+    manager gives back. Where a maximised window has the frame of a normal
+    one (Windows, macOS, most window managers) nothing waits. Leaving full
+    screen, a frame of none is treated the same way.
   - The fitted placement is saved at once (rule 4). After a Fit that
     followed leaving full screen or maximised, if 0.4 s later the window
     has a size the system put back (an animation finishing, a window
@@ -595,9 +650,10 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     (2 px of slack for rounding). A move, or a resize to any other size,
     even within those 0.4 s, is the user's and is kept. Also once if the
     window kept the fitted size but its frame has changed since the Fit
-    measured it: an X11 window manager (openbox) draws no side or bottom
-    border on a maximised window and may give them back only after the
-    Fit, which then left the window 1-3 px past the screen's edges.
+    measured it: a window manager that gave the borders back only after
+    the Fit's wait for them, with other borders than the window had when
+    it was last normal, which would leave the window past the screen's
+    edges.
   - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
     the window in steps of one logical pixel, which are 2 physical pixels
     there, and the window manager cuts any other size down by a pixel: a bar

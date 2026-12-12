@@ -31,7 +31,7 @@ in the dialog's file-type list.
   name: "Ep 1" before "Ep 2" and "Ep 10"); files dropped on a
   row of the playlist stay where you drop them. The
   playlist panel (**P**) shows each file with its size, and what is playing; double-click to jump, drag to
-  reorder, **Delete** to remove. A file that can't be played stays in the
+  reorder, **Delete** (or right-click the file > **Remove from Playlist**) to remove. A file that can't be played stays in the
   list, dimmed with a warning mark; hold the pointer over it to see why.
 - **MIDI music too.** MIDI files (.mid, .midi, .kar, .rmi) hold notes, not
   sound; the player plays them with its own synthesizer and built-in General
@@ -51,7 +51,8 @@ in the dialog's file-type list.
   its first 3 seconds: the previous file) · P playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
-  Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it. Tab walks every control (Space or Return presses it), and
+  Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it ·
+  F1 (Cmd+? on a Mac), or right-click > **Keyboard Shortcuts**, lists every key. Tab walks every control (Space or Return presses it), and
   screen readers name each one. The volume is remembered. On Windows the keyboard's own
   play/pause, next and previous keys work too, while the player's window
   is in front (a Mac keeps those keys for its own media controls).
@@ -74,12 +75,15 @@ in the dialog's file-type list.
   the first new one plays, or, with none new, the first of them in the
   list. `--new-instance` opens a
   separate window.
-- **Every video as large as it fits.** As a video starts, the window takes the
-  largest size with no black bars, as if you pressed Fit. Turn it off with
-  "Fit Every Video Automatically" in the right-click menu: then loading a file
-  never resizes the window, and the picture is scaled to it. The window comes back at the
+- **The window keeps the size you give it.** Loading a file never resizes
+  the window: put it on half the screen, and every video, small or huge, is
+  scaled to fill that window. The window comes back at the
   same size and place the next time the player starts (moved back onto the
-  screen if that monitor is gone).
+  screen if that monitor is gone), with the playlist open or closed as you
+  left it, so the picture comes back at its size too. If you'd rather have every video as large
+  as it fits, turn on "Fit Every Video Automatically" in the right-click menu
+  (off by default; remembered): then, as a video starts, the window takes the
+  largest size with no black bars, as if you pressed Fit.
 - **One Fit button** (or **W**) resizes the window so the video fills as much
   of the screen as possible with no black bar on any side: the window takes
   the video's exact shape, as large as the screen allows above the taskbar or

@@ -5,7 +5,7 @@ Writes the Inno Setup script and Info.plist exactly as a Windows or macOS
 build does (cmake/FileTypes.cmake in script mode), then checks:
 
   Windows (VideoPlayer.iss)
-    - every format the format test plays is offered under "Open with": an
+    - every type the Open dialog offers is offered under "Open with": an
       OpenWithProgids value, SupportedTypes and the Default apps list
       (Capabilities, RegisteredApplications);
     - nothing takes over a type: no line writes a type's own default value
@@ -18,17 +18,29 @@ build does (cmake/FileTypes.cmake in script mode), then checks:
       number of selected files at once (MultiSelectModel=Player).
   macOS (Info.plist)
     - it is a valid property list;
-    - every format the format test plays is listed, by extension or by a
+    - every type the Open dialog offers is listed, by extension or by a
       type declared in the file;
+    - no whole family of types is claimed (public.movie, public.audio and
+      the like): macOS counts copy-protected iTunes files (.m4p) and Audible
+      audiobooks (.aa, .aax) among them, which no shipped engine plays;
+      each type claimed by name is one the file declares itself;
     - each document type is a Viewer, and each media type is "Alternate"
       (never the default by itself);
     - a folder dropped on the Dock icon is accepted (opens as a playlist):
       one document type for plain folders (public.folder) alone, at rank
       "None", so the app is never a folder's default app;
     - each type the file declares is video or audio and is listed.
-  Both
-    - each registered extension is one the app plays from a folder too
-      (src/playlist/MediaFiles.cpp).
+  Both, and the Open dialog
+    - the installers register exactly the types the Open dialog offers and
+      folders are read for (src/playlist/MediaFiles.cpp: mediaExtensions(),
+      the playlists and .cue): none missing, none more;
+    - every format the format test plays is offered;
+    - every offered type has played on both shipped engines: in the format
+      test, or with a sample on both (PLAYED_ON_BOTH), or, for the few that
+      no free tool can make a sample of, both engines have its decoder
+      (DECODER_BY_NAME); and each of those lists names only offered types;
+    - no type the shipped engines can't play (ENGINES_CANT_PLAY) is offered
+      by the installers, the Open dialog or folder reading.
 
 Exit code 0 if all hold. Run by ctest (installer_file_types) on Linux:
 
@@ -43,9 +55,11 @@ import subprocess
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-# Formats of the format test the app refuses on purpose (it says why).
-# None now: MIDI plays through the app's own synthesizer.
-NOT_OFFERED = set()
+# Formats of the format test the app refuses on purpose (it says why):
+# LC3 (Bluetooth LE Audio), which neither the Windows nor the Mac build's
+# FFmpeg can decode (it needs liblc3). MIDI plays through the app's own
+# synthesizer.
+NOT_OFFERED = {"lc3"}
 
 failures = []
 
@@ -63,9 +77,63 @@ def format_test_extensions():
 
 
 def app_extensions():
+    """The types the Open dialog offers and folders are read for:
+    mediaExtensions(), the playlists and CUE sheets (MediaFiles.cpp)."""
     text = open(os.path.join(REPO, "src", "playlist", "MediaFiles.cpp"), encoding="utf-8").read()
-    block = text[text.index("mediaExtensions()"):text.index("nonMediaExtensions()")]
-    return set(re.findall(r'"([a-z0-9-]+)"', block))
+    text = re.sub(r"//[^\n]*", "", text)
+    block = text[text.index("mediaExtensions("):text.index("nonMediaExtensions()")]
+    exts = set(re.findall(r'"([a-z0-9+-]+)"', block))
+    lists = text[text.index("playlistExtensions()"):]
+    lists = lists[:lists.index("}")]
+    exts |= set(re.findall(r'"([a-z0-9+-]+)"', lists))
+    if 'QStringLiteral("*.cue")' in text:
+        exts.add("cue")
+    return exts
+
+
+# File types the engines the app ships can't play: offered nowhere (Open
+# dialog, folder reading, "Open with"). Found on 11 December 2026 by playing
+# a sample of every offered type with the Windows build under Wine
+# (scripts/wine/check-wine.py) and with the Mac's engine pins
+# (packaging/macos/build-libmpv.sh) built on Linux.
+# None today. Raw Dirac (.drc) was here: FFmpeg decodes its frames, but
+# stamps them with times that mpv (0.37 to 0.42 and later) dropped them all
+# for, ending the file at once. The app now plays it frame by frame at the
+# rate its header states (src/player/LocalStreams.h, isRawDirac()), and the
+# format test plays a sample.
+ENGINES_CANT_PLAY = {}
+
+
+# Offered types the format test has no sample of, each played to its end
+# with a sample of its own on both engines the app ships, on 11 December
+# 2026: with the Windows build under Wine (scripts/wine/check-wine.py) and
+# with the Mac's engine pins (packaging/macos/build-libmpv.sh) built on
+# Linux. The playlists and the CUE sheet played every song they name.
+PLAYED_ON_BOTH = set("""
+    3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
+    dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
+    midi mjpeg mjpg mk3d mlp mp+ mp1 mp2v mp4v mpa mpc mpe mpeg mpp mpv mts
+    nut obu oga ogm qt ra rmi rmvb roq s3m snd svi thd tod trp tts voc vp8
+    vp9 vro wtv xm y4m
+    m3u m3u8 pls cue
+""".split())
+
+# Offered types no free tool can make a sample of: untested, but both
+# engines' FFmpeg has the decoder, found by name in the Windows build's
+# libmpv-2.dll and in the Mac pins' libavcodec and libavformat.
+DECODER_BY_NAME = {
+    "ape": "Monkey's Audio",
+    "bik": "Bink video",
+    "nsv": "Nullsoft Streaming Video",
+    "shn": "Shorten",
+    "tak": "TAK",
+}
+
+# Families of types: claiming one claims every type macOS counts in it,
+# among them copy-protected iTunes music (.m4p) and Audible audiobooks
+# (.aa, .aax), which no shipped engine plays.
+MAC_FAMILIES = {"public.movie", "public.audio", "public.audiovisual-content", "public.video",
+                "public.content", "public.data", "public.item", "public.playlist"}
 
 
 # ------------------------------------------------------------------ Windows --
@@ -113,7 +181,7 @@ def check_windows(iss_text, exts):
                    and e.get("ValueName") == "." + ext and e.get("ValueData") == "VideoPlayer.media"):
             missing["Default apps list"].append(ext)
     for what, lst in missing.items():
-        check(not lst, f'Windows: every format the format test plays is in "Open with" ({what})',
+        check(not lst, f'Windows: every type the Open dialog offers is in "Open with" ({what})',
               "missing: " + " ".join(lst))
     check(has(lambda e: e["Subkey"] == r"Software\RegisteredApplications" and e.get("ValueName") == "Video Player"
               and e.get("ValueData") == r"Software\VideoPlayer.App\Capabilities"),
@@ -186,8 +254,14 @@ def check_macos(plist_text, exts):
 
     by_ext = {e.lower() for d in docs for e in d.get("CFBundleTypeExtensions", [])}
     content_types = {t for d in docs for t in d.get("LSItemContentTypes", [])}
-    check({"public.movie", "public.audio"} <= content_types, "macOS: all video and all audio types are listed")
+    families = sorted(content_types & MAC_FAMILIES)
+    check(not families, "macOS: no whole family of types is claimed (it would take in .m4p, .aa and .aax)",
+          "claimed: " + " ".join(families))
     imported = info.get("UTImportedTypeDeclarations", [])
+    declared = {d.get("UTTypeIdentifier", "") for d in imported}
+    undeclared = sorted(content_types - declared)
+    check(not undeclared, "macOS: each type claimed by name is declared in the file, with its extensions",
+          "not declared: " + " ".join(undeclared))
     by_uti = set()
     for decl in imported:
         uti = decl.get("UTTypeIdentifier", "")
@@ -197,7 +271,7 @@ def check_macos(plist_text, exts):
         check(uti in content_types, f"macOS: declared type {uti} is listed in the document types")
         by_uti |= {e.lower() for e in decl.get("UTTypeTagSpecification", {}).get("public.filename-extension", [])}
     missing = sorted(exts - by_ext - by_uti)
-    check(not missing, "macOS: every format the format test plays is in Finder's Open With",
+    check(not missing, "macOS: every type the Open dialog offers is in Finder's Open With",
           "missing: " + " ".join(missing))
     return by_ext | by_uti
 
@@ -213,17 +287,33 @@ def main():
     iss = open(os.path.join(a.work, "VideoPlayer.iss"), encoding="utf-8").read()
     plist = open(os.path.join(a.work, "Info.plist.in"), encoding="utf-8").read()
 
-    exts = format_test_extensions()
-    print(f"     the format test plays {len(exts)} file types: {' '.join(sorted(exts))}")
-    check_windows(iss, exts)
-    mac_exts = check_macos(plist, exts) or set()
+    offered = app_extensions()
+    print(f"     the Open dialog offers {len(offered)} file types: {' '.join(sorted(offered))}")
+    fmt = format_test_extensions()
+    print(f"     the format test plays {len(fmt)} of them")
+    check(fmt <= offered, "every format the format test plays is offered by the Open dialog",
+          "not offered: " + " ".join(sorted(fmt - offered)))
+    check_windows(iss, offered)
+    mac_exts = check_macos(plist, offered) or set()
 
     win_exts = {m.lower() for m in re.findall(r'Subkey: "Software\\Classes\\\.([^\\"]+)\\OpenWithProgids"', iss)}
-    playable = app_extensions()
     for label, registered in (("Windows", win_exts), ("macOS", mac_exts)):
-        odd = sorted(registered - playable)
-        check(not odd, f"{label}: every registered type is one the app plays from a folder too",
+        odd = sorted(registered - offered)
+        check(not odd, f"{label}: registers no type the Open dialog doesn't offer",
               "not in MediaFiles.cpp: " + " ".join(odd))
+
+    # What played: every offered type, and nothing else, is accounted for.
+    unproven = sorted(offered - fmt - PLAYED_ON_BOTH - set(DECODER_BY_NAME))
+    check(not unproven, "every offered type has played on both shipped engines (format test, PLAYED_ON_BOTH) "
+          "or has its decoder in both (DECODER_BY_NAME)", "no record of playing: " + " ".join(unproven))
+    stale = sorted((PLAYED_ON_BOTH | set(DECODER_BY_NAME)) - offered)
+    check(not stale, "PLAYED_ON_BOTH and DECODER_BY_NAME name only offered types",
+          "not offered: " + " ".join(stale))
+    for label, types in (("Open dialog and folders", offered), ("Windows", win_exts), ("macOS", mac_exts),
+                         ("PLAYED_ON_BOTH and DECODER_BY_NAME", PLAYED_ON_BOTH | set(DECODER_BY_NAME))):
+        bad = sorted(types & set(ENGINES_CANT_PLAY))
+        check(not bad, f"{label}: no type the shipped engines can't play is offered",
+              "; ".join(f".{e} ({ENGINES_CANT_PLAY[e]})" for e in bad))
 
     print(f"{'FAILED' if failures else 'OK'}: {len(failures)} failed")
     return 1 if failures else 0

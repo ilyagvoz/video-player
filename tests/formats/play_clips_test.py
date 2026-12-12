@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Tests the format check's watch on the app (tests/formats/play_clips.py),
+run by ctest (Linux and macOS: the stand-in serves mpv's IPC on a Unix
+socket, as the app does there).
+
+play_clips.py asks the app's player (mpv, through its JSON IPC) where it is,
+about every 30 ms, until the app quits at the end of the file. mpv answers
+nothing while its core is busy, as when it sets up a decoder: FFV1's Vulkan
+decoder, on a machine with no graphics card and Mesa's software Vulkan,
+held every answer for over 10 s with six lanes on 2 cores. The watch used
+to give up on an answer after 10 s and take that as the app's quit; the
+clip, which then played to its end, failed as "played only 0.00 s".
+
+A stand-in for the app (written here, started by its #! line) serves mpv's
+IPC for a 1 s sound file, playing it in real time, and quits at its end
+with exit code 0, as the app does with --exit-on-end. Its options, passed
+as the app's --mpv-option, make it misbehave:
+
+- stand-in-stall=SECONDS: answers nothing for that long once asked, then
+  plays the whole file. Must pass: the file played. 11 s, longer than the
+  old limit; the slow answer is named as a warning.
+- stand-in-hang: answers nothing, ever, and never quits. Must fail: the app
+  is killed at the clip's time limit.
+- stand-in-stop=SECONDS: plays that much of the file, reports its end
+  (mpv's end-file, "eof") and quits with exit code 0. Must fail: it played
+  too little. (Played on its own, after the other cases: see main.)
+- stand-in-stall=1 with stand-in-stop=0.4: answers its first request (the
+  first position) only after 1 s, then plays 0.4 s and reports the end.
+  Must fail: the playing time starts at that answer, not at the request.
+  (From the request, the stuck second counted as playing and it passed; so,
+  now and then, did the plain 0.4 s stop on a busy machine, whose first
+  answer came up to 0.4 s late.)
+- stand-in-garble: answers with a line that isn't JSON, then plays on.
+  Must fail, and say that the watch was lost, not that the file played
+  too little.
+- stand-in-stall=SECONDS with stand-in-stop=0.05: answers nothing for that
+  long, then plays 0.05 s and reports the end. Must fail: a stall in the
+  answers is no playing time. (The check counted the real time from the
+  first position seen, asked for before the stall, and passed it: with an
+  11 s stall since the watch waits for slow answers, with a 6 s one before
+  that too.)
+- stand-in-drain=SECONDS: like mpv at the end of a file whose last audio is
+  still queued (up to 0.75 s of a 1 s WavPack clip): once that much of the
+  file is left, it answers nothing more, plays it out and quits. Must pass:
+  the file played to its end, though the last position seen is short of it.
+- stand-in-stall=4.9, stand-in-stall=3,3 (one stall on each of two
+  requests) or stand-in-stall=1.5,1.5,1.5, with stand-in-stop=0.05:
+  shorter stalls, each under the 5 s that marks a slow answer, the later
+  ones while the file plays. Playback
+  stands still while the player answers nothing, as mpv's does when its
+  core is stuck. Must fail: together they are no playing time either.
+- stand-in-no-reply with stand-in-stall=11 and stand-in-stop=0.05 (and
+  stand-in-stall-after=3: the first three requests, as far as its sound
+  decoder, are answered): the stalled request is never answered; the player
+  plays on to 0.05 s, reports the end and quits. Must fail: a wait that ends with the app's quit counts as
+  a stall too. (Only answered requests were timed, so this passed.) The
+  file stays at 0 s while those first requests are answered, and starts at
+  the stall: had it started at the first answer, a busy machine's three
+  round trips could reach its 0.05 s end, and it quit before the stall.
+  Its twin adds stand-in-answer-delay=0.1 (each answered request takes
+  0.1 s longer, 0.3 s in all, as on a busy machine) and must fail the same
+  way.
+- stand-in-lag=SECONDS: reports a position that lags what played by that
+  much, as mpv's does on audio by up to one block (1 s on TTA, 0.5 s on
+  WavPack). With stand-in-lag=0.5 and stand-in-stall=2, a file that is
+  slow to answer once and never seen past half its length. Must pass: it
+  played to its end, and one short stall is no reason to doubt it.
+- stand-in-no-pos=COUNT: the first COUNT requests for the position are
+  answered "property unavailable", as mpv's are before a file has loaded.
+  Stalls before the first position is seen add nothing to the playing time
+  (it starts in the round of requests that first sees one), so they don't
+  count against the stall budget; from that round on, and with no position
+  ever seen, they do:
+  - with stand-in-stall=3 and stand-in-lag=0.5: a file slow to open (3 s
+    before any position), then played whole, never seen past half its
+    length. Must pass.
+  - with stand-in-stall=3 and stand-in-stop=0.05: slow to open, then stops
+    0.05 s into the file. Must fail: the stall before is no playing time.
+  - with stand-in-stall=3,0,0,3 and stand-in-stop=0.05: slow to open, then
+    stuck 3 s on the request that first sees a position (the fourth: the
+    first round asks for the position, then the sound decoder twice), then
+    stops 0.05 s in. Must fail: that round is in the playing time.
+  - with stand-in-no-pos=999 and stand-in-stall=3: never shows a position,
+    and plays the whole file after a 3 s stall. Must fail: with no position
+    seen, the playing time runs from the app's start and every stall counts.
+
+With none, it plays the file and must pass.
+
+Usage: play_clips_test.py     (exit 0 when every case holds)
+"""
+
+import concurrent.futures
+import os
+import shutil
+import stat
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import play_clips  # noqa: E402
+
+FAILURES = []
+
+STAND_IN = r'''
+import json, socket, sys, time
+
+opts = {}
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--mpv-option" and i + 1 < len(args):
+        k, _, v = args[i + 1].partition("=")
+        opts[k] = v
+DURATION = 1.0
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(opts["input-ipc-server"])
+server.listen(1)
+conn, _ = server.accept()
+conn.settimeout(0.01)
+buf = b""
+started = None          # playback starts at the first request (mpv: once loaded)
+# One stall (answering nothing) on each of the first requests.
+stalls = [float(t) for t in opts.get("stand-in-stall", "").split(",") if t]
+LAG = float(opts.get("stand-in-lag", 0))
+no_pos = int(opts.get("stand-in-no-pos", 0))   # position requests answered "unavailable"
+answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered before them
+# Each of those answered requests takes this much longer, as on a busy
+# machine (the deterministic twin of a slow round trip).
+answer_delay = float(opts.get("stand-in-answer-delay", 0))
+paused_at = None
+paused_for = 0.0
+# The clock stands still until the stall after the answered requests: the
+# file is still opening (position 0), so the stand-in can't reach its end,
+# however slow the round trips, before it gets to that stall.
+held_at = None
+end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
+
+
+def position():
+    now = paused_at if paused_at is not None else time.monotonic()
+    if held_at is not None:
+        now = min(now, held_at)
+    return max(0.0, now - started - paused_for)
+
+
+def send(data):
+    # Like mpv, the player plays on when the client has gone ("Write error
+    # (Broken pipe)" in the app's log), and the app quits at the end.
+    global conn
+    if conn is None:
+        return
+    try:
+        conn.sendall(data)
+    except OSError:
+        print("mpv error: [ipc_0] Write error (Broken pipe)", flush=True)
+        conn = None
+
+
+while True:
+    if started is not None and position() >= end:
+        send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+        print("End of the list: every file played to its end", flush=True)
+        sys.exit(0)
+    if b"\n" not in buf:
+        data = None
+        if conn is not None:
+            try:
+                data = conn.recv(65536)
+            except socket.timeout:
+                pass
+            except OSError:
+                data = b""
+        else:
+            time.sleep(0.01)
+        if data == b"":
+            conn = None
+            if started is None:
+                started = time.monotonic()
+        elif data:
+            buf += data
+        continue
+    line, buf = buf.split(b"\n", 1)
+    req = json.loads(line)
+    if "stand-in-hang" in opts:
+        time.sleep(3600)
+    if "stand-in-drain" in opts and started is not None \
+            and position() >= DURATION - float(opts["stand-in-drain"]):
+        time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
+        continue
+    if stalls and answer_first > 0:
+        answer_first -= 1
+        if started is None:
+            started = held_at = time.monotonic()
+        time.sleep(answer_delay)
+    elif stalls:
+        if held_at is not None:
+            # The file starts playing at the stall (and stands still in it).
+            paused_for += time.monotonic() - held_at
+            held_at = None
+        # Playback stands still while the player answers nothing (mpv's
+        # core is stuck), so the stall is no playing time.
+        took = stalls.pop(0)
+        time.sleep(took)
+        if started is not None and paused_at is None:
+            paused_for += took
+        if "stand-in-no-reply" in opts:
+            # Never answers this request: plays on to its end and quits.
+            if started is None:
+                started = time.monotonic()
+            while position() < end:
+                time.sleep(0.005)
+            continue
+    if started is None:
+        started = time.monotonic()
+    if "stand-in-garble" in opts:
+        opts.pop("stand-in-garble")
+        send(b"{not json\n")
+        continue
+    cmd = req["command"]
+    reply = {"request_id": req["request_id"], "error": "success"}
+    if cmd[0] == "get_property":
+        values = {"time-pos": max(0.0, position() - LAG), "idle-active": False, "pause": paused_at is not None,
+                  "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
+                  "audio-codec-name": "flac"}
+        if cmd[1] == "time-pos" and no_pos > 0:
+            no_pos -= 1
+            reply["error"] = "property unavailable"
+        elif cmd[1] in values:
+            reply["data"] = values[cmd[1]]
+        else:
+            reply["error"] = "property unavailable"
+    elif cmd[:2] == ["set_property", "pause"]:
+        if cmd[2] and paused_at is None:
+            paused_at = time.monotonic()
+        elif not cmd[2] and paused_at is not None:
+            paused_for += time.monotonic() - paused_at
+            paused_at = None
+    send(json.dumps(reply).encode() + b"\n")
+'''
+
+
+def expect(name, ok, detail=""):
+    print("%-4s %s" % ("ok" if ok else "FAIL", name))
+    if not ok:
+        FAILURES.append(name)
+        print("     | " + detail.replace("\n", "\n     | "))
+
+
+def main():
+    if play_clips.IS_WINDOWS:
+        print("skipped: on Windows the app's player is reached through a named pipe")
+        return 0
+    work = tempfile.mkdtemp(prefix="vp-play-clips-test-")
+    try:
+        app = os.path.join(work, "VideoPlayer")
+        with open(app, "w", encoding="utf-8") as f:
+            f.write("#!" + sys.executable + " -I\n" + STAND_IN)
+        os.chmod(app, os.stat(app).st_mode | stat.S_IXUSR)
+        clips = os.path.join(work, "clips")
+        out = os.path.join(work, "out")
+        os.makedirs(clips)
+        for d in ("logs", "frames", "window"):
+            os.makedirs(os.path.join(out, d))
+        with open(os.path.join(clips, "song.flac"), "wb") as f:
+            f.write(b"fLaC")   # never read: the stand-in plays nothing
+        play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
+
+        def play(name, options, timeout=30.0):
+            clip = {"name": name, "file": "song.flac", "kind": "audio", "container": "flac",
+                    "video_codec": "", "audio_codec": "flac", "duration": 1.0,
+                    "display_w": 0, "display_h": 0}
+            r = play_clips.play_one(app, clip, clips, out, options, timeout, 0.75)
+            play_clips.add_warnings(r)
+            return r
+
+        def show(r):
+            return (f"passed {r['passed']}, problems {r['problems']}, warnings {r['warnings']}, "
+                    f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
+                    f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')} "
+                    f"(before playing {r.get('stuck_before_playing')}), "
+                    f"waits {r.get('long_waits')}")
+
+        # Every case plays at once in this process, each app's player on a
+        # socket of its own: the path came from a hash of the case's name,
+        # cut to 5 digits, and two names shared one about once in 650 runs.
+        a, b = play_clips.ipc_path_for("song"), play_clips.ipc_path_for("song")
+        expect("every clip played gets a player socket of its own, even under the same name",
+               a != b, f"both {a}" if a == b else f"{a} and {b}")
+
+        # Every case at once: they are almost all waiting (two of them 11 s
+        # of it), so together they take as long as the longest one.
+        cases = {"plays": ([], 30.0),
+                 "stall": (["stand-in-stall=11"], 30.0),
+                 "hang": (["stand-in-hang"], 4.0),
+                 "slow-first-answer-stop": (["stand-in-stall=1", "stand-in-stop=0.4"], 30.0),
+                 "stall-stop": (["stand-in-stall=11", "stand-in-stop=0.05"], 30.0),
+                 "6s-stall-stop": (["stand-in-stall=6", "stand-in-stop=0.05"], 30.0),
+                 "4.9s-stall-stop": (["stand-in-stall=4.9", "stand-in-stop=0.05"], 30.0),
+                 "2x3s-stall-stop": (["stand-in-stall=3,3", "stand-in-stop=0.05"], 30.0),
+                 "3x1.5s-stall-stop": (["stand-in-stall=1.5,1.5,1.5", "stand-in-stop=0.05"], 30.0),
+                 "unanswered-stall-stop": (["stand-in-stall=11", "stand-in-stall-after=3", "stand-in-no-reply",
+                                            "stand-in-stop=0.05"], 30.0),
+                 "slow-answers-unanswered-stall-stop": (["stand-in-stall=11", "stand-in-stall-after=3",
+                                                         "stand-in-answer-delay=0.1", "stand-in-no-reply",
+                                                         "stand-in-stop=0.05"], 30.0),
+                 "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
+                 "slow-open-lag": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-lag=0.5"], 30.0),
+                 "slow-open-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-stop=0.05"], 30.0),
+                 "slow-open-3s-stall-stop": (["stand-in-no-pos=1", "stand-in-stall=3,0,0,3",
+                                              "stand-in-stop=0.05"], 30.0),
+                 "no-pos-stall": (["stand-in-no-pos=999", "stand-in-stall=3"], 30.0),
+                 "drain": (["stand-in-drain=0.75"], 30.0),
+                 "garble": (["stand-in-garble"], 30.0)}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
+        res = {name: run.result() for name, run in runs.items()}
+        # The plain early stop plays on its own, afterwards, as the format
+        # check plays every clip: one watch at a time in its process. Its
+        # margin, 0.35 s against the 75% bar, is what a late look at the
+        # closed connection eats into, and it can't be told from a player
+        # that plays out its queue without answering (the drain case). In
+        # the batch, among 19 watches and the start of 19 stand-ins, on 2
+        # cores with 4 CPU hogs and 12 self-tests at once, that look came
+        # up to 0.37 s late, and the case passed once in 120 runs; on its
+        # own after the batch, at most 0.04 s in 360.
+        res["stop"] = play("stop", ["stand-in-stop=0.4"])
+
+        r = res["plays"]
+        expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
+
+        r = res["stall"]
+        expect("a player that answers nothing for 11 s, then plays the whole file, passes",
+               r["passed"] and r["played"] >= 0.75, show(r))
+        expect("... and its slow answer is named as a warning",
+               any(w.startswith("slow to answer") for w in r["warnings"]), show(r))
+
+        r = res["hang"]
+        expect("a player that never answers, in an app that never quits, fails (killed at the limit)",
+               not r["passed"] and any("killed" in p for p in r["problems"]), show(r))
+
+        r = res["stop"]
+        expect("a player that stops after 0.4 s of a 1 s file, and says it ended, fails",
+               not r["passed"] and any("ended too soon" in p or "played only" in p for p in r["problems"]),
+               show(r))
+
+        r = res["slow-first-answer-stop"]
+        expect("... and so does one whose first answer, the first position, takes 1 s "
+               "(the playing time starts at that answer, not at the request)",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("first_answer", 0) >= 0.9, show(r))
+
+        r = res["stall-stop"]
+        expect("a player that answers nothing for 11 s, then stops 0.05 s into a 1 s file "
+               "and says it ended, fails",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["6s-stall-stop"]
+        expect("... and so does one that answers nothing for 6 s first",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["4.9s-stall-stop"]
+        expect("... and one that answers nothing for 4.9 s first",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["2x3s-stall-stop"]
+        expect("... and one that answers nothing for 3 s, twice",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["3x1.5s-stall-stop"]
+        expect("... and one that answers nothing for 1.5 s, three times (none of them long, "
+               "together long)",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["unanswered-stall-stop"]
+        expect("... and one that answers nothing for 11 s, never answers that request, "
+               "then stops 0.05 s into the file and quits",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["slow-answers-unanswered-stall-stop"]
+        expect("... also when the three requests it answers first take 0.1 s each, longer in all than "
+               "the 0.05 s it plays (as on a busy machine): it still gets to the stall",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["lag-short-stall"]
+        expect("a player whose position lags 0.5 s, and that answers nothing for 2 s once, "
+               "then plays the whole file, passes",
+               r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["slow-open-lag"]
+        expect("a player that answers nothing for 3 s before any position, then plays the whole "
+               "file with its position lagging 0.5 s, passes (the stall before playing doesn't count)",
+               r["passed"] and r["played"] < 0.75 and r.get("stuck_before_playing", 0) > play_clips.STALL_BUDGET
+               and r.get("stuck", 99) < 0.5, show(r))
+
+        r = res["slow-open-stop"]
+        expect("... but one that then stops 0.05 s into the file fails: the stall before is no playing time",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
+
+        r = res["slow-open-3s-stall-stop"]
+        expect("... and one that then answers nothing for 3 s on the request that first sees a position, "
+               "then stops 0.05 s in, fails (that round is in the playing time)",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["no-pos-stall"]
+        expect("a player that never shows a position, answers nothing for 3 s, then plays the whole file, "
+               "fails: every stall counts from the app's start",
+               not r["passed"] and any("answered nothing" in p for p in r["problems"]), show(r))
+
+        r = res["drain"]
+        expect("a player that plays out the last 0.75 s without answering, and quits, passes",
+               r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["garble"]
+        expect("an answer that isn't JSON fails, naming the lost watch",
+               not r["passed"] and any(p.startswith("lost the watch") for p in r["problems"]), show(r))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if FAILURES:
+        print(f"\n{len(FAILURES)} case(s) failed: {', '.join(FAILURES)}")
+        return 1
+    print("\nall cases hold")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
