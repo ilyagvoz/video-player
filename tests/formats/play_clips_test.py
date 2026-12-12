@@ -41,7 +41,13 @@ as the app's --mpv-option, make it misbehave:
   that too.)
 - stand-in-drain=SECONDS: like mpv at the end of a file whose last audio is
   still queued (up to 0.75 s of a 1 s WavPack clip): once that much of the
-  file is left, it answers nothing more, plays it out and quits. Must pass:
+  file is left, it answers nothing more, plays it out and quits; not before
+  its sound decoder has been read, as mpv's has by then. (From 0.25 s on,
+  a busy machine's slow first round of requests met the drain first, the
+  decoder's request was never answered, and the case failed "no audio was
+  decoded", once in 60 runs at 12 self-tests at once. Its twin, with
+  stand-in-answer-delay=0.15, failed every time; without
+  stand-in-stall-after, that delay is on every answer.) Must pass:
   the file played to its end, though the last position seen is short of it.
   With stand-in-drain-answer it then answers that request with "property
   unavailable" before it quits, as mpv does at the end of TTA and WavPack
@@ -123,6 +129,12 @@ as the app's --mpv-option, make it misbehave:
     length. Must pass.
   - with stand-in-stall=3 and stand-in-stop=0.05: slow to open, then stops
     0.05 s into the file. Must fail: the stall before is no playing time.
+    The file stays at 0 s until it shows its first position. (It started
+    at the request after the stall, and on a busy machine it reached its
+    end before the next round asked for the position: with none seen, the
+    case failed for the stall instead, 2 runs in 120 at 12 self-tests at
+    once.) Its twin adds stand-in-answer-delay=0.1, a round of answers
+    longer than the 0.05 s it plays, and must fail the same way.
   - with stand-in-stall=3,0,0,3 and stand-in-stop=0.05: slow to open, then
     stuck 3 s on the request that first sees a position (the fourth: the
     first round asks for the position, then the sound decoder twice), then
@@ -171,9 +183,14 @@ stalls = [float(t) for t in opts.get("stand-in-stall", "").split(",") if t]
 LAG = float(opts.get("stand-in-lag", 0))
 no_pos = int(opts.get("stand-in-no-pos", 0))   # position requests answered "unavailable"
 answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered before them
-# Each of those answered requests takes this much longer, as on a busy
-# machine (the deterministic twin of a slow round trip).
+# Each of those answered requests (with no stand-in-stall-after, every one)
+# takes this much longer, as on a busy machine (the deterministic twin of a
+# slow round trip).
 answer_delay = float(opts.get("stand-in-answer-delay", 0))
+decoder_read = False    # its sound decoder was asked for, and answered
+# With stand-in-no-pos and stand-in-stop, the file stays at 0 s until its
+# first position is shown, so it can't reach its end before that.
+opening = "stand-in-no-pos" in opts and "stand-in-stop" in opts
 paused_at = None
 paused_for = 0.0
 # The clock stands still until the stall after the answered requests: the
@@ -251,7 +268,7 @@ while True:
     req = json.loads(line)
     if "stand-in-hang" in opts:
         time.sleep(3600)
-    if "stand-in-drain" in opts and started is not None \
+    if "stand-in-drain" in opts and started is not None and decoder_read \
             and position() >= DURATION - float(opts["stand-in-drain"]):
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
         if "stand-in-drain-answer" in opts:
@@ -294,6 +311,10 @@ while True:
             continue
     if started is None:
         started = time.monotonic()
+        if opening:
+            held_at = started
+    if answer_delay and "stand-in-stall-after" not in opts:
+        time.sleep(answer_delay)
     if "stand-in-garble" in opts:
         opts.pop("stand-in-garble")
         send(b"{not json\n")
@@ -319,6 +340,13 @@ while True:
         elif not cmd[2] and paused_at is not None:
             paused_for += time.monotonic() - paused_at
             paused_at = None
+    if cmd[:2] == ["get_property", "audio-codec-name"] and "data" in reply:
+        decoder_read = True
+    if opening and cmd[:2] == ["get_property", "time-pos"] and "data" in reply:
+        opening = False   # the file plays on from the position shown
+        if held_at is not None:
+            paused_for += time.monotonic() - held_at
+            held_at = None
     send(json.dumps(reply).encode() + b"\n")
 '''
 
@@ -402,10 +430,13 @@ def main():
                  "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
                  "slow-open-lag": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-lag=0.5"], 30.0),
                  "slow-open-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-stop=0.05"], 30.0),
+                 "slow-open-slow-answers-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-answer-delay=0.1",
+                                                  "stand-in-stop=0.05"], 30.0),
                  "slow-open-3s-stall-stop": (["stand-in-no-pos=1", "stand-in-stall=3,0,0,3",
                                               "stand-in-stop=0.05"], 30.0),
                  "no-pos-stall": (["stand-in-no-pos=999", "stand-in-stall=3"], 30.0),
                  "drain": (["stand-in-drain=0.75"], 30.0),
+                 "slow-answers-drain": (["stand-in-drain=0.75", "stand-in-answer-delay=0.15"], 30.0),
                  "later-2.3s-stall-stop": (["stand-in-stall-after=3", "stand-in-stall=2.3",
                                             "stand-in-stop=0.05"], 30.0),
                  "drain-answered": (["stand-in-drain=0.75", "stand-in-drain-answer"], 30.0),
@@ -513,6 +544,11 @@ def main():
         expect("... but one that then stops 0.05 s into the file fails: the stall before is no playing time",
                not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
 
+        r = res["slow-open-slow-answers-stop"]
+        expect("... also when each answer takes 0.1 s (as on a busy machine), longer in all than the 0.05 s "
+               "it plays: it still shows a position before it stops",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
+
         r = res["slow-open-3s-stall-stop"]
         expect("... and one that then answers nothing for 3 s on the request that first sees a position, "
                "then stops 0.05 s in, fails (that round is in the playing time)",
@@ -526,6 +562,11 @@ def main():
         r = res["drain"]
         expect("a player that plays out the last 0.75 s without answering, and quits, passes",
                r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["slow-answers-drain"]
+        expect("... also when each answer takes 0.15 s (as on a busy machine), so the file is past "
+               "0.25 s before its sound decoder is read: the decoder is still seen",
+               r["passed"] and r["played"] < 0.75 and r.get("decoder_audio") == "flac", show(r))
 
         r = res["later-1s-stall-stop"]
         expect("a player that answers its first request, then nothing for 1 s (standing still), then stops "
