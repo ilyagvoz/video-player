@@ -109,7 +109,7 @@ run_one() {
         # (Qt 6.4 crashes drawing it offscreen: tests/CMakeLists.txt).
         tst_cloud_files|tst_open_size)
             if [[ $(uname) == Linux ]]; then
-                unset QT_QPA_PLATFORM
+                export QT_QPA_PLATFORM=xcb
                 launcher=(tests/tools/with-xvfb.sh)
             else
                 export QT_QPA_PLATFORM=offscreen

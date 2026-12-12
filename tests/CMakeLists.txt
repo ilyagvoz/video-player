@@ -122,10 +122,13 @@ function(vp_add_test name)
         # window through a renderer it couldn't make, a null pointer (Qt
         # 6.10, the installers', checks for that). There the test keeps the
         # video's renderer off (MpvVideoWidget::setNoRendererForTest()), so
-        # it runs as it does offscreen.
-        add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
+        # it runs as it does offscreen. A display of its own always (not only
+        # with VP_TEST_OWN_DISPLAY): it ran with none before, and takes no
+        # focus from the window tests beside it; and X11's platform, whatever
+        # the shell says.
+        add_test(NAME ${name} COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/with-xvfb.sh" $<TARGET_FILE:${name}>)
         set_tests_properties(${name} PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;QTEST_FUNCTION_TIMEOUT=60000"
             TIMEOUT 300)
     else()
         add_test(NAME ${name} COMMAND ${name})

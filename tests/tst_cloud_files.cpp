@@ -96,8 +96,11 @@ private slots:
         QTest::qWait(600);
         QVERIFY(title().contains(QStringLiteral("Downloading")));
         QCOMPARE(loaded.count(), 0);
-        // Space meanwhile doesn't leave it paused when it comes.
+        // Space meanwhile doesn't leave it paused when it comes. (Space is
+        // the window's shortcut: it acts only once the window is active,
+        // at once offscreen, a moment later on an X display.)
         m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
         QTest::keyClick(m_window.get(), Qt::Key_Space);
 
         g_inCloud.clear();
