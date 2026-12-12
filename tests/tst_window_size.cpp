@@ -894,6 +894,80 @@ private slots:
         QCOMPARE(m_video->size(), closed.videoArea);
     }
 
+    // A second after a Fit the sizer checks that the window system made the
+    // video area Fit asked for, and says so in the log if not. The playlist
+    // opened or closed in that second gives the picture another part of the
+    // window by the person's hand: no mismatch to report. (Closed within the
+    // second, it was reported as the window system's: "made the video area
+    // 1599x731, not the 1299x731 asked for", when fitWithThePlaylistOpen's
+    // look at a 4K picture took long enough on a busy CI machine.)
+    void playlistToggledRightAfterAFitIsNoMismatch_data()
+    {
+        QTest::addColumn<bool>("openAtFit");
+        QTest::newRow("closed right after a Fit beside it") << true;
+        QTest::newRow("opened right after a Fit without it") << false;
+    }
+
+    void playlistToggledRightAfterAFitIsNoMismatch()
+    {
+        QFETCH(bool, openAtFit);
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
+        m_window->setPlaylistVisible(openAtFit);
+        sizing::FitResult fit;
+        STEP(fitAndSettle(fit));
+
+        m_window->setPlaylistVisible(!openAtFit);
+        // Before the check, or this proves nothing.
+        QVERIFY2(m_fittedAt.elapsed() < WindowSizer::kSettleCheckMs - 100,
+                 qPrintable(QStringLiteral("the playlist changed %1 ms after the Fit, too late")
+                                .arg(m_fittedAt.elapsed())));
+        QVERIFY(m_video->size() != fit.videoArea);
+        QTest::qWait(WindowSizer::kSettleCheckMs + 300);
+        // The window stays as Fit made it (rule 1); only the picture's part
+        // of it changed.
+        QCOMPARE(m_window->geometry(), fit.geometry);
+        QCOMPARE(m_video->width() + (openAtFit ? 0 : m_window->playlistPanel()->width()), m_window->width());
+    }
+
+    // ... and a video area that is not what Fit asked for, with the playlist
+    // as it was, is still said: here the window is made narrower right after
+    // the Fit, as a window manager's resize steps or a screen's edge would.
+    void anotherSizeRightAfterAFitIsSaid_data()
+    {
+        QTest::addColumn<bool>("panelOpen");
+        QTest::newRow("with the playlist open") << true;
+        QTest::newRow("without the playlist") << false;
+    }
+
+    void anotherSizeRightAfterAFitIsSaid()
+    {
+        QFETCH(bool, panelOpen);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
+        m_window->setPlaylistVisible(panelOpen);
+        sizing::FitResult fit;
+        STEP(fitAndSettle(fit));
+
+        const QSize other = fit.geometry.size() - QSize(40, 0);
+        const QSize area = fit.videoArea - QSize(40, 0);
+        QTest::ignoreMessage(QtWarningMsg,
+                             qPrintable(QStringLiteral("Fit: the window system made the video area %1x%2, not the "
+                                                       "%3x%4 asked for")
+                                            .arg(area.width()).arg(area.height())
+                                            .arg(fit.videoArea.width()).arg(fit.videoArea.height())));
+        m_window->resize(other);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), other, 2000);
+        QVERIFY2(m_fittedAt.elapsed() < WindowSizer::kSettleCheckMs - 100,
+                 qPrintable(QStringLiteral("the window changed %1 ms after the Fit, too late")
+                                .arg(m_fittedAt.elapsed())));
+        QCOMPARE(m_video->size(), area);
+        QTest::qWait(WindowSizer::kSettleCheckMs + 300);   // the warning, once
+    }
+
     // The automatic Fit, turned on, with the playlist open: each video gets
     // the picture's part beside the panel in its shape, as the Fit button
     // gives it.
@@ -2745,6 +2819,24 @@ private:
             checkScreenHasNoBars(fb, seamPixels);
     }
 
+    /// Presses Fit for the plain picture playing now (no bars to look for)
+    /// and waits until the window has the fitted size and the video area
+    /// the size Fit asked for. m_fittedAt starts as the Fit is made
+    /// (WindowSizer::fitted()), when the sizer's check after a Fit is set
+    /// off (WindowSizer::kSettleCheckMs).
+    void fitAndSettle(sizing::FitResult &fit)
+    {
+        QObject scope;   // ends the connection with this function
+        connect(m_window->sizer(), &WindowSizer::fitted, &scope, [this] { m_fittedAt.start(); });
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        m_window->fitWindowToVideo();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_video->size(), fit.videoArea, 5000);
+    }
+
     /// Opens `file` and waits until its picture shows.
     void play(const QString &file, QSize video)
     {
@@ -2906,6 +2998,7 @@ private:
     bool m_renderChecked = false;
     bool m_rendering = false;
     bool m_stopped = false;
+    QElapsedTimer m_fittedAt;   // fitAndSettle()
 };
 
 QTEST_MAIN(TestWindowSize)

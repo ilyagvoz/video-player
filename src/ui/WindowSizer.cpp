@@ -799,9 +799,14 @@ void WindowSizer::applyFit(bool afterStateChange)
     m_trimmedFitGeometry = trimmed ? fit.geometry : QRect();
     // The window system may make another size than asked (a window manager
     // with its own resize steps, a screen edge): then the picture may get a
-    // bar after all. Say so, for bug reports and tests.
-    QTimer::singleShot(kSettleCheckMs, this, [this, asked = fit.videoArea] {
-        if (m_lastFit.valid && m_lastFit.videoArea == asked && m_videoArea->size() != asked && isNormal())
+    // bar after all. Say so, for bug reports and tests. Only while the
+    // window has the layout this Fit sized: the playlist opened or closed
+    // since gives the picture another part of the window by the person's
+    // hand, not the window system's (closed within the second, it was said
+    // to be the window system's doing).
+    QTimer::singleShot(kSettleCheckMs, this, [this, asked = fit.videoArea, panel = m_sidePanel] {
+        if (m_lastFit.valid && m_lastFit.videoArea == asked && m_sidePanel == panel && m_videoArea->size() != asked
+            && isNormal())
             qWarning("Fit: the window system made the video area %dx%d, not the %dx%d asked for",
                      m_videoArea->width(), m_videoArea->height(), asked.width(), asked.height());
     });
