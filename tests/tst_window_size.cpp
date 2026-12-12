@@ -562,6 +562,7 @@ private slots:
 
     void cleanup()
     {
+        m_settleChecks.reset();
         m_video = nullptr;
         m_window.reset();
         m_alone.reset();
@@ -1095,20 +1096,27 @@ private slots:
         STEP(setUserGeometry());
         STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
         m_window->setPlaylistVisible(openAtFit);
+        // The playlist changes as the Fit is made, with the video area at the
+        // size Fit asked for: so always before the check, however busy the
+        // computer. (Changed once the window had settled, it came too late to
+        // prove anything in 4 of 45 runs beside a second test suite on 2
+        // processors: 0.9-1.25 s after the Fit.)
         sizing::FitResult fit;
-        STEP(fitAndSettle(fit));
-
-        m_window->setPlaylistVisible(!openAtFit);
-        // Before the check, or this proves nothing.
-        QVERIFY2(m_fittedAt.elapsed() < WindowSizer::kSettleCheckMs - 100,
-                 qPrintable(QStringLiteral("the playlist changed %1 ms after the Fit, too late")
-                                .arg(m_fittedAt.elapsed())));
-        QVERIFY(m_video->size() != fit.videoArea);
-        QTest::qWait(WindowSizer::kSettleCheckMs + 300);
+        QSize areaAtFit;
+        STEP(fitAndAtOnce(fit, [&] {
+            areaAtFit = m_video->size();
+            m_window->setPlaylistVisible(!openAtFit);
+        }));
+        QCOMPARE(areaAtFit, fit.videoArea);
         // The window stays as Fit made it (rule 1); only the picture's part
         // of it changed.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        const int panelWidth = openAtFit ? 0 : m_window->playlistPanel()->width();
+        QTRY_COMPARE_WITH_TIMEOUT(m_video->width() + panelWidth, m_window->width(), 5000);
+        QVERIFY(m_video->size() != fit.videoArea);
+        STEP(waitForSettleCheck());
         QCOMPARE(m_window->geometry(), fit.geometry);
-        QCOMPARE(m_video->width() + (openAtFit ? 0 : m_window->playlistPanel()->width()), m_window->width());
+        QCOMPARE(m_video->width() + panelWidth, m_window->width());
     }
 
     // ... and a video area that is not what Fit asked for, with the playlist
@@ -1128,23 +1136,30 @@ private slots:
         STEP(setUserGeometry());
         STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
         m_window->setPlaylistVisible(panelOpen);
+        // Made narrower as the Fit is made, so always before the check; and
+        // the test waits for the check itself, not for a time (a busy
+        // computer ran it after the test's fixed wait had ended: "Did not
+        // receive message").
         sizing::FitResult fit;
-        STEP(fitAndSettle(fit));
-
-        const QSize other = fit.geometry.size() - QSize(40, 0);
-        const QSize area = fit.videoArea - QSize(40, 0);
-        QTest::ignoreMessage(QtWarningMsg,
-                             qPrintable(QStringLiteral("Fit: the window system made the video area %1x%2, not the "
-                                                       "%3x%4 asked for")
-                                            .arg(area.width()).arg(area.height())
-                                            .arg(fit.videoArea.width()).arg(fit.videoArea.height())));
-        m_window->resize(other);
+        QSize areaAtFit;
+        QSize other;
+        QSize area;
+        STEP(fitAndAtOnce(fit, [&] {
+            const sizing::FitResult made = m_window->sizer()->lastFit();
+            areaAtFit = m_video->size();
+            other = made.geometry.size() - QSize(40, 0);
+            area = made.videoArea - QSize(40, 0);
+            QTest::ignoreMessage(QtWarningMsg,
+                                 qPrintable(QStringLiteral("Fit: the window system made the video area %1x%2, not "
+                                                           "the %3x%4 asked for")
+                                                .arg(area.width()).arg(area.height())
+                                                .arg(made.videoArea.width()).arg(made.videoArea.height())));
+            m_window->resize(other);
+        }));
+        QCOMPARE(areaAtFit, fit.videoArea);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), other, 2000);
-        QVERIFY2(m_fittedAt.elapsed() < WindowSizer::kSettleCheckMs - 100,
-                 qPrintable(QStringLiteral("the window changed %1 ms after the Fit, too late")
-                                .arg(m_fittedAt.elapsed())));
-        QCOMPARE(m_video->size(), area);
-        QTest::qWait(WindowSizer::kSettleCheckMs + 300);   // the warning, once
+        QTRY_COMPARE_WITH_TIMEOUT(m_video->size(), area, 2000);
+        STEP(waitForSettleCheck());   // the warning, once
     }
 
     // The automatic Fit, turned on, with the playlist open: each video gets
@@ -3122,21 +3137,39 @@ private:
     }
 
     /// Presses Fit for the plain picture playing now (no bars to look for)
-    /// and waits until the window has the fitted size and the video area
-    /// the size Fit asked for. m_fittedAt starts as the Fit is made
-    /// (WindowSizer::fitted()), when the sizer's check after a Fit is set
-    /// off (WindowSizer::kSettleCheckMs).
-    void fitAndSettle(sizing::FitResult &fit)
+    /// and runs `then` as the Fit is made: from WindowSizer::fitted(), right
+    /// after the sizer's check a second later is set off
+    /// (WindowSizer::kSettleCheckMs), before this process can run anything
+    /// else. So `then` always acts before that check, however busy the
+    /// computer: a test that first waited for the window to settle came too
+    /// late now and then (0.9-1.25 s on a loaded machine).
+    void fitAndAtOnce(sizing::FitResult &fit, const std::function<void()> &then)
     {
+        m_settleChecks = std::make_unique<QSignalSpy>(m_window->sizer(), &WindowSizer::settleChecked);
         QObject scope;   // ends the connection with this function
-        connect(m_window->sizer(), &WindowSizer::fitted, &scope, [this] { m_fittedAt.start(); });
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        bool done = false;
+        connect(m_window->sizer(), &WindowSizer::fitted, &scope, [&] {
+            if (done)
+                return;
+            done = true;
+            QCOMPARE(m_settleChecks->count(), 0);
+            then();
+        });
         m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(done, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
         fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
-        QTRY_COMPARE_WITH_TIMEOUT(m_video->size(), fit.videoArea, 5000);
+    }
+
+    /// Waits until the sizer's check after the Fit of fitAndAtOnce() has run
+    /// (WindowSizer::settleChecked()): its timer may fire well after its
+    /// second when the computer is busy.
+    void waitForSettleCheck()
+    {
+        QVERIFY(m_settleChecks);
+        QTRY_VERIFY_WITH_TIMEOUT(m_settleChecks->count() > 0, 10000);
+        QTest::qWait(50);   // nothing more comes of that one Fit
+        QCOMPARE(m_settleChecks->count(), 1);
     }
 
     /// Opens `file` and waits until its picture shows.
@@ -3300,7 +3333,7 @@ private:
     bool m_renderChecked = false;
     bool m_rendering = false;
     bool m_stopped = false;
-    QElapsedTimer m_fittedAt;   // fitAndSettle()
+    std::unique_ptr<QSignalSpy> m_settleChecks;   // fitAndAtOnce()
 };
 
 QTEST_MAIN(TestWindowSize)

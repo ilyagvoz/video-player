@@ -946,6 +946,7 @@ void WindowSizer::applyFit(bool afterStateChange)
             && isNormal())
             qWarning("Fit: the window system made the video area %dx%d, not the %dx%d asked for",
                      m_videoArea->width(), m_videoArea->height(), asked.width(), asked.height());
+        emit settleChecked();
     });
     // Rule 4: the fitted size is the one remembered. (The move and resize
     // that follow save the window's actual geometry again.)
