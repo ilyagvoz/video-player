@@ -49,16 +49,15 @@ namespace windows {
 /// GetFileAttributesW()'s bits that matter here, as winnt.h defines them
 /// (CloudFiles.cpp checks them against it on Windows).
 constexpr quint32 kAttributeDirectory = 0x10;
-constexpr quint32 kAttributeOffline = 0x1000;
 constexpr quint32 kAttributeRecallOnOpen = 0x40000;
 constexpr quint32 kAttributeRecallOnDataAccess = 0x400000;
 
 /// A file with these attributes has its contents elsewhere, and reading it
 /// fetches them first: RECALL_ON_DATA_ACCESS (OneDrive's "online-only",
-/// and every cloud files placeholder that isn't here), RECALL_ON_OPEN, or
-/// OFFLINE (OneDrive of Windows 8.1, and storage that moves files to tape or
-/// the cloud). Never a folder: a OneDrive folder whose list isn't here yet
-/// is RECALL_ON_OPEN, and listing it fetches the names alone.
+/// and every cloud files placeholder that isn't all here) or RECALL_ON_OPEN.
+/// Windows takes them away once the file is here. Never a folder: a
+/// OneDrive folder whose list isn't here yet is RECALL_ON_OPEN, and listing
+/// it fetches the names alone.
 bool attributesSayCloudOnly(quint32 attributes);
 
 /// The question isCloudOnly() puts to Windows: the attributes of

@@ -19,7 +19,6 @@
 #include <string>
 
 static_assert(cloudfiles::windows::kAttributeDirectory == FILE_ATTRIBUTE_DIRECTORY);
-static_assert(cloudfiles::windows::kAttributeOffline == FILE_ATTRIBUTE_OFFLINE);
 static_assert(cloudfiles::windows::kAttributeRecallOnOpen == FILE_ATTRIBUTE_RECALL_ON_OPEN);
 static_assert(cloudfiles::windows::kAttributeRecallOnDataAccess == FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
 #endif
@@ -70,7 +69,10 @@ namespace windows {
 
 bool attributesSayCloudOnly(quint32 attributes)
 {
-    constexpr quint32 elsewhere = kAttributeRecallOnDataAccess | kAttributeRecallOnOpen | kAttributeOffline;
+    // Not OFFLINE alone (OneDrive of Windows 8.1, and storage that moves
+    // files to tape): nothing tells that such a file is here once read, so
+    // its wait might never end.
+    constexpr quint32 elsewhere = kAttributeRecallOnDataAccess | kAttributeRecallOnOpen;
     return (attributes & kAttributeDirectory) == 0 && (attributes & elsewhere) != 0;
 }
 

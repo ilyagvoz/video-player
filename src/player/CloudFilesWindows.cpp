@@ -44,12 +44,31 @@ struct Fetch
     std::mutex mutex;
     QString error;         // why it couldn't be read (mutex)
 
-    void fail(DWORD code)
+    void fail(const QString &why)
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        error = qt_error_string(int(code));
-        if (error.isEmpty())
-            error = QStringLiteral("error %1").arg(code);
+        error = why;
+    }
+
+    /// Windows' words for error `code`.
+    void fail(DWORD code)
+    {
+        wchar_t *text = nullptr;
+        const DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM
+                                           | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                       nullptr, code, 0, reinterpret_cast<wchar_t *>(&text), 0, nullptr);
+        QString why = n && text ? QString::fromWCharArray(text, int(n)).trimmed() : QString();
+        if (text)
+            LocalFree(text);
+        if (why.endsWith(QLatin1Char('.')))
+            why.chop(1);
+        fail(why.isEmpty() ? QStringLiteral("error %1").arg(code) : why);
+    }
+
+    bool stillInCloud() const
+    {
+        const DWORD attributes = GetFileAttributesW(name.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES && windows::attributesSayCloudOnly(attributes);
     }
 };
 
@@ -75,13 +94,20 @@ DWORD WINAPI readThrough(void *arg)
                 fetch.fail(code);
             break;
         }
-        if (got == 0)
-            break;   // the end
+        if (got == 0) {
+            // All of it was read. Windows takes the mark away once it is
+            // all here: if it is still there a moment later, the window
+            // would wait for ever, so this is a download that failed.
+            for (int look = 0; look < 20 && fetch.stillInCloud() && !fetch.stop; ++look)
+                Sleep(100);
+            if (fetch.stillInCloud() && !fetch.stop)
+                fetch.fail(QStringLiteral("Windows still marks it as only in the cloud"));
+            break;
+        }
         fetch.read += got;
         // All of it may have come with this read: then the rest needn't be
         // read from the disk.
-        const DWORD attributes = GetFileAttributesW(fetch.name.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES && !windows::attributesSayCloudOnly(attributes))
+        if (!fetch.stillInCloud())
             break;
     }
     CloseHandle(file);

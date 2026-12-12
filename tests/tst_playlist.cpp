@@ -2,6 +2,7 @@
 #include "Skip.h"
 
 #include "player/CloudFiles.h"
+#include "player/WindowsPaths.h"
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -2103,7 +2104,9 @@ private slots:
         QVERIFY(attributesSayCloudOnly(onlineOnly));
         QVERIFY(attributesSayCloudOnly(kAttributeRecallOnDataAccess | archive));
         QVERIFY(attributesSayCloudOnly(kAttributeRecallOnOpen | archive));
-        QVERIFY(attributesSayCloudOnly(kAttributeOffline | archive));
+        // Offline alone (Windows 8.1's OneDrive, tape storage): nothing would
+        // tell when it is here, so it is read as before.
+        QVERIFY(!attributesSayCloudOnly(0x1000 | archive));
         QVERIFY(!attributesSayCloudOnly(hereSynced));
         QVERIFY(!attributesSayCloudOnly(alwaysKept));
         QVERIFY(!attributesSayCloudOnly(archive));
@@ -2161,30 +2164,36 @@ private slots:
         QCOMPARE(serviceName(QStringLiteral("C:/Users/me/OneDrive/a.mp4"), QStringList()), QString());
 
 #ifdef Q_OS_WIN
-        // On Windows, the real check: a file marked offline (as OneDrive
-        // marks its online-only files) counts as in the cloud, and the
-        // folder reader leaves that .MOD unread, and so out.
+        // On Windows, the real question: a file's own attributes, asked by
+        // the long-path form of a path too long for plain names. (Windows
+        // sets the recall attributes itself: no test can make a file
+        // online-only.) A file that is here counts as here, and the folder
+        // reader reads it.
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
-        const QDir dir(tmp.path());
-        const QByteArray pack = QByteArray::fromRawData("\x00\x00\x01\xBA\x44\x00\x04\x00", 8);
-        for (const char *name : {"MOV001.MOD", "MOV002.MOD"}) {
-            QFile f(dir.absoluteFilePath(QLatin1String(name)));
+        const QString folder = tmp.path() + QLatin1Char('/') + QString(120, QLatin1Char('a')) + QLatin1Char('/')
+                               + QString(120, QLatin1Char('b'));
+        QVERIFY(QDir().mkpath(folder));
+        const QString file = folder + QStringLiteral("/MOV001.MOD"), other = folder + QStringLiteral("/MOV002.MOD");
+        for (const QString &one : {file, other}) {
+            QFile f(one);
             QVERIFY(f.open(QIODevice::WriteOnly));
-            f.write(pack);
+            f.write(QByteArray::fromRawData("\x00\x00\x01\xBA\x44\x00\x04\x00", 8));
         }
-        const QString here = dir.absoluteFilePath("MOV001.MOD"), away = dir.absoluteFilePath("MOV002.MOD");
-        QCOMPARE(media::videosBeside(here), (QStringList{here, away}));
-        QVERIFY(!cloudfiles::isCloudOnly(here));
-        const std::wstring awayName = QDir::toNativeSeparators(away).toStdWString();
-        QVERIFY(SetFileAttributesW(awayName.c_str(), FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_OFFLINE));
-        const auto back = qScopeGuard([&] { SetFileAttributesW(awayName.c_str(), FILE_ATTRIBUTE_NORMAL); });
-        if ((GetFileAttributesW(awayName.c_str()) & FILE_ATTRIBUTE_OFFLINE) == 0)
-            QSKIP("This system doesn't keep the offline attribute (Wine)");
-        QVERIFY(cloudfiles::isCloudOnly(away));
-        QVERIFY(!cloudfiles::isCloudOnly(here));
-        QVERIFY(!cloudfiles::isCloudOnly(tmp.path()));
-        QCOMPARE(media::videosBeside(here), QStringList{here});
+        QString native = file;
+        native.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        native = windowspaths::longPathForm(native);
+        QVERIFY(native.startsWith(QLatin1String("\\\\?\\")));
+        const std::wstring name = native.toStdWString();
+        QVERIFY(SetFileAttributesW(name.c_str(), FILE_ATTRIBUTE_NOT_CONTENT_INDEXED));
+        const std::optional<quint32> attributes = systemAttributes(native);
+        QVERIFY(attributes);
+        QVERIFY(*attributes & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+        QVERIFY(!(*attributes & FILE_ATTRIBUTE_DIRECTORY));
+        QVERIFY(!systemAttributes(native + QStringLiteral(".gone")));
+        QVERIFY(!cloudfiles::isCloudOnly(file));
+        QVERIFY(!cloudfiles::isCloudOnly(folder));
+        QCOMPARE(media::videosBeside(file), (QStringList{file, other}));
 #endif
     }
 

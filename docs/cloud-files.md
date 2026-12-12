@@ -24,7 +24,8 @@ from tracker music), so OneDrive fetched them all.
   On Windows (`cloudfiles::windows::isCloudOnly()`): a file, not a folder,
   on one of the computer's own drives whose attributes
   (`GetFileAttributesW()`, which reads the folder's record, not the file)
-  include `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN` or `OFFLINE`. Network
+  include `RECALL_ON_DATA_ACCESS` or `RECALL_ON_OPEN` (`OFFLINE` alone
+  doesn't count: nothing would tell when such a file is here). Network
   paths (`\\server\share`, mapped drive letters) are never asked, as a share
   that doesn't answer would hold up the window.
 - **Downloading** (`cloudfiles::Download`, `CloudFiles.mm`): the app asks
@@ -39,7 +40,9 @@ from tracker music), so OneDrive fetched them all.
   online.
   On Windows (`CloudFilesWindows.cpp`) a thread of its own reads the file
   through, which is what has Windows fetch it, and stops as soon as the file
-  is no longer only in the cloud. Its progress is the space the file takes
+  is no longer only in the cloud (if Windows still marks it so a moment
+  after all of it was read, that is reported as a download that failed).
+  Its progress is the space the file takes
   on the disk (`GetCompressedFileSizeW()`: a placeholder is a sparse file
   that fills as its data comes), "Downloading <name> from OneDrive" for a
   file in the person's OneDrive folders (`%OneDrive%`). Picking another file
@@ -56,8 +59,9 @@ from tracker music), so OneDrive fetched them all.
 
 `tst_playlist`'s `windowsCloudOnlyFiles` drives the Windows check with a
 stand-in for Windows (attributes as OneDrive sets them, network paths,
-long paths), on every system; on Windows it also marks a real file
-`OFFLINE` and checks that the folder reader leaves that `.MOD` unread.
+long paths), on every system; on Windows it also reads a real file's
+attributes by its long-path form. Windows sets the recall attributes
+itself, so no test here can make a real online-only file.
 `tst_cloud_files` fakes the cloud (`cloudfiles::setForTest()`): the card and
 its progress, playing once here, failing, and picking another file
 meanwhile. `tst_player`'s `aStalledFileDoesNotHoldTheNext` checks the header
