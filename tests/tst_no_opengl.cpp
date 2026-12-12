@@ -33,6 +33,7 @@
 
 namespace {
 const QString kClip = QStringLiteral(VP_TEST_DATA_DIR "/chirp_30s.mp4");   // a picture and sound
+const QString kTone = QStringLiteral(VP_TEST_DATA_DIR "/tone.flac");       // sound alone
 } // namespace
 
 class TestNoOpenGL : public QObject
@@ -93,6 +94,65 @@ private slots:
         QCOMPARE(m_window->playlist()->count(), 1);   // not held
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         expectNoPictureCard();
+    }
+
+    // Qt may start OpenGL on a later try after all, once the widget has
+    // said there is no picture (or mpv takes a new context after refusing
+    // one): the widget then says ready(). Video comes back on, for the
+    // file playing then too, and the card no longer says it can't be
+    // shown. Before, video stayed off (vid=no) until the app restarted.
+    void aPictureAfterAllTurnsVideoBackOn()
+    {
+        makeWindow();
+        QSignalSpy failed(video(), &MpvVideoWidget::failed);
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        m_window->show();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        m_window->openFiles({kClip, kTone});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kClip);
+        expectNoPictureCard();
+        QVERIFY(!m_window->player()->videoSize().isValid());   // video off
+
+        // A stand-in for the picture Qt now has: there is still no OpenGL
+        // here, so mpv draws nowhere (vo=null), but decodes the video as it
+        // would for the screen. Then the word Qt's late success brings.
+        m_window->player()->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        emit video()->ready();
+
+        // The film playing now has its video again: a picture, no card.
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 5000);
+        auto *text = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        QVERIFY(text);
+        QTRY_VERIFY2_WITH_TIMEOUT(!text->isVisibleTo(m_window.get()), qPrintable(text->text()), 5000);
+
+        // A file of sound alone is that again, not "can't be shown".
+        m_window->playRow(1);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kTone);
+        QTRY_VERIFY2_WITH_TIMEOUT(text->isVisibleTo(m_window.get()) && text->text() == QStringLiteral("Audio"),
+                                  qPrintable(text->text()), 5000);
+        QCOMPARE(failed.count(), 1);
+    }
+
+    // The same while a file of sound alone plays: nothing about it changes,
+    // so the card must be put right by the word itself, at once.
+    void aPictureAfterAllPutsTheCardRightAtOnce()
+    {
+        makeWindow();
+        QSignalSpy failed(video(), &MpvVideoWidget::failed);
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        m_window->show();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        m_window->openFiles({kTone});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        expectNoPictureCard();
+
+        emit video()->ready();
+        auto *text = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        QVERIFY(text);
+        QVERIFY(text->isVisibleTo(m_window.get()));
+        QCOMPARE(text->text(), QStringLiteral("Audio"));   // not a moment later: now
     }
 
     // The widget alone: Qt tries to start OpenGL on a resize to a real
