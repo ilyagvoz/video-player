@@ -23,7 +23,13 @@ as the app's --mpv-option, make it misbehave:
   is killed at the clip's time limit.
 - stand-in-stop=SECONDS: plays that much of the file, reports its end
   (mpv's end-file, "eof") and quits with exit code 0. Must fail: it played
-  too little.
+  too little. (Played on its own, after the other cases: see main.)
+- stand-in-stall=1 with stand-in-stop=0.4: answers its first request (the
+  first position) only after 1 s, then plays 0.4 s and reports the end.
+  Must fail: the playing time starts at that answer, not at the request.
+  (From the request, the stuck second counted as playing and it passed; so,
+  now and then, did the plain 0.4 s stop on a busy machine, whose first
+  answer came up to 0.4 s late.)
 - stand-in-garble: answers with a line that isn't JSON, then plays on.
   Must fail, and say that the watch was lost, not that the file played
   too little.
@@ -286,7 +292,7 @@ def main():
         cases = {"plays": ([], 30.0),
                  "stall": (["stand-in-stall=11"], 30.0),
                  "hang": (["stand-in-hang"], 4.0),
-                 "stop": (["stand-in-stop=0.4"], 30.0),
+                 "slow-first-answer-stop": (["stand-in-stall=1", "stand-in-stop=0.4"], 30.0),
                  "stall-stop": (["stand-in-stall=11", "stand-in-stop=0.05"], 30.0),
                  "6s-stall-stop": (["stand-in-stall=6", "stand-in-stop=0.05"], 30.0),
                  "4.9s-stall-stop": (["stand-in-stall=4.9", "stand-in-stop=0.05"], 30.0),
@@ -308,6 +314,16 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
         res = {name: run.result() for name, run in runs.items()}
+        # The plain early stop plays on its own, afterwards, as the format
+        # check plays every clip: one watch at a time in its process. Its
+        # margin, 0.35 s against the 75% bar, is what a late look at the
+        # closed connection eats into, and it can't be told from a player
+        # that plays out its queue without answering (the drain case). In
+        # the batch, among 19 watches and the start of 19 stand-ins, on 2
+        # cores with 4 CPU hogs and 12 self-tests at once, that look came
+        # up to 0.37 s late, and the case passed once in 120 runs; on its
+        # own after the batch, at most 0.04 s in 360.
+        res["stop"] = play("stop", ["stand-in-stop=0.4"])
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
@@ -326,6 +342,12 @@ def main():
         expect("a player that stops after 0.4 s of a 1 s file, and says it ended, fails",
                not r["passed"] and any("ended too soon" in p or "played only" in p for p in r["problems"]),
                show(r))
+
+        r = res["slow-first-answer-stop"]
+        expect("... and so does one whose first answer, the first position, takes 1 s "
+               "(the playing time starts at that answer, not at the request)",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("first_answer", 0) >= 0.9, show(r))
 
         r = res["stall-stop"]
         expect("a player that answers nothing for 11 s, then stops 0.05 s into a 1 s file "

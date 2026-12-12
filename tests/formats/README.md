@@ -47,7 +47,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
      (81–98% of every sample clip, also on a busy machine). An
      **audio-only** file passes that way too, or when mpv reported
      the end of the file after at least that much playing time (real time
-     from the first position seen until the app quit). Its position alone
+     from the answer that first gave a position until the app quit; a first
+     answer slower than 0.1 s is stuck time, not playing, so it counts from
+     0.1 s before that answer). Its position alone
      can stop short: mpv reports the end while the last audio is still
      queued and plays it out before the app quits (most of a 1 s WavPack
      clip, whose blocks are 0.5 s long). mpv's end report alone is not
