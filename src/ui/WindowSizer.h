@@ -213,6 +213,11 @@ public:
 signals:
     /// A Fit was applied: the window now has lastFit().geometry.
     void fitted();
+    /// The check after a Fit (kSettleCheckMs) has run, whatever it found.
+    /// Its timer may fire late on a busy computer (half a second and more
+    /// seen beside a second test suite on 2 processors): tests wait for this
+    /// rather than for a time.
+    void settleChecked();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
