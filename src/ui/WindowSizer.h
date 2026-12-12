@@ -50,6 +50,16 @@ class QWidget;
 /// a while to get there (macOS animates full screen). Until the system
 /// reports the state, or kStateChangeTimeoutMs passes, the change counts as
 /// unconfirmed: the window's geometry is not saved, and a Fit waits.
+///
+/// Frames: the system may report the state before the window has the
+/// frame of that state. Leaving maximised, an X11 window manager (openbox)
+/// reports normal first, and gives back the side and bottom borders it
+/// leaves off a maximised window only with the window's normal geometry,
+/// which came 0.1 s later on a busy computer. Until then the window still
+/// reads as having the maximised frame. A Fit right after leaving
+/// maximised or full screen waits for a normal window's frame (for at most
+/// kFrameWaitMs), and otherwise uses the frame the window had when it was
+/// last normal.
 class WindowSizer : public QObject
 {
     Q_OBJECT
@@ -89,6 +99,18 @@ public:
 #else
     static constexpr int kStateChangeTimeoutMs = 300;
 #endif
+    /// After leaving maximised or full screen, how long a Fit waits for the
+    /// window manager to give the window a normal window's frame, when it
+    /// still has the frame of the state it left (openbox: no side or bottom
+    /// border on a maximised window). openbox gives it back together with
+    /// the window's normal geometry, right after reporting the state, or up
+    /// to about 0.1 s later when the computer is busy (0.12 s seen under
+    /// Xvfb while a 4K video started). Past this, the Fit uses the frame the
+    /// window had when it was last normal, which is the one the window
+    /// manager gives back. Short, so a Fit never waits long, and well before
+    /// the check after a monitor change (kScreenSettleMs) and the check after
+    /// a Fit (kVerifyDelayMs).
+    static constexpr int kFrameWaitMs = 200;
 
     /// Rule 3, before the window is first shown: sets its geometry to the
     /// remembered one (or the default size, centred on the primary screen).
@@ -115,8 +137,11 @@ public:
     /// The Fit button's trim of black bars in the picture.
     PictureTrim *trim() const { return m_trim; }
     /// True while a Fit waits for the window to leave full screen or
-    /// maximised.
+    /// maximised, and then for the frame of a normal window (kFrameWaitMs).
     bool fitPending() const { return m_fitPending; }
+    /// True while a Fit after leaving full screen or maximised waits for the
+    /// window manager to give the window a normal window's frame.
+    bool fitWaitsForFrame() const { return m_frameTimer.isActive(); }
 
     /// Fit each video by itself as it starts (not an audio file's cover art).
     /// - A window that already has the fitted size stays where it is.
@@ -210,6 +235,9 @@ private:
     void keepOnScreen();
     void alignSizeSteps(const QSize &client);
     QMargins measuredMargins() const;
+    bool isFrameOfStateLeft(const QMargins &frame) const;
+    bool isNormalFrame(const QMargins &live) const;
+    void onFrameMaybeBack();
     QMargins marginsForFit() const;
     QMargins chrome() const;
     QMargins fitChrome() const;
@@ -226,10 +254,19 @@ private:
     QTimer m_stateTimeout;      // ends an unconfirmed state change
     QTimer m_verifyTimer;       // checks a Fit once the platform has applied it
     QTimer m_screensTimer;      // checks the window is on a screen after the monitors change
+    QTimer m_frameTimer;        // ends a Fit's wait for a normal window's frame (kFrameWaitMs)
     QElapsedTimer m_waitingSince;   // a Fit waiting for the window to be normal
 
     QSize m_minimumWanted;      // the window's own minimum size (MainWindow's)
     QMargins m_margins;         // frame margins last measured while normal
+    // The frame the window had in the maximised or full-screen state the
+    // program has just asked it to leave, while it differs from m_margins:
+    // until the window manager gives the window another frame (or the
+    // window has kept still for kSaveDelayMs), a frame that reads as this
+    // one is that state's, not a normal window's (isFrameOfStateLeft()).
+    QMargins m_frameOfStateLeft;
+    bool m_frameOfStateLeftValid = false;
+    bool m_frameWaitOver = false;   // the Fit's wait for the frame ran out
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
     // The part that shows, in physical pixels, measured with m_hidden at
     // m_shownPixelsRatio (0: never measured).

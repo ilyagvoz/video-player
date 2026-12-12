@@ -296,3 +296,4 @@ tst_window_size fitKeyFitsToo 0.54
 tst_window_size keepSizeWithThePlaylistOpen 0.48
 tst_window_size firstStartGetsTheDefaultSize 0.35
 tst_window_size fitAtTheMinimumSizeIsRememberedAcrossRestarts 0.33
+tst_window_size automaticFitWaitsForTheNormalFrame 0.20

@@ -599,6 +599,22 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     Fit runs once that change is confirmed (above). If another file starts
     meanwhile, with a video of another size, the Fit is dropped: it was
     for the other file.
+  - The window system may report the window normal before the window has
+    a normal window's frame. openbox draws no side or bottom border on a
+    maximised window (frame 0,19,0,0 against 1,20,1,5 at 100 %), reports
+    the state first, and gives the borders back with the window's normal
+    geometry: in the same moment, or 0.05-0.12 s later on a busy computer.
+    Fitted with the maximised frame, a 4K video's window on a 1920 x 1080
+    screen was 6 px taller than the free area once its borders came back;
+    the check after a monitor change then shrank it, and the picture had a
+    thin bar (2 runs in 5 under Xvfb). So when the frame
+    still reads as that of the state left, and the window had another one
+    when it was last normal, the Fit waits for the window to move or
+    resize with another frame, for at most 0.2 s (`kFrameWaitMs`), and
+    then uses the frame it had when it was last normal: the one the window
+    manager gives back. Where a maximised window has the frame of a normal
+    one (Windows, macOS, most window managers) nothing waits. Leaving full
+    screen, a frame of none is treated the same way.
   - The fitted placement is saved at once (rule 4). After a Fit that
     followed leaving full screen or maximised, if 0.4 s later the window
     has a size the system put back (an animation finishing, a window
@@ -608,9 +624,10 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     (2 px of slack for rounding). A move, or a resize to any other size,
     even within those 0.4 s, is the user's and is kept. Also once if the
     window kept the fitted size but its frame has changed since the Fit
-    measured it: an X11 window manager (openbox) draws no side or bottom
-    border on a maximised window and may give them back only after the
-    Fit, which then left the window 1-3 px past the screen's edges.
+    measured it: a window manager that gave the borders back only after
+    the Fit's wait for them, with other borders than the window had when
+    it was last normal, which would leave the window past the screen's
+    edges.
   - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
     the window in steps of one logical pixel, which are 2 physical pixels
     there, and the window manager cuts any other size down by a pixel: a bar
