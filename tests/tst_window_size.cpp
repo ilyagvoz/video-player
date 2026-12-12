@@ -2327,7 +2327,9 @@ private slots:
         VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
 #else
         QFETCH(int, afterStateMs);
-        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+        // LateFrame needs Qt's X11 connection.
+        if (QGuiApplication::platformName() != QLatin1String("xcb")
+            || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
         QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
         turnAutoFitOnAsThePersonDid();
