@@ -29,6 +29,7 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -43,6 +44,7 @@
 #include <QPointer>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
@@ -51,6 +53,8 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSlider>
+#include <QStyle>
+#include <QStyleOptionSlider>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
@@ -78,6 +82,21 @@
 #include <utility>
 
 namespace {
+
+// The macOS style's way with a slider: a left click sets it where it lands,
+// by the style's own sums. JumpSlider then holds the handle itself rather
+// than through QSlider; with this, that way runs on Linux too.
+class ClickSetsSliderStyle : public QProxyStyle
+{
+public:
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                  QStyleHintReturn *returnData) const override
+    {
+        if (hint == SH_Slider_AbsoluteSetButtons)
+            return Qt::LeftButton;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+};
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
 
@@ -4530,6 +4549,355 @@ private slots:
         QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
         QVERIFY(!volume->isSliderDown());
         QTRY_VERIFY2(!volume->isVisible(), "the slider kept after the drag, with no room for it");
+    }
+
+    void heldSliderLetGoWithoutARelease_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<bool>("macStyle");   // ClickSetsSliderStyle
+        for (const bool mac : {false, true}) {
+            const char *const style = mac ? ", Mac's way" : "";
+            // The release never reaches the player, and then the mouse comes
+            // back with no button held: a move over the slider, or elsewhere.
+            QTest::addRow("a move with no button%s", style) << QStringLiteral("move") << mac;
+            QTest::addRow("a move with no button, away from it%s", style) << QStringLiteral("move-away") << mac;
+            // Or the next thing is a click somewhere else.
+            QTest::addRow("a click elsewhere%s", style) << QStringLiteral("click") << mac;
+            // A window that pops up mid-drag takes the release: a modal one
+            // (the player's own window gets no mouse while it is up) or a menu.
+            QTest::addRow("a modal dialog took it%s", style) << QStringLiteral("modal") << mac;
+            QTest::addRow("a menu took it%s", style) << QStringLiteral("menu") << mac;
+        }
+    }
+
+    void heldSliderLetGoWithoutARelease()
+    {
+        // While the volume slider is held on a narrow bar, previous and next
+        // step aside (heldSliderStaysWholeOnANarrowingBar). If the system
+        // never delivers the release (the pointer let go outside the window,
+        // a dialog or menu came up and took it, the grab was broken), the
+        // slider stayed held: previous and next stayed aside until the next
+        // press on the slider itself (the review of #277). The hold has
+        // ended once the mouse is seen with its button up, or pressed
+        // anew: then the slider is let go, and the bar is as without a drag.
+        QFETCH(QString, how);
+        QFETCH(bool, macStyle);
+        ClickSetsSliderStyle clickSets;
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const int barHeight = bar->sizeHint().height();
+        const auto place = [&](int width) {
+            bar->setGeometry(0, host.height() - barHeight, width, barHeight);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setNowPlaying(QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setVolume(50);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        auto *previous = bar->findChild<QWidget *>(QStringLiteral("PreviousButton"));
+        auto *next = bar->findChild<QWidget *>(QStringLiteral("NextButton"));
+        QVERIFY(volume && previous && next);
+        if (macStyle)
+            volume->setStyle(&clickSets);
+
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = volume->mapTo(&host, QPoint(volume->width() / 2, volume->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        place(bar->essentialWidth());
+        hand.rx() += 2;
+        QTest::mouseMove(window, hand);
+        // Held at the narrowest bar: previous and next are aside.
+        QVERIFY(volume->isSliderDown());
+        QVERIFY(!previous->isVisible() && !next->isVisible());
+        const int level = volume->value();
+
+        // The mouse as the system sends it, with no button held (QTest's
+        // own moves would say the left one still is).
+        const auto moveWithNoButton = [&](const QPoint &to) {
+            QTestPrivate::qtestMouseButtons = Qt::NoButton;
+            QTest::lastMouseTimestamp += 20;
+            qt_handleMouseEvent(window, to, window->mapToGlobal(to), Qt::NoButton, Qt::NoButton, QEvent::MouseMove,
+                                Qt::NoModifier, QTest::lastMouseTimestamp);
+            QCoreApplication::processEvents();
+        };
+        QDialog dialog(&host);
+        QMenu menu(&host);
+        menu.addAction(QStringLiteral("Something"));
+        if (how == QLatin1String("move")) {
+            moveWithNoButton(hand + QPoint(6, 0));
+        } else if (how == QLatin1String("move-away")) {
+            moveWithNoButton(QPoint(host.width() / 2, 40));
+        } else if (how == QLatin1String("click")) {
+            // Qt sends the pointer's way there first, with the button up as
+            // it really is: the bar is laid out anew before the click lands.
+            QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(host.width() / 2, 40));
+        } else if (how == QLatin1String("modal")) {
+            dialog.setWindowModality(Qt::ApplicationModal);
+            dialog.setGeometry(host.geometry().topLeft().x() + 600, host.geometry().topLeft().y() + 20, 200, 100);
+            dialog.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, hand);   // blocked by the dialog: lost
+            QVERIFY2(volume->isSliderDown(), "the release reached the slider: no lost release to test");
+            dialog.close();
+            QTRY_VERIFY(!dialog.isVisible());
+            moveWithNoButton(hand + QPoint(3, 0));
+        } else if (how == QLatin1String("menu")) {
+            menu.popup(window->mapToGlobal(QPoint(100, 40)));
+            QVERIFY(QTest::qWaitForWindowExposed(&menu));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, hand);   // to the menu
+            menu.close();
+            QTRY_VERIFY(!menu.isVisible());
+            if (volume->isSliderDown())
+                moveWithNoButton(hand + QPoint(3, 0));
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY2(!volume->isSliderDown(), "still held");
+        QVERIFY2(previous->isVisible() && next->isVisible(), "previous and next still aside");
+        // The level is where the hand left it: a move with no button turns
+        // nothing.
+        QCOMPARE(volume->value(), level);
+
+        // And the slider works as before: pressed and moved, it follows.
+        place(1000);
+        QTRY_VERIFY(volume->isVisible());
+        hand = volume->mapTo(&host, QPoint(volume->width() / 4, volume->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        const int pressedAt = volume->value();
+        hand.rx() += volume->width() / 2;
+        QTest::mouseMove(window, hand);
+        QVERIFY(volume->value() > pressedAt);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!volume->isSliderDown());
+    }
+
+    void heldSeekBarDoesntFollowAMoveWithNoButton_data()
+    {
+        QTest::addColumn<bool>("macStyle");   // ClickSetsSliderStyle
+        QTest::newRow("QSlider holds it") << false;
+        QTest::newRow("Mac's way") << true;
+    }
+
+    void heldSeekBarDoesntFollowAMoveWithNoButton()
+    {
+        // The same lost release on the seek bar, which follows the pointer
+        // even with no button (for the time under it): the hand let go, and
+        // its next moves over the bar went on seeking.
+        QFETCH(bool, macStyle);
+        ClickSetsSliderStyle clickSets;
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setDuration(600);
+        bar->setSeekable(true);
+        bar->setPosition(60);
+        auto *seek = bar->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        if (macStyle)
+            seek->setStyle(&clickSets);
+        QSignalSpy seekAsked(bar, &ControlBar::seekRequested);
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = seek->mapTo(&host, QPoint(seek->width() / 4, seek->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(seek->isSliderDown());
+        hand.rx() += 30;
+        QTest::mouseMove(window, hand);
+        const int at = seek->sliderPosition();
+
+        QTestPrivate::qtestMouseButtons = Qt::NoButton;
+        const QPoint away = seek->mapTo(&host, QPoint(seek->width() * 3 / 4, seek->height() / 2));
+        QTest::lastMouseTimestamp += 20;
+        qt_handleMouseEvent(window, away, window->mapToGlobal(away), Qt::NoButton, Qt::NoButton, QEvent::MouseMove,
+                            Qt::NoModifier, QTest::lastMouseTimestamp);
+        QCoreApplication::processEvents();
+        QVERIFY2(!seek->isSliderDown(), "still held");
+        QCOMPARE(seek->sliderPosition(), at);
+        // Let go where the hand let go: one exact seek there, as a release.
+        QVERIFY(!seekAsked.isEmpty());
+        QCOMPARE(seekAsked.last().at(1).toBool(), true);
+        QVERIFY2(std::abs(seekAsked.last().first().toDouble() - at / 1000.0) < 0.01,
+                 qPrintable(QString::number(seekAsked.last().first().toDouble())));
+    }
+
+    void heldVolumeStaysWhereTheHandLeftIt_data()
+    {
+        QTest::addColumn<int>("start");
+        QTest::addColumn<bool>("macStyle");   // ClickSetsSliderStyle
+        for (const bool mac : {false, true}) {
+            for (const int start : {5, 50, 95})
+                QTest::addRow("%d %%%s", start, mac ? ", Mac's way" : "") << start << mac;
+        }
+    }
+
+    void heldVolumeStaysWhereTheHandLeftIt()
+    {
+        // The bar narrows again and again under a held volume slider (the
+        // window resized by hand, the playlist open), while the hand shakes
+        // by a pixel or two. Back where it was pressed, the hand
+        // finds the level it pressed at. Each re-measure of the slider used
+        // to round by up to a point, and the errors added up: 50 % ended at
+        // 62 % after 36 narrowings (the review of #277), at 72 % after
+        // narrowing to the smallest and widening back.
+        QFETCH(int, start);
+        QFETCH(bool, macStyle);
+        ClickSetsSliderStyle clickSets;
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        const int barHeight = bar->sizeHint().height();
+        const auto place = [&](int width) {
+            bar->setGeometry(0, host.height() - barHeight, width, barHeight);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        };
+        place(1000);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setNowPlaying(QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setVolume(start);
+        auto *volume = bar->findChild<JumpSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(volume);
+        if (macStyle)
+            volume->setStyle(&clickSets);
+        const int fullWidth = volume->width();
+
+        // Pressed on the handle itself, so the level doesn't jump.
+        QStyleOptionSlider opt;
+        opt.initFrom(volume);
+        opt.orientation = Qt::Horizontal;
+        opt.minimum = volume->minimum();
+        opt.maximum = volume->maximum();
+        opt.sliderPosition = opt.sliderValue = start;
+        const QRect handle = volume->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, volume);
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        const QPoint pressed = volume->mapTo(&host, handle.center());
+        QPoint hand = pressed;
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(volume->isSliderDown());
+        QCOMPARE(volume->value(), start);
+
+        int shake = 0;
+        int narrowest = fullWidth;
+        const auto narrowTo = [&](int width) {
+            place(width);
+            narrowest = std::min(narrowest, volume->width());
+            // A hand at rest still shakes, unevenly: a pixel right, one
+            // more, two back.
+            static constexpr int kShake[] = {1, 1, -2};
+            hand.rx() += kShake[shake++ % 3];
+            QTest::mouseMove(window, hand);
+        };
+        const auto handBack = [&](const QByteArray &where) {
+            if (hand != pressed) {
+                hand = pressed;
+                QTest::mouseMove(window, hand);
+            }
+            QVERIFY2(volume->value() == start,
+                     qPrintable(QString::fromUtf8(where) + QStringLiteral(": the hand is back, the level %1, pressed at %2")
+                                                               .arg(volume->value()).arg(start)));
+        };
+        const int essential = bar->essentialWidth();
+        for (int width = 640; width >= essential; --width)
+            narrowTo(width);
+        QVERIFY(narrowest < fullWidth);   // it was squeezed on the way
+        handBack("narrowed to the smallest");
+        for (int width = essential; width <= 640; ++width)
+            narrowTo(width);
+        handBack("widened back");
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!volume->isSliderDown());
+        QCOMPARE(volume->value(), start);
+    }
+
+    void heldUprightSliderFollowsTheHandAfterAResize()
+    {
+        // The volume pop-up's slider is upright, its maximum at the top.
+        // Changed in size while held, it goes on counting from the press
+        // (heldVolumeStaysWhereTheHandLeftIt): up is still louder.
+        QWidget host;
+        host.resize(200, 400);
+        auto *slider = new JumpSlider(Qt::Vertical, &host);
+        slider->setRange(0, 100);
+        slider->setValue(50);
+        slider->setGeometry(80, 20, 30, 300);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QStyleOptionSlider opt;
+        opt.initFrom(slider);
+        opt.orientation = Qt::Vertical;
+        opt.minimum = 0;
+        opt.maximum = 100;
+        opt.sliderPosition = opt.sliderValue = 50;
+        opt.upsideDown = true;
+        const QRect handle = slider->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, slider);
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = slider->mapTo(&host, handle.center());
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(slider->isSliderDown());
+        QCOMPARE(slider->value(), 50);
+        slider->setGeometry(80, 40, 30, 200);
+        hand.ry() -= 20;
+        QTest::mouseMove(window, hand);
+        const int up = slider->value();
+        QVERIFY2(up > 50, qPrintable(QString::number(up)));
+        hand.ry() += 40;
+        QTest::mouseMove(window, hand);
+        QVERIFY2(slider->value() < 50, qPrintable(QString::number(slider->value())));
+        hand.ry() -= 20;
+        QTest::mouseMove(window, hand);
+        QCOMPARE(slider->value(), 50);   // back where it was pressed
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!slider->isSliderDown());
+    }
+
+    void heldSliderKeepsItsHoldThroughAnotherButton_data()
+    {
+        QTest::addColumn<bool>("macStyle");   // ClickSetsSliderStyle
+        QTest::newRow("QSlider holds it") << false;
+        QTest::newRow("Mac's way") << true;
+    }
+
+    void heldSliderKeepsItsHoldThroughAnotherButton()
+    {
+        // A right click on the held slider, the left button still down: the
+        // hold goes on, and ends with the left button's release.
+        QFETCH(bool, macStyle);
+        ClickSetsSliderStyle clickSets;
+        QWidget host;
+        host.resize(400, 200);
+        auto *slider = new JumpSlider(Qt::Horizontal, &host);
+        if (macStyle)
+            slider->setStyle(&clickSets);
+        slider->setRange(0, 100);
+        slider->setValue(30);
+        slider->setGeometry(20, 80, 300, 30);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        QPoint hand = slider->mapTo(&host, QPoint(slider->width() / 2, slider->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        QVERIFY(slider->isSliderDown());
+        QTest::mousePress(window, Qt::RightButton, {}, hand);
+        QTest::mouseRelease(window, Qt::RightButton, {}, hand);
+        QVERIFY(slider->isSliderDown());
+        const int before = slider->value();
+        hand.rx() += 30;
+        QTest::mouseMove(window, hand);
+        QVERIFY2(slider->isSliderDown(), "let go by the other button");
+        QVERIFY(slider->value() > before);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        QVERIFY(!slider->isSliderDown());
     }
 
     void nowPlayingReadsAtEveryWidth()
