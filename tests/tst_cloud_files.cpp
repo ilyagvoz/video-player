@@ -91,6 +91,7 @@ private slots:
         QCOMPARE(loaded.count(), 0);
         // Space meanwhile doesn't leave it paused when it comes.
         m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
         QTest::keyClick(m_window.get(), Qt::Key_Space);
 
         g_inCloud.clear();
