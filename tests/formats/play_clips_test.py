@@ -334,6 +334,17 @@ def main():
                     f"(less {r.get('frozen')} s standing still), {r.get('after_last_position')} s after "
                     f"the last position, {r.get('left_at_last_position')} s of the file left there")
 
+        # frozen_time on its own: two stalls between two reads of the same
+        # position (it stands still over three reads, as mpv's does on
+        # audio) are two gaps, each with its own ANSWER_FLOOR; told apart
+        # by the positions' values, they were one.
+        class Ipc:
+            answered_stalls = [(1.0, 1.5), (2.0, 2.5)]
+        held = [(0.9, 0.5), (1.6, 0.5), (2.6, 0.5)]
+        got = play_clips.frozen_time(Ipc(), held, 0.0, 0.5)
+        expect("stalls between different reads of a position that stands still count as separate gaps",
+               abs(got - 0.8) < 1e-9, f"frozen {got}, expected 0.8 (2 x (0.5 - 0.1))")
+
         # Every case plays at once in this process, each app's player on a
         # socket of its own: the path came from a hash of the case's name,
         # cut to 5 digits, and two names shared one about once in 650 runs.

@@ -450,17 +450,21 @@ def frozen_time(ipc, positions, since, at):
     # really played, that stopped 0.45 s into a 1 s file, passed with the
     # 0.4 s it played taken off both stalls (and one that stopped at 0.55 s
     # still passed with ANSWER_FLOOR taken off each).
-    gaps = {}   # (position before, next position) -> their stalls' time in all
+    # A gap is known by the next position's place in `positions` (read in
+    # order), not by the positions' values: a position that stands still
+    # over several reads, as mpv's does on audio while it plays, would make
+    # two gaps look like one.
+    gaps = {}   # index of the next position -> its gap's stalls' time in all
     for asked, answered in ipc.answered_stalls:
         if asked < since:
             continue   # before the playing time (the first answer's stall)
-        after = [p for t, p in positions if t >= answered]
-        if not after:
+        nxt = next((i for i, (t, p) in enumerate(positions) if t >= answered), None)
+        if nxt is None:
             continue   # after the last position: see tail_problem
-        gap = (max((p for t, p in positions if t <= asked), default=at), after[0])
-        gaps[gap] = gaps.get(gap, 0.0) + answered - asked
-    for (before, nxt), stalled in gaps.items():
-        frozen += max(0.0, stalled - ANSWER_FLOOR - max(0.0, nxt - before))
+        gaps[nxt] = gaps.get(nxt, 0.0) + answered - asked
+    for nxt, stalled in gaps.items():
+        before = max((p for t, p in positions[:nxt]), default=at)
+        frozen += max(0.0, stalled - ANSWER_FLOOR - max(0.0, positions[nxt][1] - before))
     return frozen
 
 
@@ -815,8 +819,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             f"played only {r['played']:.2f} of {clip['duration']:.1f} s: mpv reported the end of "
             f"the file, but its player answered nothing for {r['stuck']:.1f} s in all, so the "
             "time that passed doesn't show how much played")
-    elif tail_problem(r):
-        r["problems"].append(tail_problem(r))
+    elif (tail := tail_problem(r)):
+        r["problems"].append(tail)
     elif r.get("playing_time", 0.0) < limit:
         r["problems"].append(
             f"ended too soon: mpv reported the end after at most {r.get('playing_time', 0.0):.2f} s "
