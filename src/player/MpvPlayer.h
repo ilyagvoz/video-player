@@ -425,6 +425,11 @@ private:
     /// broken frame in a file cut short): sees whether it decodes on.
     void checkDecoderAfterFallback();
     void resetSeeking();
+    /// mpv's time, `v` seconds (its time-pos): position() and positionChanged().
+    void applyTimePos(double v);
+    /// mpv said the time is gone before it said the file ended: now it is
+    /// (handlePropertyChange()).
+    void forgetTimeAfterEnd();
     // The wait of seekTo() for a raw Motion JPEG file's first picture ends:
     // it is shown (`shown`), or it took too long. A seek that waited goes.
     void endFirstPictureWait(bool shown);
@@ -497,6 +502,8 @@ private:
     bool m_holdAtEnd = false;
     double m_duration = 0.0;
     double m_position = 0.0;   // mpv's time-pos
+    // mpv said the time is gone before it said the file ended (handlePropertyChange()).
+    bool m_timeGoneBeforeEnd = false;
 
     // Seek pacing (seekTo()).
     bool m_seeking = false;          // a seek was sent and hasn't finished

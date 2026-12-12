@@ -526,11 +526,11 @@ if(VP_UI_TESTS)
     endforeach()
 
     # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
-    # and tst_window_size's (Fit still looking for bars when the person
-    # resizes): the C library's file calls defined in the test program
-    # itself, which Qt's and mpv's calls reach only if the program exports
-    # them (Linux).
-    foreach(name tst_big_folder tst_window_size)
+    # tst_window_size's (Fit still looking for bars when the person
+    # resizes) and tst_window's (a film's file slow to close as it ends):
+    # the C library's file calls defined in the test program itself, which
+    # Qt's and mpv's calls reach only if the program exports them (Linux).
+    foreach(name tst_big_folder tst_window_size tst_window)
         target_sources(${name} PRIVATE SlowDrive.cpp)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_target_properties(${name} PROPERTIES ENABLE_EXPORTS ON)
