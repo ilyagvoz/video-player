@@ -346,6 +346,17 @@ QLabel#EmptyHintText {
     background: transparent;
 }
 
+QProgressBar#EmptyProgress {
+    background: #2A2D33;
+    border: none;
+    border-radius: 2px;
+}
+
+QProgressBar#EmptyProgress::chunk {
+    background: #FF8A3D;
+    border-radius: 2px;
+}
+
 QPushButton#EmptyOpenButton {
     color: #ECECEC;
     background: #1F222A;

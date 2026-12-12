@@ -37,5 +37,6 @@ inline constexpr const char kFailedFileName[] = "look:failed";
 inline constexpr const char kFileSizeName[] = "look:size";
 inline constexpr const char kGoneFilesName[] = "look:gone";
 inline constexpr const char kStreamRouteName[] = "look:route";
+inline constexpr const char kPictureSizeName[] = "look:picture";
 
 } // namespace disklooks

@@ -14,6 +14,10 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 build=${BUILD:-build}
+# The CMake that scripts/local/build-macos.sh installs (deps/venv), and on
+# a Mac Homebrew's Ninja: neither need be on the PATH of the shell this runs in.
+[[ -x deps/venv/bin/cmake ]] && PATH="$PWD/deps/venv/bin:$PATH"
+[[ $(uname) == Darwin && -d /opt/homebrew/bin ]] && PATH="$PATH:/opt/homebrew/bin"
 
 full=0
 only=()
@@ -25,7 +29,8 @@ for arg in "$@"; do
     esac
 done
 
-lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_single_instance tst_startup_trace)
+lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_single_instance tst_startup_trace
+      tst_cloud_files tst_open_size)
 
 if [[ ! -f $build/CMakeCache.txt ]]; then
     options=(-G Ninja -DCMAKE_BUILD_TYPE=Debug -DVP_UI_TESTS=ON)
@@ -35,14 +40,53 @@ if [[ ! -f $build/CMakeCache.txt ]]; then
     cmake -S . -B "$build" "${options[@]}"
 fi
 
+# On a Mac the tests that open windows drive the real mouse and keyboard:
+# a notice says so on screen while they run (scripts/local/hands-off.swift).
+# It never takes the focus or a click, and goes when this script does.
+hands_off_pid=
+hands_off() {
+    [[ $(uname) == Darwin ]] || return 0
+    local tool="$build/hands-off"
+    if [[ ! -x $tool || scripts/local/hands-off.swift -nt $tool ]]; then
+        swiftc -O -o "$tool" scripts/local/hands-off.swift 2>/dev/null || return 0
+    fi
+    "$tool" "Video Player's tests are using the mouse and keyboard: please don't touch them until this note goes" &
+    hands_off_pid=$!
+}
+hands_on() {
+    [[ -n $hands_off_pid ]] && kill "$hands_off_pid" 2>/dev/null
+    hands_off_pid=
+    return 0
+}
+trap hands_on EXIT
+
 if ((full)); then
     cmake --build "$build"
     if [[ $(uname) == Linux ]]; then
         VP_REQUIRE_PIXELS=1 ctest --test-dir "$build" --output-on-failure -j 12
-    else
-        ctest --test-dir "$build" --output-on-failure   # real windows: one at a time
+        exit
     fi
-    exit
+    # The tests with no window first, side by side; then those with real
+    # windows, one at a time, in one block under the notice. (A test with
+    # no window runs offscreen: tests/CMakeLists.txt sets QT_QPA_PLATFORM.)
+    windowed=$(ctest --test-dir "$build" --show-only=json-v1 | python3 -I -c '
+import json, re, sys
+names = []
+for t in json.load(sys.stdin)["tests"]:
+    env = [v for p in t.get("properties", []) if p["name"] == "ENVIRONMENT" for v in p["value"]]
+    if "QT_QPA_PLATFORM=offscreen" not in env:
+        names.append(re.escape(t["name"]))
+print("^(" + "|".join(names) + ")$" if names else "")')
+    status=0
+    if [[ -n $windowed ]]; then
+        ctest --test-dir "$build" --output-on-failure -j 8 -E "$windowed" || status=1
+        hands_off
+        ctest --test-dir "$build" --output-on-failure -R "$windowed" || status=1
+        hands_on
+    else
+        ctest --test-dir "$build" --output-on-failure -j 8 || status=1
+    fi
+    exit $status
 fi
 
 # Only what runs: the rest of the programs take most of the build's time.
@@ -58,12 +102,18 @@ ctest --test-dir "$build" --output-on-failure --no-tests=error -j 4 -R "^($patte
 # Each goes on after another's failure, so one run names them all.
 failed=()
 for t in ${only[@]+"${only[@]}"}; do
+    case ${t%%:*} in
+        tst_player|tst_keep_awake|tst_cloud_files|tst_open_size) ;;
+        *) hands_off; break ;;
+    esac
+done
+for t in ${only[@]+"${only[@]}"}; do
     name=${t%%:*}
     run=("$build/bin/$name")
     [[ $t == *:* ]] && run+=("${t#*:}")
     launcher=()
     case $name in
-        tst_player|tst_keep_awake) export QT_QPA_PLATFORM=offscreen ;;
+        tst_player|tst_keep_awake|tst_cloud_files|tst_open_size) export QT_QPA_PLATFORM=offscreen ;;
         *)  unset QT_QPA_PLATFORM
             [[ $(uname) == Linux ]] && launcher=(tests/tools/with-xvfb.sh) ;;
     esac

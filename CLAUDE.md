@@ -24,7 +24,7 @@ What to name for the area:
 | Changed | Tests |
 |---|---|
 | `src/playlist` | `tst_playlist` (in lite already), `tst_big_folder`, `tst_odd_names`, `tst_shipped` |
-| `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace` (in lite already) |
+| `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace`, `tst_cloud_files`, `tst_open_size` (the last three in lite already) |
 | `src/ui/WindowSizer`, `src/sizing` | `tst_window_size`, `tst_screens`, `tst_shipped` |
 | `src/ui/MainWindow`, keys, playlist panel | `tst_window`, `tst_access` (name functions where you can) |
 | `src/main.cpp`, `src/ui/ExternalOpen` | `tst_launch`, `tst_open_files`, `tst_shipped` |
@@ -36,7 +36,35 @@ What to name for the area:
   build plain `main` in another worktree and run that one function there; on
   Windows, if it fails there too, add it to `tests/known-failures-windows.txt`.
 - On the owner's own computer, warn before a run that opens windows (anything
-  but plain lite): mouse and keyboard must be left alone.
+  but plain lite): mouse and keyboard must be left alone. On a Mac `test.sh`
+  runs the tests that open windows last, in one block, with a red note on
+  screen saying so (`scripts/local/hands-off.swift`, which never takes the
+  focus: a window that did would leave every later test window inactive).
+- Window logic can often be tested with no window on screen
+  (`QT_QPA_PLATFORM=offscreen`), as `tst_cloud_files` and `tst_open_size`
+  do: put files in the list with `playlist()->insert()` and `playRow()`
+  (`openFiles()` waits for a picture that never comes offscreen), and stand
+  in for what can't be had there with the `setForTest()` seams
+  (`cloudfiles`, `videoprobe`).
+
+# On a Mac
+
+- `scripts/local/build-macos.sh` installs CMake in `deps/venv/bin`; Ninja is
+  Homebrew's (`/opt/homebrew/bin`). `test.sh` finds both itself; other
+  commands need them on the `PATH`.
+- Apple Silicon only (arm64): no Intel build, no Rosetta run.
+- The build folder's app is `com.videoplayer.app.dev`; only the `.dmg`'s is
+  `com.videoplayer.app` (`make-dmg.sh`). A copy with the real ID anywhere but
+  `/Applications` can become the app that opens the owner's videos: don't
+  leave one in `stage/` or elsewhere, and unregister it
+  (`lsregister -u <path>`) once done with it.
+- Files in iCloud Drive may be only in the cloud (`SF_DATALESS`). Reading one
+  starts its download and waits for all of it: a tool or test that reads
+  the owner's files checks `cloudfiles::isCloudOnly()` first (`stat`, which
+  reads nothing). The owner's own videos are private: numbers and
+  metadata only, no frames, no titles in messages.
+- The shell is zsh: `log` is a built-in (use `/usr/bin/log`), quote globs,
+  and `ls` here isn't the usual one (use `find` in scripts).
 
 # GitHub Actions
 

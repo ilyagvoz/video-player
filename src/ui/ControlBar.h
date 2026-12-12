@@ -200,6 +200,7 @@ private:
     bool m_seekable = true;
     bool m_clockRuns = true;
     bool m_seekDragged = false;   // the handle moved since it was grabbed
+    bool m_actionSeekQueued = false;   // a seek for the bar's moves is on its way
     double m_volumeLevel = 100.0;
     bool m_muted = false;
 };

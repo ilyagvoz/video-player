@@ -207,6 +207,19 @@ with its safeguard taken out:
   ahead is let go as the batch opens (`ExternalOpen::flush()`), so mpv's
   reports aren't held back for as long as the reading takes.
 
+## On a Mac: the window waits for Finder's file
+
+A file double-clicked in Finder doesn't come as an argument: it comes as an
+"open this file" event about 70 ms after the window would show. Shown at
+once, the window had the last video's size, then jumped to the new one's.
+So when the app is started with no file (Finder's way), the window is held
+until Finder's file arrives (`ExternalOpen::holdWindowForFinder()`), then
+opens at that video's fitted size (docs/sizing.md, "Before the first
+picture"). Started from the Dock, with no file to come, macOS says so as the
+launch ends (`launchkind::whenLaunched()`, `src/ui/LaunchKind.mm`) and the
+window shows at once, as before (about 0.38 s here). If neither answer
+comes, the window shows after 0.6 s (`ExternalOpen::kHoldWindowMs`).
+
 ## What could still be faster
 
 - **The wait itself** (0.1 s after the window, or until 0.3 s after the

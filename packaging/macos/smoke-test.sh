@@ -7,8 +7,7 @@
 #
 # Passes when the app plays every file to the end and exits 0 (--exit-on-end),
 # within the time limit, and mpv's log shows that the video went through the
-# OpenGL renderer and the sound through an audio output. With a universal app
-# and Rosetta present, the Intel half is run too. Also checks that the app
+# OpenGL renderer and the sound through an audio output. Also checks that the app
 # carries the third-party notices (licence texts), the same text as
 # packaging/third-party/THIRD-PARTY-NOTICES-macos.txt, where its Help menu
 # looks for them, and the MIDI instrument sounds (TimGM6mb.sf2). A .mid among
@@ -92,22 +91,16 @@ EXPECTED_SOUNDFONT="$(cd "$(dirname "$0")/../../resources/soundfonts" && pwd)/Ti
 cmp "$SOUNDFONT" "$EXPECTED_SOUNDFONT" || { echo "error: the app's TimGM6mb.sf2 differs from $EXPECTED_SOUNDFONT" >&2; exit 1; }
 echo "ok: MIDI instrument sounds in the app ($(wc -c < "$SOUNDFONT" | tr -d ' ') bytes)"
 
-run_once() {   # run_once <label> [arch -x86_64]
-    local label="$1"; shift
-    local log="$WORK/$label.log" dyld=0
+run_once() {   # run_once <label>
+    local label="$1"
+    local log="$WORK/$label.log"
     echo "== playing ${#MEDIA[@]} files ($label)"
     # Qt logs to stderr only when asked to (else to the unified log).
-    if [[ $# -eq 0 ]]; then
-        # Native run: dyld lists each image it loads on stderr. Set here by
-        # this shell, not through env or arch: macOS strips DYLD_* variables
-        # from the environment of its own protected programs.
-        dyld=1
-        DYLD_PRINT_LIBRARIES=1 QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=info \
-            "$BIN" --exit-on-end --mpv-option ao=null "${MEDIA[@]}" >"$log" 2>&1 &
-    else
-        QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=info \
-            "$@" "$BIN" --exit-on-end --mpv-option ao=null "${MEDIA[@]}" >"$log" 2>&1 &
-    fi
+    # dyld lists each image it loads on stderr. Set here by this shell, not
+    # through env: macOS strips DYLD_* variables from the environment of its
+    # own protected programs.
+    DYLD_PRINT_LIBRARIES=1 QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=info \
+        "$BIN" --exit-on-end --mpv-option ao=null "${MEDIA[@]}" >"$log" 2>&1 &
     local pid=$! waited=0
     while kill -0 "$pid" 2>/dev/null; do
         if (( waited >= 120 )); then
@@ -133,10 +126,8 @@ run_once() {   # run_once <label> [arch -x86_64]
         echo "error: no sound was decoded ($label)" >&2
         return 1
     fi
-    if [[ $dyld == 1 ]]; then
-        echo "== what the app loaded ($label)"
-        "$PY" -I "$CHECK_LIBS" "$APP" --dyld-log "$log" || return 1
-    fi
+    echo "== what the app loaded ($label)"
+    "$PY" -I "$CHECK_LIBS" "$APP" --dyld-log "$log" || return 1
     echo "ok: $label played everything in ${waited} s"
 }
 
@@ -144,12 +135,5 @@ run_once() {   # run_once <label> [arch -x86_64]
 show_log() { grep -Ev '^dyld\[[0-9]+\]: ' "$1" || true; }
 
 run_once native
-if lipo -archs "$BIN" | grep -qw x86_64 && [[ "$(uname -m)" == arm64 ]]; then
-    if arch -x86_64 /usr/bin/true 2>/dev/null; then
-        run_once intel-rosetta arch -x86_64
-    else
-        echo "note: Rosetta is not installed here; the Intel half was not run"
-    fi
-fi
 "$(dirname "$0")/finder-open-test.sh" "$APP" "${MEDIA[0]}"
 rm -rf "${WORK:?}"

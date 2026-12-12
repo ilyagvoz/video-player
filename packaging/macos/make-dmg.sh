@@ -4,7 +4,8 @@
 #   cmake --install build --prefix "$PWD/stage"   # VideoPlayer.app + Qt + libmpv (macdeployqt)
 #   packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg [--min-macos 13.0]
 #
-# Steps: rename the bundle to "Video Player.app", check that it needs nothing
+# Steps: rename the bundle to "Video Player.app", drop the code for processors
+# the app isn't built for (Qt's files also hold Intel code), check that it needs nothing
 # outside itself and the system (check-bundle-libs.py: every library path,
 # @rpath included, resolves inside the app or to macOS, and no library is in
 # it twice) and runs on the promised macOS version, sign it ad hoc (Apple
@@ -26,6 +27,7 @@ while [[ $# -gt 0 ]]; do
 done
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="Video Player.app"
+BUNDLE_ID="com.videoplayer.app"   # the installed app's
 
 STAGE="$(cd "$STAGE" && pwd)"
 if [[ -d "$STAGE/VideoPlayer.app" ]]; then
@@ -34,7 +36,34 @@ if [[ -d "$STAGE/VideoPlayer.app" ]]; then
 fi
 APP="$STAGE/$APP_NAME"
 [[ -x "$APP/Contents/MacOS/VideoPlayer" ]] || { echo "no app bundle in $STAGE" >&2; exit 1; }
+# CMake writes the bundle's Info.plist when it configures, not when it
+# builds: a build/bin/VideoPlayer.app deleted and built again has none, and
+# signing it failed only at the end ("bundle format unrecognized").
+[[ -f "$APP/Contents/Info.plist" ]] || {
+    echo "$APP has no Contents/Info.plist: configure the build again (cmake -S . -B build), build, install" >&2
+    exit 1
+}
 
+echo "== app ID: $BUNDLE_ID"
+# The build folder's app is com.videoplayer.app.dev (src/CMakeLists.txt).
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
+
+echo "== architectures: only the app's own"
+# Qt comes as universal files (Apple Silicon and Intel). An app built for one
+# of them never runs the other half, so it goes. Before the signing below.
+APP_ARCHS="$(lipo -archs "$APP/Contents/MacOS/VideoPlayer")"
+echo "the app: $APP_ARCHS"
+if [[ "$APP_ARCHS" != *" "* ]]; then
+    while IFS= read -r -d '' f; do
+        have="$(lipo -archs "$f" 2>/dev/null)" || continue   # not a Mach-O file
+        [[ "$have" != "$APP_ARCHS" ]] || continue
+        lipo "$f" -thin "$APP_ARCHS" -output "$f.thin"
+        chmod "$(stat -f %Lp "$f")" "$f.thin"
+        mv -f "$f.thin" "$f"
+        echo "thinned ($have): ${f#"$STAGE/"}"
+    done < <(find "$APP" -type f -print0)
+fi
+echo
 echo "== bundle contents"
 find "$APP/Contents" -maxdepth 2 | sed "s|$STAGE/||" | sort
 echo

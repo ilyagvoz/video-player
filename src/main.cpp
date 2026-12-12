@@ -245,8 +245,23 @@ int main(int argc, char *argv[])
         auto *external = new ExternalOpen(&window);
         external->setStartClock(sinceStart);
         app.installEventFilter(external);
-        window.showRestored();   // the size and place it had last time
-        startuptrace::mark("window shown");
+        // The size and place it had last time; or, opened with a video,
+        // already at the size that video is fitted to, rather than at the
+        // last one's and then, black, at the new one's.
+#ifdef Q_OS_MACOS
+        const bool fromFinder = files.isEmpty() && !parser.isSet(newInstance);
+#else
+        const bool fromFinder = false;
+#endif
+        if (files.size() == 1) {
+            window.showForFile(files.first());
+            startuptrace::mark("window shown");
+        } else if (fromFinder) {
+            external->holdWindowForFinder();   // Finder's files come later
+        } else {
+            window.showRestored();
+            startuptrace::mark("window shown");
+        }
 
         if (instance) {
             QObject::connect(instance.get(), &SingleInstance::filesReceived,

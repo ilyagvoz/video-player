@@ -22,6 +22,10 @@
 add_library(vp_core_parts OBJECT
     player/BarProbe.cpp
     player/BarProbe.h
+    player/CloudFiles.cpp
+    player/CloudFiles.h
+    player/VideoProbe.cpp
+    player/VideoProbe.h
     player/ContainerCrop.cpp
     player/ContainerCrop.h
     player/DiskLooks.cpp
@@ -83,6 +87,14 @@ endif()
 # only kernel32.
 if(APPLE)
     target_link_libraries(vp_core_parts PRIVATE "-framework IOKit" "-framework CoreFoundation")
+    # Files that are in iCloud but not on this Mac (player/CloudFiles.h).
+    target_sources(vp_core_parts PRIVATE player/CloudFiles.mm)
+    set_source_files_properties(player/CloudFiles.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(vp_core_parts PRIVATE "-framework Foundation")
+    # A video's size from its header, before mpv opens it (player/VideoProbe.h).
+    target_sources(vp_core_parts PRIVATE player/VideoProbe.mm)
+    set_source_files_properties(player/VideoProbe.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(vp_core_parts PRIVATE "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo")
 elseif(NOT WIN32)
     find_package(Qt6 QUIET COMPONENTS DBus)
     if(TARGET Qt6::DBus)
@@ -168,6 +180,7 @@ add_library(vp_ui OBJECT
     ui/Accessibility.h
     ui/JumpSlider.cpp
     ui/JumpSlider.h
+    ui/LaunchKind.h
     ui/Notices.cpp
     ui/Notices.h
     ui/PlaylistPanel.cpp
@@ -180,6 +193,14 @@ add_library(vp_ui OBJECT
 )
 target_link_libraries(vp_ui PUBLIC
     vp_core_parts Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+# How the app was launched: to open files, or plainly (ui/LaunchKind.h).
+if(APPLE)
+    target_sources(vp_ui PRIVATE ui/LaunchKind.mm)
+    set_source_files_properties(ui/LaunchKind.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(vp_ui PRIVATE "-framework AppKit")
+else()
+    target_sources(vp_ui PRIVATE ui/LaunchKind.cpp)
+endif()
 if(WIN32)
     # WindowSizer asks the desktop window manager which part of the window's
     # frame shows (Fit keeps all of that on screen).
@@ -197,7 +218,10 @@ target_compile_definitions(VideoPlayer PRIVATE
     VP_VERSION="${PROJECT_VERSION}")
 set_target_properties(VideoPlayer PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME "Video Player"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.videoplayer.app"
+    # The build folder's app has an ID of its own, so macOS never takes it
+    # for the installed app (Finder's "Open With", the app that opens a
+    # video). make-dmg.sh gives the app in the .dmg the real one.
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.videoplayer.app.dev"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 vp_copy_mpv_runtime(VideoPlayer)

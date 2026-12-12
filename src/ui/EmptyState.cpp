@@ -8,14 +8,19 @@
 #include <QIcon>
 #include <QLabel>
 #include <QPainter>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 EmptyState::EmptyState(QWidget *parent)
     : QWidget(parent)
     , m_icon(new QLabel(this))
     , m_title(new QLabel(this))
     , m_text(new QLabel(this))
+    , m_progress(new QProgressBar(this))
     , m_openFiles(new QPushButton(tr("Open files…"), this))
     , m_openFolder(new QPushButton(tr("Open folder…"), this))
 {
@@ -47,6 +52,12 @@ EmptyState::EmptyState(QWidget *parent)
     m_text->setTextFormat(Qt::PlainText);
     m_text->setWordWrap(true);
 
+    m_progress->setObjectName(QStringLiteral("EmptyProgress"));
+    m_progress->setTextVisible(false);
+    m_progress->setFixedHeight(4);
+    m_progress->setMaximumWidth(320);
+    m_progress->setAccessibleName(tr("Download"));
+
     for (QPushButton *button : {m_openFiles, m_openFolder}) {
         button->setObjectName(QStringLiteral("EmptyOpenButton"));
         access::makeKeyboardButton(button);
@@ -71,6 +82,11 @@ EmptyState::EmptyState(QWidget *parent)
     layout->addWidget(m_title);
     layout->addWidget(m_text);
     layout->addSpacing(8);
+    auto *bar = new QHBoxLayout;
+    bar->addStretch(1);
+    bar->addWidget(m_progress, 2);
+    bar->addStretch(1);
+    layout->addLayout(bar);
     layout->addLayout(buttons);
     layout->addStretch(1);
 
@@ -90,6 +106,7 @@ void EmptyState::showWelcome()
     // In a narrow window the line wraps: the "·" stays at the end of the
     // first part (a no-break space before it), never at the start of a line.
     m_text->setText(tr("%1 to open files\u00A0· %2 for a folder").arg(open, folder));
+    m_progress->hide();
     m_openFiles->show();
     m_openFolder->show();
 }
@@ -98,6 +115,22 @@ void EmptyState::showNowPlaying(const QString &title, const QString &detail)
 {
     m_title->setText(title);
     m_text->setText(detail);
+    m_progress->hide();
+    m_openFiles->hide();
+    m_openFolder->hide();
+}
+
+void EmptyState::showFetching(const QString &title, const QString &detail, double fraction)
+{
+    m_title->setText(title);
+    m_text->setText(detail);
+    if (fraction < 0) {
+        m_progress->setRange(0, 0);
+    } else {
+        m_progress->setRange(0, 1000);
+        m_progress->setValue(std::clamp(int(std::lround(fraction * 1000)), 0, 1000));
+    }
+    m_progress->show();
     m_openFiles->hide();
     m_openFolder->hide();
 }
@@ -106,6 +139,7 @@ void EmptyState::showStoppedList(const QString &title, const QString &detail, bo
 {
     m_title->setText(title);
     m_text->setText(detail);
+    m_progress->hide();
     m_openFiles->setVisible(openButtons);
     m_openFolder->setVisible(openButtons);
 }

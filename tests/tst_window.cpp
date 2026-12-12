@@ -373,6 +373,12 @@ private slots:
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
 #endif
+        // Qt's own Open and Add windows on every system, which the tests
+        // pick files in (FileDialogPerson): macOS's and Windows' own are
+        // the system's windows, which a test can't find or close, and it
+        // waited for ever in one. The filters and the picks are the app's
+        // either way.
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
         // The look, as main.cpp loads it.
         QFile qss(QStringLiteral(":/style/style.qss"));
         QVERIFY(qss.open(QIODevice::ReadOnly));
@@ -988,10 +994,13 @@ private slots:
 #endif
 
         // Minimize sends the window to the Dock, as the yellow button does.
+        // Qt calls it minimized at once; macOS takes it there (the window no
+        // longer exposed) as its animation ends, and a window brought back
+        // before then goes to the Dock all the same (macOS 26).
         item("&Window", "Minimize")->trigger();
-        QTRY_VERIFY(m_window->isMinimized());
+        QTRY_VERIFY(m_window->isMinimized() && !m_window->windowHandle()->isExposed());
         m_window->showNormal();
-        QTRY_VERIFY(!m_window->isMinimized());
+        QTRY_VERIFY(!m_window->isMinimized() && m_window->windowHandle()->isExposed());
         // But not out of full screen, where macOS offers no minimising.
         m_window->showFullScreen();
         QTRY_VERIFY(m_window->isFullScreen());
@@ -1002,7 +1011,9 @@ private slots:
         m_window->showNormal();
         QTRY_VERIFY(!m_window->isFullScreen());
 
-        // Close Window closes the window, as its close button does.
+        // Close Window closes the window, as its close button does. (It acts
+        // on the window in front: once back from full screen's own space.)
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
         QVERIFY(m_window->isVisible());
         item("&File", "Close Window")->trigger();
         QTRY_VERIFY(!m_window->isVisible());
@@ -1582,6 +1593,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->videoSize().isValid(), 10000);
         m_window->toggleFullscreen();
         QTRY_VERIFY(m_window->isFullScreen());
+        // The pointer on the picture, where it lets them go (a test before
+        // may have left it on the controls, at the screen's foot here).
+        QCursor::setPos(m_window->mapToGlobal(QPoint(m_window->width() / 2, m_window->height() / 3)));
         // The controls fade while it plays...
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 6000);
         // ...and come back with the name when the next file starts.
@@ -3054,6 +3068,11 @@ private slots:
             QTimer poll;
             connect(&poll, &QTimer::timeout, this, [&] {
                 auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                // On macOS Qt's About box is modeless: a window of its own.
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (!box && qobject_cast<QMessageBox *>(w) && w->isVisible())
+                        box = qobject_cast<QMessageBox *>(w);
+                }
                 if (!box || !box->isVisible())
                     return;
                 poll.stop();
@@ -3066,8 +3085,8 @@ private slots:
                 box->accept();
             });
             poll.start(20);
-            about->trigger();   // runs the box until the timer closes it
-            QVERIFY2(seen, qPrintable(mode));
+            about->trigger();   // runs the box until the timer closes it (on macOS: returns at once)
+            QTRY_VERIFY2(seen, qPrintable(mode));
             QVERIFY2(bad.isEmpty(), qPrintable(mode + QStringLiteral(": ") + bad.join(QStringLiteral("; "))));
         }
     }
@@ -3155,17 +3174,35 @@ private slots:
         // Drawn dark: the handle is a faint light shade on the dark panel,
         // never a light system bar.
         QWidget *panel = m_window->playlistPanel();
-        const QImage shot = panel->grab().toImage();
-        const QRect strip(bar->mapTo(panel, QPoint(0, 0)), bar->size());
+        // A Mac set to show scroll bars only while scrolling (System
+        // Settings, Appearance) shows the handle as the list scrolls, as
+        // every Mac app does: scrolled, then.
+        QTRY_VERIFY(bar->maximum() > 0);
+        if (bar->style()->styleHint(QStyle::SH_ScrollBar_Transient, nullptr, bar))
+            bar->setValue(bar->maximum());
         int lightest = 0;
         int darkest = 255;
-        for (int y = strip.top(); y <= strip.bottom(); ++y) {
-            for (int x = strip.left(); x <= strip.right(); ++x) {
-                const int l = QColor(shot.pixel(x, y)).lightness();
-                lightest = std::max(lightest, l);
-                darkest = std::min(darkest, l);
+        const auto measure = [&] {
+            const QImage shot = panel->grab().toImage();
+            // The picture is in the screen's pixels (two to a point on a
+            // Retina Mac), the bar's place in points.
+            const qreal dpr = shot.devicePixelRatio();
+            const QRect logical(bar->mapTo(panel, QPoint(0, 0)), bar->size());
+            const QRect strip = QRect(QPoint(qRound(logical.left() * dpr), qRound(logical.top() * dpr)),
+                                      QSize(qRound(logical.width() * dpr), qRound(logical.height() * dpr)))
+                                    .intersected(shot.rect());
+            lightest = 0;
+            darkest = 255;
+            for (int y = strip.top(); y <= strip.bottom(); ++y) {
+                for (int x = strip.left(); x <= strip.right(); ++x) {
+                    const int l = QColor(shot.pixel(x, y)).lightness();
+                    lightest = std::max(lightest, l);
+                    darkest = std::min(darkest, l);
+                }
             }
-        }
+            return lightest - darkest >= 15;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(measure(), 1000);
         QVERIFY2(lightest < 140, qPrintable(QStringLiteral("light scroll bar: %1").arg(lightest)));
         QVERIFY2(lightest - darkest >= 15, qPrintable(QStringLiteral("no handle to see: %1..%2").arg(darkest).arg(lightest)));
     }

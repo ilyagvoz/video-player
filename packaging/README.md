@@ -8,7 +8,7 @@ only, never a Windows or macOS runner ([docs/ci.md](../docs/ci.md)).
 | File | What it is |
 |---|---|
 | `VideoPlayer-<version>-windows-x64-setup.exe` | for Windows 10 and 11 (x64; also runs on Windows 11 on Arm through its x64 emulation) |
-| `VideoPlayer-<version>-macos.dmg` | for macOS 13 Ventura and later, one universal app for Apple Silicon and Intel Macs |
+| `VideoPlayer-<version>-macos.dmg` | for macOS 13 Ventura and later, Apple Silicon Macs (M1 or newer) |
 | `macos-bundle-report.txt` | what is inside the Mac app and the oldest macOS each part needs (the output of `make-dmg.sh`) |
 
 Neither installer is signed, so the first launch needs one extra click; see
@@ -82,10 +82,9 @@ them refuses to start on older Macs. So
 [`macos/build-libmpv.sh`](macos/build-libmpv.sh) builds libmpv from source,
 with every library under it (FFmpeg, dav1d, libopenmpt, libplacebo, libass,
 HarfBuzz, FreeType, FriBidi) built for macOS 13 and linked into one
-`libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It is built
-for Apple Silicon and, cross-compiled on the same machine, for Intel; the
-two are joined into one universal library and the app is built universal
-too. mpv's macOS code includes some Swift, which is compiled with the same
+`libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It and the
+app are built for Apple Silicon only: macOS is ending support for Intel
+apps. mpv's macOS code includes some Swift, which is compiled with the same
 macOS 13 target. mpv is the same commit as the Windows build's libmpv
 (newer than the 0.42.0 release, fetched with git and checked by its commit
 id): its render API draws with the gpu-next renderer, which applies Dolby
@@ -95,15 +94,16 @@ macOS doesn't have; libopenmpt's own pkg-config file names `-lc++` instead.
 
 ```sh
 brew install meson ninja pkgconf nasm
-packaging/macos/build-libmpv.sh --out deps/macos --min-macos 13.0 --arch arm64 --arch x86_64
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+packaging/macos/build-libmpv.sh --out deps/macos --min-macos 13.0 --arch arm64
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
       -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
 cmake --build build
 cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
 packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg --min-macos 13.0
 ```
 
-`make-dmg.sh` names the app "Video Player.app", runs
+`make-dmg.sh` names the app "Video Player.app", drops the Intel code from
+Qt's files, runs
 [`macos/check-bundle-libs.py`](macos/check-bundle-libs.py) and
 [`macos/macho-report.sh`](macos/macho-report.sh) over the bundle, signs it ad
 hoc (Apple Silicon runs only signed code; an ad-hoc signature is not a
@@ -182,8 +182,8 @@ PC and a real Mac:
 - macOS ([`macos/smoke-test.sh`](macos/smoke-test.sh)): mount the .dmg, copy
   the app out, check its signature, its libraries (all inside the app or
   macOS) and its notices file (as on Windows), play sample files with it,
-  natively (listing every library dyld loads, all of which must be inside
-  the app or macOS) and (its Intel half) under Rosetta. Then
+  listing every library dyld loads (all of which must be inside
+  the app or macOS). Then
   ([`macos/finder-open-test.sh`](macos/finder-open-test.sh)) open the first
   sample in that app the way Finder does: `open -n -W -a <app> <file>`, so
   LaunchServices hands the file over as an open-documents Apple Event, not
@@ -196,8 +196,8 @@ PC and a real Mac:
 
 | macOS | How we know |
 |---|---|
-| 26 (Apple Silicon, also Intel half under Rosetta) | Earlier CI runs installed the .dmg and played the sample files; from now on, the smoke test on the Mac it is built on |
-| 15 (Apple Silicon and Intel) | Earlier CI runs installed the .dmg and played the sample files; not run any more (no macOS runners) |
+| 26 | Earlier CI runs installed the .dmg and played the sample files; from now on, the smoke test on the Mac it is built on |
+| 15 | Earlier CI runs installed the .dmg and played the sample files; not run any more (no macOS runners) |
 | 13 and 14 | Not run. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
 | 12 and older | No: Qt 6.10 itself needs 13. |
 

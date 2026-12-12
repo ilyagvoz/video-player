@@ -418,6 +418,9 @@ private:
     double seekBase() const;    // where a relative seek counts from
     bool showsMovingPicture() const;
     void checkSeekIgnored();
+    /// mpv left hardware decoding for a file it has read to its end (a
+    /// broken frame in a file cut short): sees whether it decodes on.
+    void checkDecoderAfterFallback();
     void resetSeeking();
     // The wait of seekTo() for a raw Motion JPEG file's first picture ends:
     // it is shown (`shown`), or it took too long. A seek that waited goes.
@@ -520,6 +523,8 @@ private:
     bool m_resumeHeld = false;
     QTimer *m_seekWatchdog = nullptr;   // a keyframe seek's picture that never comes
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
+    QTimer *m_fallbackCheck = nullptr;  // checkDecoderAfterFallback()
+    double m_fallbackAt = -1;           // the position as mpv left hardware decoding
     QTimer *m_firstPictureWait = nullptr;   // the limit on m_seekWaitsForFirstPicture
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file

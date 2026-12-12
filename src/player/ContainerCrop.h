@@ -58,6 +58,19 @@ Crop readMatroska(QIODevice &file);
 /// thread.
 Crop cropOf(const QString &path);
 
+/// What the first video track of a Matroska or WebM file says of its
+/// picture, for its size before mpv has opened it (VideoProbe.h).
+struct MatroskaPicture {
+    QSize frame;          ///< PixelWidth x PixelHeight; empty if not read
+    QRect shown;          ///< the frame less its PixelCrop fields
+    QSize display;        ///< DisplayWidth x DisplayHeight; 0 where not given
+    quint64 displayUnit = 0;   ///< DisplayUnit: 0 pixels, 3 an aspect ratio
+    double roll = 0;      ///< ProjectionPoseRoll, in degrees
+};
+/// The picture of the file at `path`, if it is a Matroska or WebM file
+/// (else an empty frame). Reads its headers, as cropOf() does: never on the
+/// window's thread.
+MatroskaPicture matroskaPictureOf(const QString &path);
 /// mpv's video filter that cuts `crop` out of each frame (its "vf"
 /// option): FFmpeg's crop filter, exact to the pixel even where the colour
 /// is stored at half size. Empty for an invalid Crop.

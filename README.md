@@ -90,6 +90,10 @@ in the dialog's file-type list.
   picture, beside a picture that changes through the film); anything else
   stays whole. The fitted size is then the one kept. See
   [docs/sizing.md](docs/sizing.md).
+- **Files still in iCloud play once they're here.** On a Mac, a video whose
+  file is only in iCloud Drive (not downloaded yet) shows how much has come
+  while macOS downloads it, then plays; you can pick another file meanwhile.
+  See [docs/cloud-files.md](docs/cloud-files.md).
 - **The sound follows your headphones.** Plug them in while a film plays and
   the sound moves to them; unplug them and it comes back to the speakers.
   The film plays on. (Tested on Linux; on Windows and macOS it rests on
@@ -109,7 +113,7 @@ has the individual steps. What you get:
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in
   **Open with** for video and audio files without becoming the default app.
-- **macOS 13 or later, Apple Silicon or Intel**: `VideoPlayer-<version>-macos.dmg`.
+- **macOS 13 or later, Apple Silicon (M1 or newer)**: `VideoPlayer-<version>-macos.dmg`.
   Open it and drag **Video Player** to **Applications**.
 
 The installers are not signed (signing costs money), so the first launch

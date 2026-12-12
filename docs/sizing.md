@@ -46,6 +46,31 @@ bars, the next file whose frames have the same size (the next episode) shows
 untrimmed; a window the person has moved since stays where they put it, as a
 window of the fitted size would.
 
+### Before the first picture
+
+Waiting for mpv's size means the new video's first picture shows at the last
+one's size, then the window resizes, black, to fit it. So the size is read
+from the file's header first (`videoprobe::displaySize()`, in
+`src/player/VideoProbe.h`: Matroska and WebM everywhere, QuickTime and MP4 on
+macOS through AVFoundation; a few milliseconds, never a decode), as mpv will
+show it: turned by the rotation, its pixels made square (wide ones widen the
+picture, tall ones heighten it, cut to whole pixels as mpv does) and cut to
+the part the container says to show (a clean aperture, a PixelCrop).
+
+- **The first video** (one file opened with the app): the window opens at
+  the fitted size (`WindowSizer::showFittedTo()`), not at the remembered one.
+  The read waits at most 0.25 s; a file it can't read opens as before.
+- **A video started in the open window** (a double-click while it plays, a
+  pick in the list, the next file): the read runs on a thread of its own and
+  the window is fitted as soon as it answers (`WindowSizer::fitAhead()`),
+  only where the automatic Fit would fit it anyway: a normal window, no Fit
+  under way, not after the Fit button trimmed bars.
+
+Either way the automatic Fit then finds the window fitted already and leaves
+it; for a header that was wrong it fits again, as before. Files only in
+iCloud aren't read (it would wait for the download). `tst_open_size` checks
+the header's size against mpv's for 27 clips and both early fits.
+
 With it off, and for everything it doesn't fit, keep-size applies:
 
 - Loading a file, or moving to the next one, never changes the window.

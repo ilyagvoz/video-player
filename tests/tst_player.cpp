@@ -44,6 +44,7 @@
 
 #ifndef Q_OS_WIN
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1444,6 +1445,9 @@ private slots:
         QSKIP("needs a FIFO, a file whose opening waits");
 #else
         QFETCH(QString, name);
+        // A write as the reader lets go is an error, not the program's end.
+        const auto oldSigpipe = ::signal(SIGPIPE, SIG_IGN);
+        const auto restoreSigpipe = qScopeGuard([oldSigpipe] { ::signal(SIGPIPE, oldSigpipe); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString fifo = dir.filePath(name);
@@ -1470,8 +1474,23 @@ private slots:
             while (!writer.stop) {
                 // Opens only while a reader waits; closing at once gives it the end.
                 const int fd = ::open(fifoName.constData(), O_WRONLY | O_NONBLOCK);
-                if (fd >= 0)
+                if (fd >= 0) {
+#ifdef Q_OS_MACOS
+                    // But macOS's poll() never tells a reader waiting in it
+                    // (mpv) that a writer came and went: it would wait for
+                    // ever. Bytes that are no WAV or RealMedia file make the
+                    // load fail there too, once mpv has looked at its 10 MB
+                    // of them: in pieces small enough to wake it
+                    // (aPipeNamedLikeASongIsNotCounted), until the reader
+                    // lets go.
+                    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+                    static const QByteArray junk(4096, 'x');
+                    for (int i = 0; i < 3000 && !writer.stop; ++i)
+                        if (::write(fd, junk.constData(), size_t(junk.size())) < 0)
+                            break;   // the reader is gone
+#endif
                     ::close(fd);
+                }
                 QThread::msleep(10);
             }
         });
@@ -1533,6 +1552,41 @@ private slots:
         player.reset();
         const qint64 took = clock.elapsed() - before;
         QVERIFY2(took < 1000, qPrintable(QStringLiteral("closing the player took %1 ms").arg(took)));
+#endif
+    }
+
+    // Nor does the file asked for next: one picked while the check of the
+    // file before still waits plays at once. It used to wait for that
+    // drive's answer too (minutes, for a file that was only in iCloud), so
+    // whatever was picked, the player stood still.
+    void aStalledFileDoesNotHoldTheNext()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("needs a FIFO, a file whose opening waits");
+#else
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray fifo = QFile::encodeName(dir.filePath(QStringLiteral("stalled.wav")));
+        QVERIFY(mkfifo(fifo.constData(), 0600) == 0);
+        // The check is let go at the end, so the program can end.
+        const auto letGo = qScopeGuard([&fifo] {
+            const int fd = ::open(fifo.constData(), O_WRONLY | O_NONBLOCK);
+            if (fd >= 0)
+                ::close(fd);
+        });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(QFile::decodeName(fifo));
+        QTest::qWait(300);   // mpv waits on the check, which waits on the FIFO
+        QCOMPARE(loaded.count(), 0);
+        // A file with a header check of its own, then one more.
+        for (const char *name : {"clip_160x90.mp4", "tone.mp3"}) {
+            loaded.clear();
+            player.load(media(name));
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 5000);
+            QCOMPARE(loaded.first().first().toString(), media(name));
+        }
 #endif
     }
 
@@ -3959,6 +4013,10 @@ private slots:
 #ifdef Q_OS_WIN
         QSKIP("Windows has no pipes among the files");
 #else
+        // A write after the player has let the pipe go (a failed test) is
+        // an error for the writer, not a signal that ends the whole program.
+        const auto oldSigpipe = ::signal(SIGPIPE, SIG_IGN);
+        const auto restoreSigpipe = qScopeGuard([oldSigpipe] { ::signal(SIGPIPE, oldSigpipe); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QByteArray pipe = QFile::encodeName(dir.filePath(QStringLiteral("song.mp3")));
@@ -3988,8 +4046,12 @@ private slots:
             if (fd < 0)
                 return;
             ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+            // In pieces, as a program writes its output. On macOS one write
+            // larger than a pipe's 8 KB buffer never wakes a reader waiting
+            // in poll(), as mpv does: both would wait for ever.
+            constexpr qsizetype kPiece = 4096;
             for (qsizetype done = 0; done < bytes.size();) {
-                const ssize_t n = ::write(fd, bytes.constData() + done, size_t(bytes.size() - done));
+                const ssize_t n = ::write(fd, bytes.constData() + done, size_t(qMin(kPiece, bytes.size() - done)));
                 if (n <= 0)
                     break;
                 done += n;

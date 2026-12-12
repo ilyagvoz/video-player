@@ -149,13 +149,14 @@ The format test needs an FFmpeg with Vorbis, Theora and Speex encoders, which
 Homebrew's plain `ffmpeg` leaves out. On an Apple Silicon Mac with macOS 15 or
 later the script installs Homebrew's `ffmpeg-full` for it (ready-made, about
 100 packages; to have that done before a run: `brew install ffmpeg-full`). On
-an Intel Mac, or macOS 13 or 14, Homebrew would compile `ffmpeg-full` and
+macOS 13 or 14, Homebrew would compile `ffmpeg-full` and
 most of what it needs from source, which takes hours, so the script instead
 installs `libvorbis theora speex` and builds a small FFmpeg itself, once,
 into `deps/ffmpeg-clips` (5–20 minutes, from the same source as Homebrew's
 FFmpeg, checked by its SHA-256 before anything is installed or built).
 
-On an Apple Silicon Mac, run it from Terminal as it is, not under Rosetta.
+It needs an Apple Silicon Mac (M1 or newer): the Mac app is not made for
+Intel Macs. Run it from Terminal as it is, not under Rosetta.
 If the Terminal it runs in does use Rosetta ("Open using Rosetta" in
 Terminal's Get Info), the script notices and starts itself again as Apple
 Silicon code; if it can't, it stops at once and says how to run it.
@@ -177,8 +178,8 @@ Silicon code; if it can't, it stops at once and says how to run it.
    just above the line "Summary to paste".
 
 The first run takes about 30–45 minutes: it builds libmpv, the playback
-engine, from source for macOS 13 and later, for both Apple Silicon and Intel
-(10–20 minutes, once), and downloads Qt (about 1 GB). Later runs take about
+engine, from source for macOS 13 and later
+(5–10 minutes, once), and downloads Qt (about 1 GB). Later runs take about
 5–10 minutes.
 
 **Where the disk image ends up:** `video-player/dist/VideoPlayer-0.1.0-macos.dmg`.

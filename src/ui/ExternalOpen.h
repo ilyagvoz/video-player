@@ -78,6 +78,14 @@ public:
     /// the person just asked for it, even with no files).
     void addFromOtherStart(const QStringList &files);
 
+    /// macOS, launched with no files of its own: the window isn't shown
+    /// until Finder's files come (they come once the app has finished
+    /// launching), so it opens at the first video's size
+    /// (MainWindow::showForFile()), not at the last one's, to jump to the
+    /// new size, black, a moment later. Launched plainly (the Dock), or if
+    /// no file comes within kHoldWindowMs, it shows as it was.
+    void holdWindowForFinder();
+    static constexpr int kHoldWindowMs = 600;
     /// True while files wait for the rest of their batch.
     bool hasPending() const { return m_timer.isActive(); }
 
@@ -87,6 +95,8 @@ protected:
 private:
     void flush();
     void waitAtLeast(int ms);
+    /// Shows the window held by holdWindowForFinder(), for `firstFile`.
+    void showHeldWindow(const QString &firstFile);
 
     MainWindow *m_window;
     QList<QStringList> m_messages;
@@ -94,4 +104,5 @@ private:
     int m_batchMs;
     QElapsedTimer m_sinceStart;   // since main() began (invalid: unknown)
     bool m_opened = false;        // a batch was opened
+    bool m_holdingWindow = false; // holdWindowForFinder()
 };

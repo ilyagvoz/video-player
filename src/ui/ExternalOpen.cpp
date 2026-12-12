@@ -1,6 +1,7 @@
 #include "ExternalOpen.h"
 
 #include "player/StartupTrace.h"
+#include "ui/LaunchKind.h"
 #include "ui/MainWindow.h"
 
 #include <QFileOpenEvent>
@@ -58,10 +59,34 @@ void ExternalOpen::addFromOtherStart(const QStringList &files)
     add(files);
 }
 
+void ExternalOpen::holdWindowForFinder()
+{
+    m_holdingWindow = true;
+    startuptrace::mark("window held for the files Finder may send");
+    launchkind::whenLaunched(this, [this](bool toOpenFiles) {
+        if (!toOpenFiles)
+            showHeldWindow({});   // the Dock: no file comes
+    });
+    QTimer::singleShot(kHoldWindowMs, this, [this] { showHeldWindow({}); });
+}
+
+void ExternalOpen::showHeldWindow(const QString &firstFile)
+{
+    if (!m_holdingWindow)
+        return;
+    m_holdingWindow = false;
+    if (firstFile.isEmpty())
+        m_window->showRestored();
+    else
+        m_window->showForFile(firstFile);
+    startuptrace::mark("window shown");
+}
+
 bool ExternalOpen::eventFilter(QObject *watched, QEvent *event)
 {
     if (event->type() == QEvent::FileOpen) {
         auto *open = static_cast<QFileOpenEvent *>(event);
+        showHeldWindow(open->file());
         // macOS brings the app forward, but leaves a window in the Dock
         // there: the file would play unseen.
         m_window->bringToFront();

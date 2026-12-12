@@ -533,9 +533,15 @@ private slots:
         // Before: the user's size doesn't match the video, so there are bars
         // around a picture.
         if (m_rendering) {
-            const QImage before = grabPicture();
+            // A song's cover is drawn a moment after its size is known (a
+            // still picture: one frame, once the sound has started).
+            QImage before;
+            const auto pictureShows = [&] {
+                before = grabPicture();
+                return !before.isNull() && !isBlack(before.pixel(before.width() / 2, before.height() / 2));
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(pictureShows(), "a picture before Fit", 3000);
             const EdgeBars bars = blackEdges(before);
-            QVERIFY2(!isBlack(before.pixel(before.width() / 2, before.height() / 2)), "a picture before Fit");
             QVERIFY2(bars.total() > 0, qPrintable(QStringLiteral("expected bars before Fit; ") + describe(bars)));
         }
 
@@ -719,7 +725,10 @@ private slots:
         const qreal dpr = screen->devicePixelRatio();
         const qreal before = qFuzzyCompare(dpr, 1.0) ? 2.0 : 1.0;
         const QSize physical(900, 540);
-        const QPoint physicalOffset(120, 100);
+        // Far enough down that the title bar clears a Mac's menu bar (37
+        // points under a notch: 100 physical px at 2x put the window under
+        // it, and macOS moved it down).
+        const QPoint physicalOffset(120, 200);
         sizing::WindowPlacement saved;
         const QPoint origin = screen->geometry().topLeft();
         saved.geometry = QRect(origin + QPoint(qRound(physicalOffset.x() / before), qRound(physicalOffset.y() / before)),

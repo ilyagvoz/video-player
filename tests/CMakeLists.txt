@@ -111,6 +111,10 @@ vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska con
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
+vp_add_test(tst_cloud_files)   # files in iCloud but not on this Mac: the app's window, but no display
+target_link_libraries(tst_cloud_files PRIVATE vp_ui vp_core)
+vp_add_test(tst_open_size)   # the window opens at its first video's fitted size (no display)
+target_link_libraries(tst_open_size PRIVATE vp_ui vp_core)
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(NOT WIN32 AND TARGET Qt6::DBus)
@@ -511,7 +515,21 @@ if(VP_UI_TESTS)
             message(STATUS "tst_window_size_at_*x: openbox not found, so they run without a window manager (install openbox)")
         endif()
     endif()
-    foreach(scale 1.25 1.5 1.75 2)
+    # A Mac runs tst_window whole (no shares: test.sh --full runs window
+    # tests one at a time), with real window animations: over 5 minutes.
+    if(APPLE AND TARGET tst_window AND NOT VP_TEST_SHARDS GREATER 1)
+        set_tests_properties(tst_window PROPERTIES TIMEOUT 900)
+    endif()
+    # Not on a Mac: Qt's scaling there (QT_SCALE_FACTOR) only stacks on the
+    # screen's own 2x, which no Mac display mode does, and the screen's
+    # pixels read back aren't the window's then. macOS's own scaling is the
+    # screen's, which tst_window_size runs at as it is.
+    if(APPLE)
+        set(vp_scales "")
+    else()
+        set(vp_scales 1.25 1.5 1.75 2)
+    endif()
+    foreach(scale ${vp_scales})
         set(test "tst_window_size_at_${scale}x")
         set(extra "")
         if(scale STREQUAL "1.5")
@@ -542,7 +560,9 @@ if(VP_UI_TESTS)
     endforeach()
     # The 150 % one is the longest (about 20 s, mostly waiting): started
     # among the first, so it doesn't end long after the others.
-    set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
+    if(NOT APPLE)
+        set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
+    endif()
 
     # The same rules on a small laptop's screen, 1600 x 1000, where Qt's
     # logical numbers are rounded: at 150 % it shows 1066.67 x 666.67 as

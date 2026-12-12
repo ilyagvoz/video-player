@@ -99,6 +99,12 @@ public:
     /// False if libmpv refused the client or the hook.
     bool ok() const { return m_ok; }
 
+    /// mpv has been asked for `path` (and has taken note: it will not open
+    /// the file before it any more). If that file's headers are still being
+    /// read, from a drive that doesn't answer, mpv no longer waits for them:
+    /// without this, `path` didn't start until that drive answered.
+    void abandonAllBut(const QString &path);
+
 private:
     struct Shared;
     void run();

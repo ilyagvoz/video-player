@@ -7,6 +7,7 @@
 #include <QIODevice>
 
 #include <cmath>
+#include <cstring>
 #include <optional>
 
 namespace containercrop {
@@ -249,6 +250,11 @@ constexpr quint32 kPixelCropBottom = 0x54AA;
 constexpr quint32 kPixelCropTop = 0x54BB;
 constexpr quint32 kPixelCropLeft = 0x54CC;
 constexpr quint32 kPixelCropRight = 0x54DD;
+constexpr quint32 kDisplayWidth = 0x54B0;
+constexpr quint32 kDisplayHeight = 0x54BA;
+constexpr quint32 kDisplayUnit = 0x54B2;
+constexpr quint32 kProjection = 0x7670;
+constexpr quint32 kProjectionPoseRoll = 0x7675;
 constexpr quint32 kCluster = 0x1F43B675;
 constexpr quint64 kUnknownSize = ~quint64(0);
 
@@ -322,9 +328,28 @@ std::optional<quint64> readUnsigned(Reader &file, const Element &e)
     return bigEndian(b, 0, b.size());
 }
 
+std::optional<double> readFloat(Reader &file, const Element &e)
+{
+    if (e.size != 4 && e.size != 8)
+        return std::nullopt;
+    const QByteArray b = file.read(e.body, qint64(e.size), e.body + qint64(e.size));
+    if (b.size() != int(e.size))
+        return std::nullopt;
+    const quint64 bits = bigEndian(b, 0, b.size());
+    if (e.size == 4) {
+        float f;
+        const auto u = quint32(bits);
+        std::memcpy(&f, &u, 4);
+        return double(f);
+    }
+    double d;
+    std::memcpy(&d, &bits, 8);
+    return d;
+}
+
 // The crop of the first video track among the TrackEntry elements in
-// [from, to).
-Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget)
+// [from, to), and, given `picture`, all it says of its picture.
+Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget, MatroskaPicture *picture = nullptr)
 {
     for (qint64 at = from; budget-- > 0;) {
         const std::optional<Element> entry = elementAt(file, at, to);
@@ -350,6 +375,8 @@ Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget)
         if (!videoElement)
             return {};   // the first video track says nothing of its size
         quint64 width = 0, height = 0, top = 0, bottom = 0, left = 0, right = 0;
+        quint64 displayWidth = 0, displayHeight = 0, displayUnit = 0;
+        double roll = 0;
         const qint64 end = videoElement->end(at);
         for (qint64 in = videoElement->body; in < end && budget-- > 0;) {
             const std::optional<Element> e = elementAt(file, in, end);
@@ -363,6 +390,19 @@ Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget)
             case kPixelCropBottom: field = &bottom; break;
             case kPixelCropLeft: field = &left; break;
             case kPixelCropRight: field = &right; break;
+            case kDisplayWidth: field = &displayWidth; break;
+            case kDisplayHeight: field = &displayHeight; break;
+            case kDisplayUnit: field = &displayUnit; break;
+            case kProjection:
+                for (qint64 p = e->body; p < e->end(end) && budget-- > 0;) {
+                    const std::optional<Element> f = elementAt(file, p, e->end(end));
+                    if (!f || f->size == kUnknownSize)
+                        break;
+                    if (f->id == kProjectionPoseRoll)
+                        roll = readFloat(file, *f).value_or(0.0);
+                    p = f->end(e->end(end));
+                }
+                break;
             default: break;
             }
             if (field)
@@ -374,6 +414,14 @@ Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget)
             && top < height && bottom < height && left + right < width && top + bottom < height) {
             crop.frame = QSize(int(width), int(height));
             crop.rect = QRect(int(left), int(top), int(width - left - right), int(height - top - bottom));
+        }
+        if (picture && width > 0 && height > 0 && width <= 1 << 16 && height <= 1 << 16) {
+            picture->frame = QSize(int(width), int(height));
+            picture->shown = crop.frame.isValid() ? crop.rect : QRect(QPoint(), picture->frame);
+            if (displayWidth <= 1 << 20 && displayHeight <= 1 << 20)
+                picture->display = QSize(int(displayWidth), int(displayHeight));
+            picture->displayUnit = displayUnit;
+            picture->roll = std::isfinite(roll) ? roll : 0.0;
         }
         return crop;   // the first video track's, crop or none
     }
@@ -422,7 +470,7 @@ Crop mp4(Reader &file)
     return {};
 }
 
-Crop matroska(Reader &file)
+Crop matroska(Reader &file, MatroskaPicture *picture = nullptr)
 {
     int budget = kMaxBoxes;
     const qint64 size = file.size();
@@ -452,7 +500,7 @@ Crop matroska(Reader &file)
             // inside the track list would leave each element a read of its
             // own.
             file.setRegion(e->end(end));
-            return matroskaTracks(file, e->body, e->end(end), budget);
+            return matroskaTracks(file, e->body, e->end(end), budget, picture);
         }
         if (e->id == kSeekHead && e->size != kUnknownSize && !tracksAt) {
             // Seek entries: an element's ID and where it starts in the segment.
@@ -546,6 +594,18 @@ Crop cropOf(const QString &path)
     else if (head.size() == 8)
         crop = mp4(reader);
     return crop.isValid() ? crop : Crop();
+}
+
+MatroskaPicture matroskaPictureOf(const QString &path)
+{
+    QFile file;
+    if (!localstreams::openToRead(file, path, true))
+        return {};
+    Reader reader(file);
+    MatroskaPicture picture;
+    if (reader.read(0, 4, reader.size()).startsWith(QByteArray("\x1A\x45\xDF\xA3", 4)))
+        matroska(reader, &picture);
+    return picture;
 }
 
 QString filterFor(const Crop &crop)
