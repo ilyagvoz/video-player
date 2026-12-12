@@ -408,9 +408,10 @@ private:
     /// nothing is cut off without a word.
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
-    /// The current file, `path`, is in iCloud but not on this Mac: stops what
-    /// plays, has macOS fetch it, says so on the screen, and plays it once it
-    /// is here, if it is still the one asked for (CloudFiles.h).
+    /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
+    /// this computer: stops what plays, has the system fetch it, says so on
+    /// the screen, and plays it once it is here, if it is still the one asked
+    /// for (CloudFiles.h).
     void waitForDownload(const QString &path);
     /// The file waited for is no longer asked for (or is here now).
     void endDownloadWait();

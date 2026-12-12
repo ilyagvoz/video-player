@@ -1,0 +1,158 @@
+// CloudFiles.h on Windows: has a file that is only in the cloud (OneDrive's
+// "online-only", or another sync app's placeholder) fetched, and reads how
+// far it has come.
+//
+// Windows fetches such a file when a program reads it, and the read waits
+// until its part has come (all of the file, as OneDrive does it). So a
+// thread of its own opens the file and reads it through, stopping as soon
+// as the file is no longer only in the cloud. That is the whole fetch:
+// Windows' cloud files API (cfapi.h, CfHydratePlaceholder()) would do the
+// same with a handle opened the same way, and isn't in every toolchain that
+// builds this (llvm-mingw, scripts/wine).
+//
+// How far it has come: a placeholder is a sparse file, and what has come is
+// written into it, so the space it takes on the disk
+// (GetCompressedFileSizeW(), which reads no contents) grows from 0 to its
+// size; past what the thread has read, if that is more. Not known (-1) for
+// a file that isn't sparse.
+#include "CloudFiles.h"
+
+#include "WindowsPaths.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace cloudfiles {
+
+namespace {
+
+/// What the reading thread and the window share: it lives until both are
+/// done with it.
+struct Fetch
+{
+    std::wstring name;     // as CreateFileW takes it
+    qint64 size = -1;      // the file's whole size; -1 if not known
+    bool sparse = false;   // what it takes on the disk tells how far it is
+    std::atomic<qint64> read{0};
+    std::atomic<bool> stop{false};
+    std::mutex mutex;
+    QString error;         // why it couldn't be read (mutex)
+
+    void fail(DWORD code)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        error = qt_error_string(int(code));
+        if (error.isEmpty())
+            error = QStringLiteral("error %1").arg(code);
+    }
+};
+
+DWORD WINAPI readThrough(void *arg)
+{
+    const std::unique_ptr<std::shared_ptr<Fetch>> owner(static_cast<std::shared_ptr<Fetch> *>(arg));
+    Fetch &fetch = **owner;
+    const HANDLE file = CreateFileW(fetch.name.c_str(), GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        if (code != ERROR_OPERATION_ABORTED && !fetch.stop)
+            fetch.fail(code);
+        return 0;
+    }
+    std::vector<char> buffer(1 << 20);
+    while (!fetch.stop) {
+        DWORD got = 0;
+        if (!ReadFile(file, buffer.data(), DWORD(buffer.size()), &got, nullptr)) {
+            const DWORD code = GetLastError();
+            if (code != ERROR_OPERATION_ABORTED && !fetch.stop)
+                fetch.fail(code);
+            break;
+        }
+        if (got == 0)
+            break;   // the end
+        fetch.read += got;
+        // All of it may have come with this read: then the rest needn't be
+        // read from the disk.
+        const DWORD attributes = GetFileAttributesW(fetch.name.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && !windows::attributesSayCloudOnly(attributes))
+            break;
+    }
+    CloseHandle(file);
+    return 0;
+}
+
+} // namespace
+
+struct Download::Native
+{
+    std::shared_ptr<Fetch> fetch;
+    HANDLE thread = nullptr;
+
+    ~Native()
+    {
+        fetch->stop = true;
+        if (thread) {
+            // Ends the read that waits for the cloud: Windows tells OneDrive
+            // to stop. The thread ends by itself, and keeps what it shares.
+            CancelSynchronousIo(thread);
+            CloseHandle(thread);
+        }
+    }
+};
+
+Download::~Download() = default;
+
+std::shared_ptr<Download::Native> Download::startNative(const QString &path)
+{
+    auto native = std::make_shared<Native>();
+    native->fetch = std::make_shared<Fetch>();
+    Fetch &fetch = *native->fetch;
+    QString name = path;
+    name.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    fetch.name = windowspaths::longPathForm(name).toStdWString();
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (GetFileAttributesExW(fetch.name.c_str(), GetFileExInfoStandard, &data)) {
+        fetch.size = (qint64(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        fetch.sparse = (data.dwFileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+    }
+    auto *arg = new std::shared_ptr<Fetch>(native->fetch);
+    native->thread = CreateThread(nullptr, 0, &readThrough, arg, 0, nullptr);
+    if (!native->thread) {
+        delete arg;
+        fetch.fail(GetLastError());
+    }
+    return native;
+}
+
+double Download::nativeFraction(const Native &native)
+{
+    const Fetch &fetch = *native.fetch;
+    if (fetch.size <= 0)
+        return -1;
+    qint64 here = fetch.read;
+    if (fetch.sparse) {
+        DWORD high = 0;
+        const DWORD low = GetCompressedFileSizeW(fetch.name.c_str(), &high);
+        if (low != INVALID_FILE_SIZE || GetLastError() == NO_ERROR)
+            here = std::max(here, (qint64(high) << 32) | low);
+    } else if (here == 0) {
+        return -1;   // nothing to tell by until the first read comes
+    }
+    return std::clamp(double(here) / double(fetch.size), 0.0, 1.0);
+}
+
+QString Download::nativeError(const Native &native)
+{
+    Fetch &fetch = *native.fetch;
+    const std::lock_guard<std::mutex> lock(fetch.mutex);
+    return fetch.error;
+}
+
+} // namespace cloudfiles

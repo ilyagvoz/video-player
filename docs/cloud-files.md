@@ -9,11 +9,24 @@ The player used to read such a file as any other: mpv's header look (the
 `on_load` hook, `src/player/LocalStreams.h`) blocked on it, playback stayed
 paused, and as mpv runs one hook at a time, picking another file didn't help.
 
+Windows has the same: a file in OneDrive set to "online-only" (or a
+placeholder of another app that uses Windows' cloud files: Dropbox, Google
+Drive, iCloud for Windows) is listed with its size, and the first read of it
+waits while Windows downloads all of it. Opening one video in such a folder
+used to read every online-only camcorder `.MOD` beside it (to tell a video
+from tracker music), so OneDrive fetched them all.
+
 ## What it does now
 
 - **Telling them apart** (`cloudfiles::isCloudOnly()`,
   `src/player/CloudFiles.h`): a file under the home folder whose `stat()`
   flags include `SF_DATALESS`. Nothing is read, so nothing starts a download.
+  On Windows (`cloudfiles::windows::isCloudOnly()`): a file, not a folder,
+  on one of the computer's own drives whose attributes
+  (`GetFileAttributesW()`, which reads the folder's record, not the file)
+  include `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN` or `OFFLINE`. Network
+  paths (`\\server\share`, mapped drive letters) are never asked, as a share
+  that doesn't answer would hold up the window.
 - **Downloading** (`cloudfiles::Download`, `CloudFiles.mm`): the app asks
   macOS for the file (`NSFileManager startDownloadingUbiquitousItemAtURL:`,
   or a file coordinator's read for other providers) and follows its progress
@@ -24,6 +37,13 @@ paused, and as mpv runs one hook at a time, picking another file didn't help.
   that can't be played, and the list moves on. One with no progress for
   15 s (`kStalledMs`) keeps waiting, and the card asks whether the Mac is
   online.
+  On Windows (`CloudFilesWindows.cpp`) a thread of its own reads the file
+  through, which is what has Windows fetch it, and stops as soon as the file
+  is no longer only in the cloud. Its progress is the space the file takes
+  on the disk (`GetCompressedFileSizeW()`: a placeholder is a sparse file
+  that fills as its data comes), "Downloading <name> from OneDrive" for a
+  file in the person's OneDrive folders (`%OneDrive%`). Picking another file
+  cancels the read, which tells OneDrive to stop.
 - **Moving on**: picking another file, clearing the list or removing the file
   ends the wait at once. A header look still stuck on an earlier file
   (`OnLoad::abandonAllBut()`) is let go as soon as mpv takes the next file,
@@ -34,9 +54,14 @@ paused, and as mpv runs one hook at a time, picking another file didn't help.
 
 ## Tests
 
+`tst_playlist`'s `windowsCloudOnlyFiles` drives the Windows check with a
+stand-in for Windows (attributes as OneDrive sets them, network paths,
+long paths), on every system; on Windows it also marks a real file
+`OFFLINE` and checks that the folder reader leaves that `.MOD` unread.
 `tst_cloud_files` fakes the cloud (`cloudfiles::setForTest()`): the card and
 its progress, playing once here, failing, and picking another file
 meanwhile. `tst_player`'s `aStalledFileDoesNotHoldTheNext` checks the header
 look letting go. A real download can't be tested on a machine with no iCloud
 account; it was tried by hand on 12 December 2026 (six videos of 0.1-1 GB,
 each played once downloaded, switching between them while they came).
+A real OneDrive download on Windows hasn't been tried yet.
