@@ -2185,15 +2185,30 @@ private slots:
         native = windowspaths::longPathForm(native);
         QVERIFY(native.startsWith(QLatin1String("\\\\?\\")));
         const std::wstring name = native.toStdWString();
-        QVERIFY(SetFileAttributesW(name.c_str(), FILE_ATTRIBUTE_NOT_CONTENT_INDEXED));
+        // Read-only: kept by Wine too, which drops most attributes.
+        QVERIFY(SetFileAttributesW(name.c_str(), FILE_ATTRIBUTE_READONLY));
+        const auto writable = qScopeGuard([&name] { SetFileAttributesW(name.c_str(), FILE_ATTRIBUTE_NORMAL); });
         const std::optional<quint32> attributes = systemAttributes(native);
         QVERIFY(attributes);
-        QVERIFY(*attributes & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+        QVERIFY(*attributes & FILE_ATTRIBUTE_READONLY);
         QVERIFY(!(*attributes & FILE_ATTRIBUTE_DIRECTORY));
         QVERIFY(!systemAttributes(native + QStringLiteral(".gone")));
         QVERIFY(!cloudfiles::isCloudOnly(file));
         QVERIFY(!cloudfiles::isCloudOnly(folder));
         QCOMPARE(media::videosBeside(file), (QStringList{file, other}));
+        // Windows' download of a file that is here: its reading thread
+        // starts and stops, and the wait ends at its first look; one let go
+        // at once (another file picked) ends its thread with nothing said.
+        {
+            delete new cloudfiles::Download(file);
+            cloudfiles::Download download(file);
+            QSignalSpy finished(&download, &cloudfiles::Download::finished);
+            QSignalSpy failed(&download, &cloudfiles::Download::failed);
+            QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
+            QTest::qWait(2 * cloudfiles::Download::kLookMs);
+            QCOMPARE(failed.count(), 0);
+            QCOMPARE(finished.count(), 1);
+        }
 #endif
     }
 
