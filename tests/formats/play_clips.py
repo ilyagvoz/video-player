@@ -165,6 +165,7 @@ class MpvIpc:
         self.next_id = 1
         self.events = []
         self.closed = False   # the app's end of the connection is gone
+        self.restarted = None # when mpv's first playback-restart event was read
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
@@ -292,6 +293,8 @@ class MpvIpc:
                     continue
                 msg = json.loads(line)
                 if "event" in msg:
+                    if msg["event"] == "playback-restart" and self.restarted is None:
+                        self.restarted = time.monotonic()   # see playback_start
                     self.events.append(msg)
                     continue
                 if msg.get("request_id") == rid:
@@ -429,6 +432,30 @@ def ipc_path_for(name):
     # long: prefer /tmp and keep the name short.
     tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
     return os.path.join(tmp, f"vpf-{os.getpid()}-{next(_IPC_NUMBERS)}.sock")
+
+
+def playback_start(first_pos, positions, restarted):
+    """Where the playing time of an audio-only file starts: (when, the
+    position then). At the first position seen (`first_pos`), or, if mpv's
+    first playback-restart event (its "playback has started") was read
+    later (`restarted`), there, at the position last read by then.
+
+    A song with its album cover inside has a video track, the picture: mpv
+    gives the position 0 as soon as it shows the picture, and starts the
+    sound only after that, saying so with playback-restart. Up to then
+    nothing played. On 2 cores with two CPU hogs and six lanes, that came
+    0.03-0.23 s after the first position on the three cover samples (0.05 s
+    on an idle machine), and counted as playing: a player stopped at 0.4 s
+    of a 1 s song with its cover came to up to 0.84 s of playing time, and
+    passed 22 times in 54. On every other audio sample the event was read
+    within 0.035 s of the first position, before or after it (one round of
+    requests), so the playing time stays as it was there. With no
+    playback-restart read while the app ran, as from a stand-in, the start
+    stays at the first position.
+    """
+    if restarted is None or restarted <= first_pos[0]:
+        return first_pos
+    return restarted, max((p for t, p in positions if t <= restarted), default=first_pos[1])
 
 
 def frozen_time(ipc, positions, since, at):
@@ -764,6 +791,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # of the app's process, or to its kill: the app closes its player's
         # connection before the rest of its shutdown, which counts too.
         r["quit_seconds"] = round(exited_at - idle_at, 2)
+    if first_pos and ipc is not None and not want_video:
+        # Audio only: no playing time before mpv says that playback has
+        # started (a song's cover picture shows first; see playback_start).
+        restart = playback_start(first_pos, positions, ipc.restarted)
+        if restart != first_pos:
+            r["started_after_first_position"] = round(restart[0] - first_pos[0], 2)
+            first_pos = restart
     if ended_at is not None:
         # The most of the clip that can have played: playback runs in real
         # time (ao=null keeps time like a sound card), so from the first
