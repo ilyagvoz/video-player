@@ -70,7 +70,10 @@ What to name for the area:
 - Window logic can often be tested with no window on screen
   (`QT_QPA_PLATFORM=offscreen`), as `tst_cloud_files` and `tst_open_size`
   do: put files in the list with `playlist()->insert()` and `playRow()`
-  (`openFiles()` waits for a picture that never comes offscreen), and stand
+  (`openFiles()` holds files until the video widget is ready or says it
+  can't show a picture, and it says neither before the window is shown;
+  offscreen with no OpenGL, as on a Mac, a shown window plays them as
+  sound, see `tst_no_opengl`), and stand
   in for what can't be had there with the `setForTest()` seams
   (`cloudfiles`, `videoprobe`).
 
