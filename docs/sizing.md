@@ -605,9 +605,9 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     the state first, and gives the borders back with the window's normal
     geometry: in the same moment, or 0.05-0.12 s later on a busy computer.
     Fitted with the maximised frame, a 4K video's window on a 1920 x 1080
-    screen reached 6 px past the bottom of the free area once its borders
-    came back; the check after a monitor change then shrank it, and the
-    picture had a thin bar (2 runs in 5 under Xvfb). So when the frame
+    screen was 6 px taller than the free area once its borders came back;
+    the check after a monitor change then shrank it, and the picture had a
+    thin bar (2 runs in 5 under Xvfb). So when the frame
     still reads as that of the state left, and the window had another one
     when it was last normal, the Fit waits for the window to move or
     resize with another frame, for at most 0.2 s (`kFrameWaitMs`), and
