@@ -103,11 +103,16 @@ run_one() {
     local t=$1 name=${1%%:*}
     local run=("$build/bin/$name") launcher=()
     [[ $t == *:* ]] && run+=("${t#*:}")
-    case $name in
-        tst_player|tst_keep_awake|tst_cloud_files|tst_open_size) export QT_QPA_PLATFORM=offscreen ;;
-        *)  unset QT_QPA_PLATFORM
-            [[ $(uname) == Linux ]] && launcher=(tests/tools/with-xvfb.sh) ;;
-    esac
+    # tst_cloud_files and tst_open_size show the window: offscreen on a Mac
+    # only (tests/CMakeLists.txt, WINDOW).
+    local offscreen='tst_player|tst_keep_awake'
+    [[ $(uname) == Darwin ]] && offscreen+='|tst_cloud_files|tst_open_size'
+    if [[ $name =~ ^($offscreen)$ ]]; then
+        export QT_QPA_PLATFORM=offscreen
+    else
+        unset QT_QPA_PLATFORM
+        [[ $(uname) == Linux ]] && launcher=(tests/tools/with-xvfb.sh)
+    fi
     ${launcher[@]+"${launcher[@]}"} "${run[@]}"
 }
 
