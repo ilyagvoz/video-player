@@ -28,6 +28,11 @@ public:
     int valueAt(int pos) const;
 
 protected:
+    /// The handle is held by this class rather than by QSlider (a style
+    /// that jumps to a click itself: mousePressEvent()), with the hand this
+    /// far from the handle's middle when it was pressed.
+    bool holdsDrag() const { return m_ownDrag; }
+    int pressOffset() const { return m_pressOffset; }
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -45,4 +50,6 @@ private:
     QPointF m_lastGlobal;     // the hand, at the last press or move
     bool m_rebased = false;   // the drag counts from m_dragOffset
     int m_dragOffset = 0;     // the hand's distance from the handle's middle
+    bool m_ownDrag = false;   // held by this class, not QSlider (mousePressEvent())
+    int m_pressOffset = 0;    // m_dragOffset as it was at the press
 };

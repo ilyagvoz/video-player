@@ -48,7 +48,12 @@ void SeekSlider::mouseMoveEvent(QMouseEvent *event)
     // First, so a drag's tip shows where the handle is now. QSlider's, not
     // JumpSlider's: narrowed under the hand, the seek bar still goes to the
     // time under the pointer (only a volume must not jump).
-    QSlider::mouseMoveEvent(event);
+    if (holdsDrag() && isSliderDown()) {
+        event->accept();
+        setSliderPosition(valueAt(qRound(event->position().x()) - pressOffset()));
+    } else {
+        QSlider::mouseMoveEvent(event);
+    }
     if (m_seekable && maximum() > minimum()) {
         const int value = isSliderDown() ? sliderPosition() : valueAt(qRound(event->position().x()));
         QToolTip::showText(event->globalPosition().toPoint(), ControlBar::formatTime(value / 1000.0), this);

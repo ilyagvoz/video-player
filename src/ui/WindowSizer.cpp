@@ -281,10 +281,9 @@ void WindowSizer::restore()
 void WindowSizer::showFittedTo(const QSize &video)
 {
     if (m_autoFit && video.isValid()) {
-        // Not laid out until it is shown: lay it out now, so what it holds
-        // around the video area (chrome()) is measured as it will be.
-        if (QLayout *layout = m_window->layout())
-            layout->activate();
+        // Not laid out until it is shown: the window lays it out first
+        // (MainWindow::showForFile()), so what it holds around the video
+        // area (chrome()) is measured as it will be.
         const sizing::FitResult fit = sizing::fitWindowToVideo(fitRequest(video, 0), sizing::currentScreens());
         if (fit.valid) {
             qInfo("Fit: the first video is %dx%d: the window opens at %d,%d %dx%d", video.width(), video.height(),

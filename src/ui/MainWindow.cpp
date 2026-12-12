@@ -36,6 +36,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
@@ -794,11 +795,15 @@ void MainWindow::showKeyboardShortcuts()
                       std::max(frameGeometry().height() - height(), 48));
     const QSize room = screen ? screen->availableGeometry().size() - frame : QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     const QMargins margins = layout->contentsMargins();
+    // What is around the list (the edges, Close and the room above it), as
+    // the dialog's own layout makes it: its spacing is the style's (on a
+    // Mac, -1 from spacing(), and more between a list and buttons than
+    // elsewhere), and a Mac button's layout size isn't its sizeHint().
     const auto needed = [&] {
         const QSize content = page->sizeHint();
-        return QSize(content.width() + margins.left() + margins.right(),
-                     content.height() + margins.top() + margins.bottom() + layout->spacing()
-                         + buttons->sizeHint().height());
+        layout->invalidate();
+        const int around = layout->sizeHint().height() - scroll->sizeHint().height();
+        return QSize(content.width() + margins.left() + margins.right(), content.height() + around);
     };
     QSize size;
     for (int count = 1; count <= 3; ++count) {
@@ -2131,6 +2136,12 @@ void MainWindow::showForFile(const QString &firstFile)
                            video.isValid() ? QStringLiteral("%1x%2").arg(video.width()).arg(video.height())
                                            : QStringLiteral("unknown"));
     }
+    // Not laid out until it is shown: laid out now, the picture's widget
+    // (placed by layoutOverlays(), not by a layout) included, so that Fit
+    // measures what is around it as it will be.
+    if (QLayout *l = layout())
+        l->activate();
+    layoutOverlays();
     m_sizer->showFittedTo(video);
 }
 

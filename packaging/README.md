@@ -159,6 +159,25 @@ no default taken over, and on Windows that the uninstaller removes it all.
 On a Mac, the smoke test asks Launch Services itself
 ([`macos/open-with-test.py`](macos/open-with-test.py)).
 
+## Releases
+
+A release is a tag `v<version>` on `main`, the version being `project(VERSION)`
+in the top `CMakeLists.txt`, and a GitHub release of that tag with the
+installers built from it on the owner's computers (GitHub Actions builds
+none). Before tagging: `scripts/local/test.sh --full` (or `test.ps1 -Full`)
+and the format test pass on that commit. Then attach the installers (not
+`macos-bundle-report.txt`, which names folders on the computer that built
+it), with their SHA-256 in the notes, for example:
+
+```sh
+gh release create v0.1.0 dist/VideoPlayer-0.1.0-macos.dmg \
+    --title "Video Player 0.1.0" --notes-file notes.md
+```
+
+A Windows installer made later from the same tag joins it with
+`gh release upload v0.1.0 dist/VideoPlayer-0.1.0-windows-x64-setup.exe`.
+The next release raises the version first.
+
 ## Licences and third-party notices
 
 Each installer carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's

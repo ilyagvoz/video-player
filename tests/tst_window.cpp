@@ -651,8 +651,12 @@ bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
         return true;
     }
 #endif
-    QTest::sendKeyEvent(QTest::Press, target, key, QString(), Qt::NoModifier);
-    QTest::sendKeyEvent(QTest::Release, target, key, QString(), Qt::NoModifier);
+    // The press may close the window (Return on the key list), and on a Mac
+    // its delivery may delete it then: no release to a window gone.
+    const QPointer<QWindow> window = target;
+    QTest::sendKeyEvent(QTest::Press, window, key, QString(), Qt::NoModifier);
+    if (window)
+        QTest::sendKeyEvent(QTest::Release, window, key, QString(), Qt::NoModifier);
     return true;
 }
 

@@ -108,7 +108,8 @@ private slots:
     {
         videoprobe::setForTest([](const QString &) { return QSize(720, 1280); });
         MainWindow window;
-        window.useAppDefaults();   // the automatic Fit on
+        window.useAppDefaults();
+        window.setAutoFit(true);   // ticked in the menu: off by default
         const QSize before = window.size();
         QVERIFY(before.width() > before.height());   // as last time: wide
         window.showForFile(data("color_720x1280.mp4"));
@@ -133,6 +134,7 @@ private slots:
         });
         MainWindow window;
         window.useAppDefaults();
+        window.setAutoFit(true);
         window.showForFile(data("wide.mp4"));
         QVERIFY(window.width() > window.height());
         window.player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
