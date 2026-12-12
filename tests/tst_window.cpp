@@ -1032,35 +1032,54 @@ private slots:
     void noWelcomeScreenBetweenFiles()
     {
         // mpv may go idle for a moment between two files; the "drop files
-        // here" screen must not flash up then. Watched from before the list
-        // starts, for each of the three files, however late the test itself
-        // gets to look: the first file lasts 0.5 s at this speed, and a
-        // watch that began only once its picture was up missed the second
-        // file's start on a busy computer.
+        // here" screen must not flash up then. Each time it is shown is
+        // counted (an event filter), from the moment the list is opened to
+        // the end of its last file: a flash with a small file lasts about
+        // 10 ms, which a look every 10 ms caught only half the time, and the
+        // count holds however late the test itself gets to look.
         QFETCH(int, lateMs);
         MpvPlayer *player = m_window->player();
         auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        QVERIFY(hint);
         setSpeed(player, 4);
         const QStringList files({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
-        bool started = false;   // the first file's picture is up, the start screen gone
-        int flashes = 0;
-        QTimer poll;
-        connect(&poll, &QTimer::timeout, this, [&] {
-            if (!started)
-                started = !loaded.isEmpty() && player->videoSize().isValid() && !hint->isVisible();
-            else if (hint->isVisible() && loaded.count() < files.size())
-                ++flashes;
+        QSignalSpy ended(player, &MpvPlayer::reachedEnd);
+        // What happened, for the failure message: when the start screen
+        // came and went, and when each file loaded.
+        QElapsedTimer clock;
+        QStringList story;
+        int shows = 0;
+        struct ShowCounter : QObject {
+            std::function<void(QEvent::Type)> seen;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Show || e->type() == QEvent::Hide)
+                    seen(e->type());
+                return false;
+            }
+        } counter;
+        counter.seen = [&](QEvent::Type type) {
+            if (type == QEvent::Show)
+                ++shows;
+            story << QStringLiteral("%1 at %2 ms").arg(type == QEvent::Show ? "shown" : "hidden").arg(clock.elapsed());
+        };
+        QObject context;
+        connect(player, &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+            story << QStringLiteral("%1 loaded at %2 ms").arg(QFileInfo(path).fileName()).arg(clock.elapsed());
         });
-        poll.start(10);
+        hint->installEventFilter(&counter);
+        const auto removeFilter = qScopeGuard([&] { hint->removeEventFilter(&counter); });
+        clock.start();
         m_window->openFiles(files);
-        QTRY_VERIFY_WITH_TIMEOUT(started, 10000);
         QTest::qWait(lateMs);
-        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), files.size(), 15000);
-        poll.stop();
+        // The last file plays to its end, and is held there (reachedEnd()).
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == files.size() && !ended.isEmpty(), 15000);
         for (int i = 0; i < files.size(); ++i)
             QVERIFY(holdmpv::sameFile(loaded.at(i).at(0).toString(), files.at(i)));
-        QCOMPARE(flashes, 0);
+        const QByteArray what = story.join(QStringLiteral(", ")).toUtf8();
+        QVERIFY2(shows == 0, what.constData());
+        QVERIFY2(!hint->isVisible(), what.constData());
     }
 
     void clearWhileStartingThenDropPlays()
