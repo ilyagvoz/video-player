@@ -87,7 +87,8 @@ public:
     /// window is still on a screen.
     static constexpr int kScreenSettleMs = 300;
     /// How long after a Fit the video area is compared with the size asked
-    /// for (a warning in the log if the window system made another).
+    /// for (a warning in the log if the window system made another), unless
+    /// the playlist was opened or closed meanwhile.
     static constexpr int kSettleCheckMs = 1000;
     /// How long a state change the program asked for (full screen, maximised,
     /// normal) may take before it counts as done anyway: the window system
