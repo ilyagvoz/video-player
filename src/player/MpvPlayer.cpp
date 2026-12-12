@@ -1827,6 +1827,34 @@ void MpvPlayer::resetSeeking()
     m_endBySeek = false;
 }
 
+void MpvPlayer::applyTimePos(double v)
+{
+    if (v == m_position)
+        return;
+    m_position = v;
+    // An estimated length that playback passes was too short.
+    if (m_durationEstimated && v > m_duration && m_duration > 0)
+        setDurationOverride(v);
+    // Played on from a held seek: mpv's time is the place once it
+    // reaches the target, or turns out to be elsewhere.
+    if (m_resumeHeld && (v >= m_seekTarget || m_seekTarget - v > kHeldShortfall))
+        m_resumeHeld = false;
+    // While a seek runs, position() is where it goes (see there),
+    // and so it is paused on sound after one (m_seekHeld); played
+    // from there, it is the target until mpv's time gets there
+    // (m_resumeHeld).
+    if (!m_seeking && !m_seekHeld)
+        emit positionChanged(position());
+}
+
+void MpvPlayer::forgetTimeAfterEnd()
+{
+    // As if mpv's word that the time is gone had come right after
+    // END_FILE, where it comes when the window reads mpv's reports in time.
+    if (std::exchange(m_timeGoneBeforeEnd, false))
+        applyTimePos(0.0);
+}
+
 void MpvPlayer::setVolume(double volume)
 {
     setMpvProperty(QStringLiteral("volume"), volume);
@@ -2037,6 +2065,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_START_FILE: {
         startuptrace::mark("mpv: file starts");
+        m_timeGoneBeforeEnd = false;   // the place is reset below
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
         m_fallbackCheck->stop();
         m_endedAtEof = false;
@@ -2158,10 +2187,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {
             failLoad(path, ef->error);   // loadFailed(), endOfFile() once the disk has said why
+            forgetTimeAfterEnd();
             break;
         }
         m_endedAtEof = reason == EndReason::Eof;
-        emit endOfFile(reason, path);
+        emit endOfFile(reason, path);   // position(): where it ended
+        forgetTimeAfterEnd();
         break;
     }
 
@@ -2253,6 +2284,21 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         applyDuration(has ? *static_cast<double *>(prop->data) : 0.0);
         break;
     case PropTimePos: {
+        // mpv takes a file down before it says the file ended: it stops
+        // playback, then waits for the file's reading thread to close it,
+        // and only then sends END_FILE (loadfile.c, play_current_file()).
+        // While it waits, longer on a busy computer or a network drive slow
+        // to let go of the file, it reports the time gone, so the window
+        // read 0 s as the place a film ended at, and a Previous pressed
+        // then went to the file before it (tst_window
+        // previousAsAFilmEndsOnASlowDriveRestartsIt). A file that loaded
+        // stays where it ended until mpv says it ended; its time goes then
+        // (MPV_EVENT_END_FILE, forgetTimeAfterEnd()).
+        if (!has && m_fileWasLoaded) {
+            m_timeGoneBeforeEnd = true;
+            break;
+        }
+        m_timeGoneBeforeEnd = false;
         double v = has ? *static_cast<double *>(prop->data) : 0.0;
         // The first report of the time after a seek ended may be one mpv
         // took while it was seeking (see m_checkNextTime): where mpv is now
@@ -2268,22 +2314,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 v = now;
             }
         }
-        if (v != m_position) {
-            m_position = v;
-            // An estimated length that playback passes was too short.
-            if (m_durationEstimated && v > m_duration && m_duration > 0)
-                setDurationOverride(v);
-            // Played on from a held seek: mpv's time is the place once it
-            // reaches the target, or turns out to be elsewhere.
-            if (m_resumeHeld && (v >= m_seekTarget || m_seekTarget - v > kHeldShortfall))
-                m_resumeHeld = false;
-            // While a seek runs, position() is where it goes (see there),
-            // and so it is paused on sound after one (m_seekHeld); played
-            // from there, it is the target until mpv's time gets there
-            // (m_resumeHeld).
-            if (!m_seeking && !m_seekHeld)
-                emit positionChanged(position());
-        }
+        applyTimePos(v);
         break;
     }
     case PropVolume:

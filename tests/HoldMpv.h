@@ -115,6 +115,45 @@ inline bool untilEnd(MpvPlayer &player, int ms = 10000)
     return false;
 }
 
+/// Watches mpv's time (its time-pos) on an mpv client of its own, as the
+/// player watches it on its own. mpv reports a change to every client in
+/// one go, the player's first (made first): once gone() is true, mpv's
+/// report that the time is gone waits for the player too, or has been read.
+class TimeWatch
+{
+public:
+    explicit TimeWatch(MpvPlayer &player)
+        : m_client(mpv_create_client(player.handle(), "test-time"))
+    {
+        if (m_client)
+            mpv_observe_property(m_client, 0, "time-pos", MPV_FORMAT_DOUBLE);
+    }
+    ~TimeWatch()
+    {
+        if (m_client)
+            mpv_destroy(m_client);
+    }
+    TimeWatch(const TimeWatch &) = delete;
+    TimeWatch &operator=(const TimeWatch &) = delete;
+
+    /// mpv's last report says the time is gone (none read yet: false).
+    bool gone()
+    {
+        while (m_client) {
+            const mpv_event *event = mpv_wait_event(m_client, 0);
+            if (event->event_id == MPV_EVENT_NONE)
+                break;
+            if (event->event_id == MPV_EVENT_PROPERTY_CHANGE)
+                m_gone = static_cast<const mpv_event_property *>(event->data)->format == MPV_FORMAT_NONE;
+        }
+        return m_gone;
+    }
+
+private:
+    mpv_handle *m_client;
+    bool m_gone = false;
+};
+
 /// Holds mpv before it starts the next file it is asked for, as a busy
 /// computer can: the file waits, not started, until release() or the end
 /// of this object. Meanwhile the window reads what mpv reported before

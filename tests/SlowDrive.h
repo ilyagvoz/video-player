@@ -23,7 +23,8 @@ void slowDown(const QString &folder, int ms);
 /// at most: a look made on the thread that would let it go fails the test
 /// (it takes `maxMs`) rather than hang it.
 void hold(const QString &folder, int maxMs);
-/// Lets the looks held go on, and those to come.
+/// Lets the looks held go on, and those to come; and the closings
+/// (holdClosing()).
 void letGo();
 /// Lets the looks under `folder` (inside the one held) go on, and those to
 /// come there; the rest stay held. So a test chooses the order in which
@@ -37,6 +38,17 @@ bool waitUntilHeld(int ms = 10000);
 /// the program's main thread (the window's).
 int looks();
 int looksOnMainThread();
+
+/// From now on the closing of a file under `folder` (an absolute path),
+/// as a network drive can take its time to answer it, waits until
+/// letGo(), or `maxMs` at most: mpv closes a file it has played on a
+/// thread of its own, after it stopped playing it and before it says that
+/// it ended. Looks at paths go on, and so does a closing made on the
+/// program's main thread (the window's, which lets it go). Apart from
+/// hold() and slowDown(): either may be on as well.
+void holdClosing(const QString &folder, int maxMs);
+/// True while a closing under that folder waits.
+bool closingHeld();
 
 /// Back to a normal drive.
 void reset();

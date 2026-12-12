@@ -35,6 +35,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -55,6 +56,9 @@ struct Drive
     int held = 0;              // looks held right now
     int looks = 0;
     int looksOnMain = 0;
+    std::string closingFolder;   // holdClosing(): "" for none
+    int closingMaxMs = 0;
+    int closingsHeld = 0;        // closings held right now
 };
 
 // Never destroyed: threads of the program may still make file calls as it
@@ -66,6 +70,7 @@ Drive &drive()
 }
 
 std::atomic<bool> g_on{false};   // a folder is slow: look at the paths
+std::atomic<bool> g_closingOn{false};   // closings under a folder wait (holdClosing())
 
 // `path` is `folder` or under it (`folder` with no "/" at the end).
 bool isUnder(const char *path, const std::string &folder)
@@ -122,6 +127,32 @@ template <typename F>
 F real(const char *name)
 {
     return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
+}
+
+// Waits if `fd` is a file under the folder whose closings are held, and
+// this isn't the main thread.
+void closing(int fd)
+{
+    if (!g_closingOn.load(std::memory_order_acquire) || fd < 0 || onMainThread())
+        return;
+    // The file's path, as the system names it (no look at the drive).
+    static const auto readlinkReal = real<ssize_t (*)(const char *, char *, size_t)>("readlink");
+    char link[64];
+    std::snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    char path[4096];
+    const ssize_t n = readlinkReal(link, path, sizeof path - 1);
+    if (n <= 0)
+        return;
+    path[n] = '\0';
+    Drive &d = drive();
+    std::unique_lock<std::mutex> lock(d.lock);
+    if (!isUnder(path, d.closingFolder))
+        return;
+    ++d.closingsHeld;
+    d.changed.notify_all();
+    d.changed.wait_for(lock, std::chrono::milliseconds(d.closingMaxMs),
+                       [&d] { return d.closingFolder.empty(); });
+    --d.closingsHeld;
 }
 
 void start(const QString &folder)
@@ -265,6 +296,14 @@ int openat(int dirfd, const char *path, int flags, ...)
     return f(dirfd, path, flags, mode);
 }
 
+// Closing a file: closing() waits for it.
+int close(int fd)
+{
+    static const auto f = real<int (*)(int)>("close");
+    closing(fd);
+    return f(fd);
+}
+
 int openat64(int dirfd, const char *path, int flags, ...)
 {
     static const auto f = real<int (*)(int, const char *, int, ...)>("openat64");
@@ -330,7 +369,9 @@ void letGo()
         const std::lock_guard<std::mutex> lock(d.lock);
         d.holding = false;
         d.delayMs = 0;
+        d.closingFolder.clear();
     }
+    g_closingOn.store(false, std::memory_order_release);
     d.changed.notify_all();
 }
 
@@ -342,6 +383,28 @@ void letGo(const QString &folder)
         d.through.push_back(cleanFolder(folder));
     }
     d.changed.notify_all();
+}
+
+void holdClosing(const QString &folder, int maxMs)
+{
+    // As the system names an open file (/proc/self/fd): links followed.
+    // Read before the lock: it looks at the drive (look()).
+    const QString canonical = QFileInfo(folder).canonicalFilePath();
+    const std::string name = canonical.isEmpty() ? cleanFolder(folder) : canonical.toStdString();
+    Drive &d = drive();
+    {
+        const std::lock_guard<std::mutex> lock(d.lock);
+        d.closingFolder = name;
+        d.closingMaxMs = maxMs;
+    }
+    g_closingOn.store(true, std::memory_order_release);
+}
+
+bool closingHeld()
+{
+    Drive &d = drive();
+    const std::lock_guard<std::mutex> lock(d.lock);
+    return d.closingsHeld > 0;
 }
 
 bool waitUntilHeld(int ms)
@@ -388,6 +451,11 @@ void slowDown(const QString &, int) {}
 void hold(const QString &, int) {}
 void letGo() {}
 void letGo(const QString &) {}
+void holdClosing(const QString &, int) {}
+bool closingHeld()
+{
+    return false;
+}
 bool waitUntilHeld(int)
 {
     return false;

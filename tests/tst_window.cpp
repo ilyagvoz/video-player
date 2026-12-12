@@ -11,6 +11,7 @@
 #include "LoadsSince.h"
 #include "OwnSettings.h"
 #include "Skip.h"
+#include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/Playlist.h"
@@ -3109,6 +3110,77 @@ private slots:
                                 .arg(m_window->playlist()->currentIndex() + 1)
                                 .arg(player->currentFile())
                                 .arg(row + 1)));
+        QVERIFY2(player->position() < 5, qPrintable(QString::number(player->position())));
+        QCOMPARE(loads.count(files.at(2)), 0);
+    }
+
+    // A film on a network drive: mpv closes its file as it ends, before it
+    // says that it ended, and the drive takes its time to answer. Meanwhile
+    // mpv reports that the time is gone (as on a busy computer, where the
+    // closing waits for the processor: the long-file row above failed now
+    // and then). A Previous pressed as the film ends plays it again: it
+    // ended at its end, not at 0 s, which would count it as a file under
+    // 3 s and go to the file before it. Pressed later, while the next file
+    // is still on its way (a slow load), it goes back to the film too: the
+    // file before the one named now, as at any other time.
+    void previousAsAFilmEndsOnASlowDriveRestartsIt_data()
+    {
+        QTest::addColumn<int>("waitMs");   // from the list's move to the press
+        QTest::newRow("at once") << 0;
+        QTest::newRow("late in a slow load") << int(MainWindow::kMoveOnGraceMs) + 500;
+    }
+
+    void previousAsAFilmEndsOnASlowDriveRestartsIt()
+    {
+        QFETCH(int, waitMs);
+        if (!slowdrive::available())
+            QSKIP("A drive slow to close a file can be made on Linux only (SlowDrive.h)");
+        const QString share = m_dir.path() + QStringLiteral("/Share");
+        const QString film = share + QStringLiteral("/Film.mp4");
+        QVERIFY(QDir().mkpath(share));
+        QVERIFY(QFile::exists(film) || QFile::copy(data("clip_30s.mp4"), film));
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), film, data("tone.opus")};
+        m_window->openFiles(files);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), film) && !player->isStarting()
+                                     && player->duration() > 1,
+                                 10000);
+        player->seek(28);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 27.5 && !player->isSeeking(), 5000);
+        slowdrive::Scope slow;
+        slowdrive::holdClosing(share, 10000);
+        holdmpv::TimeWatch mpvTime(*player);
+        holdmpv::BeforeNextFile hold(*player);
+        // The film ends, and mpv closes its file: the drive takes its time,
+        // and mpv says meanwhile that the time is gone. The window reads it.
+        QTRY_VERIFY_WITH_TIMEOUT(slowdrive::closingHeld() && mpvTime.gone(), 10000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);   // mpv hasn't said it ended
+        slowdrive::letGo();
+        // mpv says it ended, and the window asks for the next file by itself.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 10000);
+        QVERIFY(hold.reached());
+        QVERIFY(player->isStarting());
+        // The time shown is no longer the film's, which has ended: the bar
+        // names the next file already.
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        QTRY_VERIFY2_WITH_TIMEOUT(time->text().startsWith(QStringLiteral("0:00 /")), qPrintable(time->text()), 2000);
+        if (waitMs > 0) {
+            QTest::qWait(waitMs);   // the next file still held back
+            QVERIFY(player->isStarting());
+        }
+        LoadsSince loads(*player);
+        m_window->playPrevious();
+        hold.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.spy().size() > 0, 10000);
+        QTest::qWait(300);
+        QVERIFY2(m_window->playlist()->currentIndex() == 1 && holdmpv::sameFile(player->currentFile(), film),
+                 qPrintable(QStringLiteral("went to row %1, %2; expected row 2, the film again")
+                                .arg(m_window->playlist()->currentIndex() + 1)
+                                .arg(player->currentFile())));
         QVERIFY2(player->position() < 5, qPrintable(QString::number(player->position())));
         QCOMPARE(loads.count(files.at(2)), 0);
     }
