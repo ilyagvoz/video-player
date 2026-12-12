@@ -82,7 +82,10 @@ endif()
 # vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
 # vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "HOOKS" "" "")
+    # WINDOW: it shows the app's window. A Mac's offscreen platform paints
+    # it; on Linux Qt 6.4's crashes painting the video's OpenGL widget, so
+    # there it gets a display, as the window tests do.
+    cmake_parse_arguments(PARSE_ARGV 1 arg "HOOKS;WINDOW" "" "")
     if(arg_HOOKS)
         set(core vp_core_test_hooks)
     else()
@@ -112,6 +115,9 @@ function(vp_add_test name)
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
                 TIMEOUT 300 COST 100)
         endforeach()
+    elseif(arg_WINDOW AND NOT APPLE)
+        add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000" TIMEOUT 300)
     else()
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES
@@ -132,9 +138,9 @@ vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
-vp_add_test(tst_cloud_files)   # files in iCloud but not on this Mac: the app's window, but no display
+vp_add_test(tst_cloud_files WINDOW)   # files in iCloud but not on this Mac: the app's window (no display on a Mac)
 target_link_libraries(tst_cloud_files PRIVATE vp_ui vp_core)
-vp_add_test(tst_open_size)   # the window opens at its first video's fitted size (no display)
+vp_add_test(tst_open_size WINDOW)   # the window opens at its first video's fitted size (no display on a Mac)
 target_link_libraries(tst_open_size PRIVATE vp_ui vp_core)
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")

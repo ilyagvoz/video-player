@@ -98,8 +98,7 @@ private slots:
         QCOMPARE(loaded.first().first().toString(), m_files.at(1));
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->position() > 0.2, 5000);
         QVERIFY(!m_window->player()->isPaused());
-        QTRY_VERIFY(!title().contains(QStringLiteral("Downloading")));
-        QVERIFY(!bar->isVisibleTo(card()));
+        QTRY_VERIFY(!showsDownloading() && !bar->isVisibleTo(m_window.get()));
         QCOMPARE(failed.count(), 0);
     }
 
@@ -120,7 +119,7 @@ private slots:
                 pick(row);
                 QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 3000);
                 QCOMPARE(loaded.first().first().toString(), m_files.at(row));
-                QTRY_VERIFY(!title().contains(QStringLiteral("Downloading")));
+                QTRY_VERIFY(!showsDownloading());
             }
         }
         loaded.clear();
@@ -156,7 +155,7 @@ private slots:
         pick(2);
         QTRY_VERIFY(title().contains(QStringLiteral("Downloading")));
         m_window->playlist()->clear();
-        QTRY_VERIFY_WITH_TIMEOUT(!title().contains(QStringLiteral("Downloading")), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!showsDownloading(), 3000);
         g_inCloud.clear();
         QTest::qWait(4 * cloudfiles::Download::kLookMs);
         QCOMPARE(loaded.count(), 0);
@@ -190,6 +189,13 @@ private:
 
     EmptyState *card() const { return m_window->findChild<EmptyState *>(); }
     QString title() const { return label("EmptyHintTitle"); }
+    /// The card up, saying a file is downloaded. (Hidden once a picture
+    /// shows, it keeps its last words; without a picture, offscreen on a
+    /// Mac, it names what plays instead.)
+    bool showsDownloading() const
+    {
+        return card()->isVisibleTo(m_window.get()) && title().contains(QStringLiteral("Downloading"));
+    }
     QString text() const { return label("EmptyHintText"); }
     QString label(const char *name) const
     {
