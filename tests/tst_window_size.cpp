@@ -64,6 +64,15 @@
 #include <qt_windows.h>
 #endif
 
+#ifdef VP_HAVE_XCB
+#include <QAbstractNativeEventFilter>
+#include <QtGui/qguiapplication_platform.h>
+#include <xcb/xcb.h>
+
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
@@ -391,6 +400,120 @@ private:
     QEvent::Type m_type;
     std::function<void()> m_then;
 };
+
+#ifdef VP_HAVE_XCB
+/// Plays a window manager that reports a window normal again before it
+/// gives the window its normal frame and geometry, as openbox did on a
+/// busy computer (0.12 s later): from its making on, the X events that tell
+/// Qt the window's frame or geometry changed (ConfigureNotify, and the
+/// PropertyNotify of _NET_FRAME_EXTENTS) are held back, while those of its
+/// state (_NET_WM_STATE) go through. release() then tells Qt the window's
+/// frame and geometry as they are by then, in one ConfigureNotify, as a
+/// window manager may send one (Qt reads the frame again on each), and lets
+/// later events through. With `afterStateMs` >= 0 that happens by itself so
+/// many ms after the first change of the window's state.
+class LateFrame : public QAbstractNativeEventFilter
+{
+public:
+    LateFrame(QWidget *window, int afterStateMs)
+        : m_window(xcb_window_t(window->winId()))
+        , m_afterStateMs(afterStateMs)
+    {
+        m_connection = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        m_frameExtents = atom("_NET_FRAME_EXTENTS");
+        m_state = atom("_NET_WM_STATE");
+        qGuiApp->installNativeEventFilter(this);
+    }
+    ~LateFrame() override { qGuiApp->removeNativeEventFilter(this); }
+
+    /// Events held back so far.
+    int held() const { return m_held; }
+    bool released() const { return m_released; }
+
+    void release()
+    {
+        if (m_released)
+            return;
+        m_released = true;
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(m_connection)).data->root;
+        xcb_get_geometry_reply_t *size =
+            xcb_get_geometry_reply(m_connection, xcb_get_geometry(m_connection, m_window), nullptr);
+        xcb_translate_coordinates_reply_t *place = xcb_translate_coordinates_reply(
+            m_connection, xcb_translate_coordinates(m_connection, m_window, root, 0, 0), nullptr);
+        if (size && place) {
+            // Sent, so in the root window's coordinates (ICCCM 4.1.5).
+            xcb_configure_notify_event_t event{};
+            event.response_type = XCB_CONFIGURE_NOTIFY;
+            event.event = m_window;
+            event.window = m_window;
+            event.x = place->dst_x;
+            event.y = place->dst_y;
+            event.width = size->width;
+            event.height = size->height;
+            event.border_width = size->border_width;
+            xcb_send_event(m_connection, 0, m_window, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
+                           reinterpret_cast<const char *>(&event));
+            xcb_flush(m_connection);
+            qInfo("A window manager slow to give the frame back: %d events held, now the window at %d,%d %dx%d",
+                  m_held, place->dst_x, place->dst_y, size->width, size->height);
+        } else {
+            qWarning("Could not read the window's geometry to give it back");
+        }
+        free(size);
+        free(place);
+    }
+
+    bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override
+    {
+        if (m_released)
+            return false;
+        const auto *event = static_cast<const xcb_generic_event_t *>(message);
+        switch (event->response_type & 0x7f) {
+        case XCB_CONFIGURE_NOTIFY:
+            if (reinterpret_cast<const xcb_configure_notify_event_t *>(event)->window != m_window)
+                return false;
+            ++m_held;
+            return true;
+        case XCB_PROPERTY_NOTIFY: {
+            const auto *change = reinterpret_cast<const xcb_property_notify_event_t *>(event);
+            if (change->window != m_window)
+                return false;
+            if (change->atom == m_frameExtents) {
+                ++m_held;
+                return true;
+            }
+            if (change->atom == m_state && m_afterStateMs >= 0 && !m_timing) {
+                m_timing = true;
+                QTimer::singleShot(m_afterStateMs, &m_context, [this] { release(); });
+            }
+            return false;
+        }
+        default:
+            return false;
+        }
+    }
+
+private:
+    xcb_atom_t atom(const char *name) const
+    {
+        xcb_intern_atom_reply_t *reply = xcb_intern_atom_reply(
+            m_connection, xcb_intern_atom(m_connection, 0, uint16_t(strlen(name)), name), nullptr);
+        const xcb_atom_t a = reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE);
+        free(reply);
+        return a;
+    }
+
+    xcb_connection_t *m_connection = nullptr;
+    xcb_window_t m_window;
+    int m_afterStateMs;
+    xcb_atom_t m_frameExtents = XCB_ATOM_NONE;
+    xcb_atom_t m_state = XCB_ATOM_NONE;
+    int m_held = 0;
+    bool m_timing = false;
+    bool m_released = false;
+    QObject m_context;   // the timed release goes with this
+};
+#endif
 
 } // namespace
 
@@ -2178,6 +2301,91 @@ private slots:
         STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
         STEP(checkFittedAutomatically(fitted, 3, {3840, 2160}));
+    }
+
+    // Leaving maximised for the automatic Fit, a window manager may report
+    // the window normal before it gives back the side and bottom borders
+    // it leaves off a maximised window: openbox on a busy computer, 0.12 s
+    // later. Fitted with the maximised frame, the window with its real
+    // borders reached past the screen's bottom, the check after a monitor
+    // change shrank it, and the picture got a thin bar
+    // (automaticFitThroughAPlaylist under openbox at 1920 x 1080: 2 runs in
+    // 5). The Fit waits for a normal window's frame, or else uses the one
+    // the window had when it was last normal. Here the window manager is
+    // that slow every time (LateFrame): its frame comes back while the Fit
+    // waits, or only after it.
+    void automaticFitWaitsForTheNormalFrame_data()
+    {
+        QTest::addColumn<int>("afterStateMs");
+        QTest::newRow("frame back 0.12 s after the state") << 120;
+        QTest::newRow("frame back only after the Fit") << -1;
+    }
+
+    void automaticFitWaitsForTheNormalFrame()
+    {
+#ifndef VP_HAVE_XCB
+        VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
+#else
+        QFETCH(int, afterStateMs);
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            VP_SKIP("plays an X11 window manager: needs the X11 platform");
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        turnAutoFitOnAsThePersonDid();
+        STEP(openWindow(true));
+        if (!hasWindowManager()) {
+            if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
+                QFAIL("openbox should frame the window here (VP_XVFB_WM=openbox)");
+            VP_SKIP("needs a window manager that frames the window (VP_XVFB_WM=openbox)");
+        }
+        const auto frame = [this] {
+            const QRect g = m_window->geometry();
+            const QRect f = m_window->frameGeometry();
+            return QMargins(g.left() - f.left(), g.top() - f.top(), f.right() - g.right(), f.bottom() - g.bottom());
+        };
+        STEP(setUserGeometry());
+        // Once the window keeps still, its normal frame is the one known.
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QMargins normalFrame = frame();
+        STEP(enterState(false));
+        if (frame() == normalFrame)
+            VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
+        qInfo("Frame: %d,%d,%d,%d normal, %d,%d,%d,%d maximised", normalFrame.left(), normalFrame.top(),
+              normalFrame.right(), normalFrame.bottom(), frame().left(), frame().top(), frame().right(),
+              frame().bottom());
+
+        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        // The frame each Fit measured (a second Fit too: openbox itself
+        // may put its own size back after the Fit's, and the check after
+        // the Fit then fits again).
+        QList<QMargins> measured;
+        QObject watch;
+        connect(m_window->sizer(), &WindowSizer::fitted, &watch,
+                [&] { measured << m_window->sizer()->lastFit().frameMargins; });
+        LateFrame late(m_window.get(), afterStateMs);
+        if (afterStateMs < 0)
+            connect(m_window->sizer(), &WindowSizer::fitted, &watch, [&late] { late.release(); });
+        const auto describeFrame = [](const QMargins &m) {
+            return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
+        };
+        const auto checkMeasured = [&] {
+            for (const QMargins &m : std::as_const(measured)) {
+                QVERIFY2(m == normalFrame,
+                         qPrintable(QStringLiteral("a Fit measured the frame %1; a normal window's is %2")
+                                        .arg(describeFrame(m), describeFrame(normalFrame))));
+            }
+        };
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
+        STEP(checkMeasured());
+        STEP(checkFittedAutomatically(fitted, 1, {3840, 2160}));
+        STEP(checkMeasured());
+        QCOMPARE(frame(), normalFrame);
+        // And the video area stays as Fit asked (the sizer's own check, a
+        // second after the Fit, warns otherwise).
+        QTest::qWait(WindowSizer::kSettleCheckMs);
+#endif
     }
 
     // Rule 3: the size and place the user gave the window come back after a

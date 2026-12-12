@@ -66,15 +66,17 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         if (m_fitRetried || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed)
             return;
         if (m_window->size() == m_lastFit.geometry.size()) {
-            // The size held, but the Fit may have used the frame of the
-            // state just left: an X11 window manager (openbox) draws no side
-            // or bottom border on a maximised window, and gives them back
-            // only after the window is normal, sometimes after the Fit. The
+            // The size held, but the frame may have changed since the Fit
+            // measured it: a window manager that gave the window's borders
+            // back only after the Fit's wait for them (kFrameWaitMs), with
+            // other borders than the window had when it was last normal. The
             // window, frame included, then reaches past the screen's edges:
             // fit once more with the frame it has now. Unless the person
-            // moved it meanwhile: a move is theirs, as below.
+            // moved it meanwhile: a move is theirs, as below. A frame that
+            // is still that of the state left is no news: the Fit used the
+            // normal one.
             const QMargins now = measuredMargins();
-            if (now.isNull() || now == m_lastFit.frameMargins)
+            if (now.isNull() || now == m_lastFit.frameMargins || isFrameOfStateLeft(now))
                 return;
             if (!sizing::refitForNewFrame(m_lastFit.geometry, m_lastFit.frameMargins, m_window->geometry(), now)) {
                 qInfo("Fit: the window was moved to %d,%d right after; keeping that place", m_window->x(),
@@ -97,6 +99,22 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         qInfo("Fit: the system changed the window to %dx%d afterwards; fitting again",
               m_window->width(), m_window->height());
         applyFit(true);
+    });
+
+    m_frameTimer.setSingleShot(true);
+    m_frameTimer.setInterval(kFrameWaitMs);
+    connect(&m_frameTimer, &QTimer::timeout, this, [this] {
+        // The window manager hasn't given the window a normal window's
+        // frame yet: fit with the one it had when it was last normal, which
+        // is the one it gives back.
+        if (!m_fitPending || m_stateUnconfirmed)
+            return;
+        qInfo("Fit: the window still has the frame of the state it left after %lld ms; fitting with the frame it "
+              "had when it was last normal",
+              static_cast<long long>(m_waitingSince.elapsed()));
+        m_frameWaitOver = true;
+        applyFit(true);
+        m_frameWaitOver = false;
     });
 
     // A Fit still waiting for the window system, or its check, was for the
@@ -274,6 +292,40 @@ QMargins WindowSizer::measuredMargins() const
     return QMargins(g.left() - f.left(), g.top() - f.top(), f.right() - g.right(), f.bottom() - g.bottom());
 }
 
+bool WindowSizer::isFrameOfStateLeft(const QMargins &frame) const
+{
+    return m_frameOfStateLeftValid && frame == m_frameOfStateLeft;
+}
+
+bool WindowSizer::isNormalFrame(const QMargins &live) const
+{
+    // A frame that reads as none after one was seen is a passing moment
+    // (just after leaving full screen, or before a window manager has added
+    // its frame), and so is the frame of the maximised or full-screen state
+    // just left, before the window manager has given the window its normal
+    // borders back (openbox).
+    return m_margins.isNull() || (!live.isNull() && !isFrameOfStateLeft(live));
+}
+
+void WindowSizer::onFrameMaybeBack()
+{
+    // The window moved or was resized: if the window manager has given it
+    // another frame than the state it left, that is a normal window's, and
+    // a Fit waiting for it goes ahead.
+    if (!m_frameOfStateLeftValid || !isNormal() || isFrameOfStateLeft(measuredMargins()))
+        return;
+    m_frameOfStateLeftValid = false;
+    if (!m_frameTimer.isActive())
+        return;
+    m_frameTimer.stop();
+    qInfo("Fit: the window got a normal window's frame after %lld ms", static_cast<long long>(m_waitingSince.elapsed()));
+    // Outside this move or resize, as after a state change (confirmState()).
+    QTimer::singleShot(0, this, [this] {
+        if (m_fitPending && !m_stateUnconfirmed)
+            applyFit(true);
+    });
+}
+
 void WindowSizer::save()
 {
     m_saveTimer.stop();
@@ -287,10 +339,14 @@ void WindowSizer::save()
     // Maximised or full screen: the size it comes back to.
     p.geometry = m_window->normalGeometry();
     if (isNormal()) {
-        // Only a normal window has its real frame (none in full screen). A
-        // frame that reads as none after one was seen is a passing moment.
+        // Only a normal window has its real frame (none in full screen).
+        // The window has kept still for kSaveDelayMs: a frame that still
+        // reads as that of the state left is the one the window manager
+        // draws on this normal window.
         const QMargins live = measuredMargins();
-        if (!live.isNull() || m_margins.isNull())
+        if (isFrameOfStateLeft(live) && !m_stateUnconfirmed && !m_fitPending)
+            m_frameOfStateLeftValid = false;
+        if (isNormalFrame(live))
             m_margins = live;
     }
     p.frameMargins = m_margins;
@@ -341,6 +397,19 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
     const bool reportedEarly = m_reportedEarly && m_reportedEarlyState == (state & kSizeStates);
     m_reportedEarly = false;
     m_widgetState = state;
+    // Asked to leave maximised or full screen: the window still has the
+    // frame of that state, and an X11 window manager may report the new
+    // state before it gives the window its normal frame back (openbox
+    // draws no side or bottom border on a maximised window). Until then,
+    // that frame is not a normal window's (isNormalFrame(), applyFit()).
+    // Where the two are the same (Windows, macOS, most window managers),
+    // there is nothing to tell apart.
+    if (state & kNotNormal) {
+        m_frameOfStateLeftValid = false;
+    } else if (!event->spontaneous() && (oldState & kSizeStates) && m_window->isVisible()) {
+        m_frameOfStateLeft = measuredMargins();
+        m_frameOfStateLeftValid = !m_margins.isNull() && m_frameOfStateLeft != m_margins;
+    }
     if (!event->spontaneous() && ((oldState ^ state) & kSizeStates) && m_window->windowHandle()) {
         if (reportedEarly) {
             // Nothing to wait for. One asked for earlier and still waiting
@@ -513,6 +582,7 @@ void WindowSizer::fitVideo(bool lookForBars)
     m_fitSourceHeight = m_player->videoSourceHeight();
     m_fitRetried = false;
     m_verifyTimer.stop();
+    m_frameTimer.stop();
     if (!isNormal() || m_stateUnconfirmed) {
         // The sizes the window system may still put back once the window is
         // normal again: the normal size it had before, and the full-screen
@@ -554,6 +624,7 @@ void WindowSizer::cancelFit(const char *why)
     m_fitPending = false;
     m_fitAfterTrim = false;
     m_verifyTimer.stop();
+    m_frameTimer.stop();
 }
 
 bool WindowSizer::isSizeFromBeforeFit() const
@@ -636,11 +707,11 @@ QRect WindowSizer::visibleWindow() const
 QMargins WindowSizer::marginsForFit() const
 {
     if (isNormal() && m_window->isVisible()) {
-        // Just after leaving full screen, or before a window manager has
-        // added its frame, the frame can read as none for a moment: use the
-        // one measured before.
+        // Just after leaving full screen or maximised, or before a window
+        // manager has added its frame, the frame can read as none, or as
+        // that state's, for a moment: use the one measured before.
         const QMargins live = measuredMargins();
-        if (!live.isNull() || m_margins.isNull())
+        if (isNormalFrame(live))
             return live;
     }
     return m_margins;
@@ -771,6 +842,26 @@ void WindowSizer::applyFit(bool afterStateChange)
     }
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
         return;
+    if (afterStateChange && !m_frameWaitOver && m_window->isVisible() && isFrameOfStateLeft(measuredMargins())) {
+        // Normal again, but the window still has the frame of the state it
+        // left: openbox reports the state first and gives the side and
+        // bottom borders back with the window's normal geometry, which may
+        // come later (0.12 s on a busy computer). Fitted with the maximised
+        // frame, the window with its real borders would reach past the
+        // screen's edges, and the check after a monitor change would shrink
+        // it, with a bar. Wait for a normal window's frame
+        // (onFrameMaybeBack()), at most kFrameWaitMs: then the frame the
+        // window had when it was last normal (marginsForFit()).
+        m_fitPending = true;
+        if (!m_frameTimer.isActive()) {
+            m_frameTimer.start();
+            qInfo("Fit: waiting for the window manager to give the window a normal window's frame (it has %d,%d,%d,%d,"
+                  " the frame of the state it left)",
+                  m_frameOfStateLeft.left(), m_frameOfStateLeft.top(), m_frameOfStateLeft.right(),
+                  m_frameOfStateLeft.bottom());
+        }
+        return;
+    }
 
     const sizing::FitRequest request = fitRequest(m_fitVideo, m_fitSourceHeight);
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
@@ -839,6 +930,7 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
         case QEvent::Resize:
             if (m_window->isVisible())
                 m_saveTimer.start();
+            onFrameMaybeBack();
             break;
         case QEvent::Show:
             // From now on there is a QWindow: hear what the window system

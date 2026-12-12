@@ -575,9 +575,10 @@ if(VP_UI_TESTS)
         # At 200 % a fitted phone video's window is the narrowest Fit makes
         # (about 270 px here): the volume pop-up still opens inside it. And
         # the automatic Fit through a playlist (about 9 s): leaving
-        # maximised, the window manager gives the window's borders back
-        # after the Fit had measured the maximised frame, which left it past
-        # the screen's edges until the Fit was checked again (WindowSizer).
+        # maximised, the window manager may give the window's borders back
+        # after it reports the window normal, and a Fit with the maximised
+        # frame would leave the window past the screen's edges (WindowSizer
+        # waits for the frame; tst_window_size_openbox below).
         if(scale STREQUAL "2")
             set(extra fitOnAPhoneVideoKeepsVolumeInReach automaticFitThroughAPlaylist)
         endif()
@@ -595,6 +596,24 @@ if(VP_UI_TESTS)
     # The 150 % one is the longest (about 20 s, mostly waiting): started
     # among the first, so it doesn't end long after the others.
     set_tests_properties(tst_window_size_at_1.5x PROPERTIES COST 100)
+
+    # Leaving maximised for the automatic Fit at 100 % under openbox on a
+    # 1920 x 1080 screen, where a 4K video's window spans the screen's
+    # height: openbox may report the window normal before it gives back the
+    # borders it leaves off a maximised window, and a Fit with the maximised
+    # frame put the window past the screen's bottom, where it was shrunk,
+    # with a bar (2 runs in 5). The playlist walk as it comes, and its twin
+    # that makes openbox that slow every time (WindowSizer waits for the
+    # frame). About 3 s and 7 s, beside the others. Only on a display of
+    # its own, whose size it sets.
+    if(VP_TEST_OWN_DISPLAY)
+        add_test(NAME tst_window_size_openbox
+                 COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
+                         automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame)
+        set_tests_properties(tst_window_size_openbox PROPERTIES
+            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
+            TIMEOUT 120 COST 50)
+    endif()
 
     # The same rules on a small laptop's screen, 1600 x 1000, where Qt's
     # logical numbers are rounded: at 150 % it shows 1066.67 x 666.67 as
@@ -746,6 +765,11 @@ if(VP_UI_TESTS)
             # to its input focus window (keyboardShortcutsListTakesTheKeys).
             target_link_libraries(tst_window PRIVATE PkgConfig::VP_XCB)
             target_compile_definitions(tst_window PRIVATE VP_HAVE_XCB=1)
+            # tst_window_size plays a window manager slow to give a window
+            # its normal frame back after maximised, by holding back the X
+            # events that bring it (automaticFitWaitsForTheNormalFrame).
+            target_link_libraries(tst_window_size PRIVATE PkgConfig::VP_XCB)
+            target_compile_definitions(tst_window_size PRIVATE VP_HAVE_XCB=1)
         endif()
     endif()
 
