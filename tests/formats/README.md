@@ -54,10 +54,26 @@ same scripts run on the owner's own computers (see "Run it yourself").
      show that the file moved on across it: a player that answered once,
      stood still 1 s, then stopped at 0.4 s of a 1 s file, passed with 1.43 s
      of playing time, and one stuck 2.3 s that stopped at 0.05 s, with 2.36 s.
+     Slow answers between the same two positions are added up, and the
+     position's move across them is taken off once: a player frozen 1.5 s,
+     then slow 0.4 s while it played, that stopped at 0.45 s, passed while
+     the 0.4 s it played was taken off each of the two.
      A wait with no position seen after it still counts as playing: that is
      mpv at the very end of a file, playing out its queue answering nothing,
      then saying the file is gone as the app quits (TTA, 0.99 s; WavPack,
-     0.56 s; no real file stalled anywhere else). Its position alone
+     0.56 s; no real file stalled anywhere else). But only as far as the
+     file had that much left: mpv's position never runs ahead of what
+     played, so from the last position seen to the player's last answer
+     (or the app's quit, while a request waited) may take no longer than
+     the clip's length less that position, plus 0.6 s. Longer, and the
+     player stood still there, so the time doesn't show how much played,
+     and the file must be seen playing 75% of its length: a player that
+     stood still 1.5 s at 0.2 s of a 1 s file, then said the file was gone
+     and quit, passed with 1.77 s of playing time. (On 2 busy cores with six
+     lanes, no real audio file went on more than 0.13 s past what was
+     left.) A stall no longer than what was left, then a quit, still can't
+     be told from mpv playing out the end, and passes: one of 0.9 s at
+     0.2 s of a 1 s file does. Its position alone
      can stop short: mpv reports the end while the last audio is still
      queued and plays it out before the app quits (most of a 1 s WavPack
      clip, whose blocks are 0.5 s long). mpv's end report alone is not
