@@ -1,5 +1,6 @@
 #include "JumpSlider.h"
 
+#include <QApplication>
 #include <QMouseEvent>
 #include <QMoveEvent>
 #include <QResizeEvent>
@@ -17,6 +18,13 @@ JumpSlider::JumpSlider(QWidget *parent)
 JumpSlider::JumpSlider(Qt::Orientation orientation, QWidget *parent)
     : QSlider(orientation, parent)
 {
+    // However the hold ends (a release, endLostHold(), disabled, the seek
+    // bar made unseekable), the app's mouse is no longer watched for it.
+    connect(this, &QAbstractSlider::sliderReleased, this, [this] {
+        qApp->removeEventFilter(this);
+        m_holdButton = Qt::NoButton;
+        m_rebased = false;
+    });
 }
 
 int JumpSlider::valueAt(int pos) const
@@ -46,18 +54,72 @@ int JumpSlider::handleCentreAt(int value) const
     return start + QStyle::sliderPositionFromValue(minimum(), maximum(), value, std::max(0, span), opt.upsideDown);
 }
 
+qreal JumpSlider::along(const QPointF &global) const
+{
+    return orientation() == Qt::Horizontal ? global.x() : global.y();
+}
+
 void JumpSlider::rebaseDrag()
+{
+    if (isSliderDown())
+        m_rebased = true;
+}
+
+void JumpSlider::beginHold(const QMouseEvent *event)
+{
+    // Held: by which button, from where, at what level, and a pixel's worth
+    // now (the slider may change under the hand; rebaseDrag()).
+    m_holdButton = event->button();
+    m_rebased = false;
+    m_pressValue = sliderPosition();
+    m_pressHand = along(event->globalPosition());
+    QStyleOptionSlider opt;
+    initStyleOption(&opt);
+    const QRect groove = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderGroove, this);
+    const QRect handle = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+    const int span = orientation() == Qt::Horizontal ? groove.width() - handle.width() : groove.height() - handle.height();
+    // A vertical slider has its maximum at the top: Qt sets upsideDown so.
+    m_valuePerPixel = span > 0 ? double(maximum() - minimum()) / span * (opt.upsideDown ? -1 : 1) : 0;
+    qApp->installEventFilter(this);   // for a release that never comes
+}
+
+void JumpSlider::endLostHold()
 {
     if (!isSliderDown())
         return;
-    const QPoint hand = mapFromGlobal(m_lastGlobal).toPoint();
-    m_dragOffset = (orientation() == Qt::Horizontal ? hand.x() : hand.y()) - handleCentreAt(sliderPosition());
-    m_rebased = true;
+    QMouseEvent release(QEvent::MouseButtonRelease, mapFromGlobal(m_lastGlobal), m_lastGlobal, m_holdButton,
+                        Qt::NoButton, Qt::NoModifier);
+    mouseReleaseEvent(&release);   // the slider's own way to let go: sliderReleased
+}
+
+bool JumpSlider::eventFilter(QObject *watched, QEvent *event)
+{
+    // Installed on the app from press to release. Widgets only: the window
+    // sees each mouse event before the widget it goes to, the release too.
+    const QEvent::Type type = event->type();
+    if ((type == QEvent::MouseButtonPress || type == QEvent::MouseMove || type == QEvent::MouseButtonRelease)
+        && isSliderDown() && watched->isWidgetType()) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        // Its own release is the hold's ordinary end. Any other mouse event
+        // with the button up, wherever it goes, says the release was lost.
+        // (Not yet a press elsewhere with the button: Qt sends the pointer's
+        // way there first, with the button as it really is. A press on this
+        // slider again simply goes on with the hold.)
+        const bool ownRelease = watched == this && type == QEvent::MouseButtonRelease;
+        if (!ownRelease && !(mouse->buttons() & m_holdButton))
+            endLostHold();
+    }
+    return QSlider::eventFilter(watched, event);
 }
 
 void JumpSlider::mousePressEvent(QMouseEvent *event)
 {
-    m_rebased = false;
+    if (isSliderDown() && m_holdButton != Qt::NoButton && event->button() != m_holdButton) {
+        // Another button pressed while held: the hold goes on as it is
+        // (QSlider ignores such a press).
+        QSlider::mousePressEvent(event);
+        return;
+    }
     m_ownDrag = false;
     m_lastGlobal = event->globalPosition();
     if (event->button() == Qt::LeftButton && maximum() > minimum()) {
@@ -79,27 +141,36 @@ void JumpSlider::mousePressEvent(QMouseEvent *event)
             event->accept();
             m_ownDrag = true;
             setSliderDown(true);
-            m_dragOffset = along - handleCentreAt(sliderPosition());
-            m_pressOffset = m_dragOffset;
-            m_rebased = true;
+            m_pressOffset = along - handleCentreAt(sliderPosition());
+            beginHold(event);
             return;
         }
     }
     QSlider::mousePressEvent(event);
+    if (isSliderDown())
+        beginHold(event);
 }
 
 void JumpSlider::mouseMoveEvent(QMouseEvent *event)
 {
     m_lastGlobal = event->globalPosition();
-    if (!m_rebased || !isSliderDown()) {
+    if (!isSliderDown() || (!m_rebased && !m_ownDrag)) {
         QSlider::mouseMoveEvent(event);
         return;
     }
-    // As QSlider does it, from the hand's place on the handle; only that
-    // place was measured anew when the slider changed (rebaseDrag()).
     event->accept();
-    const QPoint at = event->position().toPoint();
-    setSliderPosition(valueAt((orientation() == Qt::Horizontal ? at.x() : at.y()) - m_dragOffset));
+    if (!m_rebased) {
+        // Held here (m_ownDrag), as QSlider does it: from the hand's place
+        // on the handle.
+        const QPoint at = event->position().toPoint();
+        setSliderPosition(valueAt((orientation() == Qt::Horizontal ? at.x() : at.y()) - m_pressOffset));
+        return;
+    }
+    // The slider changed under the hand (rebaseDrag()): from the press, by
+    // as much as the hand moved since. The slider's own place and size don't
+    // count, so the hand back where it pressed is the level it pressed at.
+    const double level = m_pressValue + (along(event->globalPosition()) - m_pressHand) * m_valuePerPixel;
+    setSliderPosition(qRound(std::clamp(level, double(minimum()), double(maximum()))));
 }
 
 void JumpSlider::mouseReleaseEvent(QMouseEvent *event)
@@ -108,12 +179,10 @@ void JumpSlider::mouseReleaseEvent(QMouseEvent *event)
     if (m_ownDrag && event->button() == Qt::LeftButton) {
         event->accept();
         m_ownDrag = false;
-        m_rebased = false;
         setSliderDown(false);
         return;
     }
     QSlider::mouseReleaseEvent(event);
-    m_rebased = false;
 }
 
 void JumpSlider::wheelEvent(QWheelEvent *event)

@@ -1338,11 +1338,15 @@ private slots:
 
         // A drag that strays out of it for a while: it stays open and the
         // handle stays held; let go out there, it closes and nothing is held.
-        QTest::mousePress(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 2));
-        QVERIFY(upright->isSliderDown());
+        // The real pointer goes out first: it can't hold a button here, and
+        // a move of it with the button up would end the drag (JumpSlider:
+        // the release was lost). Its leaving arrives before the press does.
         const QPoint away(m_window->width() / 2, m_window->height() / 3);
-        QTest::mouseMove(m_window.get(), away);        // the drag's move (a held button: no real pointer move)
-        QCursor::setPos(m_window->mapToGlobal(away));  // and the real pointer
+        QCursor::setPos(m_window->mapToGlobal(away));
+        QTRY_VERIFY_WITH_TIMEOUT(!upright->underMouse(), 3000);
+        QTest::mousePress(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 2));
+        QVERIFY2(popup->isVisible() && upright->isSliderDown(), "closed before the drag began");
+        QTest::mouseMove(m_window.get(), away);        // the drag's move, with the button held
         QTest::qWait(700);
         QVERIFY2(popup->isVisible() && upright->isSliderDown(), "closed in the middle of a drag");
         QTest::mouseRelease(upright, Qt::LeftButton, {}, upright->mapFrom(m_window.get(), away));
