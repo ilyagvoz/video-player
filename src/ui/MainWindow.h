@@ -18,6 +18,7 @@
 #include <optional>
 #include <vector>
 
+namespace cloudfiles { class Download; }
 class ControlBar;
 class DropZone;
 class EmptyState;
@@ -73,6 +74,10 @@ public:
     /// Shows the window at its remembered size and place, maximised if it
     /// was (use in place of show()).
     void showRestored();
+    /// Shows the window for `firstFile`, the file it opens with: at the
+    /// size that file's video is fitted to, if the automatic Fit is on and
+    /// its header tells the size in a moment (WindowSizer::showFittedTo()).
+    void showForFile(const QString &firstFile);
 
     /// The menus of the Mac's menu bar, put into `bar` (on a Mac, the
     /// window's own menuBar(); tests pass one of their own on any system):
@@ -403,6 +408,14 @@ private:
     /// nothing is cut off without a word.
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
+    /// The current file, `path`, is in iCloud but not on this Mac: stops what
+    /// plays, has macOS fetch it, says so on the screen, and plays it once it
+    /// is here, if it is still the one asked for (CloudFiles.h).
+    void waitForDownload(const QString &path);
+    /// The file waited for is no longer asked for (or is here now).
+    void endDownloadWait();
+    /// The screen while it is waited for.
+    void showDownload();
     void advanceOrFinish();
     /// The next file of the list plays by itself, after the current one
     /// ended (playCurrent()); remembered as such until it has loaded, for
@@ -569,6 +582,10 @@ private:
     QString m_goneCheckPath;
     bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
+    // The current file's, while it is fetched before it can play
+    // (waitForDownload()); m_loadPending is true meanwhile.
+    cloudfiles::Download *m_download = nullptr;
+
     // playCurrentAfterEnd(): the file the list moved on to by itself, the
     // file that ended, where that one stood when it ended, and the time
     // since the list moved on (a steady clock, not the time of day).

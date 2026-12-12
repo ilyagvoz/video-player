@@ -3,6 +3,7 @@
 #include "player/MpvPlayer.h"
 #include "player/PictureTrim.h"
 
+#include <QLayout>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QScreen>
@@ -275,6 +276,51 @@ void WindowSizer::restore()
     if (placed.adjusted && saved.isValid())
         qInfo("Window: the remembered place did not fit the screens as they are now; moved to %d,%d %dx%d",
               placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height());
+}
+
+void WindowSizer::showFittedTo(const QSize &video)
+{
+    if (m_autoFit && video.isValid()) {
+        // Not laid out until it is shown: the window lays it out first
+        // (MainWindow::showForFile()), so what it holds around the video
+        // area (chrome()) is measured as it will be.
+        const sizing::FitResult fit = sizing::fitWindowToVideo(fitRequest(video, 0), sizing::currentScreens());
+        if (fit.valid) {
+            qInfo("Fit: the first video is %dx%d: the window opens at %d,%d %dx%d", video.width(), video.height(),
+                  fit.geometry.x(), fit.geometry.y(), fit.geometry.width(), fit.geometry.height());
+            alignSizeSteps(fit.geometry.size());
+            m_window->setGeometry(fit.geometry);
+            m_window->show();
+            return;
+        }
+    }
+    showRestored();
+}
+
+void WindowSizer::fitAhead(const QSize &video)
+{
+    // Only where the automatic Fit will fit it anyway, as it is now: a normal
+    // window, no state change or Fit of the button's under way. Not after a
+    // Fit that trimmed bars, which leaves the next episode where the person
+    // put it (isPlacedAfterTrimmedFit(), which needs the new file's frames).
+    if (!m_autoFit || !video.isValid() || !m_window->isVisible() || !isNormal() || m_stateUnconfirmed
+        || m_fitPending || m_fitAfterTrim || m_trimmedFitFrames.isValid())
+        return;
+    const sizing::FitRequest request = fitRequest(video, 0);
+    const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
+    if (!fit.valid || fit.geometry.size() == m_window->size())
+        return;
+    m_lastFit = fit;
+    m_lastRequest = request;
+    qInfo("Fit: the next video is %dx%d: the window fitted before its first picture, %d,%d %dx%d", video.width(),
+          video.height(), fit.geometry.x(), fit.geometry.y(), fit.geometry.width(), fit.geometry.height());
+    alignSizeSteps(fit.geometry.size());
+    m_window->setGeometry(fit.geometry);
+    // Rule 4, as the automatic Fit would have done.
+    m_keepSaved = false;
+    QSettings settings;
+    sizing::savePlacement(settings, sizing::placementAfterFit(fit));
+    emit fitted();
 }
 
 void WindowSizer::showRestored()
@@ -900,6 +946,7 @@ void WindowSizer::applyFit(bool afterStateChange)
             && isNormal())
             qWarning("Fit: the window system made the video area %dx%d, not the %dx%d asked for",
                      m_videoArea->width(), m_videoArea->height(), asked.width(), asked.height());
+        emit settleChecked();
     });
     // Rule 4: the fitted size is the one remembered. (The move and resize
     // that follow save the window's actual geometry again.)

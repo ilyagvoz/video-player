@@ -100,6 +100,18 @@ ffmpeg -display_rotation 180 -i color_160x90.mp4 -c copy color_160x90_rotated180
 ffmpeg -f lavfi -i "$C:size=720x480:rate=5:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
 ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
 ffmpeg -display_rotation 90 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated90.mp4
+# The same shapes in Matroska and WebM, whose sizes are read from their
+# headers by hand (videoprobe, tst_open_size): a display size (-aspect),
+# ProjectionPoseRoll (-display_rotation), pixels as wide or tall.
+M="-c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -an"
+ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M color_640x360.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M -aspect 4:3 color_640x360_aspect43.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M -aspect 2.35 color_640x360_aspect235.mkv
+ffmpeg -display_rotation 90 -i color_640x360.mkv -c copy color_640x360_rotated90.mkv
+ffmpeg -i color_720x480_tallpixels.mp4 -c copy color_720x480_tallpixels.mkv
+ffmpeg -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels.mkv
+ffmpeg -display_rotation 270 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated270.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" -c:v libvpx-vp9 -crf 50 -b:v 0 -an color_640x360.webm
 # 4:3 PAL DVD (16:15 pixels, shown 768x576) and HDV camcorder video (1440x1080
 # with 4:3 pixels, shown 1920x1080)
 ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
@@ -234,6 +246,14 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | color_720x480_widepixels.mp4 | 16:9 DVD: 720x480 with 32:27 pixels, shown 853x480 |
 | color_720x576_widepixels.mp4 | 16:9 PAL DVD: 720x576 with 64:45 pixels, shown 1024x576 |
 | color_720x480_widepixels_rotated90.mp4 | wide pixels and turned 90°, shown 480x853 |
+| color_640x360.mkv | 640x360 in Matroska, no display size (tst_open_size) |
+| color_640x360_aspect43.mkv | stored 640x360 with a 4:3 display size: shown 640x480 |
+| color_640x360_aspect235.mkv | stored 640x360 with a 2.35:1 display size: shown 846x360 |
+| color_640x360_rotated90.mkv | turned 90° (ProjectionPoseRoll): shown 360x640 |
+| color_720x480_tallpixels.mkv | 8:9 pixels, as a display size: shown 720x540 |
+| color_720x480_widepixels.mkv | 32:27 pixels, as a display size: shown 853x480 |
+| color_720x480_widepixels_rotated270.mkv | wide pixels and turned 270°: shown 568x720 (mpv turns, then widens) |
+| color_640x360.webm | 640x360 as VP9 in WebM |
 | color_720x576_43pixels.mp4 | 4:3 PAL DVD: 720x576 with 16:15 pixels, shown 768x576 |
 | color_1440x1080_anamorphic.mp4 | HDV camcorder: 1440x1080 with 4:3 pixels, shown 1920x1080 |
 | color_640x360_then_480x360.ts | MPEG-TS whose picture changes from 640x360 to 480x360 after 2 s |

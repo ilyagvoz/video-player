@@ -3,6 +3,7 @@
 #include <QWidget>
 
 class QLabel;
+class QProgressBar;
 class QPushButton;
 
 /// What the window shows where there is no picture (docs/design.md, 5 and 6):
@@ -25,6 +26,10 @@ public:
     /// Nothing plays, but the list has files: what happened (`title`), and
     /// what to do (`detail`). The Open buttons show only if `openButtons`.
     void showStoppedList(const QString &title, const QString &detail, bool openButtons);
+    /// A file is being fetched (from iCloud, say) before it can play: which
+    /// (`title`), how it goes (`detail`), and a bar, `fraction` of it full
+    /// (0 to 1; below 0: not known, the bar just moves).
+    void showFetching(const QString &title, const QString &detail, double fraction);
     /// Highlights the area while files are dragged over the window.
     void setDragHighlight(bool on);
 
@@ -39,6 +44,7 @@ private:
     QLabel *m_icon;
     QLabel *m_title;
     QLabel *m_text;
+    QProgressBar *m_progress;
     QPushButton *m_openFiles;
     QPushButton *m_openFolder;
     bool m_dragHighlight = false;

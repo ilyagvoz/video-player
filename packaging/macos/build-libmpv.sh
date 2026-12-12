@@ -12,7 +12,7 @@
 # <out>/universal/ one copy holding every architecture built. Configure the app with
 # -DMPV_DIR=<out>/universal.
 #
-# Usage:  packaging/macos/build-libmpv.sh [--out DIR] [--min-macos 13.0] [--arch arm64] [--arch x86_64]
+# Usage:  packaging/macos/build-libmpv.sh [--out DIR] [--min-macos 13.0] [--arch arm64]
 # Needs:  Xcode command line tools, meson, ninja, pkgconf, nasm (x86_64), git, curl.
 #
 # Each library is rebuilt only when its version or recipe id changes (stamp

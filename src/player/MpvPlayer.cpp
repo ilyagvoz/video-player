@@ -402,6 +402,15 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         // half the screen's brightness, and every phone video looked dim and
         // dull (tests/tst_hdr_colour.cpp measures it).
         setOption(m_mpv, "tone-mapping", "bt.2390");
+#ifdef Q_OS_MACOS
+        // VideoToolbox's frames reach the renderer as rectangle textures.
+        // libplacebo (7.387) can't scale a 4:2:2 one's chroma: its shader
+        // asks a rectangle texture's size in a way macOS's OpenGL refuses,
+        // and the picture of ProRes and of cameras' 10-bit H.264 stayed
+        // black. Frames in 4:2:0, 10 bits (what HDR video is anyway) have no
+        // such trouble: VideoToolbox converts the rest to it as it decodes.
+        setOption(m_mpv, "hwdec-image-format", "p010");
+#endif
     } else {
         setOption(m_mpv, "vo", "null");
         setOption(m_mpv, "ao", "null");
@@ -455,6 +464,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_seekCheck = new QTimer(this);
     m_seekCheck->setInterval(kSeekCheckMs);
     connect(m_seekCheck, &QTimer::timeout, this, &MpvPlayer::checkSeekIgnored);
+
+    m_fallbackCheck = new QTimer(this);
+    m_fallbackCheck->setSingleShot(true);
+    m_fallbackCheck->setInterval(1500);
+    connect(m_fallbackCheck, &QTimer::timeout, this, &MpvPlayer::checkDecoderAfterFallback);
 
     m_bitrateTimer = new QTimer(this);
     m_bitrateTimer->setInterval(1000);
@@ -1408,6 +1422,24 @@ void MpvPlayer::onSeekDone()
     endSeek(true);
 }
 
+void MpvPlayer::checkDecoderAfterFallback()
+{
+    if (!m_mpv || m_position != m_fallbackAt)
+        return;   // gone, or decoding on
+    if (m_paused) {
+        m_fallbackCheck->start();   // a paused file stands still anyway: look again
+        return;
+    }
+    // Standing still with all its data read: decoded again from here, in
+    // software. For this file only (file-local-options): the next one tries
+    // the hardware again. mpv starts its decoder over at the change, which
+    // frees it; the file then plays on, or ends as cut short.
+    if (!getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool())
+        return;
+    qInfo("mpv: the decoder stood still after leaving hardware decoding: this file is decoded in software");
+    mpv_set_property_string(m_mpv, "file-local-options/hwdec", "no");
+}
+
 void MpvPlayer::checkSeekIgnored()
 {
     if (!m_seeking) {
@@ -1995,12 +2027,18 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             // that entry (of any, without an id) is the file asked for last.
             if (last)
                 m_lastLoadEntry = id.isValid() ? id.toLongLong() : 0;
+            // mpv has dropped the file before it. If that one's headers are
+            // still being read (a drive that doesn't answer), this one
+            // doesn't wait for them.
+            if (last && m_localStreams && !path.isEmpty())
+                m_localStreams->abandonAllBut(targetForMpv(path));
         }
         break;
 
     case MPV_EVENT_START_FILE: {
         startuptrace::mark("mpv: file starts");
         const auto *sf = static_cast<const mpv_event_start_file *>(event.data);
+        m_fallbackCheck->stop();
         m_endedAtEof = false;
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
             m_starting = false;
@@ -2153,6 +2191,15 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // a second later, should mpv's words change.
         if (m_seeking && m_seekTaken && std::strstr(msg->text, "Cannot seek in this stream"))
             endSeek(false);
+        // mpv's hardware decoder failed on a broken frame and it moves on to
+        // the next decoder (in the end FFmpeg's own). If that was the file's
+        // last data (a file cut short), mpv may never go on: the new decoder
+        // waits for packets that were all sent before it (checked on
+        // macOS 26 with VideoToolbox, mpv of 3 December 2026).
+        if (std::strstr(msg->text, "Attempting next decoding method")) {
+            m_fallbackAt = m_position;
+            m_fallbackCheck->start();
+        }
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
                                       QString::fromUtf8(msg->text).trimmed());

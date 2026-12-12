@@ -1,6 +1,7 @@
 #include "Playlist.h"
 
 #include "MediaFiles.h"
+#include "player/CloudFiles.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -406,6 +407,9 @@ QVariant Playlist::data(const QModelIndex &index, int role) const
     case Qt::ToolTipRole:
         if (isFailed)
             return tr("%1\nCan't play: %2").arg(QDir::toNativeSeparators(path), failed.value());
+        if (cloudfiles::isCloudOnly(path))
+            return tr("%1\nIn the cloud, not on this computer yet: it downloads when you play it")
+                .arg(QDir::toNativeSeparators(path));
         return QDir::toNativeSeparators(path);
     case PathRole:
         return path;

@@ -83,7 +83,10 @@ in the dialog's file-type list.
   left it, so the picture comes back at its size too. If you'd rather have every video as large
   as it fits, turn on "Fit Every Video Automatically" in the right-click menu
   (off by default; remembered): then, as a video starts, the window takes the
-  largest size with no black bars, as if you pressed Fit.
+  largest size with no black bars, as if you pressed Fit. It reads the
+  video's size from the file first, so the window opens at that size, or
+  takes it before the first picture, rather than jumping once the video
+  shows.
 - **One Fit button** (or **W**) resizes the window so the video fills as much
   of the screen as possible with no black bar on any side: the window takes
   the video's exact shape, as large as the screen allows above the taskbar or
@@ -94,6 +97,10 @@ in the dialog's file-type list.
   picture, beside a picture that changes through the film); anything else
   stays whole. The fitted size is then the one kept. See
   [docs/sizing.md](docs/sizing.md).
+- **Files still in iCloud play once they're here.** On a Mac, a video whose
+  file is only in iCloud Drive (not downloaded yet) shows how much has come
+  while macOS downloads it, then plays; you can pick another file meanwhile.
+  See [docs/cloud-files.md](docs/cloud-files.md).
 - **The sound follows your headphones.** Plug them in while a film plays and
   the sound moves to them; unplug them and it comes back to the speakers.
   The film plays on. (Tested on Linux; on Windows and macOS it rests on
@@ -102,18 +109,20 @@ in the dialog's file-type list.
 
 ## Install
 
-There is no download page: you make the installer yourself, on your own
-Windows PC or Mac, with one command that builds, installs and checks it.
-[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) has that
-command, what to install first, and where the finished installer is saved
-(the `dist` folder inside the project). GitHub Actions runs Linux checks
+**Mac:** download `VideoPlayer-<version>-macos.dmg` from the
+[Releases page](https://github.com/ilyagvoz/video-player/releases).
+**Windows:** there is no download yet: make the installer yourself, on your
+own PC (a Mac can do the same), with one command that builds, installs and
+checks it. [BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) has
+that command, what to install first, and where the finished installer is
+saved (the `dist` folder inside the project). GitHub Actions runs Linux checks
 only ([docs/ci.md](docs/ci.md)); [packaging/README.md](packaging/README.md)
 has the individual steps. What you get:
 
 - **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
   shortcut, optional desktop shortcut, uninstaller, and the app appears in
   **Open with** for video and audio files without becoming the default app.
-- **macOS 13 or later, Apple Silicon or Intel**: `VideoPlayer-<version>-macos.dmg`.
+- **macOS 13 or later, Apple Silicon (M1 or newer)**: `VideoPlayer-<version>-macos.dmg`.
   Open it and drag **Video Player** to **Applications**.
 
 The installers are not signed (signing costs money), so the first launch
@@ -143,7 +152,7 @@ ctest --test-dir build --output-on-failure
 
 | Folder | What lives there |
 |---|---|
-| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). `MidiStream`: plays MIDI files' notes with TinySoundFont and hands mpv the sound as a WAV stream. |
+| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). `MidiStream`: plays MIDI files' notes with TinySoundFont and hands mpv the sound as a WAV stream. `VideoProbe`: a video's shown size from its file's header, before mpv opens it. `CloudFiles`: files that are only in iCloud Drive, and their download (macOS). |
 | `src/third_party/` | TinySoundFont, the MIDI synthesizer (MIT and zlib licences). |
 | `resources/soundfonts/` | `TimGM6mb.sf2`, the General MIDI instrument sounds (GPL-2.0). |
 | `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only), `WindowSizer` (applies the window-size rules to the window: remembered size and place, the Fit button). |

@@ -1,6 +1,8 @@
 #include "MainWindow.h"
 
+#include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
+#include "player/VideoProbe.h"
 #include "player/StartupTrace.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -34,6 +36,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
@@ -366,6 +369,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_listChangedTimer->setSingleShot(true);
     m_listChangedTimer->setInterval(0);
     connect(m_listChangedTimer, &QTimer::timeout, this, [this] {
+        // The file being downloaded went with the list it was in.
+        if (m_download && m_playlist->current() != m_download->path()) {
+            endDownloadWait();
+            m_loadPending = false;
+            settleIfIdle();
+        }
         if (nothingLoaded())
             updatePictureState();
     });
@@ -786,11 +795,15 @@ void MainWindow::showKeyboardShortcuts()
                       std::max(frameGeometry().height() - height(), 48));
     const QSize room = screen ? screen->availableGeometry().size() - frame : QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     const QMargins margins = layout->contentsMargins();
+    // What is around the list (the edges, Close and the room above it), as
+    // the dialog's own layout makes it: its spacing is the style's (on a
+    // Mac, -1 from spacing(), and more between a list and buttons than
+    // elsewhere), and a Mac button's layout size isn't its sizeHint().
     const auto needed = [&] {
         const QSize content = page->sizeHint();
-        return QSize(content.width() + margins.left() + margins.right(),
-                     content.height() + margins.top() + margins.bottom() + layout->spacing()
-                         + buttons->sizeHint().height());
+        layout->invalidate();
+        const int around = layout->sizeHint().height() - scroll->sizeHint().height();
+        return QSize(content.width() + margins.left() + margins.right(), content.height() + around);
     };
     QSize size;
     for (int count = 1; count <= 3; ++count) {
@@ -1068,7 +1081,8 @@ bool MainWindow::openAheadFromOutside(const QString &path)
     // to play (not a folder, a playlist or a stream; no look at the disk,
     // which may be slow).
     if (!m_video->isReady() || m_video->hasFailed() || m_playlist->count() != 0 || !m_pending.empty()
-        || isReadingFolders() || path.contains(QLatin1String("://")) || !media::hasMediaExtension(path))
+        || isReadingFolders() || path.contains(QLatin1String("://")) || !media::hasMediaExtension(path)
+        || cloudfiles::isCloudOnly(path))
         return false;
     return m_player->preload(path);
 }
@@ -1722,6 +1736,8 @@ void MainWindow::togglePlayPause()
         playFromStart();
         return;
     }
+    if (m_download)
+        return;   // it plays once it is here; a pause now would show nowhere
     if (!nothingLoaded()) {
         m_player->togglePause();
         return;
@@ -2019,6 +2035,7 @@ void MainWindow::clearPlaylist()
     m_cleared.position = loaded && !m_player->isIdle() ? m_player->position() : 0.0;
     m_cleared.paused = loaded && m_player->isPaused();
     m_loadPending = false;
+    endDownloadWait();
     m_playlist->clear();
     m_player->stop();
     settleIfIdle();
@@ -2106,6 +2123,28 @@ void MainWindow::showRestored()
     m_sizer->showRestored();
 }
 
+void MainWindow::showForFile(const QString &firstFile)
+{
+    // The header of a file on a fast disk is read in a few ms; the window
+    // doesn't wait longer than this for a slow one.
+    constexpr int kProbeMs = 250;
+    QSize video;
+    if (media::hasMediaExtension(firstFile)) {
+        startuptrace::mark("first video's size looked up");
+        video = videoprobe::displaySize(firstFile, kProbeMs);
+        startuptrace::mark("first video's size known",
+                           video.isValid() ? QStringLiteral("%1x%2").arg(video.width()).arg(video.height())
+                                           : QStringLiteral("unknown"));
+    }
+    // Not laid out until it is shown: laid out now, the picture's widget
+    // (placed by layoutOverlays(), not by a layout) included, so that Fit
+    // measures what is around it as it will be.
+    if (QLayout *l = layout())
+        l->activate();
+    layoutOverlays();
+    m_sizer->showFittedTo(video);
+}
+
 void MainWindow::fitWindowToVideo()
 {
     if (!hasPicture())
@@ -2157,11 +2196,100 @@ void MainWindow::playCurrent()
     // is a press of its own, not part of their burst.
     m_seekSettleTimer->stop();
     m_seekKeyClock.invalidate();
+    endDownloadWait();
+    if (cloudfiles::isCloudOnly(path)) {
+        waitForDownload(path);
+        return;
+    }
     m_player->load(path);
     m_player->play();
+    // The window fitted to the new video before its first picture shows,
+    // rather than that picture shown at the last one's size, then the
+    // window resized, black, to fit it (WindowSizer::fitAhead()).
+    if (isVisible() && media::hasMediaExtension(path)) {
+        videoprobe::displaySizeLater(path, this, [this, path, load = m_player->loadSerial()](const QSize &video) {
+            if (video.isValid() && m_player->loadSerial() == load && !m_player->isVideoSizeSettled()
+                && m_playlist->current() == path)
+                m_sizer->fitAhead(video);
+        });
+    }
     updatePictureState();   // a sound file's card goes with it
     updateNavigation();
     updateNowPlaying();
+}
+
+void MainWindow::waitForDownload(const QString &path)
+{
+    qInfo("Not on this Mac yet, being downloaded: %s", qPrintable(path));
+    m_player->stop();
+    m_player->play();   // not paused once it is here, whatever the last file was
+    m_download = new cloudfiles::Download(path, this);
+    connect(m_download, &cloudfiles::Download::progressed, this, &MainWindow::showDownload);
+    connect(m_download, &cloudfiles::Download::finished, this, [this, path] {
+        qInfo("Downloaded: %s", qPrintable(path));
+        if (m_playlist->current() != path) {
+            endDownloadWait();   // the list was replaced, and its new files are still to come
+            return;
+        }
+        // Undo's way back into it (undoClear()), which playCurrent() drops.
+        const double resumeAt = m_resumeAt;
+        const QString resumePath = m_resumePath;
+        const bool paused = m_player->isPaused();
+        playCurrent();
+        m_resumeAt = resumeAt;
+        m_resumePath = resumePath;
+        if (paused)
+            m_player->pause();
+    });
+    connect(m_download, &cloudfiles::Download::failed, this, [this, path](const QString &why) {
+        endDownloadWait();
+        m_loadPending = false;
+        onLoadFailed(path, tr("it couldn't be downloaded (%1)").arg(why));
+        settleIfIdle();
+        advanceOrFinish();
+    });
+    const QString name = QFileInfo(path).fileName();
+    setWindowTitle(tr("%1 — Video Player").arg(name));
+    m_controls->setDuration(0);
+    m_controls->setPosition(0);
+    updatePictureState();
+    updateNavigation();
+    updateNowPlaying();
+    showControls();
+}
+
+void MainWindow::endDownloadWait()
+{
+    if (!m_download)
+        return;
+    // Later: this may be its own signal's doing.
+    m_download->disconnect(this);
+    m_download->deleteLater();
+    m_download = nullptr;
+}
+
+void MainWindow::showDownload()
+{
+    if (!m_download)
+        return;
+    const QString path = m_download->path();
+    const QString service = cloudfiles::serviceName(path);
+    const double fraction = m_download->fraction();
+    const qint64 size = QFileInfo(path).size();   // known without its contents
+    QString detail = fraction < 0
+        ? tr("%1 to download").arg(QLocale().formattedDataSize(size, 1, QLocale::DataSizeTraditionalFormat))
+        : tr("%1 % of %2").arg(int(fraction * 100))
+              .arg(QLocale().formattedDataSize(size, 1, QLocale::DataSizeTraditionalFormat));
+    detail += QLatin1Char('\n');
+    if (m_download->isStalled())
+        detail += tr("Nothing has come for a while: is this Mac online?");
+    else if (m_playlist->count() > 1)
+        detail += tr("It plays when it's here. You can pick another file meanwhile.");
+    else
+        detail += tr("It plays when it's here.");
+    m_empty->showFetching(service.isEmpty() ? tr("Downloading %1").arg(QFileInfo(path).fileName())
+                                            : tr("Downloading %1 from %2").arg(QFileInfo(path).fileName(), service),
+                          detail, fraction);
 }
 
 void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
@@ -2421,6 +2549,7 @@ void MainWindow::onCurrentRemoved()
         playCurrent();
     } else {
         m_loadPending = false;
+        endDownloadWait();
         m_player->stop();
         settleIfIdle();
     }
@@ -2491,7 +2620,11 @@ void MainWindow::updatePictureState()
     // (then a file starting keeps it), or until nothing more is to come.
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
         m_outsideStillComing = false;
-    if (nothingLoaded() && (m_filesOnTheWay || m_outsideStillComing)) {
+    if (m_download) {
+        // The file asked for is not on this Mac yet (waitForDownload()).
+        showDownload();
+        m_empty->show();
+    } else if (nothingLoaded() && (m_filesOnTheWay || m_outsideStillComing)) {
         // Files opened from outside wait a moment for the rest of their
         // batch (ExternalOpen), or a folder of them is still being read:
         // black, as while a file starts, rather than a moment of "Drop
@@ -2515,6 +2648,7 @@ void MainWindow::updatePictureState()
         // Once mpv is on its way (not idle), a card from before goes: the
         // name of a file of sound alone that has stopped, or a stopped
         // list's "Can't play". Black, as while any file starts.
+        // (A file that has just been downloaded: so does that card.)
         if (!m_player->isIdle())
             m_empty->hide();
     } else if (picture || m_pictureTimer->isActive()) {

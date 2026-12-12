@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329  # the step functions are called by name, through step()
-# One command on your own Mac: builds Video Player (one universal app for
-# Apple Silicon and Intel, macOS 13 and later), makes the .dmg, installs the
-# app from it the way a person would, plays sample files with it, runs the
-# window-size test on this Mac's desktop, and prints PASS or FAIL.
+# One command on your own Mac: builds Video Player (for Apple Silicon Macs,
+# macOS 13 and later), makes the .dmg, installs the app from it the way a
+# person would, plays sample files with it, runs the window-size test on this
+# Mac's desktop, and prints PASS or FAIL.
 #
 # Runs the same steps, tools and pins as the macOS job that GitHub Actions ran
 # before this repository's checks became Linux-only (the owner's rule: no
@@ -17,8 +17,8 @@
 #   3. Qt $QT_VERSION for macOS into deps/Qt, like install-qt-action.
 #   4. libmpv built from source for macOS 13+ by
 #      packaging/macos/build-libmpv.sh (every source checked by SHA-256,
-#      libplacebo pinned to a commit), for arm64 and x86_64, into deps/macos.
-#      Only the first run builds it (10-20 minutes); later runs reuse it
+#      libplacebo pinned to a commit), for arm64, into deps/macos.
+#      Only the first run builds it (5-10 minutes); later runs reuse it
 #      until a version in that script changes.
 #   5. Configure (with the window tests), build, run the tests (ctest).
 #   6. cmake --install into stage/, then packaging/macos/make-dmg.sh:
@@ -28,8 +28,7 @@
 #   7. packaging/macos/smoke-test.sh: mounts the .dmg, copies the app out,
 #      checks its signature, libraries and notices, plays five sample files
 #      (one MIDI, one tracker tune) to the end, failing if it loaded any
-#      library from outside the app and macOS (and again as Intel code under
-#      Rosetta, if Rosetta is installed). Then it opens the first sample in
+#      library from outside the app and macOS. Then it opens the first sample in
 #      that app the way Finder does (open -a: macOS's open-documents Apple
 #      Event, not the command line), with the run's own settings folder, and
 #      fails unless it plays; when this Mac's open can't start it that way,
@@ -83,7 +82,7 @@ set -uo pipefail
 QT_VERSION=6.10.1                 # the installers' Qt (BUILDING.md)
 QT_ARCH=clang_64                  # Qt's universal macOS build
 MIN_MACOS=13.0                    # oldest macOS the app promises (packaging/README.md)
-MAC_ARCHS=(arm64 x86_64)          # one universal app for Apple Silicon and Intel
+MAC_ARCHS=(arm64)                 # Apple Silicon only: macOS is ending support for Intel apps
 # Pillow 12 needs Python 3.10+; Apple's own python3 is 3.9.
 PIP_PACKAGES=(pip==25.2 aqtinstall==3.3.0 cmake==3.31.10 "pillow==11.3.0; python_version<'3.10'" "pillow==12.1.1; python_version>='3.10'")
 BREW_TOOLS=(meson ninja pkgconf nasm)
@@ -126,6 +125,10 @@ done
 
 if [[ $(uname -s) != Darwin ]]; then
     echo "This script is for macOS. On Windows use scripts/local/build-windows.ps1." >&2
+    exit 2
+fi
+if [[ $(uname -m) != arm64 ]]; then
+    echo "This Mac has an Intel processor. The Mac app is for Apple Silicon only, so it can't be built and tested here." >&2
     exit 2
 fi
 
@@ -546,7 +549,8 @@ find_qt() {
 qt() {
     if ! find_qt >/dev/null; then
         echo "Downloading Qt (about 1 GB unpacked; this takes a while once)..."
-        "$VENV/bin/aqt" install-qt --outputdir "$DEPS/Qt" mac desktop "$QT_VERSION" "$QT_ARCH"
+        # From deps/: aqt writes its log (aqtinstall.log) where it runs.
+        (cd "$DEPS" && "$VENV/bin/aqt" install-qt --outputdir "$DEPS/Qt" mac desktop "$QT_VERSION" "$QT_ARCH")
     fi
     local dir
     dir="$(find_qt)" || { echo "error: no Qt6Config.cmake under $DEPS/Qt/$QT_VERSION" >&2; return 1; }
@@ -837,7 +841,7 @@ decoding_4k() {
 #   4. deps/ffmpeg-clips, which an earlier run of this script built.
 # With none of them: on an Apple Silicon Mac with macOS 15 or later, where
 # Homebrew has ffmpeg-full and every package it needs ready-made (about 100
-# packages), it installs ffmpeg-full. On an Intel Mac or macOS 13/14, where
+# packages), it installs ffmpeg-full. On macOS 13/14, where
 # Homebrew would compile most of those packages from source (hours), it
 # builds FFmpeg (CLIP_FFMPEG_VER) itself, once, into deps/ffmpeg-clips: the
 # same source as Homebrew's ffmpeg (checked by SHA-256), the same codec
@@ -1067,6 +1071,13 @@ else
     tally="$(grep -oE '[0-9]+ of [0-9]+ formats passed' "$DIST/format-results/results.md" 2>/dev/null | head -n1)"
     [[ -n $tally ]] && set_last "${RESULTS[${#RESULTS[@]} - 1]}: $tally (details: dist/format-results/results.md)"
 fi
+
+# The copy of the app in stage/ has the installed app's ID (the build
+# folder's has its own: src/CMakeLists.txt), and macOS took note of it as the
+# checks above opened it: Finder's "Open With" listed it, and a video could
+# open in it rather than in the installed app. Out of macOS's list again.
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+[[ -x $LSREGISTER && -d "$STAGE/Video Player.app" ]] && "$LSREGISTER" -u "$STAGE/Video Player.app" 2>/dev/null || true
 
 # --- summary -------------------------------------------------------------------------
 # why_lines <i>: the "why:" lines under step i's FAIL line, from what the step

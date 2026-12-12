@@ -1,5 +1,6 @@
 #include "PlaylistPanel.h"
 
+#include "player/CloudFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/Accessibility.h"
 #include "ui/Icons.h"
@@ -18,6 +19,7 @@
 #include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -25,6 +27,7 @@
 #include <algorithm>
 #include <iterator>
 #include <optional>
+#include <utility>
 
 namespace {
 
@@ -116,7 +119,8 @@ QIcon failedIcon()
 /// A selected row keeps its own text colour: the playing file's orange (and
 /// an unplayable file's dimmed grey) used to turn white once its row was
 /// clicked, so the file that plays no longer stood out (the first-use walk
-/// of 7 December). The file's size, if known, is at the right edge.
+/// of 7 December). The file's size, if known, is at the right edge, after a
+/// cloud if the file is in iCloud but not on this Mac (CloudFiles.h).
 class RowColourDelegate : public QStyledItemDelegate
 {
 public:
@@ -124,7 +128,12 @@ public:
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
-        const QString size = index.data(Playlist::SizeTextRole).toString();
+        QString size = index.data(Playlist::SizeTextRole).toString();
+        // Asked as each row is drawn, so only of the rows in view.
+        if (cloudfiles::isCloudOnly(index.data(Playlist::PathRole).toString())) {
+            size = size.isEmpty() ? QStringLiteral("\u2601\uFE0E") : QStringLiteral("\u2601\uFE0E ") + size;
+            m_drewCloud = true;
+        }
         if (size.isEmpty()) {
             QStyledItemDelegate::paint(painter, option, index);
             return;
@@ -156,6 +165,9 @@ public:
         painter->restore();
     }
 
+    /// A row with a cloud was drawn since the last call.
+    bool takeDrewCloud() { return std::exchange(m_drewCloud, false); }
+
 protected:
     void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
     {
@@ -164,6 +176,9 @@ protected:
         if (foreground.canConvert<QBrush>())
             option->palette.setBrush(QPalette::HighlightedText, qvariant_cast<QBrush>(foreground));
     }
+
+private:
+    mutable bool m_drewCloud = false;
 };
 
 } // namespace
@@ -175,7 +190,16 @@ PlaylistView::PlaylistView(QWidget *parent)
     : QListView(parent)
 {
     setObjectName(QStringLiteral("PlaylistView"));
-    setItemDelegate(new RowColourDelegate(this));
+    auto *delegate = new RowColourDelegate(this);
+    setItemDelegate(delegate);
+    // Nobody says when a file has come from the cloud: rows drawn with one
+    // are drawn again now and then.
+    auto *clouds = new QTimer(this);
+    connect(clouds, &QTimer::timeout, this, [this, delegate] {
+        if (isVisible() && delegate->takeDrewCloud())
+            viewport()->update();
+    });
+    clouds->start(2000);
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setDragEnabled(true);

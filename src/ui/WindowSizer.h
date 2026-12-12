@@ -118,6 +118,19 @@ public:
     void restore();
     /// Shows the window the way restore() found it: maximised if it was.
     void showRestored();
+    /// Shows the window for the first video, whose picture is `video` (from
+    /// its header: videoprobe::displaySize()): fitted to it at once if the
+    /// automatic Fit is on, rather than at the last video's size, then
+    /// resized, black, once the video starts. Else, or for no size, as
+    /// showRestored().
+    void showFittedTo(const QSize &video);
+    /// The next video, asked for in the window shown, has a picture of
+    /// `video` (from its header: videoprobe::displaySizeLater()): fits the
+    /// window to it now, before its first picture shows at the last video's
+    /// size, if the automatic Fit would fit it then. When it shows, the
+    /// automatic Fit finds the window fitted already, and leaves it; for a
+    /// header that was wrong, it fits again.
+    void fitAhead(const QSize &video);
 
     /// Rules 2 and 4: the Fit button, for the video showing now. Does nothing
     /// without a picture. From maximised or full screen the window goes back
@@ -213,6 +226,11 @@ public:
 signals:
     /// A Fit was applied: the window now has lastFit().geometry.
     void fitted();
+    /// The check after a Fit (kSettleCheckMs) has run, whatever it found.
+    /// Its timer may fire late on a busy computer (half a second and more
+    /// seen beside a second test suite on 2 processors): tests wait for this
+    /// rather than for a time.
+    void settleChecked();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

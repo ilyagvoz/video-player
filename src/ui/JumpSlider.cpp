@@ -58,16 +58,31 @@ void JumpSlider::rebaseDrag()
 void JumpSlider::mousePressEvent(QMouseEvent *event)
 {
     m_rebased = false;
+    m_ownDrag = false;
     m_lastGlobal = event->globalPosition();
     if (event->button() == Qt::LeftButton && maximum() > minimum()) {
         QStyleOptionSlider opt;
         initStyleOption(&opt);
         const QRect handle = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+        const QPointF at = event->position();
+        const int along = qRound(orientation() == Qt::Horizontal ? at.x() : at.y());
         if (!handle.contains(event->position().toPoint())) {
             // Jump to the click first; the handle is then under the pointer,
             // so QSlider grabs it and a drag from here goes on.
-            const QPointF at = event->position();
-            setSliderPosition(valueAt(qRound(orientation() == Qt::Horizontal ? at.x() : at.y())));   // a SliderMove action
+            setSliderPosition(valueAt(along));   // a SliderMove action
+        }
+        if (style()->styleHint(QStyle::SH_Slider_AbsoluteSetButtons, &opt, this) & Qt::LeftButton) {
+            // A style that jumps to a click itself (macOS's) would jump
+            // again, by its own sums, a pixel or two from this one, and the
+            // drag would keep that difference. The handle is held here
+            // instead, from where the hand is on it, as QSlider holds it.
+            event->accept();
+            m_ownDrag = true;
+            setSliderDown(true);
+            m_dragOffset = along - handleCentreAt(sliderPosition());
+            m_pressOffset = m_dragOffset;
+            m_rebased = true;
+            return;
         }
     }
     QSlider::mousePressEvent(event);
@@ -90,6 +105,13 @@ void JumpSlider::mouseMoveEvent(QMouseEvent *event)
 void JumpSlider::mouseReleaseEvent(QMouseEvent *event)
 {
     m_lastGlobal = event->globalPosition();
+    if (m_ownDrag && event->button() == Qt::LeftButton) {
+        event->accept();
+        m_ownDrag = false;
+        m_rebased = false;
+        setSliderDown(false);
+        return;
+    }
     QSlider::mouseReleaseEvent(event);
     m_rebased = false;
 }

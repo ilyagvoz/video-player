@@ -132,8 +132,18 @@ ControlBar::ControlBar(QWidget *parent)
         // A click beside the handle (SeekSlider moves it there first), a key
         // on the focused bar (Home, End, Page Up, Page Down), or a screen
         // reader setting its value: the handle is where it is to go.
-        if (action != QAbstractSlider::SliderNoAction && !m_seek->isSliderDown())
+        // One seek for all the moves of one event, to where the handle ends:
+        // on macOS a click moves it three times (JumpSlider, then the
+        // style's own jump to the click, a pixel away, twice), and each
+        // exact seek decoded the picture all over again.
+        if (action == QAbstractSlider::SliderNoAction || m_seek->isSliderDown() || m_actionSeekQueued)
+            return;
+        m_actionSeekQueued = true;
+        QMetaObject::invokeMethod(this, [this] {
+            m_actionSeekQueued = false;
+            // (By now a click has grabbed the handle: QSlider's press ends so.)
             emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
+        }, Qt::QueuedConnection);
     });
 
     m_volume->setObjectName(QStringLiteral("VolumeSlider"));
@@ -529,7 +539,12 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
         const QString before = text.left(at);
         const QString after = text.mid(at + name.size());
         const int rest = fm.horizontalAdvance(before) + fm.horizontalAdvance(after);
-        const QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
+        QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
+        // The parts measured apart can come to a pixel or two less than
+        // together (kerning across the joins, rounding; seen on macOS 26):
+        // shorter, until the whole fits.
+        for (int less = 1; lettersIn(shortName) > 0 && fm.horizontalAdvance(before + shortName + after) > room; ++less)
+            shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest - less);
         if (lettersIn(shortName) >= kNameLetters)
             return before + shortName + after;
         // "3 of 8 · E…4" says nothing of the file (the first-use walk of

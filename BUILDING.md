@@ -19,7 +19,7 @@ open practically any video or audio format.
 |---|---|---|
 | Windows x64 | `mpv-dev-x86_64-<date>-git-<hash>.7z` from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases), the builds mpv.io links to. One self-contained `libmpv-2.dll` with FFmpeg and all codecs inside. | `scripts/ci/get-libmpv-windows.ps1` downloads it and generates `mpv.lib` for MSVC; pass `-DMPV_DIR=<folder>` to CMake. |
 | macOS (for development) | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
-| macOS (for the .dmg) | built from source for macOS 13+ by `packaging/macos/build-libmpv.sh`: one self-contained `libmpv.2.dylib` per architecture, joined into a universal one | `-DMPV_DIR=<out>/universal` |
+| macOS (for the .dmg) | built from source for macOS 13+ by `packaging/macos/build-libmpv.sh`: one self-contained `libmpv.2.dylib` for Apple Silicon | `-DMPV_DIR=<out>/universal` |
 | Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
 The Windows package is pinned to one build and checked by its SHA-256, so
@@ -63,7 +63,7 @@ ctest --test-dir build --output-on-failure
 The build copies `libmpv-2.dll` into `build/bin`, next to every executable. To
 run the app from there, Qt's DLLs must be on PATH (or run `windeployqt` on it).
 
-## macOS (Apple Silicon or Intel)
+## macOS (Apple Silicon)
 
 ```sh
 brew install mpv pkgconf ninja qt     # or Qt from the online installer / aqtinstall

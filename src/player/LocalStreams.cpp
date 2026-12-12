@@ -338,6 +338,8 @@ struct OnLoad::Shared {
     bool stop = false;      // OnLoad closes
     quint64 asked = 0;      // checks started
     quint64 answered = 0;   // the last one that finished
+    quint64 abandoned = 0;  // the last one nobody waits for (abandonAllBut())
+    QString path;           // the file of the last one started
     Route route;            // its answer
 };
 
@@ -385,6 +387,7 @@ Route OnLoad::routeOf(const QString &path)
     {
         const std::lock_guard<std::mutex> lock(m_shared->mutex);
         ticket = ++m_shared->asked;
+        m_shared->path = path;
     }
     // Counted until it ends (DiskLooks.h): OnLoad doesn't wait for it as
     // it closes, and so neither may the app's end.
@@ -392,14 +395,28 @@ Route OnLoad::routeOf(const QString &path)
         const Route route = routeFor(path);
         {
             const std::lock_guard<std::mutex> lock(shared->mutex);
+            if (ticket < shared->asked)
+                return;   // abandoned, and another file's has started since
             shared->answered = ticket;
             shared->route = route;
         }
         shared->changed.notify_all();
     });
     std::unique_lock<std::mutex> lock(m_shared->mutex);
-    m_shared->changed.wait(lock, [&] { return m_shared->stop || m_shared->answered == ticket; });
-    return m_shared->stop ? Route() : m_shared->route;
+    const auto answered = [&] { return m_shared->answered == ticket; };
+    m_shared->changed.wait(lock, [&] { return m_shared->stop || answered() || m_shared->abandoned >= ticket; });
+    return m_shared->stop || !answered() ? Route() : m_shared->route;
+}
+
+void OnLoad::abandonAllBut(const QString &path)
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_shared->mutex);
+        if (m_shared->path == path || m_shared->answered == m_shared->asked)
+            return;
+        m_shared->abandoned = m_shared->asked;
+    }
+    m_shared->changed.notify_all();
 }
 
 void OnLoad::run()
