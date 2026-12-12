@@ -5,7 +5,7 @@ formats that FFmpeg plays but that the machines making the other clips
 can't encode, as their FFmpeg lacks the encoder or the encoder can't write
 what the format needs. All were made here, by `make_samples.sh`, from the
 same 320x180 25 fps test pattern and 440 Hz tone as the generated clips,
-1 s each; none comes from anyone else's site. 380 KB in all.
+1 s each; none comes from anyone else's site. 383 KB in all.
 
 | File | What it is | Made with |
 |---|---|---|
@@ -19,6 +19,7 @@ same 320x180 25 fps test pattern and 440 Hz tone as the generated clips,
 | audio_iamf.iamf | IAMF (Immersive Audio Model and Formats) 5.1 in Opus, raw | FFmpeg 8.0.1 (its IAMF muxer, libopus) |
 | audio_iamf_mp4.mp4 | IAMF stereo in Opus, in MP4 | FFmpeg 8.0.1 |
 | audio_lc3.lc3 | LC3 (Bluetooth LE Audio), raw; the player doesn't offer it: no shipped FFmpeg decodes it (the test expects a refusal) | FFmpeg 8.0.1 with Google's liblc3 1.1.3 |
+| audio_amrwb.awb | AMR-WB (Android's wideband voice recordings), 23.85 kbit/s, 16 kHz mono; the offered-types check plays it as off_awb.awb | the VisualOn AMR-WB encoder (Ubuntu 26.04's libvo-amrwbenc 0.1.3) through `make_amrwb.py` |
 
 To remake them, or longer ones for a seek check (`SECONDS_LONG=8`), run
 `make_samples.sh` with those tools (its first lines say which builds).

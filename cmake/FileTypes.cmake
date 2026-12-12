@@ -28,14 +28,14 @@
 # (.mod .xm .it .s3m) plays through libopenmpt on both systems. Playlists
 # (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they name.
 set(VP_VIDEO_EXTENSIONS
-    3g2 3gp 3gp2 3gpp amv asf av1 avi bik divx drc dv dvr-ms evo f4v flv
-    h264 h265 hevc ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv mov mp2v mp4
-    mp4v mpe mpeg mpg mpv mts mxf nsv nut obu ogm ogv qt rm rmvb roq svi tod
-    trp ts tts vob vp8 vp9 vro webm wmv wtv y4m)
+    264 265 3g2 3gp 3gp2 3gpp amv asf av1 avi bik dav divx drc dv dvr-ms evo
+    f4v flv gxf h264 h265 hevc ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv
+    mov mp2v mp4 mp4v mpe mpeg mpg mpv mts mxf nsv nut obu ogm ogv qt rm rmvb
+    roq svi tod tp trp ts tts vob vp8 vp9 vro webm wmv wtv y4m)
 set(VP_AUDIO_EXTENSIONS
-    3ga aac ac3 adts aif aifc aiff alac amr ape au caf dff dsf dts dtshd
-    eac3 flac gsm iamf m4a m4b m4r mka mlp mp+ mp1 mp2 mp3 mpa mpc mpp oga ogg
-    opus ra shn snd spx tak thd tta voc w64 wav weba wma wv
+    3ga aac ac3 adts adx aif aifc aiff alac amr ape ast au awb bwf caf dff dsf
+    dts dtshd eac3 flac gsm iamf m4a m4b m4r mka mlp mp+ mp1 mp2 mp3 mpa mpc
+    mpp oga ogg opus ra shn snd spx tak thd tta voc w64 wav weba wma wv
     mid midi kar rmi
     mod xm it s3m)
 set(VP_PLAYLIST_EXTENSIONS
