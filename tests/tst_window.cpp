@@ -2848,6 +2848,114 @@ private slots:
         QVERIFY(holdmpv::sameFile(loads.spy().last().first().toString(), m_show + QStringLiteral("/Ep 2.mp4")));
     }
 
+    // Next pressed in a file's last moment, as the list was already on its
+    // way to the next file (seen under Wine: a 0.4 s clip's end, then N,
+    // and the file after it was passed over unseen). That Next is the same
+    // move, not one more: the file right after the one that ended plays.
+    // A Next pressed once that file has started is one of its own.
+    void nextAsAFileEndsIsThatSameMove()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        LoadsSince loads(*player);
+        m_window->playNext();
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.spy().size() > 0, 10000);
+        QVERIFY(loads.onlyOnce(files.at(1)));
+        QVERIFY2(m_window->playlist()->currentIndex() == 1 && holdmpv::sameFile(player->currentFile(), files.at(1)),
+                 qPrintable(QStringLiteral("Next as the file ended went on to row %1, %2")
+                                .arg(m_window->playlist()->currentIndex() + 1)
+                                .arg(player->currentFile())));
+        QCOMPARE(loads.count(files.at(2)), 0);
+
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
+    }
+
+    // Once the file the list moved on to has started, Next is a press of
+    // its own, also when nothing was pressed while it was on its way.
+    void nextOnceTheNextFileHasStartedIsOneMore()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        LoadsSince loads(*player);
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(loads.count(files.at(1)) == 1 && !player->isStarting(), 10000);
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
+    }
+
+    // Two presses in that moment: the first is the move already on its way,
+    // the second one more.
+    void nextTwiceAsAFileEndsGoesOneFurther()
+    {
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus"),
+                                   data("color_160x90.mp4")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 0, 0, hold);
+        if (QTest::currentTestFailed())
+            return;
+        m_window->playNext();
+        m_window->playNext();
+        hold->release();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)) && !player->isStarting(), 10000);
+    }
+
+    // Previous and Up pressed in that moment are meant in the file that
+    // ended, at its end: Previous plays it again if it ran over 3 s, else
+    // the file before it; Up goes to the file before it.
+    void previousAsAFileEndsIsMeantInIt_data()
+    {
+        QTest::addColumn<QString>("ended");
+        QTest::addColumn<double>("from");
+        QTest::addColumn<bool>("up");
+        QTest::addColumn<int>("row");   // where the list ends up: 0 the file before, 1 the one that ended
+        QTest::newRow("Previous, long file") << data("clip_30s.mp4") << 28.0 << false << 1;
+        QTest::newRow("Previous, short file") << data("color_160x90.mp4") << 0.0 << false << 0;
+        QTest::newRow("Up") << data("clip_30s.mp4") << 28.0 << true << 0;
+    }
+
+    void previousAsAFileEndsIsMeantInIt()
+    {
+        QFETCH(QString, ended);
+        QFETCH(double, from);
+        QFETCH(bool, up);
+        QFETCH(int, row);
+        MpvPlayer *player = m_window->player();
+        const QStringList files = {data("clip_160x90.mp4"), ended, data("tone.opus")};
+        std::unique_ptr<holdmpv::BeforeNextFile> hold;
+        playToTheEndOfRow(files, 1, from, hold);
+        if (QTest::currentTestFailed())
+            return;
+        LoadsSince loads(*player);
+        if (up)
+            m_window->playPreviousItem();
+        else
+            m_window->playPrevious();
+        hold->release();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.spy().size() > 0, 10000);
+        QTest::qWait(300);
+        QVERIFY2(m_window->playlist()->currentIndex() == row && holdmpv::sameFile(player->currentFile(), files.at(row)),
+                 qPrintable(QStringLiteral("went to row %1, %2; expected row %3")
+                                .arg(m_window->playlist()->currentIndex() + 1)
+                                .arg(player->currentFile())
+                                .arg(row + 1)));
+        QVERIFY2(player->position() < 5, qPrintable(QString::number(player->position())));
+        QCOMPARE(loads.count(files.at(2)), 0);
+    }
+
     void volumeIsRemembered()
     {
         m_window->setVolumeLevel(35);
@@ -4816,6 +4924,35 @@ private slots:
     }
 
 private:
+    // The list moves on by itself as a file ends; on a busy computer mpv
+    // starts the next file some time after it was asked for, and the file
+    // that ended stays on screen meanwhile. Plays `files` from `row`, from
+    // `from` seconds in, and holds mpv before it starts the file after it,
+    // once the window has asked for that one: a key pressed then was meant
+    // in the file that ended.
+    void playToTheEndOfRow(const QStringList &files, int row, double from,
+                           std::unique_ptr<holdmpv::BeforeNextFile> &hold)
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles(files);
+        if (row > 0) {
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
+            m_window->playRow(row);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(row)) && !player->isStarting()
+                                     && player->duration() > 1,
+                                 10000);
+        if (from > 0) {
+            player->seek(from);
+            QTRY_VERIFY_WITH_TIMEOUT(player->position() > from - 0.5 && !player->isSeeking(), 5000);
+        }
+        hold = std::make_unique<holdmpv::BeforeNextFile>(*player);
+        // The file ends, and the window asks for the next one by itself.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), row + 1, 10000);
+        QVERIFY(hold->reached());
+        QVERIFY(player->isStarting());
+    }
+
     /// A folder of picks for the file windows: videos and songs, names that
     /// sort differently as text and as numbers, names in French and
     /// Russian, a broken file, and a text file the window doesn't list.

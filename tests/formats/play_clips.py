@@ -43,6 +43,7 @@ Needs Pillow (pip install pillow) for the frame check.
 """
 
 import argparse
+import itertools
 import json
 import os
 import socket
@@ -370,6 +371,25 @@ def grab_screen(dest, r):
         r["screen_error"] = str(e)[:200]
 
 
+# Numbers the app's player sockets within this process (see ipc_path_for).
+_IPC_NUMBERS = itertools.count(1)
+
+
+def ipc_path_for(name):
+    """Where the app's player serves its IPC for one clip: a new path on
+    every call. The format check's self-test plays its cases at once, in one
+    process; the path once came from a hash of the clip's name, cut to 5
+    digits, and two of its 18 names got the same one in about 1 run in 650:
+    the second app's player then took over the first's socket, and a case
+    failed with nothing wrong."""
+    if IS_WINDOWS:
+        return rf"\\.\pipe\vp-formats-{os.getpid()}-{name}"
+    # Unix socket paths are limited to ~104 bytes, and macOS's $TMPDIR is
+    # long: prefer /tmp and keep the name short.
+    tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+    return os.path.join(tmp, f"vpf-{os.getpid()}-{next(_IPC_NUMBERS)}.sock")
+
+
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
@@ -378,15 +398,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     if os.path.exists(window_png):
         os.remove(window_png)
     log_path = os.path.join(out_dir, "logs", name + ".log")
-    if IS_WINDOWS:
-        ipc_path = rf"\\.\pipe\vp-formats-{os.getpid()}-{name}"
-    else:
-        # Unix socket paths are limited to ~104 bytes, and macOS's $TMPDIR is
-        # long: prefer /tmp and keep the name short.
-        tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
-        ipc_path = os.path.join(tmp, f"vpf-{os.getpid()}-{abs(hash(name)) % 100000}.sock")
-        if os.path.exists(ipc_path):
-            os.remove(ipc_path)
+    ipc_path = ipc_path_for(name)
+    if not IS_WINDOWS and os.path.exists(ipc_path):
+        os.remove(ipc_path)
 
     cmd = [app, "--exit-on-end", "--test-hooks", "--mpv-option", f"input-ipc-server={ipc_path}"]
     for o in BASE_OPTIONS:

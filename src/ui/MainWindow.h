@@ -398,6 +398,13 @@ private:
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
     void playCurrent();
     void advanceOrFinish();
+    /// The next file of the list plays by itself, after the current one
+    /// ended (playCurrent()); remembered as such until it has loaded.
+    void playCurrentAfterEnd(const QString &ended, double endedAt);
+    /// The list is on its way, by itself, from a file that just ended to
+    /// the next, which hasn't loaded yet: the person still sees the file
+    /// that ended, and a Next, Previous or Up pressed now is meant in it.
+    bool movingOnByItself() const;
     /// A scripted run (--exit-on-end) at the end of its list: says so in the
     /// log (packaging/macos/finder-open-test.sh, which can't see the exit
     /// code, looks for the line), then quits, with 1 if any file failed.
@@ -554,6 +561,15 @@ private:
     QString m_goneCheckPath;
     bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
+    // playCurrentAfterEnd(): the file the list moved on to by itself, the
+    // file that ended, and where that one stood when it ended.
+    struct MoveAfterEnd
+    {
+        QString to;
+        QString from;
+        double fromAt = 0.0;
+    };
+    MoveAfterEnd m_afterEnd;
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     double m_comebackVolume = 100.0;   // the last level above 0 that stood (toggleMute())
     bool m_wasMaximized = false;

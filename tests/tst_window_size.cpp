@@ -144,6 +144,42 @@ bool shrunkAcrossByHiddenFrame(const QRect &asked, const QRect &restored, const 
         && restored.top() == asked.top() && restored.bottom() == asked.bottom();
 }
 
+/// Under Wine, as shrunkAcrossByHiddenFrame() says, but for a window that is
+/// already up and is made wider in place: when one side of a window grows
+/// and the other stays where it was, openbox keeps the side that grew,
+/// border included, inside the free area (client_find_onscreen() for a
+/// ConfigureRequest is "rude" on that side only). A window made as wide as
+/// the free area can't have its 1 px side borders, unseen by the app,
+/// inside it, so openbox puts its frame's left edge on the free area's and
+/// the window 1 px right: on a 1366-wide screen the automatic Fit made
+/// QRect(0,161 1365x446) into QRect(0,84 1366x600), and openbox granted it
+/// at QRect(1,84 1366x600). A bare X window asking the same does the same
+/// under openbox; with no window manager it stays where it asked.
+/// True if `placed` is `asked` moved sideways, same size and height, to
+/// exactly where that rule puts it, with kBorder-wide side borders, for a
+/// window that was at `before`: the left border pulled inside if the left
+/// side grew and the right one stayed, then the right border pulled inside,
+/// but the frame's left edge no further left than the free area's, if the
+/// right side grew and the left one stayed. So a slip of ours of any size
+/// where the rule doesn't apply, of a pixel more or less than it gives, or
+/// up or down, fails.
+bool movedAcrossByHiddenBorders(const QRect &before, const QRect &asked, const QRect &placed, const QRect &available)
+{
+    static constexpr int kBorder = 1;   // openbox's side borders, as in shrunkAcrossByHiddenFrame()
+    if (!before.isValid() || placed == asked || placed.size() != asked.size() || placed.y() != asked.y())
+        return false;
+    const bool leftGrew = asked.right() == before.right() && asked.left() < before.left();
+    const bool rightGrew = asked.left() == before.left() && asked.right() > before.right();
+    // The frame's left edge and width, as openbox counts them.
+    int frameLeft = asked.left() - kBorder;
+    const int frameWidth = asked.width() + 2 * kBorder;
+    if (leftGrew && frameLeft < available.left())
+        frameLeft = available.left();
+    if (rightGrew && frameLeft + frameWidth > available.left() + available.width())
+        frameLeft = available.left() + std::max(0, available.width() - frameWidth);
+    return frameLeft + kBorder != asked.left() && placed.x() == frameLeft + kBorder;
+}
+
 /// Under Wine with a Linux window manager running (the Wine runners'
 /// openbox), whose frame the Windows program can't see. The program can't
 /// see the window manager either, so whoever starts one beside Wine says so
@@ -155,6 +191,17 @@ bool shrunkAcrossByHiddenFrame(const QRect &asked, const QRect &restored, const 
 bool wineWindowManagerRuns()
 {
     return runsUnderWine() && !qEnvironmentVariable("VP_WINE_WINDOW_MANAGER").isEmpty();
+}
+
+/// For a failure message under Wine with VP_WINE_WINDOW_MANAGER unset: the
+/// test then wants every window exactly where it was asked, which a Linux
+/// window manager started beside Wine doesn't do. Empty elsewhere.
+QString wineWindowManagerHint()
+{
+    if (!runsUnderWine() || wineWindowManagerRuns())
+        return QString();
+    return QStringLiteral(" (under Wine with VP_WINE_WINDOW_MANAGER unset, so no window manager is expected: if one"
+                          " runs beside Wine, set it to its name, as scripts/wine/build-and-test.sh does)");
 }
 
 bool isBlack(QRgb c)
@@ -979,16 +1026,22 @@ private slots:
         m_window->setPlaylistVisible(true);
         PlaylistPanel *panel = m_window->playlistPanel();
         QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        // Where the window is before each Fit: on a screen 1366 wide, the
+        // second Fit makes the first one's window wider in place, which
+        // openbox under Wine answers in its own way (movedAcrossByHiddenBorders()).
+        QRect before = m_window->geometry();
         STEP(playAlone("color_1920x804.mp4", {1920, 804}));
-        STEP(checkFittedAutomatically(fitted, 1, {1920, 804}));
+        STEP(checkFittedAutomatically(fitted, 1, {1920, 804}, before));
         QCOMPARE(m_video->width() + panel->width(), m_window->width());
         QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        before = m_window->geometry();
         STEP(playAlone("color_3840x2160.mp4", {3840, 2160}));
-        STEP(checkFittedAutomatically(fitted, 2, {3840, 2160}));
+        STEP(checkFittedAutomatically(fitted, 2, {3840, 2160}, before));
         QCOMPARE(m_video->width() + panel->width(), m_window->width());
         QVERIFY(!m_video->geometry().intersects(panel->geometry()));
+        before = m_window->geometry();
         STEP(playAlone("color_720x576_43pixels.mp4", {768, 576}));
-        STEP(checkFittedAutomatically(fitted, 3, {768, 576}));
+        STEP(checkFittedAutomatically(fitted, 3, {768, 576}, before));
         QCOMPARE(m_video->width() + panel->width(), m_window->width());
         QVERIFY(!m_video->geometry().intersects(panel->geometry()));
     }
@@ -2647,7 +2700,11 @@ private:
                   " in the free area",
                   qPrintable(describe(restored)), qPrintable(describe(fit.geometry)));
         } else {
-            QCOMPARE(restored, fit.geometry);
+            QVERIFY2(restored == fit.geometry,
+                     qPrintable(QStringLiteral("the window came back at %1, not at %2 as Fit left it (free area %3)%4")
+                                    .arg(describe(restored), describe(fit.geometry),
+                                         describe(m_window->screen()->availableGeometry()),
+                                         wineWindowManagerHint())));
         }
     }
 
@@ -2735,7 +2792,7 @@ private:
     /// the picture of display size `video` showing now: the window has the
     /// fitted geometry, wholly on the screen, and mpv draws the picture
     /// over all of it, with no bar on any side.
-    void checkFittedAutomatically(QSignalSpy &fitted, int fits, const QSize &video)
+    void checkFittedAutomatically(QSignalSpy &fitted, int fits, const QSize &video, const QRect &before = QRect())
     {
         QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
         // After leaving maximised or full screen: once the check that the
@@ -2744,12 +2801,38 @@ private:
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        // Exactly where Fit asked, but for openbox's own pull of a window it
+        // made wider in place under Wine (movedAcrossByHiddenBorders()), from
+        // `before`, where the window was just before this Fit, if given.
+        const QRect available = m_window->screen()->availableGeometry();
+        const auto placed = [&] {
+            const QRect now = m_window->geometry();
+            return now == fit.geometry
+                || (wineWindowManagerRuns() && movedAcrossByHiddenBorders(before, fit.geometry, now, available));
+        };
+        const auto why = [&] {
+            return QStringLiteral("the automatic Fit asked for %1 and the window is at %2 (free area %3)%4")
+                .arg(describe(fit.geometry), describe(m_window->geometry()), describe(available),
+                     wineWindowManagerHint());
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(placed(), qPrintable(why()), 5000);
+        if (wineWindowManagerRuns()) {
+            QTest::qWait(100);   // the window manager's pull may come just after
+            QVERIFY2(placed(), qPrintable(why()));
+        }
+        // What Fit asked for lies on the free area, frame that shows
+        // included: where openbox pulled the window by the borders the app
+        // can't see, it is where Fit put it that counts.
+        const QPoint pulled = m_window->geometry().topLeft() - fit.geometry.topLeft();
+        if (!pulled.isNull())
+            qInfo("Under Wine: Linux's window manager pulled the window Fit made wider from %d,%d to %d,%d, to get"
+                  " its side borders inside the free area",
+                  fit.geometry.x(), fit.geometry.y(), m_window->geometry().x(), m_window->geometry().y());
+        const QRect asked = visiblePart(m_window.get()).translated(-pulled);
         QVERIFY(!m_window->isMaximized() && !m_window->isFullScreen());
-        QVERIFY2(m_window->screen()->availableGeometry().contains(visiblePart(m_window.get())),
+        QVERIFY2(available.contains(asked),
                  qPrintable(QStringLiteral("the fitted window %1 is on the screen's free area %2")
-                                .arg(describe(visiblePart(m_window.get())),
-                                     describe(m_window->screen()->availableGeometry()))));
+                                .arg(describe(asked), describe(available))));
         const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
         QCOMPARE(fb, fit.framebuffer);
         STEP(checkNoBarsDrawn(video, fb));
