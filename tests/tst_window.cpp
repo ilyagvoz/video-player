@@ -1428,6 +1428,11 @@ private slots:
     // puts them; nothing else may move there.
     void macMenuBarFollowsAppleConventions()
     {
+#ifdef Q_OS_MACOS
+        constexpr bool onMac = true;
+#else
+        constexpr bool onMac = false;
+#endif
         QMenuBar bar;
         m_window->fillMenuBar(&bar);
         QMap<QString, QMenu *> menus;
@@ -1495,9 +1500,11 @@ private slots:
         // longer exposed) as its animation ends, and a window brought back
         // before then goes to the Dock all the same (macOS 26).
         item("&Window", "Minimize")->trigger();
-        QTRY_VERIFY(m_window->isMinimized() && !m_window->windowHandle()->isExposed());
+        // A Mac reports the state before the window has gone: wait for that
+        // too (an X server may keep a minimized window exposed).
+        QTRY_VERIFY(m_window->isMinimized() && (!onMac || !m_window->windowHandle()->isExposed()));
         m_window->showNormal();
-        QTRY_VERIFY(!m_window->isMinimized() && m_window->windowHandle()->isExposed());
+        QTRY_VERIFY(!m_window->isMinimized() && (!onMac || m_window->windowHandle()->isExposed()));
         // But not out of full screen, where macOS offers no minimising.
         m_window->showFullScreen();
         QTRY_VERIFY(m_window->isFullScreen());

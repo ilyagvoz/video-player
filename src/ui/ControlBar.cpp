@@ -132,18 +132,10 @@ ControlBar::ControlBar(QWidget *parent)
         // A click beside the handle (SeekSlider moves it there first), a key
         // on the focused bar (Home, End, Page Up, Page Down), or a screen
         // reader setting its value: the handle is where it is to go.
-        // One seek for all the moves of one event, to where the handle ends:
-        // on macOS a click moves it three times (JumpSlider, then the
-        // style's own jump to the click, a pixel away, twice), and each
-        // exact seek decoded the picture all over again.
-        if (action == QAbstractSlider::SliderNoAction || m_seek->isSliderDown() || m_actionSeekQueued)
-            return;
-        m_actionSeekQueued = true;
-        QMetaObject::invokeMethod(this, [this] {
-            m_actionSeekQueued = false;
-            // (By now a click has grabbed the handle: QSlider's press ends so.)
+        // (On a Mac JumpSlider holds a click itself, so it moves the handle
+        // once, as elsewhere: macOS's style no longer jumps it again.)
+        if (action != QAbstractSlider::SliderNoAction && !m_seek->isSliderDown())
             emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
-        }, Qt::QueuedConnection);
     });
 
     m_volume->setObjectName(QStringLiteral("VolumeSlider"));
