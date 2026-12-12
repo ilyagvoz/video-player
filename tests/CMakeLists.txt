@@ -142,6 +142,8 @@ vp_add_test(tst_cloud_files WINDOW)   # files in iCloud but not on this Mac: the
 target_link_libraries(tst_cloud_files PRIVATE vp_ui vp_core)
 vp_add_test(tst_open_size WINDOW)   # the window opens at its first video's fitted size (no display on a Mac)
 target_link_libraries(tst_open_size PRIVATE vp_ui vp_core)
+vp_add_test(tst_no_opengl)   # no OpenGL for the picture: the window says so, files still play (offscreen everywhere, no display)
+target_link_libraries(tst_no_opengl PRIVATE vp_ui vp_core)
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(NOT WIN32 AND TARGET Qt6::DBus)
