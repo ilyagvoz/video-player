@@ -21,11 +21,11 @@ A clip passes when all of these hold:
   * the app exits by itself with code 0 (it reached the end, no error),
   * it played at least --min-played (default 75%) of the clip: seen playing
     that far, or, for audio-only files, mpv reported the end of the file
-    after at least that much playing time (real time, from the first
-    position seen to the app's quit), and its player was stuck, answering
-    nothing, for no more than 2.5 s in all over that time (STALL_BUDGET:
-    from the round of requests that first saw a position, or from the
-    app's start if none was seen),
+    after at least that much playing time (real time, from the answer
+    that first gave a position to the app's quit), and its player was
+    stuck, answering nothing, for no more than 2.5 s in all over that time
+    (STALL_BUDGET: from the round of requests that first saw a position, or
+    from the app's start if none was seen),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio.
@@ -484,11 +484,29 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         f"(its player's image-display-duration: {r['image_display_duration']})")
                     proc.kill()
                     break
+                pos_asked = time.monotonic()
                 pos = ipc.get("time-pos")
                 if isinstance(pos, (int, float)):
                     r["played"] = max(r["played"], float(pos))
                     if first_pos is None:
-                        first_pos = (asked, float(pos))
+                        # Where the playing time starts: when the player
+                        # gave this position, which is no earlier than
+                        # ANSWER_FLOOR before its answer came. A slower
+                        # answer is time its core was stuck (see
+                        # ANSWER_FLOOR), no playing time. From the request
+                        # instead, a busy machine's slow first answer
+                        # counted as playing: a player that stopped 0.4 s
+                        # into a 1 s file passed, as did one stuck 1 s on
+                        # that answer. (It still counts against
+                        # STALL_BUDGET, from the start of this round.) An
+                        # answer only slow to arrive, the position read at
+                        # once, makes the playing time short by its delay
+                        # beyond ANSWER_FLOOR: on 2 cores with 4 CPU hogs
+                        # and 12 self-tests at once, the files that play
+                        # through still kept over 0.2 s to spare.
+                        answered = time.monotonic()
+                        first_pos = (max(pos_asked, answered - ANSWER_FLOOR), float(pos))
+                        r["first_answer"] = round(answered - pos_asked, 2)
                         stuck_before = stuck_at_round
                 if r["decoder_video"] is None and want_video:
                     r["decoder_video"] = ipc.get("video-format")
@@ -596,9 +614,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # position seen it can have moved on by no more than the time that
         # passed, less the time this script held it paused, until the app
         # closed its player. Without a position seen, from the app's start.
-        # A busy machine only makes this larger, never smaller; a player
-        # that stops early, even one that says it reached the end, makes it
-        # small.
+        # The first position counts from its answer, less ANSWER_FLOOR (see
+        # where it is read): a slow first answer is stuck time, not playing.
+        # Past that, a busy machine makes this larger (the quit, and a late
+        # look at the closed connection, count too); a player that stops
+        # early, even one that says it reached the end, makes it small.
         since, at = first_pos if first_pos else (start, 0.0)
         r["playing_time"] = round(at + (ended_at - since) - paused, 2)
     if window_asked is not None:
