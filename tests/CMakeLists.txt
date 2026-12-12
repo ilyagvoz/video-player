@@ -633,12 +633,16 @@ if(VP_UI_TESTS)
     # frame put the window past the screen's bottom, where it was shrunk,
     # with a bar (2 runs in 5). The playlist walk as it comes, and its twin
     # that makes openbox that slow every time (WindowSizer waits for the
-    # frame). About 3 s and 7 s, beside the others. Only on a display of
-    # its own, whose size it sets.
+    # frame). And the wait itself, where the frame remembered from the last
+    # normal window is not the one openbox gives back, so only the wait sizes
+    # the window right (automaticFitWaitsForTheFrameItGetsBack). About 3 s,
+    # 7 s and 2 s, beside the others. Only on a display of its own, whose
+    # size it sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
                  COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
-                         automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame)
+                         automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame
+                         automaticFitWaitsForTheFrameItGetsBack)
         set_tests_properties(tst_window_size_openbox PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
             TIMEOUT 120 COST 50)
