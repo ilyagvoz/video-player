@@ -2469,9 +2469,6 @@ private slots:
         LateFrame late(m_window.get(), afterStateMs);
         if (afterStateMs < 0)
             connect(m_window->sizer(), &WindowSizer::fitted, &watch, [&late] { late.release(); });
-        const auto describeFrame = [](const QMargins &m) {
-            return QStringLiteral("%1,%2,%3,%4").arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom());
-        };
         const auto checkMeasured = [&] {
             for (const QMargins &m : std::as_const(measured)) {
                 QVERIFY2(m == normalFrame,
