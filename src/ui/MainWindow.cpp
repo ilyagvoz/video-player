@@ -2169,16 +2169,22 @@ void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
     playCurrent();
     if (!m_loadPending)
         return;   // nothing was asked for
-    m_afterEnd = {m_playlist->current(), ended, endedAt};
+    m_afterEnd = {m_playlist->current(), ended, endedAt, {}};
+    m_afterEnd.since.start();
 }
 
 bool MainWindow::movingOnByItself() const
 {
-    // Until the file it moved on to has loaded: from then on its own name
-    // and, a moment later, its picture show, and a press is meant in it.
-    // Only while that file is still the one asked for, and the one that
-    // ended is still right before it.
-    if (m_afterEnd.to.isEmpty() || !m_loadPending)
+    // The control bar names the file it moved on to at once, while the
+    // picture of the file that ended stays until the new one has loaded.
+    // A press in the first moment was meant in the file that ended: too
+    // quick to be an answer to the new name. Later, on a slow drive or
+    // share where the new file takes seconds to load, it answers that
+    // name (a Next skips that file), and once the file has loaded it is
+    // meant in it anyway. Only while that file is still the one asked
+    // for, and the one that ended is still right before it.
+    if (m_afterEnd.to.isEmpty() || !m_loadPending || !m_afterEnd.since.isValid()
+        || m_afterEnd.since.elapsed() > kMoveOnGraceMs)
         return false;
     const int row = m_playlist->currentIndex();
     return m_playlist->current() == m_afterEnd.to && m_player->requestedFile() == m_afterEnd.to

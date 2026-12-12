@@ -109,6 +109,12 @@ public:
     /// previous item instead.
     static constexpr double kRestartThreshold = 3.0;
 
+    /// Milliseconds after a file ends, and the list moves on by itself, in
+    /// which a Next, Previous or Up is still meant in the file that ended
+    /// (movingOnByItself()). Past that, the next file's name has long been
+    /// on the control bar, and a press is meant in that file.
+    static constexpr qint64 kMoveOnGraceMs = 1000;
+
     /// The playlist panel's width beside the picture, logical pixels; half
     /// the window in a window narrower than twice that.
     static constexpr int kPanelWidth = 300;
@@ -399,11 +405,13 @@ private:
     void playCurrent();
     void advanceOrFinish();
     /// The next file of the list plays by itself, after the current one
-    /// ended (playCurrent()); remembered as such until it has loaded.
+    /// ended (playCurrent()); remembered as such until it has loaded, for
+    /// kMoveOnGraceMs at most (movingOnByItself()).
     void playCurrentAfterEnd(const QString &ended, double endedAt);
-    /// The list is on its way, by itself, from a file that just ended to
-    /// the next, which hasn't loaded yet: the person still sees the file
-    /// that ended, and a Next, Previous or Up pressed now is meant in it.
+    /// The list has just moved on, by itself, from a file that ended to
+    /// the next, which hasn't loaded yet, and kMoveOnGraceMs haven't
+    /// passed: a Next, Previous or Up pressed now was meant in the file
+    /// that ended, pressed in its last moment.
     bool movingOnByItself() const;
     /// A scripted run (--exit-on-end) at the end of its list: says so in the
     /// log (packaging/macos/finder-open-test.sh, which can't see the exit
@@ -562,12 +570,14 @@ private:
     bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     // playCurrentAfterEnd(): the file the list moved on to by itself, the
-    // file that ended, and where that one stood when it ended.
+    // file that ended, where that one stood when it ended, and the time
+    // since the list moved on (a steady clock, not the time of day).
     struct MoveAfterEnd
     {
         QString to;
         QString from;
         double fromAt = 0.0;
+        QElapsedTimer since;
     };
     MoveAfterEnd m_afterEnd;
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
