@@ -97,6 +97,16 @@ as the app's --mpv-option, make it misbehave:
   Its twin adds stand-in-answer-delay=0.1 (each answered request takes
   0.1 s longer, 0.3 s in all, as on a busy machine) and must fail the same
   way.
+- stand-in-hold=AT,SECONDS: once the file reaches AT, its position stands
+  still there for SECONDS while it answers every request at once, then it
+  reports the end and quits. With 0.2,1.5, 0.2,3 and 0.05,1 it must fail:
+  its position fell behind real time, so the time that passed is no
+  playing time (it passed: read until the end, a still position was never
+  charged). Played on their own after the batch, as the early stops are.
+  With stand-in-hold-plays it plays on meanwhile, as mpv's audio does while
+  its position stands still for up to a block: with 0.2,0.5 its position
+  then catches up, and with 0.5,0.6 it plays out the rest of the file
+  that way (never seen past half of it). Both must pass.
 - stand-in-lag=SECONDS: reports a position that lags what played by that
   much, as mpv's does on audio by up to one block (1 s on TTA, 0.5 s on
   WavPack). With stand-in-lag=0.5 and stand-in-stall=2, a file that is
@@ -172,6 +182,18 @@ paused_for = 0.0
 held_at = None
 end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
 stall_no = 0            # stalls so far (stand-in-stall-plays-at)
+# stand-in-hold=AT,SECONDS: once the file reaches AT, its position stands
+# still there for SECONDS while every request is answered at once.
+hold = [float(t) for t in opts["stand-in-hold"].split(",")] if "stand-in-hold" in opts else None
+hold_from = None        # when the position first stood still at hold[0]
+
+
+def check_hold():
+    global hold_from, held_at
+    if hold and started is not None and hold_from is None and position() >= hold[0]:
+        hold_from = time.monotonic()
+        if "stand-in-hold-plays" not in opts:
+            held_at = hold_from   # stands still: plays nothing meanwhile
 
 
 def position():
@@ -195,6 +217,14 @@ def send(data):
 
 
 while True:
+    check_hold()
+    if hold_from is not None and time.monotonic() - hold_from >= hold[1] and hold[1] >= 0:
+        if "stand-in-hold-plays" not in opts:
+            # Stood still all that time: says the file ended, and quits.
+            send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+            print("End of the list: every file played to its end", flush=True)
+            sys.exit(0)
+        hold[1] = -1    # played on meanwhile: the position catches up
     if started is not None and position() >= end:
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
         print("End of the list: every file played to its end", flush=True)
@@ -271,7 +301,9 @@ while True:
     cmd = req["command"]
     reply = {"request_id": req["request_id"], "error": "success"}
     if cmd[0] == "get_property":
-        values = {"time-pos": max(0.0, position() - LAG), "idle-active": False, "pause": paused_at is not None,
+        check_hold()
+        pos = hold[0] if hold_from is not None and hold[1] >= 0 else max(0.0, position() - LAG)
+        values = {"time-pos": pos, "idle-active": False, "pause": paused_at is not None,
                   "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
                   "audio-codec-name": "flac"}
         if cmd[1] == "time-pos" and no_pos > 0:
@@ -331,7 +363,7 @@ def main():
                     f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')} "
                     f"(before playing {r.get('stuck_before_playing')}), "
                     f"waits {r.get('long_waits')}, playing time {r.get('playing_time')} "
-                    f"(less {r.get('frozen')} s standing still), {r.get('after_last_position')} s after "
+                    f"(less {r.get('frozen')} s standing still, {r.get('held')} s fallen behind), {r.get('after_last_position')} s after "
                     f"the last position, {r.get('left_at_last_position')} s of the file left there")
 
         # frozen_time on its own: two stalls between two reads of the same
@@ -382,6 +414,8 @@ def main():
                  "mid-1.5s-stall-gone": (["stand-in-stall=" + "0," * 10 + "1.5", "stand-in-stall-gone"], 30.0),
                  "mid-1.5s-stall-quits": (["stand-in-stall=" + "0," * 10 + "1.5", "stand-in-stall-gone=quiet"], 30.0),
                  "early-2.3s-stall-gone": (["stand-in-stall=0,0,0,2.3", "stand-in-stall-gone"], 30.0),
+                 "hold-plays": (["stand-in-hold=0.2,0.5", "stand-in-hold-plays"], 30.0),
+                 "end-hold-plays": (["stand-in-hold=0.5,0.6", "stand-in-hold-plays"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
@@ -401,6 +435,10 @@ def main():
         res["stop"] = play("stop", ["stand-in-stop=0.4"])
         res["slow-first-answer-stop"] = play("slow-first-answer-stop", ["stand-in-stall=1", "stand-in-stop=0.4"])
         res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
+        # Stood still while answering, then said the file ended: their
+        # playing time is short by far more than the plain stop's (above).
+        for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
+            res[name] = play(name, [f"stand-in-hold={at},{secs}"])
         res["frozen-then-playing-stall-stop"] = play("frozen-then-playing-stall-stop", [
             "stand-in-stall=0,1.5,0.4", "stand-in-stall-plays-at=2", "stand-in-stop=0.45"])
 
@@ -532,6 +570,25 @@ def main():
                "past the stall budget, fails for that)",
                not r["passed"] and any("after the last position" in p or "answered nothing" in p
                                        for p in r["problems"]), show(r))
+
+        for name, what in (("hold-1.5s", "1.5 s about 0.2 s into a 1 s file"),
+                           ("hold-3s", "3 s about 0.2 s in"), ("early-hold-1s", "1 s about 0.05 s in")):
+            r = res[name]
+            expect(f"a player that keeps answering at once while its position stands still {what}, "
+                   "then says the file ended and quits, fails: the position fell behind real time "
+                   "(it passed, the position being read until the end)",
+                   not r["passed"] and any("ended too soon" in p for p in r["problems"])
+                   and r.get("held", 0) > 0.3, show(r))
+
+        r = res["hold-plays"]
+        expect("a player whose position stands still 0.5 s about 0.2 s into the file while it plays on, "
+               "then catches up and plays to the end, passes (as mpv's does on audio for up to a block)",
+               r["passed"] and r.get("held", 1) < 0.1, show(r))
+
+        r = res["end-hold-plays"]
+        expect("a player whose position stands still at 0.5 s for the rest of the file while it plays it "
+               "out answering, then says the file ended, passes (a position a block behind at the end)",
+               r["passed"] and r["played"] < 0.75, show(r))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",

@@ -23,7 +23,8 @@ A clip passes when all of these hold:
     that far, or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the answer
     that first gave a position to the app's quit, less the time its player
-    stood still: frozen_time), and its player was stuck, answering
+    stood still: frozen_time, or the time its position fell behind real
+    time: held_time), and its player was stuck, answering
     nothing, for no more than 2.5 s in all over that time (STALL_BUDGET:
     from the round of requests that first saw a position, or from the
     app's start if none was seen), nor went on after the last position it
@@ -134,6 +135,18 @@ STALL_BUDGET = 2.5
 # cores beside 4 CPU hogs, a file that plays to its end went on up to 0.5 s
 # past it: this script noticed the app's quit that late.
 TAIL_SLACK = 0.6
+# On an audio-only file judged by its playing time: how far the position
+# may fall behind real time, from the first position seen to the last,
+# before the time it fell behind beyond this counts as standing still (see
+# held_time). mpv's position on audio moves on in steps, and trails what
+# played by up to a block. Of the 65 audio samples, on 2 cores beside two
+# or four CPU hogs with six lanes (8 rounds), TTA fell up to 0.43 s behind
+# (seen past 75% of its length, so not judged by its playing time), 8-bit
+# 8 kHz WAV 0.23 s and WavPack 0.19 s; every file judged by its playing
+# time kept at least 0.26 s to spare with this, and would have even with
+# none. The self-test's position that lags 0.5 s (standing at 0 for its
+# first 0.5 s) needs most of it.
+HOLD_ALLOWANCE = 0.35
 
 
 class MpvIpc:
@@ -473,6 +486,36 @@ def frozen_time(ipc, positions, since, at):
     return frozen
 
 
+def held_time(positions, since, at):
+    """Seconds within the playing time (from `since`, where the position
+    was `at`, to the last position read) that the position fell behind real
+    time, beyond HOLD_ALLOWANCE: the time that passed, less how far the
+    position moved on (to the highest one seen).
+
+    A player whose position stands still while it answers at once stands
+    still: frozen_time, which counts only slow answers, can't see it, and
+    tail_problem times the end from the last read of the position, so a
+    position still being read was never charged. One that kept answering
+    while its position stood still 1.5 s at 0.2 s of a 1 s file, or 3 s,
+    or 1 s at 0.05 s, then said the file ended, passed (playing time 1.7 s,
+    3.2 s, 1.1 s). This counts all of the time the position stood still,
+    answered or not, so the playing time is taken as the larger of the two
+    (see play_one): together with the rest after the last read (bounded by
+    tail_problem), it comes to the highest position seen, plus the time
+    after its last read, plus HOLD_ALLOWANCE.
+
+    mpv's position on audio stands still while it plays for up to a block,
+    then jumps on: the jump covers that time, so only a position that ends
+    up behind real time counts, and then only past HOLD_ALLOWANCE (a
+    position that trails what played by a block at the end of the file).
+    A position that only goes on slowly falls behind too, and counts.
+    """
+    if not positions:
+        return 0.0
+    top = max(p for t, p in positions)
+    return max(0.0, (positions[-1][0] - since) - (top - at) - HOLD_ALLOWANCE)
+
+
 def tail_problem(r):
     """What is wrong with the end of an audio-only file's playing time
     (None: nothing): the player went on, after the last position seen,
@@ -736,7 +779,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # shows that the file played on through it (see frozen_time).
         since, at = first_pos if first_pos else (start, 0.0)
         r["frozen"] = round(frozen_time(ipc, positions, since, at), 2) if first_pos else 0.0
-        r["playing_time"] = round(at + (ended_at - since) - paused - r["frozen"], 2)
+        # Audio only, as below: video is paused for its picture, and is
+        # judged by its position alone.
+        r["held"] = round(held_time(positions, since, at), 2) if first_pos and not want_video else 0.0
+        r["playing_time"] = round(at + (ended_at - since) - paused - max(r["frozen"], r["held"]), 2)
         if first_pos and positions and not want_video:
             # The end of the playing time (audio only: video is never judged
             # by it, and is paused for its picture): from the last position
@@ -830,7 +876,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["problems"].append(
             f"ended too soon: mpv reported the end after at most {r.get('playing_time', 0.0):.2f} s "
             f"of playing, for {clip['duration']:.1f} s of the clip (seen up to {r['played']:.2f} s"
-            + (f"; its player stood still for {r['frozen']:.2f} s more" if r.get("frozen") else "") + ")")
+            + (f"; its player stood still for {max(r['frozen'], r.get('held', 0.0)):.2f} s more"
+               if r.get("frozen") or r.get("held") else "") + ")")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
     if clip.get("cut_short"):

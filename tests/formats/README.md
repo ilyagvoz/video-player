@@ -58,6 +58,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
      position's move across them is taken off once: a player frozen 1.5 s,
      then slow 0.4 s while it played, that stopped at 0.45 s, passed while
      the 0.4 s it played was taken off each of the two.
+     A player can also stand still while it answers at once: then its
+     position falls behind real time. Past 0.35 s (mpv's position trails
+     what played by up to a block: 0.23 s at most on a file judged this
+     way, on 2 busy cores), the time it fell behind, from the first
+     position seen to the last, is taken out instead, when that is more.
+     A player that kept answering while its position stood still 1.5 s at
+     0.2 s of a 1 s file, or 1 s at 0.05 s, then said the file ended,
+     passed (playing time 1.72 s and 1.06 s): read until the end, its
+     position was never charged.
      A wait with no position seen after it still counts as playing: that is
      mpv at the very end of a file, playing out its queue answering nothing,
      then saying the file is gone as the app quits (TTA, 0.99 s; WavPack,
