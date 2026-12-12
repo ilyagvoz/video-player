@@ -1,5 +1,7 @@
 #include "MediaFiles.h"
 
+#include "player/CloudFiles.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -1986,10 +1988,13 @@ namespace {
 // MPEG-2 program stream, a video, under the type name of tracker music
 // (ProTracker .mod, sound alone). Its first bytes tell them apart: a
 // program stream starts with a pack header, 00 00 01 BA; a module starts
-// with its title. Only a .mod is read.
+// with its title. Only a .mod is read, and never one that is only in the
+// cloud (CloudFiles.h): reading it would fetch the whole file first. Such a
+// .mod is left out, as before this look.
 bool isCamcorderMod(const QFileInfo &info)
 {
-    if (lowerSuffix(info.fileName()) != QLatin1String("mod"))
+    if (lowerSuffix(info.fileName()) != QLatin1String("mod")
+        || cloudfiles::isCloudOnly(info.absoluteFilePath()))
         return false;
     QFile f(info.absoluteFilePath());
     if (!f.open(QIODevice::ReadOnly))

@@ -1,6 +1,7 @@
 #include "BigFolder.h"
 #include "Skip.h"
 
+#include "player/CloudFiles.h"
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -2068,6 +2069,14 @@ private slots:
             const QString one = dir.absoluteFilePath(QLatin1String(name));
             QCOMPARE(media::videosBeside(one), QStringList{one});
         }
+        // One only in the cloud isn't read (that would fetch all of it
+        // first), so it stays out, as every .mod did before.
+        write("MOV004.MOD", pack);
+        cloudfiles::setForTest([](const QString &path) { return QFileInfo(path).fileName() == "MOV004.MOD"; });
+        const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+        QCOMPARE(media::videosBeside(videos.first()), videos);
+        const QString inCloud = dir.absoluteFilePath("MOV004.MOD");
+        QCOMPARE(media::videosBeside(inCloud), QStringList{inCloud});
     }
 
     void biggestFirst()
