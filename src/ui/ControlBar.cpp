@@ -591,6 +591,11 @@ bool ControlBar::eventFilter(QObject *watched, QEvent *event)
         case QEvent::Enter:
             if (watched == m_mute && !m_volume->isVisibleTo(this))
                 showVolumePopup();
+            // Back on the pop-up: an earlier leaving no longer counts. With
+            // the mark left set, the next leaving got only what was left of
+            // that one's delay when its own Leave came late.
+            else if (watched == m_volumePopup)
+                m_popupPointerAway = false;
             break;
         case QEvent::Leave:
             if (m_volumePopup->isVisible()) {

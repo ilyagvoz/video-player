@@ -60,6 +60,7 @@
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTextLayout>
+#include <QThread>
 #include <QTest>
 #include <QTimer>
 #include <QtTest/qtestspontaneevent.h>
@@ -684,18 +685,20 @@ bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
 
 // Swallows the Leave events of the widgets it is installed on, as if the
 // window system's were still on their way, and notes when one is hidden.
+// With `enters`, their Enter events too: the test sends its own.
 class LeaveHeldBack : public QObject
 {
 public:
     QElapsedTimer clock;
     qint64 hiddenAt = -1;   // ms on `clock`
+    bool enters = false;
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         if (event->type() == QEvent::Hide && hiddenAt < 0)
             hiddenAt = clock.elapsed();
-        if (event->type() == QEvent::Leave)
+        if (event->type() == QEvent::Leave || (enters && event->type() == QEvent::Enter))
             return true;
         return QObject::eventFilter(watched, event);
     }
@@ -4619,6 +4622,98 @@ private slots:
             // only makes the wait longer.
             QVERIFY2(held.hiddenAt >= 380,
                      qPrintable(QStringLiteral("%1: closed %2 ms after the pointer left")
+                                    .arg(QString::fromUtf8(at)).arg(held.hiddenAt)));
+        }
+    }
+
+    // Leave, come back, leave again: the first Leave came (the pointer
+    // marked away), the pointer came back onto the pop-up before the close
+    // timer looked, and left again while the app was busy, its Leave late.
+    // The mark from the first leaving was still set, so the timer's next
+    // look closed it at once: 0.1-0.2 s after the second leaving, not the
+    // whole 0.4 s. Coming back now clears the mark, whether the pop-up's
+    // Enter event says so or the timer sees the pointer back. The app is
+    // kept from reading events (not a qWait) while the pointer is back, so
+    // the timer can't look early however busy the computer is.
+    void volumePopupGivesTheWholeDelayAfterComingBack()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        auto *slider = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = host.findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = host.findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(slider && button && popup && upright);
+        QVERIFY(!slider->isVisible());
+        // The pop-up's close timer: the bar's one timer set to its delay
+        // (the others get theirs only when started).
+        QTimer *closer = nullptr;
+        for (QTimer *t : bar->findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (t->interval() == 400 && t->isSingleShot()) {
+                QVERIFY2(!closer, "two timers could be the pop-up's");
+                closer = t;
+            }
+        }
+        QVERIFY2(closer, "no close timer of 0.4 s");
+        LeaveHeldBack held;
+        for (QWidget *w : {static_cast<QWidget *>(button), popup, static_cast<QWidget *>(upright)})
+            w->installEventFilter(&held);
+        const QPoint away = host.mapToGlobal(QPoint(host.width() - 5, 5));
+        // A crossing event to the pop-up as the window system would send
+        // it, past `held`.
+        const auto cross = [&](QEvent &event) {
+            popup->removeEventFilter(&held);
+            QApplication::sendEvent(popup, &event);
+            popup->installEventFilter(&held);
+        };
+
+        for (const bool enterSent : {true, false}) {
+            const QByteArray at = enterSent ? "Enter sent on coming back" : "no Enter on coming back";
+            held.enters = false;
+            const QPointF mid(button->width() / 2.0, button->height() / 2.0);
+            QCursor::setPos(button->mapToGlobal(button->rect().center()));
+            QEnterEvent showing(mid, mid, button->mapToGlobal(mid));
+            QApplication::sendEvent(button, &showing);
+            QVERIFY2(popup->isVisible(), at.constData());
+            held.enters = true;   // from here only this test's own
+            const QPoint on = upright->mapToGlobal(upright->rect().center());
+            QCursor::setPos(on);
+            if ((QCursor::pos() - on).manhattanLength() > 2)
+                VP_SKIP("The pointer can't be moved here (on a Mac: Terminal may not control this computer)");
+
+            // Leaves, and this Leave comes.
+            QCursor::setPos(away);
+            QEvent leave(QEvent::Leave);
+            cross(leave);
+            QVERIFY2(popup->isVisible(), (at + ": closed at the Leave").constData());
+            // Back on the pop-up.
+            QCursor::setPos(on);
+            if (enterSent) {
+                const QPointF inside(popup->width() / 2.0, popup->height() / 2.0);
+                QEnterEvent enter(inside, inside, popup->mapToGlobal(inside));
+                cross(enter);
+            } else {
+                // The timer's look sees it back.
+                QSignalSpy looked(closer, &QTimer::timeout);
+                QVERIFY2(looked.wait(3000), (at + ": the timer never looked").constData());
+                QVERIFY2(popup->isVisible(), (at + ": closed under the pointer").constData());
+            }
+            // Stays a while, the app reading no events: its timer can't look.
+            QThread::msleep(250);
+            // Leaves again; this Leave never comes.
+            held.hiddenAt = -1;
+            held.clock.start();
+            QCursor::setPos(away);
+            QTRY_VERIFY2_WITH_TIMEOUT(!popup->isVisible(), (at + ": never closed").constData(), 3000);
+            // The timer may fire up to 5 % early (a coarse timer); a late one
+            // only makes the wait longer.
+            QVERIFY2(held.hiddenAt >= 380,
+                     qPrintable(QStringLiteral("%1: closed %2 ms after the pointer left again")
                                     .arg(QString::fromUtf8(at)).arg(held.hiddenAt)));
         }
     }
