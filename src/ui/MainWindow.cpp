@@ -921,6 +921,11 @@ void MainWindow::enableTestHooks()
             QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection);
             return;
         }
+        if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-next")) {
+            // As a press of Next (scripts/timing/first-picture.py).
+            QMetaObject::invokeMethod(m_actNext, &QAction::trigger, Qt::QueuedConnection);
+            return;
+        }
         if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-quit")) {
             QMetaObject::invokeMethod(m_fileActions.last(), &QAction::trigger, Qt::QueuedConnection);
             return;
@@ -1766,6 +1771,7 @@ void MainWindow::togglePlayPause()
 
 void MainWindow::playNext()
 {
+    startuptrace::mark("next pressed");
     showControls();
     if (movingOnByItself()) {
         // Pressed as the file ended, while the list was already on its way

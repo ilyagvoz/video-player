@@ -230,6 +230,70 @@ comes, the window shows after 0.6 s (`ExternalOpen::kHoldWindowMs`).
 - **Starting OpenGL and mpv's renderer** (about 75 ms here, as the window
   is shown). They need the window.
 
+## Every format: opening and Next
+
+Measured on 13 December 2026 for each of the format check's 215 sample files
+(`tests/formats/generate_clips.py --offered`): from a double-click (the app
+started with the file) to its first picture on screen, and from a press of
+Next in a list (the folder of all 215, biggest first) to the next file's
+first picture; for a sound-only file, to its sound starting (mpv's playback
+restart; a file opened ahead plays its sound once the wait ends). 5 runs
+each, Linux (Ubuntu 24.04, mpv 0.37), 4-core cloud machine, Xvfb with
+software OpenGL, sound to PulseAudio; "busy" is the app, its display and two
+programs that use a whole core each, all held to the same 2 cores
+(`taskset`). Times in ms, the median over files of each file's median, and
+the slowest single run:
+
+| Case | Files | Idle: median (90th pct) | Idle: slowest | Busy: median (90th pct) | Busy: slowest |
+|---|---|---|---|---|---|
+| Double-click, video | 129 | 355 (359) | 474 | 565 (598) | 931 |
+| Double-click, sound | 73 | 354 (358) | 393 | 460 (481) | 624 |
+| Next, video | 125 | 65 (140) | 2046 | 141 (351) | 2277 |
+| Next, sound | 68 | 14 (21) | 89 | 46 (67) | 264 |
+
+Files this Linux mpv can't play (H.266/VVC, APV, IAMF, LC3, MIDI without a
+sound font here, the empty file, the MP4s with a broken header or no index)
+have no time; the formats workflow plays them on
+Ubuntu 26.04. Next times every file in the list but the first, and a file
+reached after one that failed (the list moves on by itself).
+
+**Where the time goes.** Almost none of it is the player's own:
+
+- A double-click: about 355 ms for every format, the deliberate wait for
+  other selected files (0.3 s after `main()`, above). The file's picture is
+  ready inside it (opened ahead) for nearly every format here; the
+  heaviest (10-bit and HDR HEVC, HDR AV1, 4K) show 10-25 ms after it ends. Busy,
+  the wait ended about 0.1 s late in the logs read, most likely while the
+  window's thread drew the hidden first picture on software OpenGL (not
+  checked further), which the shown picture needs anyway.
+  The rest of the busy time is the program loading (about 0.15 s before
+  `main()`) and, for 4K and 10-bit HEVC, mpv decoding on starved cores.
+- Next: the player's part, from the press to asking mpv for the file, is
+  1.5 ms (median, idle and busy; header looks under 1 ms). Then mpv: about
+  5-20 ms to start the file, 8-30 ms to read its header, 15-70 ms to decode
+  and start the sound, and for some files one or two frame times more
+  (40-90 ms, with no sound output too) before mpv asks for the first
+  picture to be drawn. With auto-fit on, Next was about 30 ms slower (median, one run), likely
+  as the fitted window is bigger and software OpenGL draws every pixel.
+- The slow Next cases (0.5-2.3 s: RMVB, MTS, DAV, MPE, 3GP2, Dolby Vision,
+  M2TS, DTS, WTV, fragmented MOV, TOD) are mpv's PulseAudio output: for these
+  files mpv's core stops for up to 2 s after "starting AO" (each had sound
+  of another rate or channel layout than the file before; not proven to be
+  the cause), and the picture waits for the sound. The
+  window keeps answering meanwhile. A bare libmpv program with no player
+  code does the same (2.0 s for RMVB, MTS and the Dolby Vision MKV; 30-60 ms
+  for H.264 MP4), and with `ao=null` the same files take 100-200 ms. Without
+  them, Next's slowest video is 167 ms idle and 504 ms busy. Windows
+  (WASAPI) and macOS (Core Audio) use other sound outputs: not measured.
+
+Nothing was cut: the one wait the player adds, the 0.3 s for other selected
+files, decides what plays when several files are opened together (above,
+"What could still be faster").
+
+Not measured: Windows and the Mac, whose builds bundle a newer mpv and
+FFmpeg, decode with the graphics card, and draw with real OpenGL; the
+script below runs there too.
+
 ## Timing it yourself
 
 The app writes one line per step when asked: into the file that
@@ -255,6 +319,18 @@ time since the program's start:
     scripts/timing/open-times.py --cold ...   # empties the file cache first (Linux, root)
     scripts/timing/open-times.py --wine build-wine/wineprefix --app path/to/VideoPlayer.exe ...
                                               # a prefix for this alone: its programs are ended
+
+`scripts/timing/first-picture.py` times every sample file, opened as a
+double-click opens it and reached by Next (above, "Every format"), from the
+same log; it presses Next through `--test-hooks` (`vp-test-next`) and writes
+each file's median and slowest time to a table:
+
+    python3 tests/formats/generate_clips.py clips --offered
+    scripts/timing/first-picture.py --app build/bin/VideoPlayer --clips clips --out timing --runs 5
+    scripts/timing/first-picture.py ... --modes next --auto-fit   # with "Fit Every Video Automatically" on
+
+It opens windows (on Windows its IPC is a named pipe); on a person's own
+computer, leave the mouse and keyboard alone while it runs.
 
 The films here were made with ffmpeg: a 60 s 1080p clip at 6 Mbit/s joined
 120 times without re-encoding (`-f concat -c copy`, which puts the MP4's

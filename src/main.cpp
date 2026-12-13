@@ -174,7 +174,8 @@ int main(int argc, char *argv[])
     parser.addOption(mpvOption);
     QCommandLineOption testHooks(
         QStringLiteral("test-hooks"),
-        QStringLiteral("For automated tests: lets a client of mpv's IPC ask for a picture of the video area."));
+        QStringLiteral("For automated tests: lets a client of mpv's IPC ask for a picture of the video area, "
+                       "or press Next or Quit."));
     testHooks.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(testHooks);
     const QCommandLineOption noticesPath(
