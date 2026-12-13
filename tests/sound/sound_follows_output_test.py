@@ -571,8 +571,8 @@ class Run:
         sound, cuts, quiet = array.array("h"), [], array.array("h")
         pace_points = PacePoints()
         BREAK_MIN = int(0.02 * RATE)
-        began = time.monotonic()
-        end = began + hold_s
+        hold_began = time.monotonic()
+        end = hold_began + hold_s
         last = (at, pos_at)
         bad_since = None
         while True:
@@ -614,10 +614,10 @@ class Run:
             # HOLD_GAP_S, as all breaks together are.
             judged = []   # (length, waited, counted, settled)
             used = {}
-            for (began, length), ended in [(b, True) for b in breaks] + [(b, False) for b in going]:
-                waited = self.cpu.longest(began - CPU_WAIT_BEFORE_S,
-                                          min(now, began + length + CPU_WAIT_AFTER_S), used)
-                settled = ended and now >= began + length + CPU_WAIT_AFTER_S
+            for (break_at, length), ended in [(b, True) for b in breaks] + [(b, False) for b in going]:
+                waited = self.cpu.longest(break_at - CPU_WAIT_BEFORE_S,
+                                          min(now, break_at + length + CPU_WAIT_AFTER_S), used)
+                settled = ended and now >= break_at + length + CPU_WAIT_AFTER_S
                 judged.append((length, waited, max(0.0, length - excused(waited)), settled))
             longest = max((j[2] for j in judged if j[3]), default=0.0)
             unsettled = max((j[2] for j in judged if not j[3]), default=0.0)
@@ -673,7 +673,7 @@ class Run:
                 log(f"  breaks on '{sink}' counted: longest {longest:.3f} s (at most {BREAK_GAP_S} s), "
                     f"all {in_breaks:.3f} s (at most {HOLD_GAP_S} s)")
                 self.check_film_pace(pace, sound, cuts, sink, what)
-                return last, now - began
+                return last, now - hold_began
 
     def check_pace(self, at, pos_at, now, pos, what):
         expected = pos_at + (now - at)
