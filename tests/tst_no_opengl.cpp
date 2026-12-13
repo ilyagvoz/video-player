@@ -21,6 +21,7 @@
 #include "ui/MainWindow.h"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QLabel>
 #include <QOpenGLContext>
 #include <QPaintEvent>
@@ -32,9 +33,11 @@
 #include <memory>
 
 namespace {
-const QString kClip = QStringLiteral(VP_TEST_DATA_DIR "/chirp_30s.mp4");   // a picture and sound
-const QString kTone = QStringLiteral(VP_TEST_DATA_DIR "/tone.flac");       // sound alone
-const QString kCover = QStringLiteral(VP_TEST_DATA_DIR "/tone_cover.mp3"); // sound and cover art
+// Full paths, as the player names its files: the PC check kit builds this
+// test with a data folder relative to its working folder ("data").
+const QString kClip = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/chirp_30s.mp4")).absoluteFilePath();   // a picture and sound
+const QString kTone = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/tone.flac")).absoluteFilePath();       // sound alone
+const QString kCover = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/tone_cover.mp3")).absoluteFilePath(); // sound and cover art
 } // namespace
 
 class TestNoOpenGL : public QObject
@@ -164,6 +167,9 @@ private slots:
     // While a film is paused: it stays paused where it was, and gets its
     // picture back. (mpv 0.37, Linux's, moves a paused film about a tenth
     // of a second on as the picture comes back: no exact position here.)
+    // It must stay paused, not just be paused at the moment the picture is
+    // back: any change of pause from here on fails, even one that is put
+    // right again, and the test watches a second more for a late un-pause.
     void aPictureAfterAllWhilePausedKeepsItPaused()
     {
         startFailed({kClip});
@@ -174,10 +180,17 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isPaused(), 5000);
         const double before = m_window->player()->position();
         const int opened = loaded.count();
+        QSignalSpy pauses(m_window->player(), &MpvPlayer::pausedChanged);   // sent only when pause changes
 
         lateReady();
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
         QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+        QTest::qWait(1000);   // a second with nothing happening: a late un-pause shows here
+        QVERIFY2(pauses.isEmpty(), qPrintable(QStringLiteral("pause changed %1 time(s), first to %2")
+                                                   .arg(pauses.count())
+                                                   .arg(pauses.isEmpty() || pauses.first().first().toBool()
+                                                            ? QStringLiteral("paused")
+                                                            : QStringLiteral("playing"))));
         QVERIFY(m_window->player()->isPaused());
         QVERIFY(m_window->player()->getMpvProperty(QStringLiteral("pause")).toBool());
         QVERIFY2(qAbs(m_window->player()->position() - before) < 0.5,

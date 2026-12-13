@@ -70,7 +70,10 @@ as the app's --mpv-option, make it misbehave:
   fail: both stalls come before the next position, and the 0.4 s it
   played covers them once, not once each (credited to each, only 0.97 s
   of the 1.5 s it stood still was taken out, and it passed). Played on
-  its own after the batch, as the other stops at about 0.4 s are.
+  its own after the batch, as the other stops at about 0.4 s are. Its
+  file plays only in that stall until a position after it is shown (it
+  stands still between requests): played on between the watch's rounds,
+  it could reach 0.45 s before that position, and then failed for that.
 - stand-in-stall-gone: a stall then ends the file: the stalled request is
   answered "property unavailable" (with stand-in-stall-gone=quiet, not
   answered at all), mpv's end-file is sent, and it quits, as mpv does
@@ -248,6 +251,16 @@ paused_for = 0.0
 held_at = None
 end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
 stall_no = 0            # stalls so far (stand-in-stall-plays-at)
+# With stand-in-stall-plays-at, the file plays only in that stall until a
+# position after it is shown: from the first answer on, it stands still
+# between requests (and in the other stalls), and after that stall it
+# stands still until a position is read, then plays on. Between rounds the
+# watch sleeps 30 ms, more on a busy machine: played on meanwhile, the
+# 0.05 s it had left past the stall ran out first, and the file ended
+# before any position after the stall was shown (once in two full ctest
+# -j16 runs on 4 cores; at once with a 50 ms sleep).
+plays_at = opts.get("stand-in-stall-plays-at")
+plays_held = plays_at is not None   # until that stall is played and a position after it shown
 # stand-in-hold=AT,SECONDS: once the file reaches AT, its position stands
 # still there for SECONDS while every request is answered at once.
 hold = [float(t) for t in opts["stand-in-hold"].split(",")] if "stand-in-hold" in opts else None
@@ -383,6 +396,8 @@ while True:
         started = time.monotonic()
         if opening:
             held_at = started
+    if plays_held and held_at is None:
+        held_at = time.monotonic()   # stands still until the next stall or position
     if answer_delay and "stand-in-stall-after" not in opts:
         time.sleep(answer_delay)
     if "stand-in-garble" in opts:
@@ -417,6 +432,10 @@ while True:
         if held_at is not None:
             paused_for += time.monotonic() - held_at
             held_at = None
+    if plays_held and stall_no > int(plays_at) and cmd[:2] == ["get_property", "time-pos"] and "data" in reply:
+        plays_held = False   # shown after the stall that plays: plays on from there
+        paused_for += time.monotonic() - held_at
+        held_at = None
     send(json.dumps(reply).encode() + b"\n")
 '''
 
