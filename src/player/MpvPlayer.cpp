@@ -979,6 +979,7 @@ void MpvPlayer::load(const QString &path)
     // load, and the waiting one would then be sent into the new file, which
     // started part way in (tst_seek nextRightAfterQuickTapsStartsAtTheStart).
     resetSeeking();
+    forgetLastFilesTime();
     if (m_preload.state == PreloadState::Held) {
         if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
             // Taken over as it is: as below, without asking mpv again.
@@ -1847,6 +1848,28 @@ void MpvPlayer::applyTimePos(double v)
         emit positionChanged(position());
 }
 
+void MpvPlayer::forgetLastFilesTime()
+{
+    // Another file is asked for: the place and length known are the last
+    // file's. mpv may take a while yet to take that file down (a network
+    // drive slow to let go of it), and the control bar names the new file
+    // at once. Until then the film's time stood beside that name, and a
+    // Previous pressed right after Next read the film's place as more than
+    // 3 s in and was lost, where it means to go back to the film (tst_window
+    // previousRightAfterNextOnASlowDriveGoesBack). As mpv says once the new
+    // file starts: no place, no length (MPV_EVENT_START_FILE). What mpv
+    // reports of the time until then is the last file's (PropTimePos).
+    m_timeGoneBeforeEnd = false;
+    if (m_duration != 0.0) {
+        m_duration = 0.0;
+        emit durationChanged(0.0);
+    }
+    if (m_position != 0.0) {
+        m_position = 0.0;
+        emit positionChanged(0.0);
+    }
+}
+
 void MpvPlayer::forgetTimeAfterEnd()
 {
     // As if mpv's word that the time is gone had come right after
@@ -2294,7 +2317,11 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         // previousAsAFilmEndsOnASlowDriveRestartsIt). A file that loaded
         // stays where it ended until mpv says it ended; its time goes then
         // (MPV_EVENT_END_FILE, forgetTimeAfterEnd()).
-        if (!has && m_fileWasLoaded) {
+        // Not so once another file is asked for: the film's place is no
+        // one's then (load(), forgetLastFilesTime()), and a report of mpv's
+        // time that was on its way at the press goes with mpv's word that
+        // the time is gone, however long the drive takes.
+        if (!has && m_fileWasLoaded && !m_starting) {
             m_timeGoneBeforeEnd = true;
             break;
         }

@@ -430,6 +430,8 @@ private:
     /// mpv said the time is gone before it said the file ended: now it is
     /// (handlePropertyChange()).
     void forgetTimeAfterEnd();
+    /// Another file is asked for (load()): the last file's place and length go.
+    void forgetLastFilesTime();
     // The wait of seekTo() for a raw Motion JPEG file's first picture ends:
     // it is shown (`shown`), or it took too long. A seek that waited goes.
     void endFirstPictureWait(bool shown);
