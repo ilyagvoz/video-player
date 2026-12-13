@@ -1511,6 +1511,10 @@ private slots:
         const QPoint away(m_window->width() / 2, m_window->height() / 3);
         QCursor::setPos(m_window->mapToGlobal(away));
         QTRY_VERIFY_WITH_TIMEOUT(!upright->underMouse(), 3000);
+        // Its close delay starts only now, however its timer first saw the
+        // pointer away: under load it could look before the Leave came, and
+        // closed at once (4 of 20 full runs on 4 cores, 12 Dec).
+        QVERIFY2(popup->isVisible(), "closed the moment the pointer left, without its delay");
         QTest::mousePress(upright, Qt::LeftButton, {}, QPoint(upright->width() / 2, upright->height() / 2));
         QVERIFY2(popup->isVisible() && upright->isSliderDown(), "closed before the drag began");
         QTest::mouseMove(m_window.get(), away);        // the drag's move, with the button held
