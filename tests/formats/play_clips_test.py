@@ -145,6 +145,26 @@ as the app's --mpv-option, make it misbehave:
 
 With none, it plays the file and must pass.
 
+The check's own watch can be held up too (play_clips.play_clip's
+hold_watch: once, right after it asks for the first position, it stops for
+that long, as a busy machine can stop it, while the stand-in answers at once
+and plays on):
+- held 1.3 s on the first try, with a stand-in that plays the whole file:
+  the answer is read 1.3 s late, after the file has ended, so that try
+  fails "ended too soon" (the wait counts as the player stuck). Must pass,
+  on the second try, and say that it was played again. (Once in 60 runs at
+  12 self-tests at once on 2 busy cores, the plain case read its first
+  answer 1.4 s late and failed.)
+- held 1.3 s on every try, with stand-in-stall=1 and stand-in-stop=0.4 (a
+  player stuck on its first answer, then stopped short): must fail, after
+  every try: being played again lets no try pass that its own watch fails.
+- held 2 s on the first try, at the first look that finds no answer once
+  a position was shown, with stand-in-drain=0.75 (no answer while it
+  plays out the rest, then it quits): the watch sees the quit 2 s late,
+  with its request still unanswered, so that try fails (gone on 2 s after
+  the last position, with at most 0.75 s left). Must pass, on the second
+  try.
+
 Usage: play_clips_test.py     (exit 0 when every case holds)
 """
 
@@ -377,11 +397,11 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
-        def play(name, options, timeout=30.0):
+        def play(name, options, timeout=30.0, hold_watch=()):
             clip = {"name": name, "file": "song.flac", "kind": "audio", "container": "flac",
                     "video_codec": "", "audio_codec": "flac", "duration": 1.0,
                     "display_w": 0, "display_h": 0}
-            r = play_clips.play_one(app, clip, clips, out, options, timeout, 0.75)
+            r = play_clips.play_clip(app, clip, clips, out, options, timeout, 0.75, hold_watch)
             play_clips.add_warnings(r)
             return r
 
@@ -390,7 +410,8 @@ def main():
                     f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
                     f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')} "
                     f"(before playing {r.get('stuck_before_playing')}), "
-                    f"waits {r.get('long_waits')}, playing time {r.get('playing_time')} "
+                    f"waits {r.get('long_waits')}, this script held up {r.get('watch_held')}, "
+                    f"tries {r.get('tries')} (before: {r.get('earlier_tries')}), playing time {r.get('playing_time')} "
                     f"(less {r.get('frozen')} s standing still, {r.get('held')} s fallen behind), {r.get('after_last_position')} s after "
                     f"the last position, {r.get('left_at_last_position')} s of the file left there")
 
@@ -450,6 +471,9 @@ def main():
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
+            runs["held-watch-plays"] = pool.submit(play, "held-watch-plays", [], 30.0, [1.3])
+            runs["held-watch-drain"] = pool.submit(play, "held-watch-drain", ["stand-in-drain=0.75"], 30.0,
+                                                   [(2.0, True)])
         res = {name: run.result() for name, run in runs.items()}
         # The plain early stop plays on its own, afterwards, as the format
         # check plays every clip: one watch at a time in its process. Its
@@ -470,15 +494,44 @@ def main():
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
             res[name] = play(name, [f"stand-in-hold={at},{secs}"])
+        res["held-watch-stall-stop"] = play("held-watch-stall-stop", ["stand-in-stall=1", "stand-in-stop=0.4"],
+                                            30.0, [1.3] * play_clips.MAX_TRIES)
         res["frozen-then-playing-stall-stop"] = play("frozen-then-playing-stall-stop", [
             "stand-in-stall=0,1.5,0.4", "stand-in-stall-plays-at=2", "stand-in-stop=0.45"])
 
+        def unasked(warnings):
+            # Played again because this script was held up (a busy machine):
+            # said, as it should be, but no fault of the player's.
+            return [w for w in warnings if not w.startswith("played again")]
+
         r = res["plays"]
-        expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
+        expect("a file that plays to its end passes", r["passed"] and not unasked(r["warnings"]), show(r))
+
+        r = res["held-watch-plays"]
+        expect("... also when the check's own watch is held up 1.3 s right after it asks for the first "
+               "position, so it reads the answer after the file has ended: played again, it passes, "
+               "and says so",
+               r["passed"] and r.get("tries", 1) >= 2 and not unasked(r["warnings"])
+               and max(r["earlier_tries"][0]["watch_held"]) >= 1.0
+               and any(w.startswith("played again") for w in r["warnings"]), show(r))
+
+        r = res["held-watch-drain"]
+        expect("... and so does a player that plays out the last 0.75 s without answering, then quits, "
+               "when the watch is held up 2 s with that request in flight and sees the quit late",
+               r["passed"] and r.get("tries", 1) >= 2 and not unasked(r["warnings"])
+               and max(r["earlier_tries"][0]["watch_held"]) >= 1.5, show(r))
+
+        r = res["held-watch-stall-stop"]
+        expect("a player stuck 1 s on its first answer that then stops 0.4 s into a 1 s file still fails "
+               "when the check's watch is held up on every try (each try is judged by every rule)",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("tries") == play_clips.MAX_TRIES, show(r))
 
         r = res["stall"]
         expect("a player that answers nothing for 11 s, then plays the whole file, passes",
                r["passed"] and r["played"] >= 0.75, show(r))
+        expect("... and its 11 s are not taken for this script held up: it looked all the while, "
+               "and found nothing", max(r.get("watch_held") or [0]) < 5, show(r))
         expect("... and its slow answer is named as a warning",
                any(w.startswith("slow to answer") for w in r["warnings"]), show(r))
 
@@ -630,6 +683,12 @@ def main():
         expect("a player whose position stands still at 0.5 s for the rest of the file while it plays it "
                "out answering, then says the file ended, passes (a position a block behind at the end)",
                r["passed"] and r["played"] < 0.75, show(r))
+
+        # Played again only for a failure that may be this script's own.
+        wrong = [f"{name}: {t}" for name, r in res.items() for t in r.get("earlier_tries") or []
+                 if not t["watch_held"] or not all(p.startswith(play_clips.WATCH_JUDGED) for p in t["problems"])]
+        expect("a clip is played again only after a try that failed for when answers were read, "
+               "while this script was held up", not wrong, "; ".join(wrong))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",

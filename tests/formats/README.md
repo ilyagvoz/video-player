@@ -40,6 +40,19 @@ same scripts run on the owner's own computers (see "Run it yourself").
    as a "slow to answer" warning. A connection lost while the app still
    runs fails the clip and says so (`play_clips_test.py`, in ctest, stands
    in for the app to prove each case).
+   The watch itself can be held up on a busy machine: then an answer that
+   came at once waits, unread, and counts as the player stuck (once in 60
+   self-test runs at 12 at once on 2 busy cores, a player that played a
+   1 s file to its end was read 1.4 s late and failed "ended too soon").
+   So the watch looks at the socket every 0.05 s, and each look that finds
+   nothing shows the answer hadn't come yet; an answer (or the app's quit)
+   read more than 0.1 s later than that, or a pause between requests that
+   overran by as much, means the watch itself was held up. A clip that
+   then fails only for when answers were read (too little playing time,
+   too little seen playing, no sound decoder seen) is played again, up to
+   3 tries, and every try is judged by every rule: a player that fails on
+   each try still fails. A clip played again says so in a warning (on
+   Windows, where a read waits for the answer, this isn't measured).
 3. **Check.** A file passes when all of these hold:
    - the app played it to the end by itself (exit code 0) and at least 75%
      of its length played. A **video** file must be seen playing that far:
