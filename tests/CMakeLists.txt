@@ -974,7 +974,7 @@ set(vp_test_seconds
     generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17
     tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
-    tst_mixed_folder 11 sound_follows_output 9 tst_keep_awake 8
+    tst_mixed_folder 11 sound_follows_output 10 tst_keep_awake 8
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6
     tst_window_size_short_1.5x 6 tst_window_size_short_1x 5
     local_build_not_tested 5 tst_window_keys_1366x768_1.25x 4

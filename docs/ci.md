@@ -52,7 +52,7 @@ for most automatic Fits.
 | `formats.yml` (with the format test) | Play formats on Linux | FFmpeg makes ~120 sample files in 20+ containers and codecs, one of every other file type the app offers (~70 more, with sox and mpcenc for AMR and Musepack), and two controls that must fail; the real app plays each to the end; a type the app offers with no sample fails it |
 
 `sound_follows_output` (the sound moves to newly plugged-in headphones and
-back, about 8 s, [sound-output.md](sound-output.md)) is in CI's test list
+back, about 9 s, [sound-output.md](sound-output.md)) is in CI's test list
 and runs there: CI's package list installs `pulseaudio` and
 `pulseaudio-utils`, which it needs. Without them it reports itself
 skipped.

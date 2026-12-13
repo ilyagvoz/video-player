@@ -24,7 +24,10 @@ there, at its own pace: one break may last up to BREAK_GAP_S and all of
 them together up to HOLD_GAP_S; a longer one (a pause, a mute, a stall),
 or more of them (choppy sound), fails, and so does a film more than
 POS_BEHIND_S behind where it should be (a jump back), or one that plays
-slow: less than PACE_MIN s of film a second of its sound. A break while the
+slow or fast: less than PACE_MIN or more than PACE_MAX s of film a second
+of its sound, over a hold and over its newest PACE_STRETCH_S (the last
+hold, LAST_HOLD_S, is longer, so a player that turns slow late in it is
+judged too). A break while the
 threads that carry the sound (the player's and the sound server's) waited
 for a CPU is the machine's, not the player's: those waits are left out
 (Linux's run-queue wait, /proc/.../schedstat), as tst_big_folder does for
@@ -89,27 +92,42 @@ BREAK_GAP_S = 0.1
 # out, was at most 0.15 s behind in 20 runs beside full CPU load.
 POS_BEHIND_S = 0.35
 POS_AHEAD_S = 0.6
+# The last hold is longer: no hold comes after it to catch a player that
+# turns slow or fast late in it (PACE_STRETCH_S).
+LAST_HOLD_S = 2.5
 # How fast the film goes on while the sound is held on an output: film
-# seconds per second of sound the output got, with the breaks cut out of
-# that sound, by the pitch's rise along it (film_pace()). A healthy player
-# plays the film at 1.0 there, and a machine short of CPU doesn't change
-# that: a starved player or sound server leaves a break, cut out, not
-# slower sound. A player playing slow (mpv's speed below 1, which keeps the
-# pitch, so the film's position by the pitch still reads right) does: a
-# hold at 0.8x reads 0.79, and 0.86-0.91 when it turns slow 0.3 s into the
-# hold. The film's place against the clock (POS_BEHIND_S) can't tell that
-# apart in one hold: 20% slow is 0.3 s behind after 1.5 s, under the
-# 0.35 s, and passed 6 runs in 13. Beside four busy loops, 465 holds with
-# nothing wrong, or with the test's cores taken for 0.3-1.0 s, read 0.984
-# or more (docs/sound-output.md). There is no upper limit: a starved
-# machine's break can lose some of the film's sound, which reads as fast
-# (up to 1.8), never as slow.
-PACE_MIN = 0.93
-# A hold goes on past HOLD_S till it has this much sound, its breaks cut
-# out, to judge the pace by (a starved machine's break of 0.7 s leaves
-# less in HOLD_S); the windows read must then span PACE_MIN_SPAN_S of it.
-PACE_SOUND_S = 1.0
-PACE_MIN_SPAN_S = 0.5
+# seconds per second of sound the output got, by the pitch's rise along
+# it (film_pace()). A healthy player plays the film at 1.0 there, and a
+# machine short of CPU doesn't change that: a starved player or sound
+# server leaves a break, not slower or faster sound. A player playing slow
+# or fast (mpv's speed, which keeps the pitch, so the film's position by
+# the pitch still reads right) does: 0.9x reads 0.89-0.91, 1.2x 1.18-1.21.
+# The film's place against the clock (POS_BEHIND_S, POS_AHEAD_S) can't
+# tell that apart in one hold: 20% slow is 0.3 s behind after 1.5 s, under
+# the 0.35 s, and 1.2x passed every run. The breaks are cut out of the
+# sound, and the pace is fitted to each stretch of sound between two
+# breaks on its own (one slope, each stretch its own place): a starved
+# machine's break can lose some of the film's sound, so the film is
+# further on after it, which read as fast as 2.0 when the fit ran across
+# the breaks, and hid a slow player in the same hold. Fitted between
+# them, holds beside four busy loops with nothing wrong, or with the
+# test's cores taken for 0.5-2.0 s, read 0.984-1.019
+# (docs/sound-output.md).
+PACE_MIN = 0.95
+PACE_MAX = 1.05
+# The pace is judged over the whole hold, and over its newest stretch of
+# sound as steady as PACE_STRETCH_S of sound with no break (as many points,
+# as far apart; a break cuts the fit in two, so it needs more sound):
+# a player that turns slow late in a hold reads too near 1.0 over the
+# whole of it. Shorter stretches are too uneven to judge by: mpv's
+# time-stretching (which keeps the pitch at 0.9x) makes the pitch jitter,
+# so a 0.9x player's 0.75 s stretches read 0.78-0.97, its 1.5 s ones
+# 0.88-0.92. A hold goes on past its HOLD_S (a starved machine's breaks
+# leave less steady sound in it) till its sound has such a stretch, for at
+# most PACE_WAIT_S more.
+PACE_STRETCH_S = 1.5
+PACE_WAIT_S = 5.0
+PACE_STEP_S = 0.05    # the pace is read a WINDOW_S at a time, in these steps
 # A break in the sound is set against what the threads that carry it
 # waited for a CPU from this long before it began until this long after it
 # ended: the player keeps about 0.1 s of sound queued at the sound server
@@ -294,29 +312,67 @@ def pitch(samples):
     return len(spans) / (sum(spans) / RATE)
 
 
-def film_pace(sound, cuts):
-    """How many seconds of film `sound` (one output's samples with the
-    breaks cut out, at the indices `cuts`) plays per second of it: the
-    least-squares slope of the film's position, by the pitch of each
-    WINDOW_S of it (in steps of 50 ms; none across a cut), against where
-    that window lies in the sound. None if the windows read span less than
-    PACE_MIN_SPAN_S."""
-    w, step = int(WINDOW_S * RATE), int(0.05 * RATE)
-    points = []
-    for i in range(0, len(sound) - w + 1, step):
-        if any(i < c < i + w for c in cuts):
-            continue
-        f = pitch(sound[i:i + w])
-        if f is None or f < F0 - 20:
-            continue
-        points.append(((i + w / 2) / RATE, (f - F0) / SLOPE))
-    if len(points) < 2 or points[-1][0] - points[0][0] < PACE_MIN_SPAN_S:
-        return None
-    n = len(points)
-    mt = sum(t for t, _ in points) / n
-    mp = sum(p for _, p in points) / n
-    return (sum((t - mt) * (p - mp) for t, p in points)
-            / sum((t - mt) ** 2 for t, _ in points))
+class PacePoints:
+    """Where the film is, by its pitch, along one output's sound with the
+    breaks cut out (`sound`, cut at the indices `cuts`): one point a
+    WINDOW_S, in steps of PACE_STEP_S, none across a cut, each with the
+    stretch between two cuts that it lies in. Read as the sound grows: a
+    cut only ever comes at the sound's end, so a point once read stays."""
+
+    def __init__(self):
+        self.points = []   # (where in the sound, s; the film's position, s; stretch)
+        self.next = 0
+
+    def update(self, sound, cuts):
+        w, step = int(WINDOW_S * RATE), int(PACE_STEP_S * RATE)
+        while self.next + w <= len(sound):
+            i = self.next
+            self.next += step
+            if any(i < c < i + w for c in cuts):
+                continue
+            f = pitch(sound[i:i + w])
+            if f is None or f < F0 - 20:
+                continue
+            self.points.append(((i + w / 2) / RATE, (f - F0) / SLOPE,
+                                sum(1 for c in cuts if c <= i)))
+
+
+def pace_fit(points):
+    """The least-squares slope of the film's position against where in the
+    sound it was, each stretch between two breaks with its own place (so a
+    jump in the film across a break counts for nothing), and how much the
+    fit has to go by: the sum of each point's squared distance from its
+    stretch's mean time (more, and further apart, is steadier)."""
+    sums = {}
+    for t, p, k in points:
+        s = sums.setdefault(k, [0, 0.0, 0.0, 0.0, 0.0])
+        s[0] += 1
+        s[1] += t
+        s[2] += p
+        s[3] += t * t
+        s[4] += t * p
+    num = sum(s[4] - s[1] * s[2] / s[0] for s in sums.values())
+    spread = sum(s[3] - s[1] * s[1] / s[0] for s in sums.values())
+    return (num / spread if spread > 1e-9 else None), spread
+
+
+# What the newest stretch of a hold's sound needs to go by: as much as
+# PACE_STRETCH_S of sound with no break gives.
+_n = int(round((PACE_STRETCH_S - WINDOW_S) / PACE_STEP_S)) + 1
+PACE_SPREAD = PACE_STEP_S ** 2 * _n * (_n * _n - 1) / 12 - 1e-6
+
+
+def film_pace(points):
+    """How many seconds of film the sound plays per second of it, over all
+    of `points` (a PacePoints' list), and over the newest of them that have
+    PACE_SPREAD to go by: (whole, newest, how many seconds of sound the
+    newest reach back), or None till there is such a stretch."""
+    for first in range(len(points) - 1, -1, -1):
+        newest, spread = pace_fit(points[first:])
+        if spread >= PACE_SPREAD:
+            whole, _ = pace_fit(points)
+            return whole, newest, points[-1][0] - points[first][0] + WINDOW_S
+    return None
 
 
 def film_position(samples):
@@ -488,13 +544,15 @@ class Run:
                               f"(peaks now: speakers {seen['speakers'][0]}, headphones {seen['headphones'][0]})")
             time.sleep(0.05)
 
-    def hold(self, sink, other, at, pos_at, what):
-        """`sink` plays, alone, for HOLD_S (and on till it has played
-        PACE_SOUND_S of sound), and the film goes on at its own pace from
-        (at, pos_at), and at PACE_MIN or faster along its sound, with no
-        break in the sound longer than BREAK_GAP_S and breaks that together
-        last no longer than HOLD_GAP_S, once the sound's waits for a CPU are
-        left out. Returns the newest (time, position)."""
+    def hold(self, sink, other, at, pos_at, what, hold_s=HOLD_S):
+        """`sink` plays, alone, for `hold_s` (and on till its sound has a
+        stretch steady enough to judge the pace by, PACE_STRETCH_S), and the
+        film goes on at its own pace from (at, pos_at), and at PACE_MIN to
+        PACE_MAX along its sound, over the whole hold and its newest
+        stretch, with no break in the sound longer than BREAK_GAP_S and
+        breaks that together last no longer than HOLD_GAP_S, once the
+        sound's waits for a CPU are left out. Returns the newest (time,
+        position) and how long it held."""
         rec = self.recorders[sink]
         self.cpu.sample(time.monotonic())
         offset = os.path.getsize(rec.path) & ~1
@@ -511,8 +569,10 @@ class Run:
         # pace (film_pace()); `quiet` is the run of silence so far, kept
         # if it ends up too short to be a break (a tone's crossings).
         sound, cuts, quiet = array.array("h"), [], array.array("h")
+        pace_points = PacePoints()
         BREAK_MIN = int(0.02 * RATE)
-        end = time.monotonic() + HOLD_S
+        began = time.monotonic()
+        end = began + hold_s
         last = (at, pos_at)
         bad_since = None
         while True:
@@ -602,14 +662,18 @@ class Run:
             heard = min(now, played_at(os.path.getsize(rec.path) & ~1))
             self.check_pace(at, pos_at, heard, pos, what)
             last = (heard, pos)
-            if now >= end and len(sound) >= PACE_SOUND_S * RATE:
+            if now < end:
+                continue
+            pace_points.update(sound, cuts)
+            pace = film_pace(pace_points.points)
+            if pace is not None or now >= end + PACE_WAIT_S:
                 for length, waited, counted, _ in judged:
                     log(f"  a break of {length:.3f} s on '{sink}' while the sound's threads waited "
                         f"{waited:.3f} s for a CPU: counted {counted:.3f} s")
                 log(f"  breaks on '{sink}' counted: longest {longest:.3f} s (at most {BREAK_GAP_S} s), "
                     f"all {in_breaks:.3f} s (at most {HOLD_GAP_S} s)")
-                self.check_film_pace(sound, cuts, sink, what)
-                return last
+                self.check_film_pace(pace, sound, cuts, sink, what)
+                return last, now - began
 
     def check_pace(self, at, pos_at, now, pos, what):
         expected = pos_at + (now - at)
@@ -622,16 +686,20 @@ class Run:
                           f"waited {waited:.2f} s for a CPU meanwhile): "
                           + ("it restarted or stalled" if pos < expected else "it jumped ahead"))
 
-    def check_film_pace(self, sound, cuts, sink, what):
-        pace = film_pace(sound, cuts)
+    def check_film_pace(self, pace, sound, cuts, sink, what):
         if pace is None:
             raise Failure(f"{what}: too little steady sound on '{sink}' to tell the film's pace "
-                          f"({len(sound) / RATE:.2f} s of it, breaks cut out)")
-        log(f"  the film's pace on '{sink}': {pace:.3f} s of film a second of sound "
-            f"({len(sound) / RATE:.2f} s of it, {len(cuts)} break(s) cut out; at least {PACE_MIN})")
-        if pace < PACE_MIN:
-            raise Failure(f"{what}: the film played slow on '{sink}': {pace:.3f} s of film a second "
-                          f"of its sound (at least {PACE_MIN}), with the breaks in the sound cut out")
+                          f"({len(sound) / RATE:.2f} s of it, {len(cuts)} break(s) cut out, "
+                          f"{PACE_WAIT_S:g} s after the hold's end)")
+        whole, newest, reach = pace
+        log(f"  the film's pace on '{sink}': {whole:.3f} s of film a second of sound "
+            f"({len(sound) / RATE:.2f} s of it, {len(cuts)} break(s) cut out), "
+            f"{newest:.3f} in its newest {reach:.2f} s (each {PACE_MIN} to {PACE_MAX})")
+        for value, where in ((whole, "its sound"), (newest, f"its newest {reach:.2f} s of sound")):
+            if not PACE_MIN <= value <= PACE_MAX:
+                raise Failure(f"{what}: the film played {'slow' if value < PACE_MIN else 'fast'} "
+                              f"on '{sink}': {value:.3f} s of film a second of {where} "
+                              f"({PACE_MIN} to {PACE_MAX}), with the breaks in the sound cut out")
 
     def longest_gap(self, since):
         gap, start = 0.0, None
@@ -645,9 +713,10 @@ class Run:
                 start = None
         return gap
 
-    def move(self, action, sink, other, at, pos_at, what):
+    def move(self, action, sink, other, at, pos_at, what, hold_s=HOLD_S):
         """Do `action`, then the sound must arrive on `sink` alone, with the
-        film where it should be, and no long silence."""
+        film where it should be, and no long silence, and stay there for
+        `hold_s` (hold())."""
         moved_at = time.monotonic()
         action()
         log(f"{what} (film at about {pos_at + moved_at - at:.2f} s)")
@@ -658,8 +727,8 @@ class Run:
         log(f"  longest silence on both outputs: {gap:.2f} s")
         if gap > MAX_GAP_S:
             raise Failure(f"{what}: silent on both outputs for {gap:.2f} s (at most {MAX_GAP_S} s)")
-        last = self.hold(sink, other, arrived, pos, what)
-        log(f"  held on '{sink}' for {HOLD_S} s, film at {last[1]:.2f} s")
+        last, held = self.hold(sink, other, arrived, pos, what, hold_s)
+        log(f"  held on '{sink}' for {held:.2f} s (at least {hold_s:g} s), film at {last[1]:.2f} s")
         return last
 
     def run(self):
@@ -667,11 +736,11 @@ class Run:
         self.start_app()
         at, pos = self.wait_for("speakers", "headphones", START_WAIT_S, "the film's start")
         log(f"film playing on 'speakers', at {pos:.2f} s")
-        at, pos = self.hold("speakers", "headphones", at, pos, "before any change")
+        (at, pos), _ = self.hold("speakers", "headphones", at, pos, "before any change")
         at, pos = self.move(self.plug_in_headphones, "headphones", "speakers", at, pos,
                             "headphones plugged in and made the default")
         self.move(self.unplug_headphones, "speakers", "headphones", at, pos,
-                  "headphones unplugged")
+                  "headphones unplugged", LAST_HOLD_S)
 
     def close(self):
         if self.app and self.app.poll() is None:

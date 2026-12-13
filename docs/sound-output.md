@@ -59,7 +59,8 @@ second, so the pitch on an output says where in the film the sound is from.
 
 After each move the film must have gone on from where it was, at its own
 pace, and the two outputs together may not be silent for more than 1 s.
-Then the sound must stay on the new output alone for 1.5 s, playing on:
+Then the sound must stay on the new output alone for 1.5 s (2.5 s after
+the last move), playing on:
 
 - One break in the sound may count 0.1 s, and all of them together
   0.2 s, once what the machine explains of them is left out (below). A
@@ -75,10 +76,14 @@ Then the sound must stay on the new output alone for 1.5 s, playing on:
   full CPU load were at most 0.15 s behind; a jump back of 0.5 s is 0.5 s
   behind. A jump back of 0.3 s or less passes.
 - Along the sound the output got, with its breaks cut out, the film must
-  go on at least 0.93 s a second: the slope of its position, by the pitch
-  of each quarter second, against where that quarter second lies in the
-  sound. A player playing slow fails here (below). A hold goes on past its
-  1.5 s till it has 1 s of such sound to judge by.
+  go on at 0.95 to 1.05 s a second: the slope of its position, by the
+  pitch of each quarter second, against where that quarter second lies in
+  the sound, fitted to each stretch between two breaks on its own (one
+  slope, each stretch its own place). It is judged over the whole hold and
+  over its newest stretch of sound as steady as 1.5 s with no break. A
+  player playing slow or fast fails here, also one that turns slow late
+  in the last hold (below). A hold goes on past its time, for at most 5 s,
+  till its sound has such a stretch to judge by.
 - A break while the threads that carry the sound waited for a CPU is the
   machine's, not the player's, and those waits are left out: the player's
   `core`, `demux`, `ao` and libpulse threads, and all of the sound server's,
@@ -196,39 +201,74 @@ place across the whole run instead would have to forgive every break
 that a starved machine leaves, all of them added up, and the film's
 place across each move too. The pace along the sound needs neither: a
 break, whoever caused it, is cut out, and a machine short of CPU makes
-breaks, not slower sound. Each hold's sound, breaks cut out, is read a
-quarter second at a time in steps of 50 ms (none across a cut), and the
-slope of the film's place against where in that sound it was is the
-pace. Beside the four busy loops, on the test's two cores (or, "split",
-the test's own process on the other two):
+breaks, not slower or faster sound. Each hold's sound, breaks cut out, is
+read a quarter second at a time in steps of 50 ms (none across a cut),
+and the slope of the film's place against where in that sound it was is
+the pace.
 
-| Run | Runs | Result | Pace read |
+The first version of it (#338) fitted that slope across the breaks, with
+a lower limit of 0.93 alone. A starved machine's break can lose some of
+the film's sound, so the film is further on after it: across a break the
+fit read as fast as 2.0 with nothing wrong, so there could be no upper
+limit, and a player 20 % fast passed every run; and a 10 % slow player
+starved in the same hold read 1.00-1.06 there. Fitted to each stretch
+between two breaks on its own, the jump across a break counts for
+nothing. A player that turned 10 % slow 0.3 s into the last hold read
+0.94-0.97 over that hold, as its first part was still at full speed, and
+no hold came after it. So the newest stretch is judged too, and the last
+hold lasts 2.5 s, so that stretch is slow throughout. It is 1.5 s, not
+less: mpv's time-stretching, which keeps the pitch at 0.9x, makes the
+pitch jitter, and 0.75 s stretches of a 0.9x player read 0.78-0.97,
+1.5 s ones 0.88-0.92. With breaks in it, the stretch reaches back until it
+holds as much to go by as 1.5 s of unbroken sound.
+
+Beside the four busy loops on the test's two cores (or, "split", the
+test's own process on the other two), the change planted 0.3 s after the
+sound reached the headphones unless named:
+
+| Run | Runs | Result | Pace read (whole hold; newest 1.5 s) |
 |---|---|---|---|
-| 0.8x from 0.3 s after the sound reached the headphones | 20 | fail 20 | 0.87-0.91 in that hold |
-| The same, split | 10 | fail 10 | 0.86-0.90 |
-| 0.8x from 0.3 s after it came back to the speakers (the last hold) | 10 | fail 10 | 0.87-0.90 |
-| 0.9x from 0.3 s after the sound reached the headphones | 5 | fail 5 | 0.89-0.91 in the last hold |
-| Nothing wrong; split | 40; 10 | pass all | 0.985-1.017 |
-| Cores taken for 0.3, 0.5, 0.8 or 1.0 s | 10, 40, 20, 5 | pass all | 0.984-1.14 |
-| Cores taken for 0.5 s, split | 30 | pass 30 | 0.984-1.80 |
-| Pause 0.3 s, cores taken for 0.2 s inside | 5 | fail 5 (the break) | 0.99-1.01 |
+| Nothing wrong; split | 20; 10 | pass all | 0.988-1.016; 0.985-1.016 |
+| Cores taken for 0.5, 1.0, 1.5, 2.0 s | 10, 20, 10, 10 | pass all | 0.987-1.017; 0.986-1.019 |
+| Cores taken for 1.0 s in the last hold; 0.5 s, 1 s into it; 1.0 s split | 10; 10; 5 | pass all | 0.984-1.017; 0.984-1.017 |
+| 1.2x; from 0.3 s into the last hold | 20; 10 | fail all | 1.095-1.122; 1.165-1.174 and 1.184-1.206 |
+| 1.1x | 5 | fail 5 | 1.041-1.106 |
+| 0.9x from 0.3 s into the last hold | 20 | fail 20 | 0.909-0.923; 0.881-0.910 |
+| 0.9x from 1.0 s into the last hold | 10 | fail 10 | 0.958-0.963; 0.900-0.924 |
+| 0.9x with the cores taken for 0.5 s in the same hold | 10 | fail 10, in that hold | 0.892-0.914 |
+| 0.9x; 0.8x | 5; 5 | fail all | 0.939-0.962; 0.872-0.888 |
 
-A hold that is 0.8x all through reads 0.79, and 0.85x reads 0.84-0.85.
-Earlier runs, with the limit at 0.9, failed 0.8x 40 of 40 (20 split)
-and passed the same healthy and starved runs, but a player turning slow
-0.3 s into the last hold read 0.87-0.90, too near 0.9: hence 0.93.
+The faults the test failed before still fail (5 runs each, beside the
+busy loops): a pause of 0.3 s, also with the cores taken for 0.2 s inside
+it; a freeze of 0.3 s; a mute of 0.15 s; an exact jump back or ahead of
+1 s; 1.5x. Choppy sound (three 60 ms pauses, 0.3 s apart) failed 4 of 5,
+as before. Main's test, the same evening, passed 1.2x and 0.9x from
+0.3 s into the last hold, 3 of 3 each.
 
-Starved runs read up to 1.8, never below 0.984: a starved machine's
-break can lose some of the film's sound, so the film is further on when
-the sound comes back, which reads as fast. So there is no upper limit
-(a jump ahead still fails at 0.6 s ahead).
+Each part is needed. From #338: with the breaks left in the sound, not
+cut out, cores taken for 0.5 s read 0.61-0.65 and failed 5 of 5 with
+nothing wrong; and with the hold ending at its 1.5 s whatever sound it
+had, cores taken for 1.0 s left 0.64-0.68 s of sound, too little to
+judge, and failed 5 of 5. Main's test then let 0.8x through 3 runs in 5.
+From this change, by the same runs' sound read again: fitted across the
+breaks, cores taken for 1.0 s read up to 1.23, for 2.0 s up to 2.0;
+judged over the newest 1.0 s with the last hold 1.5 s long, healthy and
+starved runs read 0.965-1.035 and 0.9x from 0.3 s into the last hold up
+to 0.947, too close; and with the last hold 2.0 s long, 0.9x from 1.0 s
+into it read 0.958-0.969 over the newest 1.5 s, and passed.
 
-Each part is needed: with the breaks left in the sound, not cut out,
-cores taken for 0.5 s read 0.61-0.65 and failed 5 of 5 with nothing
-wrong; and with the hold ending at its 1.5 s whatever sound it had,
-cores taken for 1.0 s left 0.64-0.68 s of sound, too little to judge,
-and failed 5 of 5. Main's test, the same day, let 0.8x through 3 runs
-in 5.
+Holds with the cores taken for 2.0 s went on to 3.5 s at most, till their
+sound had 1.5 s of steady sound; the test takes about 9 s on an idle
+machine, 1.1 s more than before (9.1 s against 8.0 s, 3 runs each), most
+of it the last hold's extra second.
+
+Still let through: a player that turns 10 % slow later than about 1.2 s
+into the last hold (the newest stretch is then partly at full speed), and
+one 5 % slow or fast or less, which reads inside 0.95-1.05; healthy runs
+read 0.984-1.019, so the band can't be much narrower with mpv's pitch
+jitter. A 0.15 s freeze still passes, as on main: it leaves a break of
+about 0.05 s, which starvation alone can leave too (up to 0.043 s
+counted).
 
 A deeper queue at the server (`pulse-buffer=500`) also rides out a 0.4 s
 stall, but makes a volume change take 0.55 s to be heard instead of
