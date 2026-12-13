@@ -72,8 +72,10 @@ def vsrc(w, h, rate=25, dur=2.0):
     return ["-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={rate}:duration={dur}"]
 
 
-# How long each audio-only clip lasts, where this script makes the sound
-# (not the ready-made samples, MIDI or tracker music). A sound file that
+# How long each audio-only clip lasts: the ones this script makes the sound
+# of, the MIDI and tracker music (as many notes or rows), and the ready-made
+# sound samples (samples/make_samples.sh; not LC3, which must be refused).
+# A sound file that
 # stops short is judged by the time it took to play, and that time is
 # loose by about 0.35 s of mpv's position lag (play_clips.py,
 # HOLD_ALLOWANCE) and by what mpv plays out at the end answering nothing:
@@ -81,7 +83,10 @@ def vsrc(w, h, rate=25, dur=2.0):
 # stood still at 0.4 s, or that went quiet 0.3 s before it said the file
 # ended, passed. On 3 s clips the same slack is an eighth, and such a
 # player fails. Each extra second adds about 1 s / 6 lanes per clip to the
-# Linux check (about 20 s in all for ~60 sound clips).
+# Linux check (about 20 s in all for ~60 sound clips; about 2 s more for
+# the eleven MIDI, tracker, AMR-WB and IAMF clips, which were 1-1.9 s and
+# let such a player pass from the start). play_clips_test.py checks every
+# sound clip's limits against its length (check_limits).
 SOUND_SECONDS = 3.0
 # A few sound files come in long blocks, and mpv's position on them stands
 # still for up to a block while it plays, then it plays out up to about a
@@ -116,6 +121,36 @@ def test_data(name):
     """The bytes of a file in tests/data (one not made with FFmpeg)."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", name), "rb") as f:
         return f.read()
+
+
+# MIDI: half a beat per note at 120 bpm, so 4 notes a second.
+MIDI_NOTES_SECONDS = 2.0
+
+
+def midi_file(seconds):
+    """A Standard MIDI file (format 0, 96 ticks a beat, 120 bpm) that plays
+    a piano scale from C4, one note every half beat (0.25 s), for `seconds`."""
+    scale = [60, 62, 64, 65, 67, 69, 71, 72]               # C4 D4 E4 F4 G4 A4 B4 C5
+    track = bytes.fromhex("00c000")                         # piano
+    for i in range(round(seconds * 4)):
+        note = scale[i % len(scale)]
+        track += bytes([0x00, 0x90, note, 0x64, 0x30, 0x80, note, 0x00])   # on, half a beat later off
+    track += bytes.fromhex("00ff2f00")                      # end of track
+    return (bytes.fromhex("4d54686400000006000000010060")   # MThd: format 0, 1 track, 96 ticks/beat
+            + b"MTrk" + len(track).to_bytes(4, "big") + track)
+
+
+# Tracker music: rows of 6 ticks at 125 BPM, 0.12 s each.
+TRACKER_ROWS = 25
+
+
+def tune_mod(rows):
+    """tests/data/make_tune_mod.py's tracker tune, `rows` rows long."""
+    spec = importlib.util.spec_from_file_location(
+        "make_tune_mod", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "make_tune_mod.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.tune_mod(rows)
 
 
 def sample(name):
@@ -445,19 +480,18 @@ CLIPS = [
     dict(name="audio_opus_51", dur=SOUND_SECONDS, file="audio_opus_51.opus", container="Ogg Opus", ac="Opus 5.1", kind="audio",
          args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "libopus", "-b:a", "192k"]),
     # Not recorded sound: notes for a synthesizer. libmpv has none; the app
-    # plays the notes with its own (src/player/MidiStream.h): 0.5 s of notes
-    # and its 1 s release tail.
-    dict(name="audio_midi", dur=1.5, file="audio_midi.mid", container="Standard MIDI file", ac="MIDI (the app's synthesizer, TimGM6mb sounds)", kind="audio",
-         data=bytes.fromhex(
-             "4d54686400000006000000010060"          # MThd: format 0, 1 track, 96 ticks/beat (120 bpm)
-             "4d54726b00000017"                      # MTrk, 23 bytes
-             "00c000" "00903c64" "30803c00"           # piano, note on C4, half a beat later off
-             "00903e64" "30803e00" "00ff2f00")),     # D4, end of track
+    # plays the notes with its own (src/player/MidiStream.h): 2 s of notes
+    # and its 1 s release tail, SOUND_SECONDS in all, as long as the other
+    # sound clips, so it is judged as strictly (see SOUND_SECONDS).
+    dict(name="audio_midi", dur=MIDI_NOTES_SECONDS + 1.0, file="audio_midi.mid", container="Standard MIDI file", ac="MIDI (the app's synthesizer, TimGM6mb sounds)", kind="audio",
+         data=midi_file(MIDI_NOTES_SECONDS)),
     # Tracker music: FFmpeg reads it only through libopenmpt, which the
     # Mac's self-built libmpv must include (packaging/macos/build-libmpv.sh).
-    # The same file as the smoke tests' (tests/data/make_tune_mod.py).
-    dict(name="audio_mod_tracker", dur=1.9, file="audio_mod_tracker.mod", container="ProTracker module (tracker music)", ac="tracker music (libopenmpt)", kind="audio",
-         data=test_data("tune.mod")),
+    # The smoke tests' tune (tests/data/make_tune_mod.py), 25 rows long
+    # instead of 16: 25 x 0.12 s = SOUND_SECONDS, as long as the other sound
+    # clips, so it is judged as strictly (see SOUND_SECONDS).
+    dict(name="audio_mod_tracker", dur=TRACKER_ROWS * 0.12, file="audio_mod_tracker.mod", container="ProTracker module (tracker music)", ac="tracker music (libopenmpt)", kind="audio",
+         data=lambda: tune_mod(TRACKER_ROWS)),
 ]] + [dict(c, rare=True, newest=True) for c in [
     # ---- today's codecs and containers (added December 2026) --------------
     # Phones, cameras, streaming downloads and hi-res music of today. The
@@ -516,13 +550,15 @@ CLIPS = [
          expect="refused", args=asrc(dur=SOUND_SECONDS, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
     dict(name="audio_flac_mp4", dur=SOUND_SECONDS, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
          args=asrc(dur=SOUND_SECONDS) + ["-c:a", "flac", "-f", "mp4"]),
-    dict(name="audio_iamf", dur=1.0, file="audio_iamf.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus 5.1 (YouTube, Android)", kind="audio",
+    dict(name="audio_iamf", dur=SOUND_SECONDS, file="audio_iamf.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus 5.1 (YouTube, Android)", kind="audio",
          data=lambda: sample("audio_iamf.iamf")),
-    dict(name="audio_iamf_mp4", dur=1.0, file="audio_iamf_mp4.mp4", container="MP4", ac="IAMF, Opus stereo", kind="audio",
+    dict(name="audio_iamf_mp4", dur=SOUND_SECONDS, file="audio_iamf_mp4.mp4", container="MP4", ac="IAMF, Opus stereo", kind="audio",
          data=lambda: sample("audio_iamf_mp4.mp4")),
     # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
     # neither the Windows nor the Mac build has, so the app must refuse it at
-    # once, with a message.
+    # once, with a message. (1 s: refused, it is never judged by its playing
+    # time, and Ubuntu 26.04's FFmpeg, which made the 3 s sound samples, has
+    # no liblc3 to make a longer one.)
     dict(name="audio_lc3", dur=1.0, file="audio_lc3.lc3", container="LC3 file", ac="LC3 (Bluetooth LE Audio)", kind="audio",
          expect="refused", data=lambda: sample("audio_lc3.lc3")),
     dict(name="audio_dsf", dur=SOUND_SECONDS, file="audio_dsf.dsf", container="DSF (Sony DSD stream file)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
@@ -782,6 +818,22 @@ def check_encoders(ffmpeg):
     return 0
 
 
+def manifest_entry(c, nbytes):
+    """Clip `c`'s entry in the manifest (as play_clips.py reads it), for a
+    file of `nbytes` bytes; make_clip adds "expect" or "control"."""
+    w, h = c.get("size", (0, 0))
+    entry = {
+        "name": c["name"], "file": c["file"], "kind": c.get("kind", "video"),
+        "container": c["container"], "video_codec": c.get("vc", ""),
+        "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
+        "duration": c.get("dur", 2.0), "bytes": nbytes,
+    }
+    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block"):
+        if key in c:
+            entry[key] = c[key]
+    return entry
+
+
 def make_clip(c, args, run):
     """Makes one clip. Returns ("clip" | "control" | "skip", its manifest entry
     or its skip line)."""
@@ -851,17 +903,7 @@ def make_clip(c, args, run):
         if os.path.exists(out):
             os.remove(out)
         return "skip", {"name": c["name"], "reason": reason}
-    w, h = c.get("size", (0, 0))
-    dur = c.get("dur", 2.0)
-    entry = {
-        "name": c["name"], "file": c["file"], "kind": kind,
-        "container": c["container"], "video_codec": c.get("vc", ""),
-        "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
-        "duration": dur, "bytes": os.path.getsize(out),
-    }
-    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block"):
-        if key in c:
-            entry[key] = c[key]
+    entry = manifest_entry(c, os.path.getsize(out))
     print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
     if c.get("expect") == "refused":
         # Damaged or unplayable on purpose: a test of how the app

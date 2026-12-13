@@ -211,9 +211,10 @@ the app allows only when started with `--mpv-option input-ipc-server=…`.
 | MPEG-2 program stream (DVD, anamorphic 16:9) | AC-3 5.1, E-AC-3 5.1, DTS 5.1 |
 | 3GP H.263/AAC, Ogg Theora/Vorbis | Matroska audio (MKA) |
 
-Every audio-only clip lasts 3 s (`SOUND_SECONDS` in generate_clips.py;
-not the ready-made samples, the MIDI files, 1.5 s, or the tracker music,
-about 1.9 s), video clips 1-2 s. A sound file is judged by the time it took
+Every audio-only clip lasts 3 s or more (`SOUND_SECONDS` in
+generate_clips.py; the MIDI files, the tracker music and the ready-made
+AMR-WB and IAMF samples too, but for the LC3 sample, which must be refused),
+video clips 1-2 s. A sound file is judged by the time it took
 to play, and that time is loose by about 0.35 s of mpv's position lag and
 by what mpv plays out at the end answering nothing: on a 1 s clip that was
 a third of it, so a player whose position stood still 0.4 s in, or that
@@ -221,10 +222,14 @@ went quiet 0.3 s before it said the file ended, passed. On 3 s it is an
 eighth, and both fail. The longer sound adds about 20 s to the Linux run.
 The files that come in long blocks are allowed a block more of each, so
 they are longer: TTA 6 s, WavPack and the 8 kHz 8-bit and A-law WAV files
-4 s. On every sound clip of 3 s or more, a player that stands still as
-long as it may, then goes quiet as long as it may before it says the file
-ended, fails unless it was seen past about a quarter of the clip (it
-passed on a 3 s TTA clip from 0.05 s, and on the others from 0.25 s).
+4 s. On every sound clip, a player that stands still as long as it may, then
+goes quiet as long as it may before it says the file ended, fails unless
+it was seen past about a quarter of the clip (it passed on a 3 s TTA clip
+from 0.05 s, and on the others from 0.25 s; on the 1-1.9 s MIDI, tracker,
+AMR-WB and IAMF clips from the start). The self-test checks that for every
+sound clip in the list, from both sides: not looser than a quarter, no
+tighter than 30%, and allowing the most that real samples showed
+(play_clips_test.py, check_limits).
 
 Rarer files (added for the files that commonly trip players up; 1 s and
 small, so they add about 45 s to the run):

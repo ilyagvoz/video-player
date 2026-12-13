@@ -16,7 +16,9 @@ import struct
 import sys
 
 
-def tune_mod():
+def tune_mod(rows=16):
+    """The module's bytes: `rows` rows long (at most 64), a note every 4
+    rows (C, D, E, F, then C again), each row 0.12 s."""
     sample = bytes((int(100 * math.sin(2 * math.pi * i / 32)) & 0xFF) for i in range(32))
     words = len(sample) // 2
     head = b"format test".ljust(20, b"\0")
@@ -29,10 +31,10 @@ def tune_mod():
     for row in range(64):
         for channel in range(4):
             cell = bytearray(4)                        # period, instrument, effect
-            if channel == 0 and row % 4 == 0 and row < 16:
-                period = periods[row // 4]
+            if channel == 0 and row % 4 == 0 and row < rows:
+                period = periods[row // 4 % len(periods)]
                 cell[:] = bytes([period >> 8, period & 0xFF, 1 << 4, 0])
-            if channel == 1 and row == 15:
+            if channel == 1 and row == rows - 1:
                 cell[2:4] = bytes([0x0D, 0x00])        # Dxx: pattern break, the song ends
             pattern += cell
     return head + bytes(pattern) + sample

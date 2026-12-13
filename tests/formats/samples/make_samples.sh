@@ -10,10 +10,16 @@
 #   and Ubuntu's libvo-amrwbenc0 (AMR-WB, through make_amrwb.py)
 #   bash tests/formats/samples/make_samples.sh OUT_DIR
 #
-# SECONDS_LONG=<n> makes them n seconds long instead of 1 (as for a manual
-# seek check; the committed ones are 1 s).
+# SECONDS_LONG=<n> makes the video samples n seconds long instead of 1 (as
+# for a manual seek check; the committed ones are 1 s). The sound-only ones
+# (IAMF, LC3, AMR-WB) are SOUND_SECONDS long, 3 s, as long as the other sound
+# clips (generate_clips.py, SOUND_SECONDS), so the format check judges them
+# as strictly. AUDIO_ONLY=1 makes only those (an FFmpeg 8 without libvvenc,
+# liboapv or libx265 will do, like Ubuntu 26.04's); LC3 is made only by an
+# FFmpeg with liblc3.
 set -euo pipefail
 SECS=${SECONDS_LONG:-1}
+ASECS=${SOUND_SECONDS:-3}
 FF=${FF:-ffmpeg} X265=${X265:-x265} DOVI_TOOL=${DOVI_TOOL:-dovi_tool} MP4BOX=${MP4BOX:-MP4Box}
 out=${1:?OUT_DIR}; mkdir -p "$out"; out=$(cd "$out" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -24,6 +30,7 @@ V=(-f lavfi -i testsrc2=size=320x180:rate=25:duration=$SECS)
 A=(-f lavfi -i sine=frequency=440:sample_rate=48000:duration=$SECS,aformat=channel_layouts=stereo)
 AAC=(-c:a aac -b:a 64k)
 
+if [[ ${AUDIO_ONLY:-} != 1 ]]; then
 # H.266 / VVC: Fraunhofer's vvenc (10-bit internally), in MP4 and in MKV.
 ff "${V[@]}" "${A[@]}" -c:v libvvenc -preset faster -qp 40 "${AAC[@]}" -shortest "$out/mp4_vvc_aac.mp4"
 ff "${V[@]}" "${A[@]}" -c:v libvvenc -preset faster -qp 40 -c:a libopus -b:a 48k -shortest "$out/mkv_vvc_opus.mkv"
@@ -74,11 +81,15 @@ dv 8.1 "--colorprim bt2020 --transfer smpte2084 --colormatrix bt2020nc --hdr10 -
 "$MP4BOX" -quiet -add "$tmp/dv81.hevc:fps=25:dvp=8.1" -new "$tmp/dv81.mp4" > /dev/null
 ff -i "$tmp/dv81.mp4" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=$SECS,aformat=channel_layouts=5.1" \
    -map 0:v -map 1:a -c:v copy -c:a eac3 -b:a 192k "$out/mkv_hevc_dv81.mkv"
+fi
+
+# The sound-only samples: the same tone, ASECS long.
+A=(-f lavfi -i sine=frequency=440:sample_rate=48000:duration=$ASECS,aformat=channel_layouts=stereo)
 
 # IAMF (Immersive Audio Model and Formats): Opus in an IAMF audio element,
 # FFmpeg's own IAMF muxer. 5.1 as IAMF splits it: front, surround (pairs),
 # centre and LFE (mono); and stereo in MP4.
-ff -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=$SECS,aformat=channel_layouts=5.1(side)" \
+ff -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=$ASECS,aformat=channel_layouts=5.1(side)" \
    -filter_complex "[0:a]asplit=4[a][b][c][d];[a]pan=stereo|c0=FL|c1=FR[f];[b]pan=stereo|c0=SL|c1=SR[s];[c]pan=mono|c0=FC[c];[d]pan=mono|c0=LFE[l]" \
    -map "[f]" -map "[s]" -map "[c]" -map "[l]" -c:a libopus -b:a 64k \
    -stream_group "type=iamf_audio_element:id=1:st=0:st=1:st=2:st=3:audio_element_type=channel,layer=ch_layout=5.1(side)" \
@@ -90,10 +101,14 @@ ff "${A[@]}" -c:a libopus -b:a 64k \
    -streamid 0:0 "$out/audio_iamf_mp4.mp4"
 
 # LC3 (Bluetooth LE Audio): Google's liblc3, in FFmpeg's raw LC3 file.
-ff "${A[@]}" -c:a liblc3 -b:a 96k "$out/audio_lc3.lc3"
+if "$FF" -hide_banner -encoders 2>/dev/null | grep -q liblc3; then
+    ff "${A[@]}" -c:a liblc3 -b:a 96k "$out/audio_lc3.lc3"
+else
+    echo "LC3 not made: $FF has no liblc3" >&2
+fi
 
 # AMR-WB (Android's wideband voice recordings): the VisualOn encoder
 # (Ubuntu's libvo-amrwbenc0), called by make_amrwb.py, 16 kHz mono.
-ff -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=$SECS,aformat=channel_layouts=mono" -c:a pcm_s16le "$tmp/wb.wav"
+ff -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=$ASECS,aformat=channel_layouts=mono" -c:a pcm_s16le "$tmp/wb.wav"
 python3 -I "$(dirname "${BASH_SOURCE[0]}")/make_amrwb.py" "$tmp/wb.wav" "$out/audio_amrwb.awb"
 ls -l "$out"
