@@ -21,6 +21,7 @@
 #include "ui/MainWindow.h"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QLabel>
 #include <QOpenGLContext>
 #include <QPaintEvent>
@@ -32,8 +33,10 @@
 #include <memory>
 
 namespace {
-const QString kClip = QStringLiteral(VP_TEST_DATA_DIR "/chirp_30s.mp4");   // a picture and sound
-const QString kTone = QStringLiteral(VP_TEST_DATA_DIR "/tone.flac");       // sound alone
+// Full paths, as the player names its files: the PC check kit builds this
+// test with a data folder relative to its working folder ("data").
+const QString kClip = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/chirp_30s.mp4")).absoluteFilePath();   // a picture and sound
+const QString kTone = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/tone.flac")).absoluteFilePath();       // sound alone
 } // namespace
 
 class TestNoOpenGL : public QObject
