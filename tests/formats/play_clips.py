@@ -1134,10 +1134,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 r["stuck"] = round((ipc.stuck_at_gone if gone is not None else ipc.stuck) - stuck_before, 2)
                 r["stuck_before_playing"] = round(stuck_before, 2)
                 r["unanswered"] = round(ipc.unanswered, 2)
-                if ipc.top_duration is not None:
-                    r["player_duration"] = round(ipc.top_duration, 3)
                 r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
+                # After take_rest: a length mpv said last, just before the
+                # app closed the connection, waits unread until then.
+                if ipc.top_duration is not None:
+                    r["player_duration"] = round(ipc.top_duration, 3)
                 if want_audio and not r["decoder_audio"] and ipc.props.get("audio-params"):
                     # Asked for only after the first position, the decoder
                     # can be missed: if this script was held up just then

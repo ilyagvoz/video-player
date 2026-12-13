@@ -154,7 +154,10 @@ as the app's --mpv-option, make it misbehave:
   file holds passes it on less (see play_clips.LENGTH_SLACK). A 3 s file
   listed at 1.5 s must fail, by name, both played whole and stopped at
   1.4 s (past 75% of what the list says: without the check it passed);
-  so must a 2 s video listed at 1 s. One whose player says 0.2 s more
+  so must a 2 s video listed at 1 s, and a file listed at 1.5 s whose
+  player says 1.5 s at first, then 3 s right before it says the file
+  ended and quits (stand-in-length-at-end=3: in the write that answers a
+  request, so read only once the app has closed the connection). One whose player says 0.2 s more
   than the list (real files said up to 0.12 s more), or no length at all,
   must pass.
 - A clip whose blocks are long (its "block" in the manifest, as the TTA,
@@ -338,6 +341,12 @@ DURATION = float(opts.get("stand-in-duration", 1.0))   # the clip's length
 # or stand-in-length=SECONDS; with stand-in-no-length, none, as mpv says
 # for a raw H.264 stream.
 LENGTH = None if "stand-in-no-length" in opts else float(opts.get("stand-in-length", DURATION))
+# stand-in-length-at-end=SECONDS: at the end of the file, it answers the
+# next request and, in the same write, says that length (a change of the
+# observed "duration") and that the file ended, then quits: the watch takes
+# its answer, and finds the rest only once the app has closed the
+# connection (take_rest).
+LENGTH_AT_END = opts.get("stand-in-length-at-end")
 CODEC = opts.get("stand-in-codec", "flac")   # mpv's name for its sound decoder
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(opts["input-ipc-server"])
@@ -479,7 +488,7 @@ while True:
     if early_eof is not None and started is not None and position() >= early_eof:
         early_eof = None
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
-    if started is not None and position() >= end and gone_until is None:
+    if started is not None and position() >= end and gone_until is None and LENGTH_AT_END is None:
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
         print("End of the list: every file played to its end", flush=True)
         if not QUIT:
@@ -637,6 +646,13 @@ while True:
         plays_held = False   # shown after the stall that plays: plays on from there
         paused_for += time.monotonic() - held_at
         held_at = None
+    if LENGTH_AT_END is not None and started is not None and position() >= end:
+        send(json.dumps(reply).encode() + b"\n"
+             + json.dumps({"event": "property-change", "id": observed.get("duration"), "name": "duration",
+                           "data": float(LENGTH_AT_END)}).encode() + b"\n"
+             + json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+        print("End of the list: every file played to its end", flush=True)
+        sys.exit(0)
     send(json.dumps(reply).encode() + b"\n")
 '''
 
@@ -1250,6 +1266,8 @@ def main():
         cases.update({"listed-half-plays": ([], 30.0, "audio", SOUND_SECONDS, None, half),
                       "listed-half-stop": (["stand-in-stop=1.4"], 30.0, "audio", SOUND_SECONDS, None, half),
                       "listed-half-video": (["stand-in-pictures=25"], 30.0, "video", 2.0, None, 1.0),
+                      "listed-half-said-late": ([f"stand-in-length={half}", f"stand-in-length-at-end={SOUND_SECONDS}"],
+                                                30.0, "audio", SOUND_SECONDS, None, half),
                       "length-over-plays": ([f"stand-in-length={SOUND_SECONDS + 0.2}"], 30.0, "audio",
                                             SOUND_SECONDS),
                       "no-length-plays": (["stand-in-no-length"], 30.0, "audio", SOUND_SECONDS)})
@@ -1379,6 +1397,10 @@ def main():
         r = res["listed-half-video"]
         expect("... and a 2 s video listed at 1 s", not r["passed"] and any(named in p for p in r["problems"]),
                show(r))
+        r = res["listed-half-said-late"]
+        expect(f"... and a file listed at {half:g} s whose player says so at first, and {SOUND_SECONDS:g} s only right "
+               "before it says the file ended and quits", not r["passed"] and any(named in p for p in r["problems"])
+               and r.get("player_duration") == SOUND_SECONDS, show(r))
         for name, what in (("length-over-plays", "says 0.2 s more than the list"),
                            ("no-length-plays", "says no length, as for a raw H.264 stream,")):
             r = res[name]
