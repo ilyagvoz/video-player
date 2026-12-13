@@ -95,13 +95,16 @@ POS_AHEAD_S = 0.6
 # plays the film at 1.0 there, and a machine short of CPU doesn't change
 # that: a starved player or sound server leaves a break, cut out, not
 # slower sound. A player playing slow (mpv's speed below 1, which keeps the
-# pitch, so the film's position by the pitch still reads right) does: at
-# 0.8x it is 0.8. The film's place against the clock (POS_BEHIND_S) can't
-# tell that apart in one hold: 20% slow is 0.3 s behind after 1.5 s, under
-# the 0.35 s, and passed 6 runs in 13. Measured on held sound beside four
-# busy loops, with and without the test's cores taken for 0.3-0.8 s: 0.98
-# to 1.02 (docs/sound-output.md).
-PACE_MIN = 0.9
+# pitch, so the film's position by the pitch still reads right) does: a
+# hold at 0.8x reads 0.79, and 0.86-0.91 when it turns slow 0.3 s into the
+# hold. The film's place against the clock (POS_BEHIND_S) can't tell that
+# apart in one hold: 20% slow is 0.3 s behind after 1.5 s, under the
+# 0.35 s, and passed 6 runs in 13. Beside four busy loops, 465 holds with
+# nothing wrong, or with the test's cores taken for 0.3-1.0 s, read 0.984
+# or more (docs/sound-output.md). There is no upper limit: a starved
+# machine's break can lose some of the film's sound, which reads as fast
+# (up to 1.8), never as slow.
+PACE_MIN = 0.93
 # A hold goes on past HOLD_S till it has this much sound, its breaks cut
 # out, to judge the pace by (a starved machine's break of 0.7 s leaves
 # less in HOLD_S); the windows read must then span PACE_MIN_SPAN_S of it.
