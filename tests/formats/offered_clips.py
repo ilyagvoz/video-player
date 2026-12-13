@@ -43,11 +43,12 @@ NO_SAMPLE = {
 }
 
 # ---- tracker music: XM, S3M, IT, written byte by byte -------------------------
-# One looped sine sample; a note every 8 rows on one channel; 16 rows at speed
-# 6, 125 BPM: 16 * 6 * 2.5 / 125 = 1.92 s. Each ends with a pattern break to
-# no further order, so the song ends rather than loops. (ProTracker .mod is in
-# the main list.)
-ROWS = 16
+# One looped sine sample; a note every 8 rows on one channel; 25 rows at speed
+# 6, 125 BPM: 25 * 6 * 2.5 / 125 = 3 s, as long as the other sound clips
+# (generate_clips.py, SOUND_SECONDS), so they are judged as strictly. Each
+# ends with a pattern break to no further order, so the song ends rather than
+# loops. (ProTracker .mod is in the main list.)
+ROWS = 25
 TRACKER_SECONDS = ROWS * 6 * 2.5 / 125
 NOTES = [0, 2, 4, 5]          # C D E F
 SINE8 = bytes((int(100 * math.sin(2 * math.pi * i / 32)) & 0xFF) for i in range(32))   # signed 8-bit
@@ -304,7 +305,7 @@ def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
     vsrc, asrc, X264, X265, AAC = g.vsrc, g.asrc, g.X264, g.X265, g.AAC
-    midi = next(c["data"] for c in g.CLIPS if c["name"] == "audio_midi")
+    midi, midi_seconds = next((c["data"], c["dur"]) for c in g.CLIPS if c["name"] == "audio_midi")
 
     def v(w=320, h=180, rate=25):
         return vsrc(w, h, rate=rate, dur=1.0)
@@ -497,11 +498,11 @@ def offered(g):
         mpc("off_mpp", "mpp", ""),
         mpc("off_mp_plus", "mp+", "SV8 under SV7's old name: Ubuntu's Musepack tools no longer write SV7"),
         # MIDI under its other names: the app plays the notes with its own synthesizer
-        dict(name="off_midi", dur=1.5, file="off_midi.midi", container="Standard MIDI file, named .midi",
+        dict(name="off_midi", dur=midi_seconds, file="off_midi.midi", container="Standard MIDI file, named .midi",
              ac="MIDI (the app's synthesizer)", data=midi),
-        dict(name="off_kar", dur=1.5, file="off_kar.kar", container="Standard MIDI file, karaoke's .kar",
+        dict(name="off_kar", dur=midi_seconds, file="off_kar.kar", container="Standard MIDI file, karaoke's .kar",
              ac="MIDI (the app's synthesizer)", data=midi),
-        dict(name="off_rmi", dur=1.5, file="off_rmi.rmi", container="RIFF MIDI (RMID)",
+        dict(name="off_rmi", dur=midi_seconds, file="off_rmi.rmi", container="RIFF MIDI (RMID)",
              ac="MIDI (the app's synthesizer)", data=rmi_file(midi)),
         # Tracker music through libopenmpt
         dict(name="off_xm", dur=TRACKER_SECONDS, file="off_xm.xm", container="FastTracker 2 module (.xm)",
@@ -515,7 +516,7 @@ def offered(g):
              args=sound() + ["-c:a", "pcm_s24le", "-write_bext", "1", "-metadata", "description=Take 3",
                          "-metadata", "originator=Field recorder", "-metadata", "origination_date=2026-12-12",
                          "-metadata", "origination_time=10:00:00", "-f", "wav"]),
-        dict(name="off_awb", dur=1.0, file="off_awb.awb", container="AMR-WB (Android voice recordings)", ac="AMR wideband 23.85 kbit/s",
+        dict(name="off_awb", file="off_awb.awb", container="AMR-WB (Android voice recordings)", ac="AMR wideband 23.85 kbit/s",
              data=lambda: g.sample("audio_amrwb.awb"), note="ready-made (samples/README.md): no FFmpeg here encodes AMR-WB"),
         dict(name="off_adx", file="off_adx.adx", container="CRI ADX (game music and voices)", ac="CRI ADX ADPCM",
              args=sound() + ["-c:a", "adpcm_adx", "-f", "adx"]),
