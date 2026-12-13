@@ -195,6 +195,10 @@ class MpvIpc:
         # (LOOK), and each nap's lateness (nap) too.
         self.held = []
         self._seen_empty = None   # the latest time the socket held no answer
+        # When the last read that brought bytes began (None: it may have
+        # left bytes in the socket). Had the answer come by then, the read
+        # would have brought it too: see _command.
+        self._read_at = None
         self.f = None
         self.sock = None
         if IS_WINDOWS:
@@ -239,6 +243,7 @@ class MpvIpc:
                     data = self.sock.recv(65536)
                 else:
                     data = self.f.read(65536)
+                self._read_at = looked if self.sock and len(data) < 65536 else None
                 break
             except socket.timeout:
                 # Nothing came until the look's end, at least: bytes that
@@ -343,6 +348,15 @@ class MpvIpc:
                 msg = json.loads(line)
                 if "event" in msg:
                     self.events.append(msg)
+                    if not self.buf and self._read_at is not None:
+                        # That read brought events only, so the answer had
+                        # not come when it began: as good as a look that
+                        # found nothing. A player that keeps sending events
+                        # while it answers nothing is the player's wait,
+                        # not this script held up (one stuck 1 s that sent
+                        # events all the while was counted as this script
+                        # held 0.96 s, and its clip played again).
+                        self._seen_empty = max(self._seen_empty, self._read_at)
                     continue
                 if msg.get("request_id") == rid:
                     answered = time.monotonic()
@@ -1007,18 +1021,52 @@ MAX_TRIES = 3
 WATCH_JUDGED = ("ended too soon", "played only", "no audio was decoded")
 
 
-def watch_unsure(r, clip):
+def watch_miss(r, clip, min_played):
+    """How far the try fell short, in seconds, for the problem the watch's
+    own hold-ups can explain least (WATCH_JUDGED problems only; None for
+    any other). A hold-up counts as the player stuck, and takes at most
+    its own length off what the watch saw: off the playing time ("ended
+    too soon"), the position seen ("played only"), or onto the stalls
+    (STALL_BUDGET) or the time after the last position (TAIL_SLACK). The
+    sound decoder's answer ("no audio was decoded") is all or nothing: any
+    hold-up can have put it after the end."""
+    limit = clip["duration"] * clip.get("min_played", min_played)
+    worst = 0.0
+    for p in r["problems"]:
+        if not p.startswith(WATCH_JUDGED):
+            return None
+        if p.startswith("ended too soon"):
+            miss = limit - r.get("playing_time", 0.0)
+        elif p.startswith("played only") and "answered nothing for" in p:
+            miss = r.get("stuck", 0.0) - STALL_BUDGET
+        elif p.startswith("played only") and "after the last position" in p:
+            miss = r.get("after_last_position", 0.0) - r.get("left_at_last_position", 0.0) - TAIL_SLACK
+        elif p.startswith("played only"):
+            miss = limit - r["played"]
+        else:
+            miss = 0.0
+        worst = max(worst, miss)
+    return round(worst, 2)
+
+
+def watch_unsure(r, clip, min_played):
     """True when a failure may be this script's own, not the player's: it
-    failed only for WATCH_JUDGED problems, and this script was held up for
-    longer than ANSWER_FLOOR at least once while it watched (MpvIpc.held).
-    Then the time it was held up counts as the player stuck: a player that
-    answered at once and played a 1 s file to its end, read 1.4 s late on
-    2 busy cores with 12 self-tests at once, failed "ended too soon"
-    (0.17 s of playing, once in 60 runs). That wait alone can't show
-    whose it was: a player stuck as long, then stopped short, gives the
-    same answer at the same time."""
-    return (not r["passed"] and not clip.get("control") and bool(r.get("watch_held"))
-            and bool(r["problems"]) and all(p.startswith(WATCH_JUDGED) for p in r["problems"]))
+    failed only for WATCH_JUDGED problems, and this script was held up
+    (MpvIpc.held), in all, for at least as long as the try fell short
+    (watch_miss). Then the time it was held up counts as the player stuck:
+    a player that answered at once and played a 1 s file to its end, read
+    1.4 s late on 2 busy cores with 12 self-tests at once, failed "ended
+    too soon" (0.17 s of playing, once in 60 runs). That wait alone can't
+    show whose it was: a player stuck as long, then stopped short, gives
+    the same answer at the same time. A hold-up shorter than the miss
+    can't explain it: replayed after any hold-up over ANSWER_FLOOR, a
+    player that stopped 0.05 s into a 1 s file on its first run only, its
+    watch held 0.15 s, passed on the second (and, on 2 busy cores, 2 in
+    80 of one stuck 1 s that stopped at 0.4 s on its first run only)."""
+    if r["passed"] or clip.get("control") or not r.get("watch_held") or not r["problems"]:
+        return False
+    miss = watch_miss(r, clip, min_played)
+    return miss is not None and sum(r["watch_held"]) >= miss
 
 
 def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played, hold_watch=()):
@@ -1035,9 +1083,10 @@ def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played, ho
     for n in range(1, MAX_TRIES + 1):
         r = play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played,
                      hold_watch=hold_watch[n - 1] if n <= len(hold_watch) else 0.0)
-        if n == MAX_TRIES or not watch_unsure(r, clip):
+        if n == MAX_TRIES or not watch_unsure(r, clip, min_played):
             break
-        earlier.append({"problems": r["problems"], "watch_held": r["watch_held"]})
+        earlier.append({"problems": r["problems"], "watch_held": r["watch_held"],
+                        "short_by": watch_miss(r, clip, min_played)})
         log = os.path.join(out_dir, "logs", clip["name"] + ".log")
         os.replace(log, os.path.join(out_dir, "logs", f"{clip['name']}-try{n}.log"))
     r["tries"] = n
@@ -1113,7 +1162,8 @@ def add_warnings(r):
     for i, t in enumerate(r.get("earlier_tries") or []):
         r["warnings"].append(
             f"played again: on try {i + 1} this script itself was held up for "
-            f"{max(t['watch_held'] or [0]):.1f} s (a busy machine), so its failure could be this "
+            f"{sum(t['watch_held']):.1f} s in all (a busy machine), at least the "
+            f"{t.get('short_by', 0):.2f} s it fell short by, so its failure could be this "
             f"script's own ({'; '.join(t['problems'])})")
     if r.get("slowest_answer", 0) > SLOW_ANSWER:
         r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "

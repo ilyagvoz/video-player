@@ -47,12 +47,16 @@ same scripts run on the owner's own computers (see "Run it yourself").
    So the watch looks at the socket every 0.05 s, and each look that finds
    nothing shows the answer hadn't come yet; an answer (or the app's quit)
    read more than 0.1 s later than that, or a pause between requests that
-   overran by as much, means the watch itself was held up. A clip that
-   then fails only for when answers were read (too little playing time,
-   too little seen playing, no sound decoder seen) is played again, up to
-   3 tries, and every try is judged by every rule: a player that fails on
-   each try still fails. A clip played again says so in a warning (on
-   Windows, where a read waits for the answer, this isn't measured).
+   overran by as much, means the watch itself was held up (a read that
+   brings only the player's events counts as a look that found nothing:
+   the player's own silence is not the watch held up). A clip that then
+   fails only for when answers were read (too little playing time, too
+   little seen playing, no sound decoder seen), and fell short by no more
+   than the watch was held up in all, is played again, up to 3 tries, and
+   every try is judged by every rule: a player that fails on each try
+   still fails. A clip played again says so in a warning (on Windows,
+   where a read waits for the answer, only late pauses between requests
+   are measured).
 3. **Check.** A file passes when all of these hold:
    - the app played it to the end by itself (exit code 0) and at least 75%
      of its length played. A **video** file must be seen playing that far:

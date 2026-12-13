@@ -164,6 +164,15 @@ and plays on):
   with its request still unanswered, so that try fails (gone on 2 s after
   the last position, with at most 0.75 s left). Must pass, on the second
   try.
+- held 0.3 s on the first try, with stand-in-stop=0.05 and
+  stand-in-stop-once (it stops early on its first run only): that try
+  misses 0.65 s, more than the watch was held up, so the hold-up can't
+  explain it. Must fail, on the first try, not be played again (replayed
+  after any hold-up, it passed on the second).
+- stand-in-stall=1 with stand-in-stop=0.4 and stand-in-chatter (it sends
+  events all the while it answers nothing): the player's own silence is
+  not this script held up. Must fail, with no hold-up near 1 s counted
+  (counted, as 0.96 s, it was played again).
 
 Usage: play_clips_test.py     (exit 0 when every case holds)
 """
@@ -218,6 +227,14 @@ paused_for = 0.0
 # however slow the round trips, before it gets to that stall.
 held_at = None
 end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
+# stand-in-stop-once=PATH: stops early (stand-in-stop) only on the first run,
+# the one that finds no file at PATH; later runs play the whole file.
+if "stand-in-stop-once" in opts:
+    import os
+    if os.path.exists(opts["stand-in-stop-once"]):
+        end = DURATION
+    else:
+        open(opts["stand-in-stop-once"], "w").close()
 stall_no = 0            # stalls so far (stand-in-stall-plays-at)
 # stand-in-hold=AT,SECONDS: once the file reaches AT, its position stands
 # still there for SECONDS while every request is answered at once.
@@ -309,7 +326,14 @@ while True:
         # Playback stands still while the player answers nothing (mpv's
         # core is stuck), so the stall is no playing time.
         took = stalls.pop(0)
-        time.sleep(took)
+        if "stand-in-chatter" in opts:
+            # Sends events all the while it answers nothing.
+            stop_at = time.monotonic() + took
+            while time.monotonic() < stop_at:
+                send(b'{"event": "audio-reconfig"}\n')
+                time.sleep(0.02)
+        else:
+            time.sleep(took)
         plays = "stand-in-stall-plays" in opts or opts.get("stand-in-stall-plays-at") == str(stall_no)
         stall_no += 1
         if started is not None and paused_at is None and not plays:
@@ -494,6 +518,12 @@ def main():
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
             res[name] = play(name, [f"stand-in-hold={at},{secs}"])
+        # Played on their own too: they stop early, as the ones above.
+        res["held-watch-small-flaky-stop"] = play(
+            "held-watch-small-flaky-stop",
+            ["stand-in-stop=0.05", "stand-in-stop-once=" + os.path.join(work, "stopped-once")], 30.0, [0.3])
+        res["chatter-stall-stop"] = play("chatter-stall-stop",
+                                         ["stand-in-stall=1", "stand-in-stop=0.4", "stand-in-chatter"])
         res["held-watch-stall-stop"] = play("held-watch-stall-stop", ["stand-in-stall=1", "stand-in-stop=0.4"],
                                             30.0, [1.3] * play_clips.MAX_TRIES)
         res["frozen-then-playing-stall-stop"] = play("frozen-then-playing-stall-stop", [
@@ -526,6 +556,20 @@ def main():
                "when the check's watch is held up on every try (each try is judged by every rule)",
                not r["passed"] and any("ended too soon" in p for p in r["problems"])
                and r.get("tries") == play_clips.MAX_TRIES, show(r))
+
+        r = res["held-watch-small-flaky-stop"]
+        expect("a player that stops 0.05 s into a 1 s file on its first run only fails, on that run, when "
+               "the watch is held up 0.3 s: a hold-up shorter than the miss can't explain it, so the clip "
+               "is not played again",
+               not r["passed"] and r.get("tries") == 1 and any("ended too soon" in p for p in r["problems"])
+               and sum(r.get("watch_held") or []) >= 0.2, show(r))
+
+        r = res["chatter-stall-stop"]
+        expect("a player stuck 1 s that sends events all the while, then stops 0.4 s in, fails, and its "
+               "silence is not taken for this script held up",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and max([h for t in [r] + (r.get("earlier_tries") or []) for h in t.get("watch_held") or []],
+                       default=0) < 0.6, show(r))
 
         r = res["stall"]
         expect("a player that answers nothing for 11 s, then plays the whole file, passes",
