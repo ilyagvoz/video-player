@@ -9,6 +9,8 @@
 
 #include <mpv/client.h>
 
+#include <algorithm>
+
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -147,6 +149,43 @@ public:
                 m_gone = static_cast<const mpv_event_property *>(event->data)->format == MPV_FORMAT_NONE;
         }
         return m_gone;
+    }
+
+    /// Holds this thread, without reading the player's reports, until mpv
+    /// reports a time later than `than` (the player's place, as it last
+    /// read it) and later than any it had reported when this began. That
+    /// report came while this thread held, so it waits for the player too,
+    /// unread: the player is behind mpv, as on a busy computer. True if mpv
+    /// got there within `ms`.
+    bool untilNewTimeAfter(double than, int ms = 5000)
+    {
+        auto read = [this](double timeout, double *time) {
+            const mpv_event *event = mpv_wait_event(m_client, timeout);
+            if (event->event_id == MPV_EVENT_NONE)
+                return false;
+            if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+                const auto *prop = static_cast<const mpv_event_property *>(event->data);
+                m_gone = prop->format == MPV_FORMAT_NONE;
+                if (prop->format == MPV_FORMAT_DOUBLE)
+                    *time = *static_cast<const double *>(prop->data);
+            }
+            return true;
+        };
+        if (!m_client)
+            return false;
+        double known = than;
+        double time = than;
+        while (read(0, &time))   // what mpv had reported already
+            known = std::max(known, time);
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < ms) {
+            time = known;
+            read(0.05, &time);
+            if (time > known)
+                return true;
+        }
+        return false;
     }
 
 private:

@@ -3200,6 +3200,11 @@ private slots:
         QTest::newRow("Next") << false << false;
         QTest::newRow("picked") << false << true;
         QTest::newRow("Next as the film ended") << true << false;
+        // mpv has told the time on, and the window hasn't read it yet at the
+        // press, as on a busy computer: that report, of the film's time,
+        // comes after the press, and mpv's word that the time is gone after
+        // it (MpvPlayer, PropTimePos: no place kept while a file starts).
+        QTest::newRow("Next, film time unread") << false << false;
     }
 
     void previousRightAfterNextOnASlowDriveGoesBack()
@@ -3234,6 +3239,8 @@ private slots:
             QTest::qWait(200);
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
         }
+        if (QByteArray(QTest::currentDataTag()) == "Next, film time unread")
+            QVERIFY(mpvTime.untilNewTimeAfter(player->position()));
         if (picked)
             m_window->playRow(2);
         else
