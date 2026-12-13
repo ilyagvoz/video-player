@@ -120,11 +120,22 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold \
             -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=mold
 
+      # The compiler cache then keeps only what this build used. It is saved
+      # after each run and restored whole, but its files keep their dates,
+      # so ccache's own clean-up at CCACHE_MAXSIZE threw out first what was
+      # compiled longest ago: the files that never change, which every build
+      # needs. It was over its limit on every run (32-53 clean-ups during
+      # the build), so even a re-run of the same commit compiled 15-18 files
+      # again. ccache dates each file it uses to now, so what this build
+      # didn't use is older than the build, and goes.
       - name: Build
         run: |
           ccache --zero-stats
+          build_start=$(date +%s)
           cmake --build build
           ccache --show-stats
+          ccache --evict-older-than "$(( $(date +%s) - build_start + 30 ))s"
+          ccache --show-stats | grep -i 'cache size' || true
 
       # tst_player, tst_playlist, tst_sizing (the window-size rules),
       # app_quit_clean (the app plays a clip and exits 0), tst_window (the
@@ -165,8 +176,9 @@ jobs:
       # December 2026 they ended 2 min 4 s-3 min 32 s after the job began,
       # 8 s before the stop at the latest: the build (8-62 s, by how many
       # files the compiler cache had) and the tests (100-159 s) both keep the
-      # 4 cores busy, and some runners are about a third slower. Two things
-      # keep the tests short:
+      # 4 cores busy, and some runners are about a third slower. The build
+      # now keeps its compiler cache whole (above). Two things keep the
+      # tests short:
       # - every test of 2 s or more has its CI time as its COST
       #   (vp_test_seconds in tests/CMakeLists.txt), so the long ones start
       #   first. A test with none started after all the others, at the end of

@@ -187,6 +187,13 @@ How the time is kept down, all inside the one job:
 - **ccache**: the compiler cache, saved after every run and restored from the
   newest one. A pull request's caches are visible only to that pull request
   (a run started by hand on its branch doesn't see them); `main`'s to all.
+  After the build it keeps only what that build used (`ccache
+  --evict-older-than`, the build's own length): restored files keep their
+  dates, so ccache's own clean-up at `CCACHE_MAXSIZE` threw out first the
+  files compiled longest ago, the ones that never change. Until 13 December
+  2026 the cache was over its 200 MB on every run (32-53 clean-ups during
+  each build), and even a re-run of the same commit compiled 15-18 files
+  again.
 
 ## Adding to a workflow
 
