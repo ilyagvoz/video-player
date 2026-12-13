@@ -88,7 +88,9 @@ public:
     /// After the monitors change, how long to wait for the system to finish
     /// (it reports a change in several steps, and Windows and macOS move
     /// windows off a removed monitor themselves) before checking that the
-    /// window is still on a screen.
+    /// window is still on a screen. A Fit on its way, from its look for bars
+    /// in the picture to its check (kVerifyDelayMs), goes first: the check
+    /// waits as long again until it is done.
     static constexpr int kScreenSettleMs = 300;
     /// How long after a Fit the video area is compared with the size asked
     /// for (a warning in the log if the window system made another), unless

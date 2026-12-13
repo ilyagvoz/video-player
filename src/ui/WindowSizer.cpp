@@ -256,6 +256,25 @@ void WindowSizer::keepOnScreen()
         m_screensTimer.start();
         return;
     }
+    if (m_fitAfterTrim || m_verifyTimer.isActive()) {
+        // So is a Fit waiting for the look for bars in the picture (the
+        // window may still have the maximised geometry the window system
+        // kept through the look: shrunk here, the Fit took that for the
+        // person's resize, and was dropped), and a Fit after leaving
+        // maximised or full screen until its check (kVerifyDelayMs). That
+        // check fits again with the frame the window has by then, which
+        // may be wider than the one the Fit used (openbox gives the
+        // borders back late, and the frame remembered from when the window
+        // was last normal can be narrower: from another scaling, another
+        // window manager). The window with its real borders then reaches
+        // past the screen. Shrunk here first, it lost the video's shape,
+        // with a thin bar, and the check took that size for the person's,
+        // and kept it. Checked again once the check is done: then only a
+        // monitor change, or the person, can have put the window off the
+        // screens.
+        m_screensTimer.start();
+        return;
+    }
     const sizing::Screens screens = sizing::currentScreens();
     const QMargins margins = marginsForFit();
     // Lost, or now larger than the screen it is on (that screen got

@@ -654,6 +654,17 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     the Fit's wait for them, with other borders than the window had when
     it was last normal, which would leave the window past the screen's
     edges.
+  - Until that check has run, and while a Fit waits for its look for bars,
+    the check after a monitor change waits too (it runs again 0.3 s later).
+    Run first, it took a window that the borders given back had pushed
+    past the screen's edge for one the screen had shrunk under, and made
+    it a few pixels smaller, out of the video's shape (a thin bar), and
+    the check after the Fit took that size for the user's, and kept it:
+    with a frame remembered narrower than openbox's (0,14,0,3 against
+    1,20,1,5), every time. In the look for bars, under load, the window
+    still at its maximised size was shrunk the same way, and the Fit
+    taken for resized by the user, and dropped. A monitor change in that
+    second is handled once the Fit is done.
   - On Linux (X11) at 150 % or 175 %, Qt asks the window manager to resize
     the window in steps of one logical pixel, which are 2 physical pixels
     there, and the window manager cuts any other size down by a pixel: a bar
