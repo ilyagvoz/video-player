@@ -467,6 +467,8 @@ public:
     {
         if (m_released.exchange(true))
             return;
+        if (xcb_connection_has_error(m_own))
+            return;   // no setup to read (said when it was made): the frame never comes back
         const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(m_own)).data->root;
         xcb_get_geometry_reply_t *size = xcb_get_geometry_reply(m_own, xcb_get_geometry(m_own, m_window), nullptr);
         xcb_translate_coordinates_reply_t *place =
