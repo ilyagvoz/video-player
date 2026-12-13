@@ -35,6 +35,7 @@
 #include <QCursor>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -68,6 +69,12 @@
 #include <QAbstractNativeEventFilter>
 #include <QtGui/qguiapplication_platform.h>
 #include <xcb/xcb.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #include <cstdlib>
 #include <cstring>
@@ -416,7 +423,15 @@ private:
 /// frame and geometry as they are by then, in one ConfigureNotify, as a
 /// window manager may send one (Qt reads the frame again on each), and lets
 /// later events through. With `afterStateMs` >= 0 that happens by itself so
-/// many ms after the first change of the window's state.
+/// many ms after the player has heard that the window's state is no longer
+/// maximised. Not from the first notice of its state: on a busy computer
+/// one came while the window was still maximised (after the test had seen
+/// it so, before the Fit), and the frame, given back from that one, came
+/// before the window even left maximised: the Fit had nothing to wait for
+/// (once in 30 runs). A window manager is a program of its own: it sends
+/// the frame from a thread and an X connection of its own, so a player held
+/// up meanwhile (a busy computer drawing a 4K picture in software) doesn't
+/// hold it up too, and finds the frame in once it goes on.
 class LateFrame : public QAbstractNativeEventFilter
 {
 public:
@@ -424,27 +439,51 @@ public:
         : m_window(xcb_window_t(window->winId()))
         , m_afterStateMs(afterStateMs)
     {
-        m_connection = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
-        m_frameExtents = atom("_NET_FRAME_EXTENTS");
-        m_state = atom("_NET_WM_STATE");
+        xcb_connection_t *qt = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        m_frameExtents = atom(qt, "_NET_FRAME_EXTENTS");
+        m_state = atom(qt, "_NET_WM_STATE");
+        m_maximisedVert = atom(qt, "_NET_WM_STATE_MAXIMIZED_VERT");
+        m_maximisedHorz = atom(qt, "_NET_WM_STATE_MAXIMIZED_HORZ");
+        m_own = xcb_connect(nullptr, nullptr);   // DISPLAY, Qt's display
+        if (xcb_connection_has_error(m_own))
+            qWarning("A window manager slow to give the frame back: could not open an X connection of its own");
+        if (afterStateMs >= 0)
+            m_thread = std::thread([this] { releaseInTime(); });
         qGuiApp->installNativeEventFilter(this);
     }
-    ~LateFrame() override { qGuiApp->removeNativeEventFilter(this); }
+    ~LateFrame() override
+    {
+        qGuiApp->removeNativeEventFilter(this);
+        {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_quit = true;
+        }
+        m_wake.notify_all();
+        if (m_thread.joinable())
+            m_thread.join();
+        xcb_disconnect(m_own);
+    }
 
     /// Events held back so far.
     int held() const { return m_held; }
     bool released() const { return m_released; }
 
+    /// From any thread.
     void release()
     {
-        if (m_released)
+        if (m_released.exchange(true))
             return;
-        m_released = true;
-        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(m_connection)).data->root;
-        xcb_get_geometry_reply_t *size =
-            xcb_get_geometry_reply(m_connection, xcb_get_geometry(m_connection, m_window), nullptr);
-        xcb_translate_coordinates_reply_t *place = xcb_translate_coordinates_reply(
-            m_connection, xcb_translate_coordinates(m_connection, m_window, root, 0, 0), nullptr);
+        if (xcb_connection_has_error(m_own))
+            return;   // no setup to read (said when it was made): the frame never comes back
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(m_own)).data->root;
+        xcb_get_geometry_reply_t *size = xcb_get_geometry_reply(m_own, xcb_get_geometry(m_own, m_window), nullptr);
+        xcb_translate_coordinates_reply_t *place =
+            xcb_translate_coordinates_reply(m_own, xcb_translate_coordinates(m_own, m_window, root, 0, 0), nullptr);
+        {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_releasedAt = std::chrono::steady_clock::now();
+            m_gaveBack = size && place ? QRect(place->dst_x, place->dst_y, size->width, size->height) : QRect();
+        }
         if (size && place) {
             // Sent, so in the root window's coordinates (ICCCM 4.1.5).
             xcb_configure_notify_event_t event{};
@@ -456,13 +495,9 @@ public:
             event.width = size->width;
             event.height = size->height;
             event.border_width = size->border_width;
-            xcb_send_event(m_connection, 0, m_window, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
+            xcb_send_event(m_own, 0, m_window, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
                            reinterpret_cast<const char *>(&event));
-            xcb_flush(m_connection);
-            qInfo("A window manager slow to give the frame back: %d events held, now the window at %d,%d %dx%d",
-                  m_held, place->dst_x, place->dst_y, size->width, size->height);
-        } else {
-            qWarning("Could not read the window's geometry to give it back");
+            xcb_flush(m_own);
         }
         free(size);
         free(place);
@@ -470,9 +505,15 @@ public:
 
     bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override
     {
-        if (m_released)
-            return false;
         const auto *event = static_cast<const xcb_generic_event_t *>(message);
+        if (m_released) {
+            // The frame given back reaches the player: say when (on Qt's
+            // thread, as the test's log wants).
+            if ((event->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && !m_reported
+                && reinterpret_cast<const xcb_configure_notify_event_t *>(event)->window == m_window)
+                report();
+            return false;
+        }
         switch (event->response_type & 0x7f) {
         case XCB_CONFIGURE_NOTIFY:
             if (reinterpret_cast<const xcb_configure_notify_event_t *>(event)->window != m_window)
@@ -487,9 +528,13 @@ public:
                 ++m_held;
                 return true;
             }
-            if (change->atom == m_state && m_afterStateMs >= 0 && !m_timing) {
-                m_timing = true;
-                QTimer::singleShot(m_afterStateMs, &m_context, [this] { release(); });
+            if (change->atom == m_state && !maximisedNow()) {
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                if (!m_stateSeen) {
+                    m_stateSeen = true;
+                    m_stateAt = std::chrono::steady_clock::now();
+                    m_wake.notify_all();
+                }
             }
             return false;
         }
@@ -499,24 +544,85 @@ public:
     }
 
 private:
-    xcb_atom_t atom(const char *name) const
+    /// The window's state as the window manager has it now
+    /// (_NET_WM_STATE): maximised either way. Read on the window manager's
+    /// own connection, which nothing holds back; without one, never.
+    bool maximisedNow() const
+    {
+        if (xcb_connection_has_error(m_own))
+            return false;
+        xcb_get_property_reply_t *reply = xcb_get_property_reply(
+            m_own, xcb_get_property(m_own, 0, m_window, m_state, XCB_ATOM_ATOM, 0, 32), nullptr);
+        bool maximised = false;
+        if (reply) {
+            const auto *states = static_cast<const xcb_atom_t *>(xcb_get_property_value(reply));
+            const int count = xcb_get_property_value_length(reply) / int(sizeof(xcb_atom_t));
+            for (int i = 0; i < count; ++i)
+                maximised = maximised || states[i] == m_maximisedVert || states[i] == m_maximisedHorz;
+            free(reply);
+        }
+        return maximised;
+    }
+
+    static xcb_atom_t atom(xcb_connection_t *connection, const char *name)
     {
         xcb_intern_atom_reply_t *reply = xcb_intern_atom_reply(
-            m_connection, xcb_intern_atom(m_connection, 0, uint16_t(strlen(name)), name), nullptr);
+            connection, xcb_intern_atom(connection, 0, uint16_t(strlen(name)), name), nullptr);
         const xcb_atom_t a = reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE);
         free(reply);
         return a;
     }
 
-    xcb_connection_t *m_connection = nullptr;
+    /// The window manager's own thread: the frame goes back `m_afterStateMs`
+    /// after the state, however busy the player is.
+    void releaseInTime()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_wake.wait(lock, [this] { return m_quit || m_stateSeen; });
+        if (m_quit)
+            return;
+        if (m_wake.wait_until(lock, m_stateAt + std::chrono::milliseconds(m_afterStateMs), [this] { return m_quit; }))
+            return;
+        lock.unlock();
+        release();
+    }
+
+    void report()
+    {
+        m_reported = true;
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        const auto ms = [](std::chrono::steady_clock::duration d) {
+            return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
+        };
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_gaveBack.isValid()) {
+            qWarning("Could not read the window's geometry to give it back");
+            return;
+        }
+        qInfo("A window manager slow to give the frame back: %d events held, the window at %d,%d %dx%d given back "
+              "%lld ms after the state was heard, heard %lld ms later",
+              int(m_held), m_gaveBack.x(), m_gaveBack.y(), m_gaveBack.width(), m_gaveBack.height(),
+              m_stateSeen ? ms(m_releasedAt - m_stateAt) : -1LL, ms(now - m_releasedAt));
+    }
+
+    xcb_connection_t *m_own = nullptr;   // the window manager's
     xcb_window_t m_window;
     int m_afterStateMs;
     xcb_atom_t m_frameExtents = XCB_ATOM_NONE;
     xcb_atom_t m_state = XCB_ATOM_NONE;
-    int m_held = 0;
-    bool m_timing = false;
-    bool m_released = false;
-    QObject m_context;   // the timed release goes with this
+    xcb_atom_t m_maximisedVert = XCB_ATOM_NONE;
+    xcb_atom_t m_maximisedHorz = XCB_ATOM_NONE;
+    std::atomic<int> m_held{0};
+    std::atomic<bool> m_released{false};
+    bool m_reported = false;
+    std::mutex m_mutex;                   // guards what follows
+    std::condition_variable m_wake;
+    bool m_stateSeen = false;
+    bool m_quit = false;
+    std::chrono::steady_clock::time_point m_stateAt;
+    std::chrono::steady_clock::time_point m_releasedAt;
+    QRect m_gaveBack;
+    std::thread m_thread;
 };
 #endif
 
@@ -2420,7 +2526,9 @@ private slots:
     // 5). The Fit waits for a normal window's frame, or else uses the one
     // the window had when it was last normal. Here the window manager is
     // that slow every time (LateFrame): its frame comes back while the Fit
-    // waits, or only after it.
+    // waits, or only after it. Either way the Fit waits first (without the
+    // wait, it would size the window by the frame remembered, which here is
+    // the real one: automaticFitWaitsForTheFrameItGetsBack has another).
     void automaticFitWaitsForTheNormalFrame_data()
     {
         QTest::addColumn<int>("afterStateMs");
@@ -2455,8 +2563,9 @@ private slots:
         // Once the window keeps still, its normal frame is the one known.
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         const QMargins normalFrame = frame();
-        STEP(enterState(false));
-        if (frame() == normalFrame)
+        bool ownFrame = false;
+        STEP(maximiseWithItsOwnFrame(normalFrame, &ownFrame));
+        if (!ownFrame)
             VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
         qInfo("Frame: %d,%d,%d,%d normal, %d,%d,%d,%d maximised", normalFrame.left(), normalFrame.top(),
               normalFrame.right(), normalFrame.bottom(), frame().left(), frame().top(), frame().right(),
@@ -2473,6 +2582,8 @@ private slots:
         LateFrame late(m_window.get(), afterStateMs);
         if (afterStateMs < 0)
             connect(m_window->sizer(), &WindowSizer::fitted, &watch, [&late] { late.release(); });
+        int waits = 0;
+        connect(m_window->sizer(), &WindowSizer::waitingForFrame, &watch, [&waits] { ++waits; });
         const auto checkMeasured = [&] {
             for (const QMargins &m : std::as_const(measured)) {
                 QVERIFY2(m == normalFrame,
@@ -2488,6 +2599,9 @@ private slots:
         STEP(checkFittedAutomatically(fitted, 1, {3840, 2160}));
         STEP(checkMeasured());
         QCOMPARE(frame(), normalFrame);
+        // The frame remembered is the real one here: that the Fit waited
+        // for the frame is what shows the wait.
+        QVERIFY2(waits > 0, "the automatic Fit waited for a normal window's frame");
         // And the video area stays as Fit asked (the sizer's own check, a
         // second after the Fit, warns otherwise).
         QTest::qWait(WindowSizer::kSettleCheckMs);
@@ -2498,17 +2612,30 @@ private slots:
     // normal can't stand in for it: that frame is not the one the window
     // manager gives back. Here the window starts maximised with another
     // frame remembered (saved at another scaling, say), so only the frame
-    // that comes back 0.08 s after the state sizes the window right (on a
-    // busy computer it reaches the window 0.09-0.17 s after the state,
-    // inside the wait's 0.2 s).
-    // Without the wait, or with one shorter than that, the Fit sizes the
-    // window by the remembered frame (automaticFitWaitsForTheNormalFrame
-    // passes then: there the remembered frame is the real one).
+    // that comes back sizes the window right: 0.08 s after the state, inside
+    // the wait's 0.2 s, or while the player itself is held up through all of
+    // the wait (a busy computer drawing a 4K picture in software, as on
+    // GitHub's machines once): Qt runs the overdue end of the wait before it
+    // reads the frame that came meanwhile, and the Fit hears that first.
+    // Without the wait, or with one shorter than that, or one that ends
+    // without hearing what came, the Fit sizes the window by the remembered
+    // frame (automaticFitWaitsForTheNormalFrame passes then: there the
+    // remembered frame is the real one).
+    void automaticFitWaitsForTheFrameItGetsBack_data()
+    {
+        QTest::addColumn<int>("afterStateMs");
+        QTest::addColumn<int>("heldUpMs");
+        QTest::newRow("frame back 0.08 s after the state") << 80 << 0;
+        QTest::newRow("frame back while the player is held up past the wait") << -1 << WindowSizer::kFrameWaitMs + 150;
+    }
+
     void automaticFitWaitsForTheFrameItGetsBack()
     {
 #ifndef VP_HAVE_XCB
         VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
 #else
+        QFETCH(int, afterStateMs);
+        QFETCH(int, heldUpMs);
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
@@ -2525,10 +2652,9 @@ private slots:
         STEP(setUserGeometry());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         const QMargins normalFrame = windowFrame();
-        STEP(enterState(false));
-        // (On a busy computer the frame may read as the normal one for a
-        // moment after the size has changed.)
-        if (!QTest::qWaitFor([&] { return windowFrame() != normalFrame; }, 2000))
+        bool ownFrame = false;
+        STEP(maximiseWithItsOwnFrame(normalFrame, &ownFrame));
+        if (!ownFrame)
             VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
         m_window->close();
         cleanupWindow();
@@ -2556,8 +2682,27 @@ private slots:
         QObject watch;
         connect(m_window->sizer(), &WindowSizer::fitted, &watch,
                 [&] { measured << m_window->sizer()->lastFit().frameMargins; });
-        LateFrame late(m_window.get(), 80);
-        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        LateFrame late(m_window.get(), afterStateMs);
+        int waits = 0;
+        connect(m_window->sizer(), &WindowSizer::waitingForFrame, &watch, [&waits] { ++waits; });
+        if (heldUpMs > 0) {
+            // Once the Fit waits, the window manager gives the frame back,
+            // and the player is held up past the wait's end, outside the
+            // event loop (as a long drawing of a picture holds it up): Qt
+            // then has the wait's overdue end and the frame to handle at
+            // once, and runs the timer first.
+            QEventLoop untilWaiting;
+            connect(m_window->sizer(), &WindowSizer::waitingForFrame, &untilWaiting, &QEventLoop::quit);
+            QTimer::singleShot(10000, &untilWaiting, [&untilWaiting] { untilWaiting.exit(1); });
+            m_window->openFiles({alone(QStringLiteral("color_3840x2160.mp4"))});
+            QVERIFY2(untilWaiting.exec() == 0, "the automatic Fit waits for a normal window's frame");
+            QVERIFY(m_window->sizer()->fitWaitsForFrame());
+            late.release();
+            QTest::qSleep(heldUpMs);
+            STEP(waitForPicture(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        } else {
+            STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
@@ -2574,6 +2719,7 @@ private slots:
         STEP(checkFittedAutomatically(fitted, 1, {3840, 2160}));
         STEP(checkMeasured());
         QCOMPARE(windowFrame(), normalFrame);
+        QVERIFY2(waits > 0, "the automatic Fit waited for a normal window's frame");
 #endif
     }
 
@@ -2932,6 +3078,55 @@ private:
         const QRect f = m_window->frameGeometry();
         return QMargins(g.left() - f.left(), g.top() - f.top(), f.right() - g.right(), f.bottom() - g.bottom());
     }
+
+#ifdef VP_HAVE_XCB
+    /// Maximises the window, framed by a window manager (enterState()), and
+    /// waits until it reads as having the frame of a maximised window, as
+    /// the player measures it (windowFrame()): `ownFrame` is then true. It
+    /// is false where the window manager draws a maximised window with the
+    /// frame of a normal one, `normalFrame`; openbox never does (it leaves
+    /// the side and bottom borders off), so under VP_XVFB_WM=openbox that
+    /// fails.
+    /// On a busy computer the window reads as having the normal frame for a
+    /// while: openbox makes the window larger before it gives it the
+    /// maximised frame. And Qt's widget keeps the frame it read when the
+    /// window last moved or was resized, so a read that falls in between
+    /// can keep the normal frame after openbox has changed it, while Qt's
+    /// window, which reads the frame again on each change, has the new one.
+    /// The player then can't tell the two states' frames apart (and has
+    /// nothing to wait for when the window leaves maximised): the window is
+    /// made normal and maximised again.
+    void maximiseWithItsOwnFrame(const QMargins &normalFrame, bool *ownFrame)
+    {
+        *ownFrame = false;
+        const QSize normalSize = m_window->size();
+        for (int attempt = 1;; ++attempt) {
+            STEP(enterState(false));
+            if (QTest::qWaitFor([&] { return windowFrame() != normalFrame; }, 2000)) {
+                *ownFrame = true;
+                return;
+            }
+            const QMargins system = m_window->windowHandle()->frameMargins();
+            if (system == normalFrame) {
+                if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
+                    QFAIL(qPrintable(QStringLiteral("openbox drew the maximised window %1 with the normal frame %2")
+                                         .arg(describe(m_window->geometry()), describeFrame(normalFrame))));
+                return;
+            }
+            QVERIFY2(attempt < 3, qPrintable(QStringLiteral("maximised %1 times, the window read as having the normal "
+                                                            "frame %2, the window system's being %3")
+                                                 .arg(attempt)
+                                                 .arg(describeFrame(normalFrame), describeFrame(system))));
+            qInfo("Maximised, the window reads as having the normal frame %s, and the window system the frame %s: "
+                  "making it normal and maximising it again",
+                  qPrintable(describeFrame(normalFrame)), qPrintable(describeFrame(system)));
+            m_window->showNormal();
+            QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized() && !m_window->sizer()->stateChangePending()
+                                         && m_window->size() == normalSize && windowFrame() == normalFrame,
+                                     5000);
+        }
+    }
+#endif
 
     /// False on a bare virtual display (Xvfb on CI): no window manager, so
     /// nothing draws a frame, and nothing resizes the window for full screen

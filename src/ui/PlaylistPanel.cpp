@@ -120,7 +120,8 @@ QIcon failedIcon()
 /// an unplayable file's dimmed grey) used to turn white once its row was
 /// clicked, so the file that plays no longer stood out (the first-use walk
 /// of 7 December). The file's size, if known, is at the right edge, after a
-/// cloud if the file is in iCloud but not on this Mac (CloudFiles.h).
+/// cloud if the file is in the cloud (iCloud, OneDrive) but not on this
+/// computer (CloudFiles.h).
 class RowColourDelegate : public QStyledItemDelegate
 {
 public:

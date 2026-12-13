@@ -105,17 +105,44 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     m_frameTimer.setSingleShot(true);
     m_frameTimer.setInterval(kFrameWaitMs);
     connect(&m_frameTimer, &QTimer::timeout, this, [this] {
-        // The window manager hasn't given the window a normal window's
-        // frame yet: fit with the one it had when it was last normal, which
-        // is the one it gives back.
         if (!m_fitPending || m_stateUnconfirmed)
             return;
-        qInfo("Fit: the window still has the frame of the state it left after %lld ms; fitting with the frame it "
-              "had when it was last normal",
-              static_cast<long long>(m_waitingSince.elapsed()));
-        m_frameWaitOver = true;
-        applyFit(true);
-        m_frameWaitOver = false;
+        // The wait is over, but the player itself may have been held up
+        // through it (a busy computer drawing a 4K picture): Qt runs a
+        // timer that is overdue before it reads what the window system
+        // sent meanwhile, and that may be the very frame waited for, sent
+        // in time. So the window system's news that is in by now is heard
+        // first: Qt handles it before this queued call (onFrameMaybeBack()).
+        m_frameWaitEnding = true;
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                if (!m_frameWaitEnding)
+                    return;   // the frame came, or the Fit was dropped or asked for again
+                m_frameWaitEnding = false;
+                if (!m_fitPending || m_stateUnconfirmed)
+                    return;
+                if (!isFrameOfStateLeft(measuredMargins())) {
+                    // It came (Qt may take a new frame in without a move or
+                    // a resize of the window, when the window had its new
+                    // geometry already).
+                    m_frameOfStateLeftValid = false;
+                    qInfo("Fit: the window got a normal window's frame after %lld ms",
+                          static_cast<long long>(m_waitingSince.elapsed()));
+                    applyFit(true);
+                    return;
+                }
+                // The window manager hasn't given the window a normal
+                // window's frame: fit with the one it had when it was last
+                // normal, which is the one it gives back.
+                qInfo("Fit: the window still has the frame of the state it left after %lld ms; fitting with the "
+                      "frame it had when it was last normal",
+                      static_cast<long long>(m_waitingSince.elapsed()));
+                m_frameWaitOver = true;
+                applyFit(true);
+                m_frameWaitOver = false;
+            },
+            Qt::QueuedConnection);
     });
 
     // A Fit still waiting for the window system, or its check, was for the
@@ -361,9 +388,10 @@ void WindowSizer::onFrameMaybeBack()
     if (!m_frameOfStateLeftValid || !isNormal() || isFrameOfStateLeft(measuredMargins()))
         return;
     m_frameOfStateLeftValid = false;
-    if (!m_frameTimer.isActive())
+    if (!m_frameTimer.isActive() && !m_frameWaitEnding)
         return;
     m_frameTimer.stop();
+    m_frameWaitEnding = false;
     qInfo("Fit: the window got a normal window's frame after %lld ms", static_cast<long long>(m_waitingSince.elapsed()));
     // Outside this move or resize, as after a state change (confirmState()).
     QTimer::singleShot(0, this, [this] {
@@ -629,6 +657,7 @@ void WindowSizer::fitVideo(bool lookForBars)
     m_fitRetried = false;
     m_verifyTimer.stop();
     m_frameTimer.stop();
+    m_frameWaitEnding = false;
     if (!isNormal() || m_stateUnconfirmed) {
         // The sizes the window system may still put back once the window is
         // normal again: the normal size it had before, and the full-screen
@@ -671,6 +700,7 @@ void WindowSizer::cancelFit(const char *why)
     m_fitAfterTrim = false;
     m_verifyTimer.stop();
     m_frameTimer.stop();
+    m_frameWaitEnding = false;
 }
 
 bool WindowSizer::isSizeFromBeforeFit() const
@@ -905,6 +935,7 @@ void WindowSizer::applyFit(bool afterStateChange)
                   " the frame of the state it left)",
                   m_frameOfStateLeft.left(), m_frameOfStateLeft.top(), m_frameOfStateLeft.right(),
                   m_frameOfStateLeft.bottom());
+            emit waitingForFrame();
         }
         return;
     }
