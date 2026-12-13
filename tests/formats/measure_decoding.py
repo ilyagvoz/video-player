@@ -274,6 +274,124 @@ def play(app, clip_path, extra_opts, seconds):
     return r
 
 
+# --- The screen's refresh rate ------------------------------------------------
+# mpv can't tell it here: the app draws through libmpv's render API
+# (vo=libmpv), which gives mpv no display, so its display-fps stays unknown.
+# This script asks the system for the main screen's rate itself, in a
+# process of its own (--screen-hz), so that a system call that fails, or
+# even crashes, leaves the rate "not known" and the measurement untouched.
+
+def _screen_hz_windows():
+    """The main screen's current rate (EnumDisplaySettingsW)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class DEVMODEW(ctypes.Structure):
+        _fields_ = [("dmDeviceName", wintypes.WCHAR * 32), ("dmSpecVersion", wintypes.WORD),
+                    ("dmDriverVersion", wintypes.WORD), ("dmSize", wintypes.WORD),
+                    ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                    ("dmPositionX", wintypes.LONG), ("dmPositionY", wintypes.LONG),
+                    ("dmDisplayOrientation", wintypes.DWORD), ("dmDisplayFixedOutput", wintypes.DWORD),
+                    ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+                    ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short),
+                    ("dmCollate", ctypes.c_short), ("dmFormName", wintypes.WCHAR * 32),
+                    ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+                    ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD),
+                    ("dmDisplayFlags", wintypes.DWORD), ("dmDisplayFrequency", wintypes.DWORD),
+                    ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+                    ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD),
+                    ("dmReserved1", wintypes.DWORD), ("dmReserved2", wintypes.DWORD),
+                    ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
+
+    dm = DEVMODEW()
+    dm.dmSize = ctypes.sizeof(DEVMODEW)
+    ENUM_CURRENT_SETTINGS = 0xFFFFFFFF   # (DWORD)-1
+    user32 = ctypes.WinDLL("user32")
+    user32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DEVMODEW)]
+    user32.EnumDisplaySettingsW.restype = wintypes.BOOL
+    if not user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
+        return None
+    # 0 and 1 mean "the hardware's default rate": not a number.
+    return float(dm.dmDisplayFrequency) if dm.dmDisplayFrequency > 1 else None
+
+
+def _screen_hz_mac():
+    """The main screen's rate: NSScreen's maximumFramesPerSecond (macOS 12+;
+    120 on a MacBook Pro's ProMotion screen), else CoreGraphics' mode rate
+    (0 on some built-in screens), else system_profiler's "@ 60.00Hz"."""
+    import ctypes
+    import re
+    try:
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc))
+        send_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc))
+        screen = send(objc.objc_getClass(b"NSScreen"), objc.sel_registerName(b"mainScreen"))
+        if screen:
+            fps = send_long(screen, objc.sel_registerName(b"maximumFramesPerSecond"))
+            if fps > 1:
+                return float(fps)
+    except (OSError, AttributeError):
+        pass
+    try:
+        cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        cg.CGDisplayCopyDisplayMode.restype = ctypes.c_void_p
+        cg.CGDisplayCopyDisplayMode.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayModeGetRefreshRate.restype = ctypes.c_double
+        cg.CGDisplayModeGetRefreshRate.argtypes = [ctypes.c_void_p]
+        cg.CGDisplayModeRelease.argtypes = [ctypes.c_void_p]
+        mode = cg.CGDisplayCopyDisplayMode(cg.CGMainDisplayID())
+        if mode:
+            hz = cg.CGDisplayModeGetRefreshRate(mode)
+            cg.CGDisplayModeRelease(mode)
+            if hz > 1:
+                return float(hz)
+    except (OSError, AttributeError):
+        pass
+    out = subprocess.run(["system_profiler", "SPDisplaysDataType"], capture_output=True,
+                         text=True, timeout=30).stdout
+    m = re.search(r"@\s*([0-9]+(?:\.[0-9]+)?)\s*Hz", out)
+    return float(m.group(1)) if m else None
+
+
+def _screen_hz_x11():
+    """The rate of the current mode (marked *) of the first screen, by xrandr."""
+    import re
+    out = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=10).stdout
+    for line in out.splitlines():
+        m = re.search(r"([0-9]+(?:\.[0-9]+)?)\*", line)
+        if m and float(m.group(1)) > 1:
+            return float(m.group(1))
+    return None
+
+
+def screen_hz_here():
+    """The main screen's refresh rate, or None; may raise or crash (see screen_hz)."""
+    if IS_WINDOWS:
+        return _screen_hz_windows()
+    if sys.platform == "darwin":
+        return _screen_hz_mac()
+    return _screen_hz_x11()
+
+
+def screen_hz():
+    """The main screen's refresh rate, asked in a process of its own: None when not known."""
+    try:
+        p = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--screen-hz"],
+                           capture_output=True, text=True, timeout=60)
+        hz = float(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else None
+        return hz if hz and hz > 1 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def describe(decoder):
     if not decoder:
         return "not known"
@@ -310,6 +428,15 @@ def drops_text(r):
 
 
 def main():
+    if sys.argv[1:] == ["--screen-hz"]:
+        # The helper process of screen_hz(): prints the rate, or nothing.
+        try:
+            hz = screen_hz_here()
+        except Exception:   # noqa: BLE001 (not known is an answer)
+            hz = None
+        if hz:
+            print(f"{hz:.2f}")
+        return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--app", required=True)
     ap.add_argument("--work", required=True, help="folder for the clips (kept, reused)")
@@ -327,6 +454,9 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     only = {s for s in args.only.split(",") if s}
     cores = os.cpu_count() or 1
+    # mpv's own display-fps is used where it has one; else the system's.
+    system_hz = screen_hz()
+    print(f"Screen refresh: {f'{system_hz:.2f} Hz' if system_hz else 'not known'} (main screen)")
     rows, failed, skipped = [], False, []
     for clip in CLIPS:
         if only and clip["name"] not in only:
@@ -342,6 +472,8 @@ def main():
             r = play(args.app, path, opts, seconds)
             r.update(clip=clip["label"], run=run_label, seconds=seconds, fps=clip["fps"],
                      size=f"{clip['w']}x{clip['h']}", frames=clip["fps"] * seconds)
+            if not r.get("display_fps") and system_hz:
+                r["display_fps"] = system_hz
             r["path"] = decoding_path(r["decoder"])
             r["cpu_percent"] = (100.0 * r["cpu"] / r["wall"]) if r["cpu"] is not None and r["wall"] else None
             # The position is read every half second or so, so the last
@@ -361,8 +493,8 @@ def main():
                 print("    | " + ln)
 
     screens = sorted({round(r["display_fps"]) for r in rows if r.get("display_fps")})
-    screen = (" and ".join(f"{s} Hz" for s in screens) + ", as the player saw it") if screens \
-        else "not known (the player couldn't tell)"
+    screen = (" and ".join(f"{s} Hz" for s in screens) + " (the main screen)") if screens \
+        else "not known (neither the player nor the system could tell)"
     lines = [f"### 4K decoding and heavy video: {args.label}", "",
              f"{cores} processor cores; 100% = one core busy all the time. "
              f"Screen refresh: {screen}.", "",

@@ -85,6 +85,7 @@ def main():
         md = importlib.util.module_from_spec(spec)
         sys.path.insert(0, HERE)
         spec.loader.exec_module(md)
+        md._real_screen_hz = md.screen_hz
 
         calls = []
 
@@ -100,8 +101,9 @@ def main():
                     "pixel_format": None, "problems": [], "app_said": []}
             return play
 
-        def run_main(make, played, **kw):
+        def run_main(make, played, system_hz=None, **kw):
             md.make_clip = make
+            md.screen_hz = lambda: system_hz
             md.play = stand_in_play(played, **kw)
             del calls[:]
             out = os.path.join(work, "main-out")
@@ -176,7 +178,7 @@ def main():
                "| 3 of 600 (0.5%) |" in report and "| 650 of 1200 (54.2%) |" in report
                and "| 0 of 480 (0.0%) |" in report, report)
         expect("report: the screen's refresh rate, and the 120 fps clip's frames no player can show",
-               "Screen refresh: 60 Hz, as the player saw it." in report
+               "Screen refresh: 60 Hz (the main screen)." in report
                and "about 720 of its 1200 frames can't be shown in any player" not in report
                and "1080p 120 fps H.264 (app settings): 120 frames a second on a 60 Hz screen, "
                    "so about 600 of its 1200 frames can't be shown in any player" in report
@@ -197,6 +199,100 @@ def main():
                md.decoding_path(None) == "not known" and md.decoding_path("no") == "software"
                and md.decoding_path("hardware (vaapi-copy)").endswith("copied back to memory")
                and md.decoding_path("nvdec") == "hardware, straight to drawing", "")
+
+        # mpv doesn't know the screen (the app's render API gives it none):
+        # the system's rate stands in, 60 Hz here, 120 on a ProMotion Mac.
+        rc, summary = run_main(both, to_end, system_hz=60.0)
+        expect("mpv doesn't know the screen, the system says 60 Hz: used",
+               "Screen refresh: 60 Hz (the main screen)." in run_main.report
+               and "of 1200 frames dropped on a 60 Hz screen" in summary
+               and "so about 600 of its 1200 frames can't be shown" in run_main.report,
+               run_main.report + summary)
+        rc, summary = run_main(both, to_end, system_hz=120.0)
+        expect("a 120 Hz screen: no frames called unshowable, no screen named in the summary",
+               "Screen refresh: 120 Hz (the main screen)." in run_main.report
+               and "can't be shown in any player" not in run_main.report
+               and "Hz screen" not in summary, run_main.report + summary)
+        rc, summary = run_main(both, to_end, system_hz=120.0, display_fps=60.0)
+        expect("mpv's own rate wins over the system's",
+               "Screen refresh: 60 Hz (the main screen)." in run_main.report, run_main.report)
+
+        # The system's rate is asked in a process of its own: one that
+        # crashes leaves it not known, and the run goes on.
+        crash = os.path.join(work, "crash.py")
+        with open(crash, "w") as f:
+            f.write("import os\nos.abort()\n")
+        real_file = md.__file__
+        md.__file__ = crash
+        try:
+            hz = md._real_screen_hz()
+        finally:
+            md.__file__ = real_file
+        expect("screen rate: a helper that crashes gives not known", hz is None, repr(hz))
+        p = subprocess.run([sys.executable, "-I", TOOL, "--screen-hz"], capture_output=True,
+                           text=True, timeout=60)
+        out = p.stdout.strip()
+        expect("screen rate: --screen-hz prints a rate or nothing, and exits 0",
+               p.returncode == 0 and (out == "" or float(out) > 1) and "Traceback" not in p.stderr,
+               "exit %s\n%s\n%s" % (p.returncode, p.stdout, p.stderr))
+
+        # xrandr's current mode (marked *): 143.91 Hz here; Xvfb's 0.00 is not known.
+        if os.name != "nt":
+            fake_bin = os.path.join(work, "bin")
+            os.makedirs(fake_bin)
+            xr = os.path.join(fake_bin, "xrandr")
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = fake_bin + os.pathsep + old_path
+            try:
+                for listing, want in (("   2560x1440     59.95    143.91*+\n   1920x1080     60.00\n", 143.91),
+                                      ("   1920x1080      0.00*\n", None)):
+                    with open(xr, "w") as f:
+                        f.write("#!/bin/sh\nprintf 'Screen 0: current 2560 x 1440\\n%s'\n" % listing.replace("\n", "\\n"))
+                    os.chmod(xr, 0o755)
+                    got = md._screen_hz_x11()
+                    expect("screen rate from xrandr: %s" % want, got == want, repr(got))
+            finally:
+                os.environ["PATH"] = old_path
+
+        # Windows: DEVMODEW as Windows lays it out (220 bytes, the rate at
+        # byte 184), with Windows' type sizes stood in, and user32 stood in.
+        if os.name != "nt":
+            import ctypes
+            import ctypes.wintypes as wt
+            saved = {k: getattr(wt, k) for k in ("WCHAR", "WORD", "DWORD", "LONG")}
+            saved_windll = getattr(ctypes, "WinDLL", None)
+            seen = {}
+
+            class FakeEnum:
+                argtypes = restype = None
+
+                def __call__(self, name, mode, pdm):
+                    dm = pdm._obj
+                    t = type(dm)
+                    seen.update(size=ctypes.sizeof(t), dmSize=dm.dmSize, mode=mode,
+                                at=(t.dmSize.offset, t.dmBitsPerPel.offset, t.dmDisplayFrequency.offset))
+                    dm.dmDisplayFrequency = 144
+                    return 1
+
+            class FakeUser32:
+                def __init__(self, name):
+                    self.EnumDisplaySettingsW = FakeEnum()
+
+            wt.WCHAR, wt.WORD, wt.DWORD, wt.LONG = ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32, ctypes.c_int32
+            ctypes.WinDLL = FakeUser32
+            try:
+                hz = md._screen_hz_windows()
+            finally:
+                for k, v in saved.items():
+                    setattr(wt, k, v)
+                if saved_windll is None:
+                    del ctypes.WinDLL
+                else:
+                    ctypes.WinDLL = saved_windll
+            expect("screen rate on Windows: DEVMODEW laid out as Windows does, current settings asked",
+                   hz == 144.0 and seen.get("size") == 220 and seen.get("dmSize") == 220
+                   and seen.get("at") == (68, 168, 184) and seen.get("mode") == 0xFFFFFFFF,
+                   repr((hz, seen)))
 
         # A heavy clip the app stopped early fails the run; the others still pass.
         stops = lambda path, seconds: 4.0 if "1080p120" in path else float(seconds)

@@ -424,7 +424,8 @@ clips with the app's settings and with `hwdec=no`, and reports the decoder,
 the processor time and the dropped frames of each; then 4K 60 fps HEVC
 10-bit and 1080p 120 fps H.264 clips, once each with the app's settings,
 with their dropped frames out of their frames, the decoding path (copied
-back to memory for `-copy` decoders) and mpv's `display-fps`. The format
+back to memory for `-copy` decoders) and the main screen's refresh rate
+(asked of the system: mpv's `display-fps` is unknown with `vo=libmpv`). The format
 test's table shows each clip's decoder too.
 
 `VP_MPV_LOG=v` shows mpv's choice ("Using hardware decoding (...)" or
