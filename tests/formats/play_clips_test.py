@@ -155,6 +155,30 @@ as the app's --mpv-option, make it misbehave:
   mpv's real cover songs on a busy machine showed the picture up to
   0.23 s, and an early stop passed with it.) Played on its own after the
   batch, as the plain 0.4 s stop is.
+- stand-in-quit=SECONDS: after it says the file ended, it goes on for that
+  long answering every request at once, with no file loaded ("property
+  unavailable"), then quits: as mpv does, idle, while the app saves its
+  settings to a disk busy with other writes, before it closes its player.
+  With stand-in-stop=0.4 and 0.8 s: must fail. The playing time ends at
+  the player's first answer after it said the file ended (counted to the
+  quit, it came to 1.2 s and passed, as a real player planted to stop
+  0.4 s into a song did with each sync to disk made 0.3 s slow, on 49 of 54
+  songs). Played on its own after the batch, as the plain 0.4 s stop is.
+  With 1.2 s after the whole file: must pass.
+- stand-in-end-drain=SECONDS: mpv's own order at the end of a file whose
+  last sound is still queued: once that much of the file is left, it says
+  the file ended, plays the rest out answering nothing, then answers that
+  the file is gone (stand-in-drain above answers first and says the file
+  ended last). With 0.75 s: must pass; also with stand-in-quit=1.2 (the
+  quit is no playing time, and no tail: going on 1.95 s after its last
+  position, with 0.76 s of the file left, it failed while the quit
+  counted); and with stand-in-quit=3 and stand-in-quit-answer-delay=1,
+  each answer in the quit 1 s late: once the file has ended, a slow
+  answer holds up no playing, so it doesn't count against the stall
+  budget.
+- stand-in-early-eof=AT: says once, at AT, that the file ended, then plays
+  on to the end. With 0.2 s: must pass, as the positions after it show
+  that it played on.
 
 - stand-in-pictures=RATE: a video, like the DVD clip (VTS_01_1.VOB): its
   position moves on in steps of 1/RATE s, as mpv's does with each picture
@@ -249,6 +273,14 @@ hold_from = None        # when the position first stood still at hold[0]
 # stand-in-pictures=RATE: a video whose position moves on a picture at a time.
 PICTURES = float(opts.get("stand-in-pictures", 0))
 observed = set()        # property names the client observes
+# stand-in-quit=SECONDS: after it says the file ended, it answers every
+# request at once for that long, with no file loaded, then quits.
+QUIT = float(opts.get("stand-in-quit", 0))
+gone_until = None       # once the file has ended: when it quits
+# stand-in-quit-answer-delay=SECONDS: meanwhile each answer comes that late.
+QUIT_DELAY = float(opts.get("stand-in-quit-answer-delay", 0))
+# stand-in-early-eof=AT: says once, at AT, that the file ended, and plays on.
+early_eof = float(opts["stand-in-early-eof"]) if "stand-in-early-eof" in opts else None
 pushed = None           # the last time-pos sent of itself
 
 
@@ -299,10 +331,17 @@ while True:
         # As mpv does with an observed property: each new value, unasked.
         pushed = shown()
         send(json.dumps({"event": "property-change", "id": 1, "name": "time-pos", "data": pushed}).encode() + b"\n")
-    if started is not None and position() >= end:
+    if gone_until is not None and time.monotonic() >= gone_until:
+        sys.exit(0)
+    if early_eof is not None and started is not None and position() >= early_eof:
+        early_eof = None
+        send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+    if started is not None and position() >= end and gone_until is None:
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
         print("End of the list: every file played to its end", flush=True)
-        sys.exit(0)
+        if not QUIT:
+            sys.exit(0)
+        gone_until = time.monotonic() + QUIT   # the app saves its settings first
     if b"\n" not in buf:
         data = None
         if conn is not None:
@@ -325,6 +364,25 @@ while True:
     req = json.loads(line)
     if "stand-in-hang" in opts:
         time.sleep(3600)
+    if gone_until is not None:
+        # The file has ended: mpv, idle, answers at once, with no file.
+        time.sleep(QUIT_DELAY)
+        send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"
+                         if req["command"][0] == "get_property" else "success"}).encode() + b"\n")
+        continue
+    if "stand-in-end-drain" in opts and started is not None and decoder_read \
+            and position() >= DURATION - float(opts["stand-in-end-drain"]):
+        # mpv's own order at the end of a file whose last sound is still
+        # queued: it says the file ended, plays that sound out answering
+        # nothing, then answers that the file is gone.
+        send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+        print("End of the list: every file played to its end", flush=True)
+        time.sleep(max(0.0, end - position()))
+        send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"}).encode() + b"\n")
+        if not QUIT:
+            sys.exit(0)
+        gone_until = time.monotonic() + QUIT
+        continue
     if "stand-in-drain" in opts and started is not None and decoder_read \
             and position() >= DURATION - float(opts["stand-in-drain"]):
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
@@ -460,6 +518,7 @@ def main():
                     f"slowest answer {r.get('slowest_answer')}, stuck {r.get('stuck')} "
                     f"(before playing {r.get('stuck_before_playing')}), "
                     f"waits {r.get('long_waits')}, playing time {r.get('playing_time')} "
+                    f"(the quit after the end not in it: {r.get('quit_after_end')} s) "
                     f"(less {r.get('frozen')} s standing still, {r.get('held')} s fallen behind), {r.get('after_last_position')} s after "
                     f"the last position, {r.get('left_at_last_position')} s of the file left there")
 
@@ -531,6 +590,12 @@ def main():
                  "early-2.3s-stall-gone": (["stand-in-stall=0,0,0,2.3", "stand-in-stall-gone"], 30.0),
                  "hold-plays": (["stand-in-hold=0.2,0.5", "stand-in-hold-plays"], 30.0),
                  "end-hold-plays": (["stand-in-hold=0.5,0.6", "stand-in-hold-plays"], 30.0),
+                 "end-drain-answered": (["stand-in-end-drain=0.75"], 30.0),
+                 "end-drain-slow-quit": (["stand-in-end-drain=0.75", "stand-in-quit=1.2"], 30.0),
+                 "plays-slow-quit": (["stand-in-quit=1.2"], 30.0),
+                 "end-drain-slow-answers-quit": (["stand-in-end-drain=0.75", "stand-in-quit=3",
+                                                  "stand-in-quit-answer-delay=1"], 30.0),
+                 "early-eof-plays": (["stand-in-early-eof=0.2"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
@@ -551,6 +616,7 @@ def main():
         res["stop"] = play("stop", ["stand-in-stop=0.4"])
         res["slow-first-answer-stop"] = play("slow-first-answer-stop", ["stand-in-stall=1", "stand-in-stop=0.4"])
         res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
+        res["stop-slow-quit"] = play("stop-slow-quit", ["stand-in-stop=0.4", "stand-in-quit=0.8"])
         # Stood still while answering, then said the file ended: their
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
@@ -763,6 +829,39 @@ def main():
             expect(f"a video that stops after its picture at 0.67 s of 1 s and says it ended, {what}, "
                    "fails: no position past the bar ever came",
                    any("played only" in p for p in played_problems(r)) and r["played"] < 0.75, show(r))
+
+        r = res["end-drain-answered"]
+        expect("a player that says the file ended, then plays out the last 0.75 s answering nothing, then "
+               "answers that the file is gone, and quits, passes (mpv's own order at the end of a file)",
+               r["passed"] and r["played"] < 0.75 and r.get("quit_after_end") is not None, show(r))
+
+        r = res["end-drain-slow-quit"]
+        expect("... also when the app then takes 1.2 s to quit while its player answers with no file "
+               "(it saves its settings to a busy disk first): the quit is no playing time, and no tail",
+               r["passed"] and r["played"] < 0.75 and r.get("quit_after_end", 0) >= 1.0
+               and r.get("after_last_position", 9) < 1.0, show(r))
+
+        r = res["plays-slow-quit"]
+        expect("a player that plays the whole file, in an app that then takes 1.2 s to quit, passes",
+               r["passed"] and r.get("quit_after_end", 0) >= 1.0, show(r))
+
+        r = res["end-drain-slow-answers-quit"]
+        expect("... and when its player answers 1 s late, again and again, through a 3 s quit: once the "
+               "file has ended, a slow answer holds up no playing, so it doesn't count against the "
+               "stall budget",
+               r["passed"] and r.get("stuck", 9) < 1.0 and r.get("quit_after_end", 0) >= 2.5, show(r))
+
+        r = res["early-eof-plays"]
+        expect("a player that says the file ended 0.2 s into it, then plays on to the end and quits, passes: "
+               "the positions after it show that it played on",
+               r["passed"] and r.get("quit_after_end") is None and r.get("playing_time", 0) >= 0.9, show(r))
+
+        r = res["stop-slow-quit"]
+        expect("a player that stops after 0.4 s of a 1 s file and says it ended, in an app that then takes "
+               "0.8 s to quit while its player answers with no file, fails: the playing time ends at the "
+               "player's first answer after the end, not at the quit (to the quit, it passed)",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("quit_after_end", 0) >= 0.7, show(r))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",
