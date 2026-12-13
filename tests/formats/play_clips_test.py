@@ -152,6 +152,16 @@ as the app's --mpv-option, make it misbehave:
   mpv's real cover songs on a busy machine showed the picture up to
   0.23 s, and an early stop passed with it.) Played on its own after the
   batch, as the plain 0.4 s stop is.
+  The stand-in sends the event with its first answer once the picture is
+  over; mpv's event waits in the socket until the watch asks again. With
+  the watch itself held up 0.5 s right after the first position (a busy
+  machine; the test holds it), the event is read that late, while the
+  sound has played since. With 0.05 s of picture (a song without a cover,
+  whose sound starts at once) or 0.2 s, and stand-in-lag=0.3 (never seen
+  past 0.7 s of the file, so judged by its playing time, as TTA and FLAC
+  files were), a player that plays the whole file must pass. (Timed by
+  when the event was read, the sound played meanwhile didn't count, and
+  both failed "ended too soon".)
 
 With none, it plays the file and must pass.
 
@@ -164,12 +174,15 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import play_clips  # noqa: E402
 
 FAILURES = []
+# How long the watch is held up in the held-watch cases (see main).
+WATCH_HOLD = 0.5
 
 STAND_IN = r'''
 import json, socket, sys, time
@@ -403,6 +416,27 @@ def main():
             play_clips.add_warnings(r)
             return r
 
+        class HeldWatch(play_clips.MpvIpc):
+            """The watch, held up WATCH_HOLD s right before its first
+            request after the first position it reads."""
+            def command(self, *args):
+                if getattr(self, "hold_next", False):
+                    self.hold_next = False
+                    time.sleep(WATCH_HOLD)
+                msg = super().command(*args)
+                if not getattr(self, "held", False) and list(args[:2]) == ["get_property", "time-pos"] \
+                        and isinstance(msg.get("data"), (int, float)):
+                    self.held = self.hold_next = True
+                return msg
+
+        def play_held(name, options):
+            plain = play_clips.MpvIpc
+            play_clips.MpvIpc = HeldWatch
+            try:
+                return play(name, options)
+            finally:
+                play_clips.MpvIpc = plain
+
         def show(r):
             return (f"passed {r['passed']}, problems {r['problems']}, warnings {r['warnings']}, "
                     f"played {r['played']:.2f}, exit {r['exit_code']}, {r['seconds']} s, "
@@ -492,6 +526,11 @@ def main():
             res[name] = play(name, [f"stand-in-hold={at},{secs}"])
         res["frozen-then-playing-stall-stop"] = play("frozen-then-playing-stall-stop", [
             "stand-in-stall=0,1.5,0.4", "stand-in-stall-plays-at=2", "stand-in-stop=0.45"])
+        # The watch itself held up 0.5 s right after the first position, as
+        # a busy machine can: one at a time, after the batch, since the
+        # hold is in this process's watch (play_clips.MpvIpc).
+        for name, picture in (("held-watch-restart-plays", 0.05), ("held-watch-picture-plays", 0.2)):
+            res[name] = play_held(name, [f"stand-in-picture={picture}", "stand-in-lag=0.3"])
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
@@ -564,6 +603,14 @@ def main():
                "the sound starts, not at the picture's position 0",
                not r["passed"] and any("ended too soon" in p for p in r["problems"])
                and r.get("started_after_first_position", 0) >= 0.3, show(r))
+
+        for name, what in (("held-watch-restart-plays", "a song without a cover (sound from 0.05 s)"),
+                           ("held-watch-picture-plays", "a song with its cover (sound from 0.2 s)")):
+            r = res[name]
+            expect(f"{what}, played whole and never seen past 0.7 s, while the watch is held up 0.5 s "
+                   "right after the first position, passes: the sound played while its playback-restart "
+                   "waited unread",
+                   r["passed"] and r["played"] < 0.75, show(r))
 
         r = res["slow-open-lag"]
         expect("a player that answers nothing for 3 s before any position, then plays the whole "

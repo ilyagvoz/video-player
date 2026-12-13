@@ -53,7 +53,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
      event, its "playback has started": a song with its album cover inside
      shows position 0 with the picture, and its sound starts up to 0.23 s
      later on a busy machine, so a player that stopped at 0.4 s of a 1 s
-     song with its cover passed 22 times in 54 with that time counted).
+     song with its cover passed 22 times in 54 with that time counted;
+     the event is timed by the earliest it can have come, not by when the
+     check read it, which a busy machine can hold up while the sound plays).
      A later answer slower than 0.1 s is taken
      out of the playing time too, as far as the next position seen doesn't
      show that the file moved on across it: a player that answered once,

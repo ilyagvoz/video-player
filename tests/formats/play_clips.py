@@ -162,10 +162,15 @@ class MpvIpc:
         self.path = path
         self.alive = alive    # the app still runs (None: assume it does)
         self.buf = b""
+        # Where each read's bytes end in `buf`, and the earliest they can
+        # have come: when the read before it returned (what had come by
+        # then, it would have taken). See _line.
+        self.marks = []
+        self.last_read = time.monotonic()   # when the last read returned
         self.next_id = 1
         self.events = []
         self.closed = False   # the app's end of the connection is gone
-        self.restarted = None # when mpv's first playback-restart event was read
+        self.restarted = None # the earliest mpv's first playback-restart event can have come
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
@@ -232,6 +237,28 @@ class MpvIpc:
             raise IpcError("connection closed")
         return data
 
+    def _fill(self, wait=True):
+        """Read what the app sent next into `buf`, noting when it can have
+        come, at the earliest (see _line)."""
+        earliest = self.last_read
+        data = self._recv(wait)
+        self.last_read = time.monotonic()
+        self.buf += data
+        self.marks.append((len(self.buf), earliest))
+
+    def _line(self):
+        """The first line in `buf`, taken out, and the earliest it can have
+        come: when the read before the one that brought its first bytes
+        returned. Lines are read only inside a request, and wait in the
+        socket, or in `buf` after a reply, until then: had this script been
+        held up (a busy machine), the time a line was taken says nothing of
+        when it came."""
+        line, self.buf = self.buf.split(b"\n", 1)
+        used = len(line) + 1
+        earliest = self.marks[0][1] if self.marks else self.last_read
+        self.marks = [(end - used, e) for end, e in self.marks if end > used]
+        return line, earliest
+
     def take_rest(self):
         """Once the app has closed the connection: keep the events it had
         already sent. They can sit unread in two places: after a reply in
@@ -245,7 +272,7 @@ class MpvIpc:
                 if self.sock:
                     self.sock.settimeout(1.0)
                 for _ in range(64):
-                    self.buf += self._recv(wait=False)
+                    self._fill(wait=False)
             except (IpcError, OSError):
                 pass
         for line in self.buf.split(b"\n"):
@@ -256,6 +283,7 @@ class MpvIpc:
             if isinstance(msg, dict) and "event" in msg:
                 self.events.append(msg)
         self.buf = b""
+        self.marks = []
 
     def _waited(self, seconds, answered=True):
         """Count one wait for an answer: an answered one, or the one in
@@ -287,14 +315,14 @@ class MpvIpc:
             self._send((json.dumps({"command": list(args), "request_id": rid}) + "\n").encode())
             while True:
                 while b"\n" not in self.buf:
-                    self.buf += self._recv()
-                line, self.buf = self.buf.split(b"\n", 1)
+                    self._fill()
+                line, came = self._line()
                 if not line.strip():
                     continue
                 msg = json.loads(line)
                 if "event" in msg:
                     if msg["event"] == "playback-restart" and self.restarted is None:
-                        self.restarted = time.monotonic()   # see playback_start
+                        self.restarted = came   # see playback_start
                     self.events.append(msg)
                     continue
                 if msg.get("request_id") == rid:
@@ -437,8 +465,8 @@ def ipc_path_for(name):
 def playback_start(first_pos, positions, restarted):
     """Where the playing time of an audio-only file starts: (when, the
     position then). At the first position seen (`first_pos`), or, if mpv's
-    first playback-restart event (its "playback has started") was read
-    later (`restarted`), there, at the position last read by then.
+    first playback-restart event (its "playback has started") came later
+    (`restarted`, the earliest it can have come), there.
 
     A song with its album cover inside has a video track, the picture: mpv
     gives the position 0 as soon as it shows the picture, and starts the
@@ -452,6 +480,19 @@ def playback_start(first_pos, positions, restarted):
     requests), so the playing time stays as it was there. With no
     playback-restart read while the app ran, as from a stand-in, the start
     stays at the first position.
+
+    The event is read only inside a request: it waits in the socket until
+    then, while the sound plays. Timed by when it was read, the start moved
+    on by any time this script was held up just then (a busy machine), and
+    that playing didn't count: with the watch held 0.5 s right after the
+    first position, 8 plays in 54 of six real audio samples failed "ended
+    too soon" (none with the start at the first position). So the event is
+    timed by the earliest it can have come (MpvIpc._line): when the read
+    of the socket before the one that brought it returned. Read on time,
+    that is within one round of requests of when it came; held up across
+    it, the start can come as early as the first position, as before the
+    event was looked at, and a song's cover picture then counts as playing.
+    The position there is the last one read by then.
     """
     if restarted is None or restarted <= first_pos[0]:
         return first_pos
