@@ -76,6 +76,8 @@ DWORD WINAPI readThrough(void *arg)
 {
     const std::unique_ptr<std::shared_ptr<Fetch>> owner(static_cast<std::shared_ptr<Fetch> *>(arg));
     Fetch &fetch = **owner;
+    if (fetch.stop)
+        return 0;   // let go before it began
     const HANDLE file = CreateFileW(fetch.name.c_str(), GENERIC_READ,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -114,6 +116,21 @@ DWORD WINAPI readThrough(void *arg)
     return 0;
 }
 
+/// Ends the reading thread `arg` (its handle), on a thread of its own so the
+/// window never waits: cancels its read until it has ended. One cancel
+/// alone can miss: CancelSynchronousIo() ends only a read already waiting,
+/// and the thread may be between its look at `stop` and its next read.
+DWORD WINAPI cancelUntilEnded(void *arg)
+{
+    const HANDLE reader = static_cast<HANDLE>(arg);
+    while (WaitForSingleObject(reader, 0) == WAIT_TIMEOUT) {
+        CancelSynchronousIo(reader);
+        WaitForSingleObject(reader, 50);
+    }
+    CloseHandle(reader);
+    return 0;
+}
+
 } // namespace
 
 struct Download::Native
@@ -124,9 +141,12 @@ struct Download::Native
     ~Native()
     {
         fetch->stop = true;
-        if (thread) {
-            // Ends the read that waits for the cloud: Windows tells OneDrive
-            // to stop. The thread ends by itself, and keeps what it shares.
+        if (!thread)
+            return;
+        // Ends the read that waits for the cloud: Windows tells OneDrive to
+        // stop. The reading thread keeps what it shares until it ends.
+        if (WaitForSingleObject(thread, 0) == WAIT_OBJECT_0
+            || !QueueUserWorkItem(&cancelUntilEnded, thread, WT_EXECUTELONGFUNCTION)) {
             CancelSynchronousIo(thread);
             CloseHandle(thread);
         }
