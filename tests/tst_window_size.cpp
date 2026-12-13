@@ -3148,8 +3148,32 @@ private slots:
     void fitUsesTheFrameItGetsBackWhenItComes_data()
     {
         QTest::addColumn<bool>("inTheWait");
-        QTest::newRow("frame back while the Fit waits") << true;
-        QTest::newRow("frame back only after the Fit, other than the one remembered") << false;
+        // How the frame remembered differs from the one the window manager
+        // gives back.
+        QTest::addColumn<QMargins>("rememberedMore");
+        // The Fit button rather than the automatic Fit: it looks for bars
+        // in the picture first, while the window leaves maximised.
+        QTest::addColumn<bool>("button");
+        QTest::newRow("frame back while the Fit waits") << true << QMargins(2, 6, 2, 2) << false;
+        QTest::newRow("frame back only after the Fit, other than the one remembered")
+            << false << QMargins(2, 6, 2, 2) << false;
+        // Remembered narrower than the one given back: the window fitted by
+        // it reaches past the screen once the borders come back, and the
+        // player's own check of the window against the screen
+        // (kScreenSettleMs) ran first and shrank it a little, out of the
+        // video's shape; the check after the Fit then took that resize for
+        // the person's, and kept it, with a thin bar.
+        QTest::newRow("frame back only after the Fit, narrower than the one remembered")
+            << false << QMargins(-1, -6, -1, -2) << false;
+        // The same by the Fit button. Through its look for bars the
+        // stand-in window manager keeps the window at its maximised size,
+        // and the player's check against the screen once shrank that too,
+        // under load: the Fit took it for the person's resize, and was
+        // dropped.
+        QTest::newRow("Fit button, frame back only after the Fit, narrower than the one remembered")
+            << false << QMargins(-1, -6, -1, -2) << true;
+        QTest::newRow("Fit button, frame back only after the Fit, other than the one remembered")
+            << false << QMargins(2, 6, 2, 2) << true;
     }
 
     void fitUsesTheFrameItGetsBackWhenItComes()
@@ -3158,13 +3182,15 @@ private slots:
         VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
 #else
         QFETCH(bool, inTheWait);
+        QFETCH(QMargins, rememberedMore);
+        QFETCH(bool, button);
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
         constexpr int kTries = 3;
         for (int attempt = 1; attempt <= kTries; ++attempt) {
             bool inTime = false;
-            STEP(fitWithTheFrameGivenBackLate(inTheWait, &inTime));
+            STEP(fitWithTheFrameGivenBackLate(inTheWait, rememberedMore, button, &inTime));
             if (inTime)
                 return;
             qInfo("Try %d: the player heard the frame too late to tell; trying again", attempt);
@@ -3418,11 +3444,12 @@ private:
 #ifdef VP_HAVE_XCB
     /// One try of fitUsesTheFrameItGetsBackWhenItComes: `inTime` is false
     /// if the player heard the frame too late for the try to tell.
-    void fitWithTheFrameGivenBackLate(bool inTheWait, bool *inTime)
+    void fitWithTheFrameGivenBackLate(bool inTheWait, const QMargins &rememberedMore, bool button, bool *inTime)
     {
         *inTime = false;
         QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
-        turnAutoFitOnAsThePersonDid();
+        if (!button)
+            turnAutoFitOnAsThePersonDid();
         // A first start learns this window manager's frames, and closes
         // maximised.
         STEP(openWindow(true));
@@ -3444,11 +3471,14 @@ private:
         m_window->close();
         cleanupWindow();
 
-        // Remembered with wider borders than this window manager's.
+        // Remembered with other borders than this window manager's.
         sizing::WindowPlacement saved = sizing::loadPlacement(QSettings());
         QVERIFY(saved.isValid() && saved.maximized);
         QCOMPARE(saved.frameMargins, normalFrame);
-        const QMargins remembered = normalFrame + QMargins(2, 6, 2, 2);
+        const QMargins remembered = normalFrame + rememberedMore;
+        QVERIFY2(remembered.left() >= 0 && remembered.top() > 0 && remembered.right() >= 0 && remembered.bottom() >= 0,
+                 qPrintable(QStringLiteral("this window manager's frame %1 leaves room for the one remembered")
+                                .arg(describeFrame(normalFrame))));
         saved.frameMargins = remembered;
         {
             QSettings settings;
@@ -3525,11 +3555,17 @@ private:
         const EventWatch moves(m_window.get(), QEvent::Move, onMoveOrResize);
         const EventWatch resizes(m_window.get(), QEvent::Resize, onMoveOrResize);
 
-        // The video's automatic Fit leaves maximised.
+        // The video's automatic Fit leaves maximised, or the Fit button.
         STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        if (button) {
+            QVERIFY2(m_window->isMaximized(), "a new video keeps the window's size");
+            m_window->fitWindowToVideo();
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + 5000);
-        QVERIFY2(waits > 0, "the automatic Fit waited for a normal window's frame");
+        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(),
+                                 WindowSizer::kStateChangeTimeoutMs + 5000
+                                     + (button ? PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs : 0));
+        QVERIFY2(waits > 0, "the Fit waited for a normal window's frame");
         QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(givenBackHeard, 5000);
         if (inTheWait)
