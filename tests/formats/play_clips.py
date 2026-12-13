@@ -48,6 +48,7 @@ Needs Pillow (pip install pillow) for the frame check.
 """
 
 import argparse
+import importlib.util
 import itertools
 import json
 import os
@@ -249,6 +250,9 @@ class MpvIpc:
         # The highest time-pos mpv sent of itself (observe_property, see
         # play_one): every change, also while this script was held up.
         self.top_pos = None
+        # The longest length of the file mpv said (its observed "duration",
+        # see LENGTH_SLACK): mpv may first estimate it, and say more later.
+        self.top_duration = None
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
@@ -382,6 +386,9 @@ class MpvIpc:
                 self.props[msg.get("name")] = msg["data"]
             if msg.get("name") == "time-pos" and isinstance(msg.get("data"), (int, float)):
                 self.top_pos = max(self.top_pos or 0.0, float(msg["data"]))
+            if msg.get("name") == "duration" and isinstance(msg.get("data"), (int, float)) \
+                    and not isinstance(msg.get("data"), bool):
+                self.top_duration = max(self.top_duration or 0.0, float(msg["data"]))
         if msg["event"] == "end-file" and msg.get("reason") == "eof":
             self.eof_read = True
         self.events.append(msg)
@@ -784,6 +791,10 @@ def tail_problem(r):
             "so it stood still, and the time that passed doesn't show how much played")
 
 
+# The share of each clip that a run must see played: --min-played's
+# default, and the least a run, or a caller of play_one, may judge by.
+PLAYED_BAR = 0.75
+
 # A file cut short (an interrupted download: truncated_mkv, truncated_mp4 in
 # generate_clips.py) holds less than its stated length, so its manifest
 # entry may set a lower share of its own to play ("min_played"), but not
@@ -793,12 +804,16 @@ CUT_SHORT_BAR = 0.3
 
 def clip_bar(clip, run_bar):
     """The share of `clip` that must be seen played: the run's bar, or the
-    clip's own "min_played" from the manifest. Raises ValueError for an own
-    share that would judge the clip by less: below the run's bar on a clip
-    that isn't cut short, below CUT_SHORT_BAR on one that is, or no number
-    at all (NaN compares False, so every test is written as "not >=").
-    main() checks every clip so before any plays; play_one again, for a
-    caller that plays a clip itself."""
+    clip's own "min_played" from the manifest. Raises ValueError for a bar
+    that would judge the clip by less: a run's bar below PLAYED_BAR (a
+    caller of play_one passes its own: force_end_race.py), an own share
+    below the run's bar on a clip that isn't cut short, below CUT_SHORT_BAR
+    on one that is, or no number at all (NaN compares False, so every test
+    is written as "not >="). main() checks every clip so before any plays;
+    play_one again, for a caller that plays a clip itself."""
+    if isinstance(run_bar, bool) or not isinstance(run_bar, (int, float)) or not run_bar >= PLAYED_BAR:
+        raise ValueError(f"the run's bar of {run_bar!r} is not a number at or above {PLAYED_BAR:.0%}: "
+                         "a run, or a caller of play_one, may raise it, never lower it")
     if "min_played" not in clip:
         return run_bar
     own = clip["min_played"]
@@ -809,6 +824,74 @@ def clip_bar(clip, run_bar):
             + (f"above {CUT_SHORT_BAR:.0%}, the least for a file cut short" if clip.get("cut_short")
                else f"above the run's bar of {run_bar:.0%}; only a file cut short may go lower"))
     return own
+
+
+def clip_length(clip):
+    """The clip's length in seconds, as its manifest entry gives it: what its
+    bar is a share of. Raises ValueError for no number, or one that isn't
+    above 0 and finite: with NaN, a sound clip's "playing time < limit"
+    is False, and it passes on any playing at all."""
+    length = clip.get("duration")
+    if isinstance(length, bool) or not isinstance(length, (int, float)) or not 0 < length < float("inf"):
+        raise ValueError(f"clip {clip.get('name')!r} in the manifest is {length!r} s long: "
+                         "its length must be a number of seconds above 0")
+    return float(length)
+
+
+# The manifest's length of a clip, its "duration", is what the bar is a share
+# of, so a list that gives a file less than it holds judges it by less, the
+# same as a lower bar: halving every sound clip's length as the list is
+# written let a player through that played half as much. So the app's own
+# player is asked how long the file is (mpv's "duration", observed: the
+# longest it says, as it may first estimate), and a file longer than the
+# list says by more than LENGTH_SLACK fails, named. Shorter is no harm: the
+# bar is then stricter, and some files are, by a frame or a packet
+# (mkv_h264_vfr: 1.92 of 2 s), or by design (a file cut short). The app's
+# player says more than the list on some real samples, as their containers
+# count padding or a last packet (with the app on Ubuntu 26.04, all 217
+# clips, 13 December 2026: AVI with MP3, 1.123 of 1 s; AMR-WB 3.10 of 3 s;
+# tracker music 3.10 of 3 s once it has played; raw AAC 3.09 of 3 s;
+# fragmented MP4 1.08 of 1 s): 0.123 s at most. The shortest clip, 1 s,
+# halved is 0.5 s short. It says no length, or one far too short, for a few
+# kinds of file (raw H.264 and HEVC streams, none; raw Dirac, 0.03 s;
+# Musepack, 1.67 of 3 s): there it can't show the list wrong, so main()
+# also holds the list to generate_clips.py's own lengths (made_lengths).
+LENGTH_SLACK = 0.25
+
+
+def made_lengths():
+    """Each clip's length as generate_clips.py makes it, {name: seconds}:
+    every clip it can make (the --offered ones and the controls too), as
+    its manifest_entry() gives it. main() holds the written manifest to
+    these, before any clip plays: a length changed on the way into the
+    list, as the manifest is written, is caught there for every clip,
+    also the few whose length mpv can't tell (LENGTH_SLACK). That each
+    clip's length is what FFmpeg is asked to make, the self-test checks
+    (play_clips_test.py, check_made_lengths). Loaded by its path, as
+    generate_clips.py loads offered_clips.py: under python -I this script's
+    folder is not on the import path."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location("generate_clips", os.path.join(here, "generate_clips.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    every = gen.CLIPS + gen.offered_module().offered(gen) + gen.CONTROLS
+    return {c["name"]: gen.manifest_entry(c, 0)["duration"] for c in every}
+
+
+def check_length(clip, made):
+    """Raises ValueError if `clip`'s length in the manifest is no number, or
+    shorter than generate_clips.py makes it (`made`, from made_lengths), or
+    if it is no clip that generate_clips.py makes. Longer is no harm: the
+    bar is then stricter."""
+    length = clip_length(clip)
+    name = clip.get("name")
+    if name not in made:
+        raise ValueError(f"clip {name!r} in the manifest is none that generate_clips.py makes, "
+                         "so its length can't be checked")
+    if not length >= made[name]:
+        raise ValueError(f"clip {name!r} is {length:g} s long in the manifest, but generate_clips.py "
+                         f"makes it {made[name]:g} s: a list that gives a file less than it holds "
+                         "judges it by less, the same as a lower bar")
 
 
 def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
@@ -828,7 +911,8 @@ def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
-    min_played = clip_bar(clip, min_played)   # before it plays: raises for a lower own share
+    min_played = clip_bar(clip, min_played)   # before it plays: raises for a lower bar or own share
+    clip_length(clip)                         # and for a length that is no number
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
     window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
@@ -895,6 +979,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         idle_at = None        # one-frame clip: when its player was first seen idle
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
+            if not refused:
+                # mpv's own length of the file, sent as soon as it knows it,
+                # and again when it changes (see LENGTH_SLACK).
+                ipc.command("observe_property", 4, "duration")
             if want_video:
                 # mpv then sends every new position of itself, as it shows
                 # each picture (ipc.top_pos). Read only by request, a busy
@@ -1048,6 +1136,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 r["unanswered"] = round(ipc.unanswered, 2)
                 r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
+                # After take_rest: a length mpv said last, just before the
+                # app closed the connection, waits unread until then.
+                if ipc.top_duration is not None:
+                    r["player_duration"] = round(ipc.top_duration, 3)
                 if want_audio and not r["decoder_audio"] and ipc.props.get("audio-params"):
                     # Asked for only after the first position, the decoder
                     # can be missed: if this script was held up just then
@@ -1257,6 +1349,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                                   f"which can have come up to {unseen:.2f} s earlier")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
+    if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
+        r["problems"].append(
+            f"the clip list says the file is {clip['duration']:g} s long, but its player says "
+            f"{r['player_duration']:.2f} s: the list is wrong, and judged by it the clip would pass "
+            f"on less than {min_played:.0%} of the file")
     if clip.get("cut_short"):
         # Cut off halfway: it must play up to the cut, and the app must say
         # that the file ended early.
@@ -1451,7 +1548,7 @@ def make_parser():
     ap.add_argument("--label", default=sys.platform)
     ap.add_argument("--mpv-option", action="append", default=[], help="extra NAME=VALUE for the app")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds per clip")
-    ap.add_argument("--min-played", type=float, default=0.75,
+    ap.add_argument("--min-played", type=float, default=PLAYED_BAR,
                     help="share of each clip that must be seen played (default 75%%); "
                          "a run may raise it, never lower it")
     ap.add_argument("--only", default="", help="comma-separated clip names")
@@ -1491,9 +1588,14 @@ def main(argv=None):
     # A clip of the manifest with a lower share of its own (clip_bar) stops
     # the whole run before any clip plays, whichever clips --only picks:
     # the manifest was written wrong, so no result of it can be trusted.
+    # So does a clip whose length in the manifest is shorter than
+    # generate_clips.py makes it (check_length): judged by the length in the
+    # list, the bar would be a share of less than the file holds.
+    made = made_lengths()
     for clip in manifest["clips"] + manifest.get("controls", []):
         try:
             clip_bar(clip, args.min_played)
+            check_length(clip, made)
         except ValueError as e:
             print(f"play_clips.py: error: {e}", file=sys.stderr)
             sys.exit(2)
