@@ -956,26 +956,33 @@ endif()
 # it was the last busy test to end on 50 of 52 runs, up to 14 s after the
 # others. On 4 cores here these times took the tests from 148-150 s to
 # 130-137 s, and 125 s with CI's shared shader cache (.github/workflows/ci.yml).
+# Four were out of date that evening, by their median on 24 CI runs in this
+# order: play_clips_slow_answer took 55-59 s, not 27, since the format
+# check's 3 s sound clips (#330, #332), and, started after 31 others, it held
+# the timing tests at the end back 1-11 s on every run. tst_window_size_openbox
+# took 58-85 s, not 38; pc_kit_explorer_open 66, not 56; and
+# tst_window_size_small_1.75x 1 s, not 7.
 set(vp_test_seconds
     tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 108
-    pc_kit_explorer_open 56 tst_open_files 54 tst_vanished_files 50
-    tst_window_size_at_2x 49 tst_window_size_at_1.5x 42
-    tst_window_size_openbox 38 tst_shipped 34 mac_finder_open 31
-    tst_black_bars 31 tst_screens 28 play_clips_slow_answer 27
+    tst_window_size_openbox 68 pc_kit_explorer_open 66
+    play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
+    tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
+    mac_finder_open 31 tst_black_bars 31 tst_screens 28
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
     tst_window_size_at_1.25x 21 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17
     tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
     tst_mixed_folder 11 sound_follows_output 9 tst_keep_awake 8
-    tst_cloud_files 8 tst_window_size_small_1.75x 7 app_quit_during_count 6
-    display_launcher_start 6 tst_window_size_short_1.5x 6
-    tst_window_size_short_1x 5 local_build_not_tested 5
-    tst_window_keys_1366x768_1.25x 4 tst_window_keys_1920x1080_1x 4
+    tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6
+    tst_window_size_short_1.5x 6 tst_window_size_short_1x 5
+    local_build_not_tested 5 tst_window_keys_1366x768_1.25x 4
+    tst_window_keys_1920x1080_1x 4
     tst_window_keys_1366x768_1.25x_no_wm 4 local_build_not_tested_pc 4
     tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
-    app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2)
+    app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
+    tst_window_size_small_1.75x 1)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)
 math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
