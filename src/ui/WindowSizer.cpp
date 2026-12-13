@@ -112,13 +112,26 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         // timer that is overdue before it reads what the window system
         // sent meanwhile, and that may be the very frame waited for, sent
         // in time. So the window system's news that is in by now is heard
-        // first: Qt handles it before this queued call (onFrameMaybeBack()).
+        // first (onFrameMaybeBack()): two queued steps from here. In each
+        // pass of its event loop Qt sends the queued calls first and reads
+        // the window system's news last (Linux, glib), and only news that
+        // was in when the pass began. News that came in later, as while
+        // the player was held up after this timer ran, is read in the next
+        // pass, after the first step: the second step comes after it.
+        // (With one step, under heavy load, the frame was in, unread, when
+        // the Fit went ahead without it.)
         m_frameWaitEnding = true;
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                if (!m_frameWaitEnding)
-                    return;   // the frame came, or the Fit was dropped or asked for again
+        const auto afterTheNews = [this](auto then) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, then] {
+                    if (m_frameWaitEnding)   // else the frame came, or the Fit was dropped or asked for again
+                        then();
+                },
+                Qt::QueuedConnection);
+        };
+        afterTheNews([this, afterTheNews] {
+            afterTheNews([this] {
                 m_frameWaitEnding = false;
                 if (!m_fitPending || m_stateUnconfirmed)
                     return;
@@ -141,8 +154,8 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
                 m_frameWaitOver = true;
                 applyFit(true);
                 m_frameWaitOver = false;
-            },
-            Qt::QueuedConnection);
+            });
+        });
     });
 
     // A Fit still waiting for the window system, or its check, was for the
