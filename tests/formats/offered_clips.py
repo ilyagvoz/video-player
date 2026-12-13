@@ -312,6 +312,10 @@ def offered(g):
     def a(rate=48000, layout="stereo"):
         return asrc(rate=rate, dur=1.0, layout=layout)
 
+    def sound(rate=48000, layout="stereo"):
+        # An audio-only clip's sound: SOUND_SECONDS long (generate_clips.py).
+        return asrc(rate=rate, dur=g.SOUND_SECONDS, layout=layout)
+
     MPEG2 = ["-c:v", "mpeg2video", "-q:v", "6"]
     AC3 = ["-c:a", "ac3", "-b:a", "128k"]
     MP2 = ["-c:a", "mp2", "-b:a", "128k"]
@@ -319,10 +323,10 @@ def offered(g):
     QCIF = (176, 144)
 
     def wav_step(rate=44100, layout="stereo"):
-        return ["ffmpeg"] + asrc(rate=rate, dur=1.0, layout=layout) + ["-c:a", "pcm_s16le", "-f", "wav", "{tmp}"]
+        return ["ffmpeg"] + sound(rate, layout) + ["-c:a", "pcm_s16le", "-f", "wav", "{tmp}"]
 
     def mpc(name, ext, note):
-        return dict(name=name, dur=1.0, file=f"{name}.{ext}", container=f"Musepack, named .{ext}",
+        return dict(name=name, dur=g.SOUND_SECONDS, file=f"{name}.{ext}", container=f"Musepack, named .{ext}",
                     ac="Musepack SV8 (mpcenc)", kind="audio", note=note,
                     steps=[wav_step(), ["mpcenc", "--silent", "--overwrite", "{tmp}", "{out}"]])
 
@@ -455,37 +459,37 @@ def offered(g):
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
-             args=a(16000, "mono") + ["-c:a", "aac", "-b:a", "32k", "-f", "3gp"]),
+             args=sound(16000, "mono") + ["-c:a", "aac", "-b:a", "32k", "-f", "3gp"]),
         dict(name="off_adts", file="off_adts.adts", container="raw AAC (ADTS), named .adts", ac="AAC",
-             args=a() + AAC + ["-f", "adts"]),
+             args=sound() + AAC + ["-f", "adts"]),
         dict(name="off_aif", file="off_aif.aif", container="AIFF, named .aif", ac="PCM 16-bit big-endian",
-             args=a(44100) + ["-c:a", "pcm_s16be", "-f", "aiff"]),
+             args=sound(44100) + ["-c:a", "pcm_s16be", "-f", "aiff"]),
         dict(name="off_aifc", file="off_aifc.aifc", container="AIFF-C", ac="PCM 16-bit little-endian (sowt)",
-             args=a(44100) + ["-c:a", "pcm_s16le", "-f", "aiff"]),
+             args=sound(44100) + ["-c:a", "pcm_s16le", "-f", "aiff"]),
         dict(name="off_alac", file="off_alac.alac", container="MPEG-4 audio, named .alac", ac="Apple Lossless (ALAC)",
-             args=a(44100) + ["-c:a", "alac", "-f", "ipod"]),
+             args=sound(44100) + ["-c:a", "alac", "-f", "ipod"]),
         dict(name="off_m4r", file="off_m4r.m4r", container="iPhone ringtone .m4r", ac="AAC",
-             args=a(44100) + AAC + ["-f", "ipod"]),
+             args=sound(44100) + AAC + ["-f", "ipod"]),
         dict(name="off_mpa", file="off_mpa.mpa", container="MPEG audio, named .mpa", ac="MPEG Layer II",
-             args=a() + MP2 + ["-f", "mp2"]),
+             args=sound() + MP2 + ["-f", "mp2"]),
         dict(name="off_mp1", file="off_mp1.mp1", container="MPEG audio layer I", ac="MP1, 48 kHz mono (written bit by bit)",
-             data=mp1_file),
+             data=lambda: mp1_file(g.SOUND_SECONDS)),
         dict(name="off_oga", file="off_oga.oga", container="Ogg FLAC (.oga)", ac="FLAC",
-             args=a() + ["-c:a", "flac", "-f", "ogg"]),
+             args=sound() + ["-c:a", "flac", "-f", "ogg"]),
         dict(name="off_snd", file="off_snd.snd", container="Sun audio, named .snd", ac="µ-law 8 kHz",
-             args=a(8000, "mono") + ["-c:a", "pcm_mulaw", "-f", "au"]),
+             args=sound(8000, "mono") + ["-c:a", "pcm_mulaw", "-f", "au"]),
         dict(name="off_voc", file="off_voc.voc", container="Creative Voice (DOS games)", ac="PCM 8-bit",
-             args=a(11025, "mono") + ["-c:a", "pcm_u8", "-f", "voc"]),
+             args=sound(11025, "mono") + ["-c:a", "pcm_u8", "-f", "voc"]),
         dict(name="off_gsm", file="off_gsm.gsm", container="raw GSM 06.10", ac="GSM full rate",
-             args=a(8000, "mono") + ["-c:a", "libgsm", "-f", "gsm"]),
+             args=sound(8000, "mono") + ["-c:a", "libgsm", "-f", "gsm"]),
         dict(name="off_ra", file="off_ra.ra", container="RealMedia file named .ra (as RealPlayer 5 on wrote them)", ac="RealAudio 14.4",
-             args=a(8000, "mono") + ["-c:a", "real_144", "-f", "rm"]),
+             args=sound(8000, "mono") + ["-c:a", "real_144", "-f", "rm"]),
         dict(name="off_mlp", file="off_mlp.mlp", container="raw MLP (DVD-Audio)", ac="MLP lossless",
-             args=a() + ["-c:a", "mlp", "-strict", "-2", "-f", "mlp"]),
+             args=sound() + ["-c:a", "mlp", "-strict", "-2", "-f", "mlp"]),
         dict(name="off_thd", file="off_thd.thd", container="raw Dolby TrueHD", ac="TrueHD",
-             args=a() + ["-c:a", "truehd", "-strict", "-2", "-f", "truehd"]),
+             args=sound() + ["-c:a", "truehd", "-strict", "-2", "-f", "truehd"]),
         dict(name="off_dtshd", file="off_dtshd.dtshd", container="DTS-HD file (DTSHDHDR, STRMDATA)", ac="DTS core",
-             steps=[["ffmpeg"] + a() + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k", "-f", "dts", "{tmp}"], wrap_dtshd]),
+             steps=[["ffmpeg"] + sound() + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k", "-f", "dts", "{tmp}"], wrap_dtshd]),
         dict(name="off_amr", file="off_amr.amr", container="AMR-NB (phone voice memo)", ac="AMR narrowband (sox)",
              steps=[wav_step(8000, "mono"), ["sox", "-q", "{tmp}", "-r", "8000", "-c", "1", "-t", "amr-nb", "{out}"]],
              note="AMR-NB only: no free encoder makes AMR-WB here"),
@@ -508,18 +512,18 @@ def offered(g):
              ac="tracker music (libopenmpt)", data=it_file),
         # Broadcast, phones and games (added 12 December 2026)
         dict(name="off_bwf", file="off_bwf.bwf", container="Broadcast Wave (.bwf, with its bext chunk)", ac="PCM 24-bit",
-             args=a() + ["-c:a", "pcm_s24le", "-write_bext", "1", "-metadata", "description=Take 3",
+             args=sound() + ["-c:a", "pcm_s24le", "-write_bext", "1", "-metadata", "description=Take 3",
                          "-metadata", "originator=Field recorder", "-metadata", "origination_date=2026-12-12",
                          "-metadata", "origination_time=10:00:00", "-f", "wav"]),
-        dict(name="off_awb", file="off_awb.awb", container="AMR-WB (Android voice recordings)", ac="AMR wideband 23.85 kbit/s",
+        dict(name="off_awb", dur=1.0, file="off_awb.awb", container="AMR-WB (Android voice recordings)", ac="AMR wideband 23.85 kbit/s",
              data=lambda: g.sample("audio_amrwb.awb"), note="ready-made (samples/README.md): no FFmpeg here encodes AMR-WB"),
         dict(name="off_adx", file="off_adx.adx", container="CRI ADX (game music and voices)", ac="CRI ADX ADPCM",
-             args=a() + ["-c:a", "adpcm_adx", "-f", "adx"]),
+             args=sound() + ["-c:a", "adpcm_adx", "-f", "adx"]),
         dict(name="off_ast", file="off_ast.ast", container="Nintendo AST (GameCube and Wii music)", ac="PCM 16-bit big-endian",
-             args=a() + ["-c:a", "pcm_s16be_planar", "-f", "ast"]),
+             args=sound() + ["-c:a", "pcm_s16be_planar", "-f", "ast"]),
     ]
     for c in audio:
-        c.setdefault("dur", 1.0)
+        c.setdefault("dur", g.SOUND_SECONDS)
         c["kind"] = "audio"
     for c in video:
         c["dur"] = 1.0

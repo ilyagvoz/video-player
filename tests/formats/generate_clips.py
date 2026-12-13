@@ -71,6 +71,20 @@ def vsrc(w, h, rate=25, dur=2.0):
     return ["-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={rate}:duration={dur}"]
 
 
+# How long each audio-only clip lasts, where this script makes the sound
+# (not the ready-made samples, MIDI or tracker music). A sound file that
+# stops short is judged by the time it took to play, and that time is
+# loose by about 0.35 s of mpv's position lag (play_clips.py,
+# HOLD_ALLOWANCE) and by what mpv plays out at the end answering nothing:
+# on a 1 s clip that was over a third of it, so a player whose position
+# stood still at 0.4 s, or that went quiet 0.3 s before it said the file
+# ended, passed. On 3 s clips the same slack is an eighth, and such a
+# player fails. Each extra second adds about 1 s / 6 lanes per clip to the
+# Linux check (about 20 s in all for ~60 sound clips).
+SOUND_SECONDS = 3.0
+COVER_RATE = f"1/{SOUND_SECONDS + 1:g}"   # a cover picture's frame rate (below)
+
+
 def asrc(rate=48000, dur=2.0, freq=440, layout="stereo"):
     return ["-f", "lavfi", "-i",
             f"sine=frequency={freq}:sample_rate={rate}:duration={dur},"
@@ -236,40 +250,40 @@ CLIPS = [
     dict(name="ts_mpeg2_interlaced", file="ts_mpeg2_interlaced.ts", container="MPEG-TS (DVB TV recording)", vc="MPEG-2, 720x576 interlaced, 4:3", ac="MPEG Layer II",
          size=(768, 576), args=vsrc(720, 576) + asrc() + ["-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-q:v", "6", "-aspect", "4:3", "-c:a", "mp2", "-b:a", "128k", "-f", "mpegts"]),
     # ---- audio only -------------------------------------------------------
-    dict(name="audio_mp3", file="audio_mp3.mp3", container="MP3", ac="MP3", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "libmp3lame", "-b:a", "128k"]),
-    dict(name="audio_m4a_aac", file="audio_m4a_aac.m4a", container="MPEG-4 audio M4A", ac="AAC", kind="audio",
-         args=asrc() + AAC),
-    dict(name="audio_aac_adts", file="audio_aac_adts.aac", container="raw AAC (ADTS)", ac="AAC", kind="audio",
-         args=asrc() + AAC + ["-f", "adts"]),
-    dict(name="audio_m4a_alac", file="audio_m4a_alac.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless (ALAC)", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "alac"]),
-    dict(name="audio_flac", file="audio_flac.flac", container="FLAC", ac="FLAC", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "flac"]),
-    dict(name="audio_flac_24bit_96k", file="audio_flac_24bit_96k.flac", container="FLAC", ac="FLAC 24-bit 96 kHz (hi-res)", kind="audio",
-         args=asrc(rate=96000) + ["-c:a", "flac", "-sample_fmt", "s32"]),
-    dict(name="audio_wav", file="audio_wav.wav", container="WAV", ac="PCM 16-bit", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "pcm_s16le"]),
-    dict(name="audio_aiff", file="audio_aiff.aiff", container="AIFF", ac="PCM 16-bit big-endian", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "pcm_s16be"]),
-    dict(name="audio_ogg_vorbis", file="audio_ogg_vorbis.ogg", container="Ogg", ac="Vorbis", kind="audio",
-         args=asrc() + ["-c:a", "libvorbis", "-q:a", "3"]),
-    dict(name="audio_opus", file="audio_opus.opus", container="Ogg Opus", ac="Opus", kind="audio",
-         args=asrc() + ["-c:a", "libopus", "-b:a", "64k"]),
-    dict(name="audio_wma", file="audio_wma.wma", container="Windows Media Audio (ASF)", ac="WMA 2", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "wmav2", "-b:a", "96k"]),
-    dict(name="audio_ac3", file="audio_ac3.ac3", container="raw AC-3", ac="Dolby Digital AC-3 5.1", kind="audio",
-         args=asrc(layout="5.1") + ["-c:a", "ac3", "-b:a", "192k"]),
-    dict(name="audio_eac3", file="audio_eac3.eac3", container="raw E-AC-3", ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
-         args=asrc(layout="5.1") + ["-c:a", "eac3", "-b:a", "192k"]),
-    dict(name="audio_dts", file="audio_dts.dts", container="raw DTS", ac="DTS 5.1", kind="audio",
-         args=asrc(layout="5.1") + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k"]),
-    dict(name="audio_mka_opus", file="audio_mka_opus.mka", container="Matroska audio MKA", ac="Opus", kind="audio",
-         args=asrc() + ["-c:a", "libopus", "-b:a", "64k"]),
+    dict(name="audio_mp3", dur=SOUND_SECONDS, file="audio_mp3.mp3", container="MP3", ac="MP3", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k"]),
+    dict(name="audio_m4a_aac", dur=SOUND_SECONDS, file="audio_m4a_aac.m4a", container="MPEG-4 audio M4A", ac="AAC", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + AAC),
+    dict(name="audio_aac_adts", dur=SOUND_SECONDS, file="audio_aac_adts.aac", container="raw AAC (ADTS)", ac="AAC", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + AAC + ["-f", "adts"]),
+    dict(name="audio_m4a_alac", dur=SOUND_SECONDS, file="audio_m4a_alac.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless (ALAC)", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "alac"]),
+    dict(name="audio_flac", dur=SOUND_SECONDS, file="audio_flac.flac", container="FLAC", ac="FLAC", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "flac"]),
+    dict(name="audio_flac_24bit_96k", dur=SOUND_SECONDS, file="audio_flac_24bit_96k.flac", container="FLAC", ac="FLAC 24-bit 96 kHz (hi-res)", kind="audio",
+         args=asrc(rate=96000, dur=SOUND_SECONDS) + ["-c:a", "flac", "-sample_fmt", "s32"]),
+    dict(name="audio_wav", dur=SOUND_SECONDS, file="audio_wav.wav", container="WAV", ac="PCM 16-bit", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "pcm_s16le"]),
+    dict(name="audio_aiff", dur=SOUND_SECONDS, file="audio_aiff.aiff", container="AIFF", ac="PCM 16-bit big-endian", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "pcm_s16be"]),
+    dict(name="audio_ogg_vorbis", dur=SOUND_SECONDS, file="audio_ogg_vorbis.ogg", container="Ogg", ac="Vorbis", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "libvorbis", "-q:a", "3"]),
+    dict(name="audio_opus", dur=SOUND_SECONDS, file="audio_opus.opus", container="Ogg Opus", ac="Opus", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "libopus", "-b:a", "64k"]),
+    dict(name="audio_wma", dur=SOUND_SECONDS, file="audio_wma.wma", container="Windows Media Audio (ASF)", ac="WMA 2", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "wmav2", "-b:a", "96k"]),
+    dict(name="audio_ac3", dur=SOUND_SECONDS, file="audio_ac3.ac3", container="raw AC-3", ac="Dolby Digital AC-3 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "ac3", "-b:a", "192k"]),
+    dict(name="audio_eac3", dur=SOUND_SECONDS, file="audio_eac3.eac3", container="raw E-AC-3", ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "eac3", "-b:a", "192k"]),
+    dict(name="audio_dts", dur=SOUND_SECONDS, file="audio_dts.dts", container="raw DTS", ac="DTS 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k"]),
+    dict(name="audio_mka_opus", dur=SOUND_SECONDS, file="audio_mka_opus.mka", container="Matroska audio MKA", ac="Opus", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "libopus", "-b:a", "64k"]),
 ] + [dict(c, rare=True) for c in [
     # ---- rarer files: the ones that commonly trip players up ---------------
-    # Small (320x180 unless the format fixes the size) and 1 s long, so the
-    # extra clips add little time to the run.
+    # Small (320x180 unless the format fixes the size) and 1 s long (sound
+    # alone: SOUND_SECONDS), so the extra clips add little time to the run.
     # HDR and high bit depth
     dict(name="mp4_hevc10_hlg", dur=1.0, file="mp4_hevc10_hlg.mp4", container="MP4", vc="HEVC 10-bit HLG (broadcast HDR)", ac="AAC",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265[:-2] + [
@@ -352,8 +366,8 @@ CLIPS = [
     # Files with the wrong name, or damaged
     dict(name="wrongext_mkv_named_mp4", dur=1.0, file="wrongext_mkv_named_mp4.mp4", container="Matroska, named .mp4", vc="H.264", ac="Opus",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k", "-f", "matroska"]),
-    dict(name="wrongext_mp3_named_wav", dur=1.0, file="wrongext_mp3_named_wav.wav", container="MP3, named .wav", ac="MP3", kind="audio",
-         args=asrc(rate=44100, dur=1.0) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+    dict(name="wrongext_mp3_named_wav", dur=SOUND_SECONDS, file="wrongext_mp3_named_wav.wav", container="MP3, named .wav", ac="MP3", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
     # Cut off halfway (an interrupted download): plays the part that is
     # there, then ends normally.
     dict(name="truncated_mkv", file="truncated_mkv.mkv", container="Matroska MKV, cut off halfway", vc="H.264", ac="AAC",
@@ -371,41 +385,41 @@ CLIPS = [
          expect="refused", message_has="empty", data=b""),
 ]] + [dict(c, rare=True) for c in [
     # ---- rarer audio --------------------------------------------------------
-    dict(name="audio_flac_24bit_192k", dur=1.0, file="audio_flac_24bit_192k.flac", container="FLAC", ac="FLAC 24-bit 192 kHz", kind="audio",
-         args=asrc(rate=192000, dur=1.0) + ["-c:a", "flac", "-sample_fmt", "s32"]),
-    dict(name="audio_alac_24bit_96k", dur=1.0, file="audio_alac_24bit_96k.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless 24-bit 96 kHz", kind="audio",
-         args=asrc(rate=96000, dur=1.0) + ["-c:a", "alac", "-sample_fmt", "s32p"]),
-    dict(name="audio_wavpack", dur=1.0, file="audio_wavpack.wv", container="WavPack", ac="WavPack (lossless)", kind="audio",
-         args=asrc(rate=44100, dur=1.0) + ["-c:a", "wavpack"]),
-    dict(name="audio_tta", file="audio_tta.tta", container="True Audio", ac="TTA (lossless)", kind="audio",
-         args=asrc(rate=44100) + ["-c:a", "tta"]),   # 2 s: one TTA frame is 1.04 s
-    dict(name="audio_wav_float_96k", dur=1.0, file="audio_wav_float_96k.wav", container="WAV", ac="PCM 32-bit float 96 kHz", kind="audio",
-         args=asrc(rate=96000, dur=1.0) + ["-c:a", "pcm_f32le"]),
-    dict(name="audio_wav_8bit_8k", dur=1.0, file="audio_wav_8bit_8k.wav", container="WAV", ac="PCM 8-bit 8 kHz mono", kind="audio",
-         args=asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_u8"]),
-    dict(name="audio_w64", dur=1.0, file="audio_w64.w64", container="Sony Wave64", ac="PCM 24-bit", kind="audio",
-         args=asrc(dur=1.0) + ["-c:a", "pcm_s24le"]),
-    dict(name="audio_au_mulaw", dur=1.0, file="audio_au_mulaw.au", container="Sun AU", ac="µ-law 8 kHz", kind="audio",
-         args=asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_mulaw"]),
-    dict(name="audio_caf_alac", dur=1.0, file="audio_caf_alac.caf", container="Apple CAF", ac="Apple Lossless (ALAC)", kind="audio",
-         args=asrc(rate=44100, dur=1.0) + ["-c:a", "alac"]),
-    dict(name="audio_m4b", dur=1.0, file="audio_m4b.m4b", container="M4B audiobook", ac="AAC", kind="audio",
-         args=asrc(dur=1.0) + AAC + ["-f", "ipod"]),
-    dict(name="audio_mp2", dur=1.0, file="audio_mp2.mp2", container="MPEG audio", ac="MPEG Layer II", kind="audio",
-         args=asrc(dur=1.0) + ["-c:a", "mp2", "-b:a", "192k"]),
-    dict(name="audio_speex", dur=1.0, file="audio_speex.spx", container="Ogg Speex", ac="Speex (speech)", kind="audio",
-         args=asrc(rate=16000, dur=1.0, layout="mono") + ["-c:a", "libspeex"]),
-    dict(name="audio_weba_opus", dur=1.0, file="audio_weba_opus.weba", container="WebM audio", ac="Opus", kind="audio",
-         args=asrc(dur=1.0) + ["-c:a", "libopus", "-b:a", "64k", "-f", "webm"]),
+    dict(name="audio_flac_24bit_192k", dur=SOUND_SECONDS, file="audio_flac_24bit_192k.flac", container="FLAC", ac="FLAC 24-bit 192 kHz", kind="audio",
+         args=asrc(rate=192000, dur=SOUND_SECONDS) + ["-c:a", "flac", "-sample_fmt", "s32"]),
+    dict(name="audio_alac_24bit_96k", dur=SOUND_SECONDS, file="audio_alac_24bit_96k.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless 24-bit 96 kHz", kind="audio",
+         args=asrc(rate=96000, dur=SOUND_SECONDS) + ["-c:a", "alac", "-sample_fmt", "s32p"]),
+    dict(name="audio_wavpack", dur=SOUND_SECONDS, file="audio_wavpack.wv", container="WavPack", ac="WavPack (lossless)", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "wavpack"]),
+    dict(name="audio_tta", dur=SOUND_SECONDS, file="audio_tta.tta", container="True Audio", ac="TTA (lossless)", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "tta"]),   # one TTA frame is 1.04 s
+    dict(name="audio_wav_float_96k", dur=SOUND_SECONDS, file="audio_wav_float_96k.wav", container="WAV", ac="PCM 32-bit float 96 kHz", kind="audio",
+         args=asrc(rate=96000, dur=SOUND_SECONDS) + ["-c:a", "pcm_f32le"]),
+    dict(name="audio_wav_8bit_8k", dur=SOUND_SECONDS, file="audio_wav_8bit_8k.wav", container="WAV", ac="PCM 8-bit 8 kHz mono", kind="audio",
+         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "pcm_u8"]),
+    dict(name="audio_w64", dur=SOUND_SECONDS, file="audio_w64.w64", container="Sony Wave64", ac="PCM 24-bit", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "pcm_s24le"]),
+    dict(name="audio_au_mulaw", dur=SOUND_SECONDS, file="audio_au_mulaw.au", container="Sun AU", ac="µ-law 8 kHz", kind="audio",
+         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "pcm_mulaw"]),
+    dict(name="audio_caf_alac", dur=SOUND_SECONDS, file="audio_caf_alac.caf", container="Apple CAF", ac="Apple Lossless (ALAC)", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "alac"]),
+    dict(name="audio_m4b", dur=SOUND_SECONDS, file="audio_m4b.m4b", container="M4B audiobook", ac="AAC", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + AAC + ["-f", "ipod"]),
+    dict(name="audio_mp2", dur=SOUND_SECONDS, file="audio_mp2.mp2", container="MPEG audio", ac="MPEG Layer II", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "mp2", "-b:a", "192k"]),
+    dict(name="audio_speex", dur=SOUND_SECONDS, file="audio_speex.spx", container="Ogg Speex", ac="Speex (speech)", kind="audio",
+         args=asrc(rate=16000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "libspeex"]),
+    dict(name="audio_weba_opus", dur=SOUND_SECONDS, file="audio_weba_opus.weba", container="WebM audio", ac="Opus", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "libopus", "-b:a", "64k", "-f", "webm"]),
     # Surround beyond 5.1
-    dict(name="audio_aac_71", dur=1.0, file="audio_aac_71.m4a", container="MPEG-4 audio M4A", ac="AAC 7.1", kind="audio",
-         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "aac", "-b:a", "256k"]),
-    dict(name="audio_flac_71", dur=1.0, file="audio_flac_71.flac", container="FLAC", ac="FLAC 7.1", kind="audio",
-         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "flac"]),
-    dict(name="audio_truehd_71", dur=1.0, file="audio_truehd_71.mka", container="Matroska audio MKA", ac="Dolby TrueHD 7.1", kind="audio",
-         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "truehd", "-strict", "-2"]),
-    dict(name="audio_opus_51", dur=1.0, file="audio_opus_51.opus", container="Ogg Opus", ac="Opus 5.1", kind="audio",
-         args=asrc(dur=1.0, layout="5.1") + ["-c:a", "libopus", "-b:a", "192k"]),
+    dict(name="audio_aac_71", dur=SOUND_SECONDS, file="audio_aac_71.m4a", container="MPEG-4 audio M4A", ac="AAC 7.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="7.1") + ["-c:a", "aac", "-b:a", "256k"]),
+    dict(name="audio_flac_71", dur=SOUND_SECONDS, file="audio_flac_71.flac", container="FLAC", ac="FLAC 7.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="7.1") + ["-c:a", "flac"]),
+    dict(name="audio_truehd_71", dur=SOUND_SECONDS, file="audio_truehd_71.mka", container="Matroska audio MKA", ac="Dolby TrueHD 7.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="7.1") + ["-c:a", "truehd", "-strict", "-2"]),
+    dict(name="audio_opus_51", dur=SOUND_SECONDS, file="audio_opus_51.opus", container="Ogg Opus", ac="Opus 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "libopus", "-b:a", "192k"]),
     # Not recorded sound: notes for a synthesizer. libmpv has none; the app
     # plays the notes with its own (src/player/MidiStream.h): 0.5 s of notes
     # and its 1 s release tail.
@@ -468,16 +482,16 @@ CLIPS = [
     dict(name="mp4_h264_opus", dur=1.0, file="mp4_h264_opus.mp4", container="MP4", vc="H.264", ac="Opus (Opus in MP4)",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k"]),
     # Audio of today
-    dict(name="audio_opus_71", dur=1.0, file="audio_opus_71.opus", container="Ogg Opus", ac="Opus 7.1", kind="audio",
-         args=asrc(dur=1.0, layout="7.1") + ["-c:a", "libopus", "-b:a", "256k"]),
+    dict(name="audio_opus_71", dur=SOUND_SECONDS, file="audio_opus_71.opus", container="Ogg Opus", ac="Opus 7.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="7.1") + ["-c:a", "libopus", "-b:a", "256k"]),
     # Plays on no system yet: mpv takes no ambisonic channel layout ("Converting
     # libavcodec frame to mpv frame failed", mpv 0.41 to its December 2026
     # master), so the app must at least refuse it at once, with a message.
     # When a newer mpv plays it, this clip fails: then make it a normal one.
-    dict(name="audio_opus_ambisonics", dur=1.0, file="audio_opus_ambisonics.opus", container="Ogg Opus", ac="Opus ambisonics (first order, 360° video sound)", kind="audio",
-         expect="refused", args=asrc(dur=1.0, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
-    dict(name="audio_flac_mp4", dur=1.0, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
-         args=asrc(dur=1.0) + ["-c:a", "flac", "-f", "mp4"]),
+    dict(name="audio_opus_ambisonics", dur=SOUND_SECONDS, file="audio_opus_ambisonics.opus", container="Ogg Opus", ac="Opus ambisonics (first order, 360° video sound)", kind="audio",
+         expect="refused", args=asrc(dur=SOUND_SECONDS, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
+    dict(name="audio_flac_mp4", dur=SOUND_SECONDS, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "flac", "-f", "mp4"]),
     dict(name="audio_iamf", dur=1.0, file="audio_iamf.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus 5.1 (YouTube, Android)", kind="audio",
          data=lambda: sample("audio_iamf.iamf")),
     dict(name="audio_iamf_mp4", dur=1.0, file="audio_iamf_mp4.mp4", container="MP4", ac="IAMF, Opus stereo", kind="audio",
@@ -487,10 +501,10 @@ CLIPS = [
     # once, with a message.
     dict(name="audio_lc3", dur=1.0, file="audio_lc3.lc3", container="LC3 file", ac="LC3 (Bluetooth LE Audio)", kind="audio",
          expect="refused", data=lambda: sample("audio_lc3.lc3")),
-    dict(name="audio_dsf", dur=1.0, file="audio_dsf.dsf", container="DSF (Sony DSD stream file)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
-         data=dsf_file),
-    dict(name="audio_dff", dur=1.0, file="audio_dff.dff", container="DSDIFF (Philips .dff)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
-         data=dff_file),
+    dict(name="audio_dsf", dur=SOUND_SECONDS, file="audio_dsf.dsf", container="DSF (Sony DSD stream file)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
+         data=lambda: dsf_file(SOUND_SECONDS)),
+    dict(name="audio_dff", dur=SOUND_SECONDS, file="audio_dff.dff", container="DSDIFF (Philips .dff)", ac="DSD64 1-bit 2.8 MHz (SACD)", kind="audio",
+         data=lambda: dff_file(SOUND_SECONDS)),
 ]] + [dict(c, rare=True, disks=True) for c in [
     # ---- what people's own disks hold (added 12 December 2026) -------------
     # Types the app already offers, with the codecs that real files of
@@ -524,34 +538,36 @@ CLIPS = [
              "-c:v", "svq1", "-c:a", "adpcm_ima_qt", "-f", "mov"]),
     # Voice: a Telegram voice message (Opus in .ogg), a voice recorder's
     # ADPCM WAV, a recorded phone call (G.711 A-law)
-    dict(name="audio_ogg_opus_voice", dur=1.0, file="audio_ogg_opus_voice.ogg", container="Ogg (Telegram voice message)",
+    dict(name="audio_ogg_opus_voice", dur=SOUND_SECONDS, file="audio_ogg_opus_voice.ogg", container="Ogg (Telegram voice message)",
          ac="Opus mono 24 kbit/s (speech)", kind="audio",
-         args=asrc(dur=1.0, layout="mono") + ["-c:a", "libopus", "-b:a", "24k", "-application", "voip", "-f", "ogg"]),
-    dict(name="audio_wav_ima_adpcm", dur=1.0, file="audio_wav_ima_adpcm.wav", container="WAV (voice recorder)",
+         args=asrc(dur=SOUND_SECONDS, layout="mono") + ["-c:a", "libopus", "-b:a", "24k", "-application", "voip", "-f", "ogg"]),
+    dict(name="audio_wav_ima_adpcm", dur=SOUND_SECONDS, file="audio_wav_ima_adpcm.wav", container="WAV (voice recorder)",
          ac="IMA ADPCM 16 kHz mono", kind="audio",
-         args=asrc(rate=16000, dur=1.0, layout="mono") + ["-c:a", "adpcm_ima_wav", "-f", "wav"]),
-    dict(name="audio_wav_alaw", dur=1.0, file="audio_wav_alaw.wav", container="WAV (recorded phone call)",
+         args=asrc(rate=16000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "adpcm_ima_wav", "-f", "wav"]),
+    dict(name="audio_wav_alaw", dur=SOUND_SECONDS, file="audio_wav_alaw.wav", container="WAV (recorded phone call)",
          ac="G.711 A-law 8 kHz mono", kind="audio",
-         args=asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_alaw", "-f", "wav"]),
+         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "pcm_alaw", "-f", "wav"]),
     # Field and studio recorders write RF64 once a take passes 4 GB, under .wav
-    dict(name="audio_wav_rf64", dur=1.0, file="audio_wav_rf64.wav", container="RF64 WAV (field recorder, over 4 GB)",
+    dict(name="audio_wav_rf64", dur=SOUND_SECONDS, file="audio_wav_rf64.wav", container="RF64 WAV (field recorder, over 4 GB)",
          ac="PCM 24-bit", kind="audio",
-         args=asrc(dur=1.0) + ["-c:a", "pcm_s24le", "-rf64", "always", "-f", "wav"]),
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "pcm_s24le", "-rf64", "always", "-f", "wav"]),
     # Bought and ripped music: the album cover inside the file. The app
     # shows it as a still picture (tst_mixed_folder); the check is that the
-    # song still plays to its end.
-    dict(name="audio_mp3_cover", dur=1.0, file="audio_mp3_cover.mp3", container="MP3 with its cover (ID3v2 picture)",
+    # song still plays to its end. The picture is one frame (-frames:v 1),
+    # and FFmpeg ends the file where that frame does: at 1 frame a second,
+    # the song was cut to 0.96 s, so the frame lasts longer than the sound.
+    dict(name="audio_mp3_cover", dur=SOUND_SECONDS, file="audio_mp3_cover.mp3", container="MP3 with its cover (ID3v2 picture)",
          ac="MP3", kind="audio",
-         args=asrc(dur=1.0) + vsrc(300, 300, rate=1, dur=1.0) + [
+         args=asrc(dur=SOUND_SECONDS) + vsrc(300, 300, rate=COVER_RATE, dur=SOUND_SECONDS) + [
              "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:a", "libmp3lame", "-b:a", "128k",
              "-c:v", "mjpeg", "-disposition:v", "attached_pic", "-id3v2_version", "3"]),
-    dict(name="audio_m4a_cover", dur=1.0, file="audio_m4a_cover.m4a", container="M4A with its cover (iTunes)",
+    dict(name="audio_m4a_cover", dur=SOUND_SECONDS, file="audio_m4a_cover.m4a", container="M4A with its cover (iTunes)",
          ac="AAC", kind="audio",
-         args=asrc(dur=1.0) + vsrc(300, 300, rate=1, dur=1.0) + [
+         args=asrc(dur=SOUND_SECONDS) + vsrc(300, 300, rate=COVER_RATE, dur=SOUND_SECONDS) + [
              "-map", "0:a", "-map", "1:v", "-frames:v", "1"] + AAC + ["-c:v", "png", "-disposition:v", "attached_pic"]),
-    dict(name="audio_flac_cover", dur=1.0, file="audio_flac_cover.flac", container="FLAC with its cover (picture block)",
+    dict(name="audio_flac_cover", dur=SOUND_SECONDS, file="audio_flac_cover.flac", container="FLAC with its cover (picture block)",
          ac="FLAC", kind="audio",
-         args=asrc(dur=1.0) + vsrc(300, 300, rate=1, dur=1.0) + [
+         args=asrc(dur=SOUND_SECONDS) + vsrc(300, 300, rate=COVER_RATE, dur=SOUND_SECONDS) + [
              "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:a", "flac",
              "-c:v", "mjpeg", "-disposition:v", "attached_pic"]),
 ]]

@@ -79,8 +79,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the 0.4 s it played was taken off each of the two.
      A player can also stand still while it answers at once: then its
      position falls behind real time. Past 0.35 s (mpv's position trails
-     what played by up to a block: 0.23 s at most on a file judged this
-     way, on 2 busy cores), the time it fell behind, from the first
+     what played by up to a block: 0.51 s at most on a 3 s file judged
+     this way, on 2 busy cores, but TTA's, whose frames are 1.04 s, stands
+     still up to a whole frame, so a TTA decoder gets 1.1 s), the time it
+     fell behind, from the first
      position seen to the last, is taken out instead, when that is more.
      A player that kept answering while its position stood still 1.5 s at
      0.2 s of a 1 s file, or 1 s at 0.05 s, then said the file ended,
@@ -100,9 +102,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
      stood still 1.5 s at 0.2 s of a 1 s file, then said the file was gone
      and quit, passed with 1.77 s of playing time. (On 2 busy cores with six
      lanes, no real audio file went on more than 0.13 s past what was
-     left.) A stall no longer than what was left, then a quit, still can't
-     be told from mpv playing out the end, and passes: one of 0.9 s at
-     0.2 s of a 1 s file does. Its position alone
+     left.) Nor longer than what mpv ever plays out that way, about a
+     block of the file's sound, 1.1 s at most, plus 0.6 s, however much
+     was left: on a 3 s clip, a player that showed 0.6 s, then stood still
+     answering nothing for 2 s and said the file ended, passed. (TTA went
+     on 0.97 s after its last position, on its 3 s sample, WavPack 0.56 s,
+     every other file under 0.2 s.) A stall no longer than both, then a
+     quit, still can't be told from mpv playing out the end, and passes:
+     one of 0.9 s at 0.2 s of a 1 s file does. Its position alone
      can stop short: mpv reports the end while the last audio is still
      queued and plays it out, answering nothing, before it answers again
      (most of a 1 s WavPack clip, whose blocks are 0.5 s long). mpv's end
@@ -201,6 +208,15 @@ the app allows only when started with `--mpv-option input-ipc-server=…`.
 | MPEG-2 program stream (DVD, anamorphic 16:9) | AC-3 5.1, E-AC-3 5.1, DTS 5.1 |
 | 3GP H.263/AAC, Ogg Theora/Vorbis | Matroska audio (MKA) |
 
+Every audio-only clip lasts 3 s (`SOUND_SECONDS` in generate_clips.py;
+not the ready-made samples, the MIDI files, 1.5 s, or the tracker music,
+about 1.9 s), video clips 1-2 s. A sound file is judged by the time it took
+to play, and that time is loose by about 0.35 s of mpv's position lag and
+by what mpv plays out at the end answering nothing: on a 1 s clip that was
+a third of it, so a player whose position stood still 0.4 s in, or that
+went quiet 0.3 s before it said the file ended, passed. On 3 s it is an
+eighth, and both fail. The longer sound adds about 20 s to the Linux run.
+
 Rarer files (added for the files that commonly trip players up; 1 s and
 small, so they add about 45 s to the run):
 
@@ -237,7 +253,7 @@ about 15 s of the run):
 | HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
 
 Every other file type the app offers (`offered_clips.py`, made only with
-`--offered`, as the Linux CI check does; 1–2 s each, 80 files, about 30 s of
+`--offered`, as the Linux CI check does; 1–3 s each, 80 files, about 40 s of
 the run): the Open dialog and folder reading take every type in
 `mediaExtensions()` (src/playlist/MediaFiles.cpp), about 127, and the list
 above samples only some of them. So a type the app offers but no engine
