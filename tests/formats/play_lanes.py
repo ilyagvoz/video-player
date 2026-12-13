@@ -18,8 +18,9 @@ more than one: every clip is played and checked exactly once.
 Everything after "--" goes to play_clips.py as it is.
 
 --stop-at TIME (seconds since 1970, as `date +%s` prints them): lanes still
-playing then are stopped, and the run fails, naming them; their logs below
-end at the clip that was playing. Each clip has its own limit in
+playing then are stopped, and the run fails, naming them and the clip each
+was playing (its app log, under the lane's logs/, is the newest of the
+lane's: play_clips.py starts one per clip, in order). Each clip has its own limit in
 play_clips.py (--timeout, 60 s), but many clips that each hang up to it, or
 a lane that hangs between clips, would otherwise run on until CI's job cap
 ends the job with no word on what hung (.github/workflows/formats.yml).
@@ -152,8 +153,11 @@ def main():
           f"in {time.monotonic() - start:.0f} s")
     if stopped:
         print(f"Time limit: lane {', '.join(map(str, stopped))} still playing when the run's "
-              "time ran out (--stop-at), so stopped; its log above ends at the clip that "
-              "was playing then.", file=sys.stderr)
+              "time ran out (--stop-at), so stopped.", file=sys.stderr)
+        for i, names, out, log, p in procs:
+            if i in stopped:
+                print(f"  lane {i} was playing: {playing_clip(out, names) or 'no clip yet'}",
+                      file=sys.stderr)
         rc = 1
 
     results.sort(key=lambda r: order.index(r["name"]) if r["name"] in order else len(order))
@@ -162,6 +166,14 @@ def main():
         json.dump({"label": _label(play_args), "results": results, "skipped": skipped},
                   f, indent=2)
     return rc
+
+
+def playing_clip(out, names):
+    """The clip a stopped lane was playing: play_clips.py plays its clips in
+    order and starts each one's app log (logs/NAME.log) as it starts it, so
+    the last of the lane's clips with a log is the one it was on."""
+    started = [n for n in names if os.path.exists(os.path.join(out, "logs", n + ".log"))]
+    return started[-1] if started else None
 
 
 def _label(play_args):

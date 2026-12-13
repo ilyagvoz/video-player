@@ -23,7 +23,7 @@ a desktop), so each workflow keeps a clock from the job's first step:
   A normal run's tests end 3 min 1 s-3 min 17 s after the job began.
 - `formats.yml` gives `play_lanes.py` `--stop-at` 3 min 40 s after the job
   began. Lanes still playing then are stopped (with their app and display)
-  and named, and their logs end at the clip that was playing. Each clip has
+  and named, with the clip each was playing. Each clip has
   its own 60 s limit too, so one clip that hangs fails by itself. The step
   normally ends 1 min 40 s-2 min 20 s after the job began.
 

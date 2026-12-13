@@ -184,7 +184,8 @@ jobs:
       # Ubuntu 26.04 Docker on 4 cores, 82 s held to 2, every clip passing;
       # 11 December 2026).
       # A lane still playing 3 min 40 s after the job began is stopped
-      # (--stop-at), and the step fails naming it, with its log, inside the
+      # (--stop-at), and the step fails naming it and the clip it was
+      # playing, with its log, inside the
       # job's 4-minute cap and with time left to keep the results: each clip
       # has a 60 s limit of its own, but many clips that each hang up to it
       # would outrun the job. Normally this step ends 1 min 40 s-2 min 20 s

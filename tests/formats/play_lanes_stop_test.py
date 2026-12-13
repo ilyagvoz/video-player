@@ -9,10 +9,12 @@ would run the job into the cap, which ends it with no word on what hung.
 So play_lanes.py stops the lanes still playing at --stop-at and fails,
 naming them.
 
-A stand-in for the app (written here) never answers and never quits:
-- with --stop-at 3 s ahead, and each clip's own limit far longer, the run
-  must end within a few seconds of it, fail, name both lanes as stopped,
-  and leave none of its processes (lanes, stand-ins, displays) behind;
+A stand-in for the app (written here) quits at once on clip0 and clip1
+(the first clip of each of two lanes, which then fail), and never answers
+nor quits on clip2 and clip3 (each lane's second):
+- with --stop-at 10 s ahead, and each clip's own limit far longer, the run
+  must end within a few seconds of it, fail, name both lanes as stopped
+  and the clip each was playing, and leave none of its processes (lanes, stand-ins, displays) behind;
 - with --stop-at 60 s ahead, and each clip's own limit 1 s, the lanes end
   by themselves (failing their clips) and none may be called stopped.
 
@@ -28,6 +30,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANES = os.path.join(HERE, "play_lanes.py")
+# Long enough for each lane to start its display and get past its first
+# clip on a busy machine (ctest -j 16 on 4 cores).
+STOP_IN = 10
 
 
 def ours(marker):
@@ -67,23 +72,30 @@ def main():
             json.dump(manifest, f)
         app = os.path.join(work, "app")
         with open(app, "w", encoding="utf-8") as f:
-            f.write("#!/usr/bin/env python3\nimport time\ntime.sleep(1000)\n")
+            f.write("#!/usr/bin/env python3\nimport sys, time\n"
+                    "if sys.argv[-1].endswith(('clip2.wav', 'clip3.wav')):\n"
+                    "    time.sleep(1000)\n")
         os.chmod(app, 0o755)
 
         failures = []
 
-        p, took = run(work, 3, 1000)
+        p, took = run(work, STOP_IN, 1000)
         text = p.stdout + p.stderr
-        print(f"-- stop in 3 s, clip limit 1000 s: exit {p.returncode} after {took:.1f} s")
+        print(f"-- stop in {STOP_IN} s, clip limit 1000 s: exit {p.returncode} after {took:.1f} s")
         if p.returncode == 0:
             failures.append("a run stopped at its time limit passed")
-        if took > 3 + 10:
-            failures.append(f"the run ended {took:.1f} s after it began, not near its 3 s limit")
+        if took > STOP_IN + 10:
+            failures.append(f"the run ended {took:.1f} s after it began, not near its {STOP_IN} s limit")
         for lane in (1, 2):
             if f"== lane {lane}: 2 clips, exit" not in text or "STOPPED at the time limit" not in text:
                 failures.append(f"lane {lane} not reported as stopped")
         if "Time limit: lane 1, 2 still playing" not in text:
             failures.append("the run did not name the stopped lanes")
+        # Round-robin: lane 1 has clip0 and clip2, lane 2 clip1 and clip3;
+        # each hangs on its second.
+        for lane, clip in ((1, "clip2"), (2, "clip3")):
+            if f"lane {lane} was playing: {clip}" not in text:
+                failures.append(f"lane {lane}'s clip that hung ({clip}) not named")
         time.sleep(1)
         left = ours(work)
         if left:

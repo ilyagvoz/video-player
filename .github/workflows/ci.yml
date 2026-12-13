@@ -172,7 +172,7 @@ jobs:
           rc=0
           ctest --test-dir build --output-on-failure -j 16 --stop-time "$stop" || rc=$?
           if [ "$rc" -ne 0 ] && [ "$(date +%s)" -ge "$stop_at" ]; then
-            echo "::error::Tests stopped at the job's time limit: the tests marked Timeout above were still running (a test that hung, or a very slow run)."
+            echo "::error::Tests stopped at the job's time limit: the tests marked Timeout above were still running (a test that hung, or a very slow run). Tests not started by then did not run."
           fi
           exit "$rc"
 

@@ -280,7 +280,7 @@ if(Python3_Interpreter_FOUND)
     # --stop-at): lanes whose app hangs are stopped at it, named, and leave no
     # process behind, and lanes that end by themselves aren't called stopped
     # (the app stood in; each lane on its own Xvfb, so Linux only, skipped
-    # without Xvfb). About 6 s.
+    # without Xvfb). About 12 s, almost all of it waiting.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME play_lanes_stop
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_lanes_stop_test.py")
