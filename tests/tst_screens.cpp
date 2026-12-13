@@ -23,6 +23,7 @@
 // tst_sizing. Elsewhere, or
 // without two screens, it skips, unless VP_REQUIRE_SCREENS=1 (as on CI).
 
+#include "FitWait.h"
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
@@ -557,10 +558,10 @@ private slots:
         remember(QRect(1900, 150, 800, 500), kRight);
         STEP(openWindow());
         STEP(play("color_720x1280.mp4", {720, 1280}));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         // (A first press looks for bars in the picture first: a moment.)
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.screenName, kRight);
@@ -577,10 +578,10 @@ private slots:
         remember(QRect(1000, 200, 1000, 600), kLeft);   // 600 px on the left, 400 on the right
         STEP(openWindow());
         STEP(play("color_720x1280.mp4", {720, 1280}));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         // (A first press looks for bars in the picture first: a moment.)
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.screenName, kLeft);
@@ -600,10 +601,10 @@ private slots:
         STEP(play("color_720x1280.mp4", {720, 1280}));
         STEP(unplugRight());
         QTRY_VERIFY_WITH_TIMEOUT(kLeftGeometry.contains(m_window->geometry()), 5000);
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         // (A first press looks for bars in the picture first: a moment.)
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.screenName, kLeft);
