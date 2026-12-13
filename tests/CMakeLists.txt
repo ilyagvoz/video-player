@@ -243,13 +243,14 @@ if(Python3_Interpreter_FOUND)
     # Mac script's own code under bash (also as bash 3.2) with stand-ins for
     # pbcopy and pbpaste, and the PC script's summary under PowerShell 7
     # (on CI; skipped elsewhere without it) with stand-in clipboards. Not on
-    # Windows: the stand-ins start by their #! line. About 20-30 s, most of it
-    # a stand-in pbcopy that never answers, with little CPU: started among
-    # the first.
+    # Windows: the stand-ins start by their #! line. About 30 s without
+    # PowerShell, 70-80 s on CI with it, most of it waits (a stand-in pbcopy
+    # that never answers, PowerShell starting), with little CPU: started
+    # among the first.
     if(NOT WIN32)
         add_test(NAME local_build_summary_copy
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/summary_copy_test.py")
-        set_tests_properties(local_build_summary_copy PROPERTIES TIMEOUT 90 COST 100)
+        set_tests_properties(local_build_summary_copy PROPERTIES TIMEOUT 150 COST 100)
     endif()
     # The Windows checks under Wine (scripts/wine/check-wine.py and
     # check-upgrade.py) log a FAIL when a resize or activate by xdotool's

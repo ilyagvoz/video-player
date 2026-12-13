@@ -21,12 +21,15 @@ and shows the step it stopped in as STOPPED.
      clipboard that reads back other text: the file is saved, the screen
      says why the copy failed, and the verdict and exit code don't change;
    - Ctrl+C in a step (SIGINT to the whole process group, as a terminal
-     sends it, which stops tee too), in the first step and in a later one;
-     SIGTERM to it, as a program that started the run stops it; and an error in the script itself (an
-     unset variable under set -u): the summary is saved and copied, says
-     FAIL with how the run stopped, names the step as STOPPED, keeps the
-     steps before it, reaches the screen the script started with and the
-     log, and is written once;
+     sends it), in the first step and in a later one, also with a pbcopy
+     that never answers; SIGTERM to the group, as a program that started
+     the run stops it; and an error in the script itself (an unset variable
+     under set -u): the summary is saved and copied, says FAIL with how the
+     run stopped, names the step as STOPPED, keeps the steps before it,
+     reaches the screen the script started with and the log, and is
+     written once;
+   - Ctrl+C while a finished run's summary is being copied: the summary
+     goes on to its end, on the screen too, and the run keeps its verdict;
    all of it again with BASH_COMPAT=3.2 (as near as this machine gets to
    the Mac's bash 3.2: it doesn't show all of 3.2's ways). Not run here: a
    real Terminal and pasteboard, HUP, and BSD tee, sed and cmp.
@@ -112,7 +115,7 @@ def mac_parts():
         if not m:
             raise LookupError("no %s in %s" % (what, MAC))
         out.append(m.group(0))
-    m = re.search(r"^exec 8>&1\n: > \"\$LOG\"\nexec > >\(tee -a \"\$LOG\"\) 2>&1$", text, re.M)
+    m = re.search(r"^exec 8>&1\n: > \"\$LOG\"\nexec > >\(trap '' INT; exec tee -a \"\$LOG\"\) 2>&1$", text, re.M)
     if not m:
         raise LookupError("no fd 8 and tee lines in " + MAC)
     screen = m.group(0)
@@ -166,7 +169,7 @@ def mac_run(tmp, parts, body, clip="good", signal_to=None, compat=None):
     if clip in ("good", "other", "hang"):
         copy = {"good": 'cat > "$WORK/clipboard"; echo "$LANG" > "$WORK/clip-lang"\n',
                 "other": 'cat > "$WORK/clipboard"\n',
-                "hang": 'sleep 60\n'}[clip]
+                "hang": ': > "$WORK/slow-started"; sleep 60\n'}[clip]
         write_tool(dirs["bin"], "pbcopy", copy)
         paste = 'echo "something else"\n' if clip == "other" else 'cat "$WORK/clipboard" 2>/dev/null\n'
         write_tool(dirs["bin"], "pbpaste", paste)
@@ -304,6 +307,14 @@ def test_mac(tmp, parts, compat=None):
     check_mac_common(lab, r, "Video Player local build: FAIL (the run stopped before its end: interrupted (Ctrl+C))")
     expect("%s: given up after about 5 s (its TERM ignored there: KILL), exit 130, the screen says why" % lab,
            r["rc"] == 130 and r["took"] < 20
+           and "The summary could not be put on the clipboard (pbcopy failed or didn't answer)" in r["out"],
+           r["detail"])
+
+    r = mac_run(tmp, parts, BODIES["pass"], clip="hang", signal_to="group-int", compat=compat)
+    lab = tag + ", Ctrl+C while the summary of a finished run is copied"
+    check_mac_common(lab, r, "Video Player local build: PASS")
+    expect("%s: the summary goes on to its end (screen, copy line), exit 0" % lab,
+           r["rc"] == 0 and r["took"] < 20 and "=== Summary" in r["out"]
            and "The summary could not be put on the clipboard (pbcopy failed or didn't answer)" in r["out"],
            r["detail"])
 

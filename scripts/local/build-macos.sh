@@ -157,13 +157,15 @@ LOG="$DIST/local-build-log.txt"
 # keeps escape codes out of the log it reads back.
 ON_TERMINAL=0
 [[ -t 1 ]] && ON_TERMINAL=1
-# fd 8 keeps the screen this script started with: Ctrl+C may stop tee too,
-# and a run that stops early still shows its summary there (stop_run). The
-# steps' programs don't get it (run_logged). tee appends, as stop_run and
+# fd 8 keeps the screen this script started with: a stop of the whole run
+# stops tee too, and a run that stops early still shows its summary there
+# (stop_run). The steps' programs don't get it (run_logged). tee ignores
+# Ctrl+C, so that what this script prints after one still reaches the screen
+# and the log; it ends when this script does. It appends, as stop_run and
 # on_exit add to the log beside it.
 exec 8>&1
 : > "$LOG"
-exec > >(tee -a "$LOG") 2>&1
+exec > >(trap '' INT; exec tee -a "$LOG") 2>&1
 
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 
@@ -1081,6 +1083,10 @@ copy_summary() {
 # end: the verdict is FAIL, the first line says why, and the step it stopped
 # in shows as STOPPED.
 finish_run() {
+    # From here on Ctrl+C or a stop can't cut the summary short: it ends on
+    # its own within seconds (the clipboard tools get 5 s each). Its programs
+    # ignore them too, so wait_at_most ends them with KILL.
+    trap '' INT TERM HUP
     set +u   # bash 3.2 calls an empty array unbound, and a run can stop before its first step ends
     FINISHED=1
     local stopped="${1:-}" i r c s w=0 verdict=PASS shown_log="$LOG"
