@@ -184,10 +184,13 @@ class CpuWaits:
                     continue
         self.samples.append((now, waits))
 
-    def longest(self, start, end):
+    def longest(self, start, end, used=None):
         """The longest that any one of the threads waited for a CPU between
         `start` and `end`, in s (from the sample before `start` to the one
-        after `end`, where there are such)."""
+        after `end`, where there are such). With `used`, a wait counts only
+        once: what was counted for an earlier break, up to its end, is left
+        out, and `used` then marks every thread's waits up to this `end` as
+        counted."""
         if not self.samples:
             return 0.0
         before = self.samples[0][1]
@@ -198,7 +201,13 @@ class CpuWaits:
             if t >= end:
                 after = waits
                 break
-        return max((after[k] - before[k] for k in after if k in before), default=0) / 1e9
+        if used is None:
+            used = {}
+        longest = max((after[k] - max(before[k], used.get(k, 0)) for k in after if k in before),
+                      default=0)
+        for k in after:
+            used[k] = max(used.get(k, 0), after[k])
+        return max(0, longest) / 1e9
 
 
 def peak(samples):
@@ -444,10 +453,13 @@ class Run:
                     silent_run = 0
             going = [(played_at(silent_from), silent_run / RATE)] if silent_run >= BREAK_MIN else []
             # Each break, less what the sound's threads waited for a CPU
-            # from CPU_WAIT_BEFORE_S before it to its end.
+            # from CPU_WAIT_BEFORE_S before it to its end, each wait left
+            # out of one break only (breaks close together share their
+            # look back).
             judged = []
+            used = {}
             for began, length in breaks + going:
-                waited = self.cpu.longest(began - CPU_WAIT_BEFORE_S, min(now, began + length + 0.1))
+                waited = self.cpu.longest(began - CPU_WAIT_BEFORE_S, min(now, began + length + 0.1), used)
                 judged.append((length, waited, max(0.0, length - waited)))
             longest = max((j[2] for j in judged), default=0.0)
             in_breaks = sum(j[2] for j in judged)
