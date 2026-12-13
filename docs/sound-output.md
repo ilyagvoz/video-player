@@ -257,10 +257,10 @@ starved runs read 0.965-1.035 and 0.9x from 0.3 s into the last hold up
 to 0.947, too close; and with the last hold 2.0 s long, 0.9x from 1.0 s
 into it read 0.958-0.969 over the newest 1.5 s, and passed.
 
-Holds with the cores taken for 2.0 s went on to 3.5 s at most, till their
-sound had 1.5 s of steady sound; the test takes about 9 s on an idle
-machine, 1.1 s more than before (9.1 s against 8.0 s, 3 runs each), most
-of it the last hold's extra second.
+Holds with the cores taken for 2.0 s went on to about 4.0 s (4.01-4.03 s
+in 3 runs), till their sound had 1.5 s of steady sound; the test takes
+about 9 s on an idle machine, 1.1 s more than before (9.1 s against 8.0 s,
+3 runs each), most of it the last hold's extra second.
 
 Still let through: a player that turns 10 % slow later than about 1.2 s
 into the last hold (the newest stretch is then partly at full speed), and
