@@ -636,13 +636,19 @@ if(VP_UI_TESTS)
     # frame). And the wait itself, where the frame remembered from the last
     # normal window is not the one openbox gives back, so only the wait sizes
     # the window right, also when the player is held up through all of it
-    # (automaticFitWaitsForTheFrameItGetsBack). About 3 s, 7 s and 4 s,
-    # beside the others. Only on a display of its own, whose size it sets.
+    # (automaticFitWaitsForTheFrameItGetsBack). And when the frame of a
+    # maximised window counts as a normal one's: only once the window
+    # system has placed the window (aFrameThatStaysCountsOnceTheWindowIs
+    # Placed); taken on the time alone, with openbox's answer heard only
+    # after the check after the Fit, it sized the window too tall (the wait's
+    # twin's third case; once on GitHub's machines). About 3 s, 8 s, 4 s
+    # and 3 s, beside the others. Only on a display of its own, whose size
+    # it sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
                  COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
                          automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame
-                         automaticFitWaitsForTheFrameItGetsBack)
+                         automaticFitWaitsForTheFrameItGetsBack aFrameThatStaysCountsOnceTheWindowIsPlaced)
         set_tests_properties(tst_window_size_openbox PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
             TIMEOUT 120 COST 50)

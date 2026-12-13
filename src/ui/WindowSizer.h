@@ -59,7 +59,11 @@ class QWidget;
 /// reads as having the maximised frame. A Fit right after leaving
 /// maximised or full screen waits for a normal window's frame (for at most
 /// kFrameWaitMs), and otherwise uses the frame the window had when it was
-/// last normal.
+/// last normal. That state's frame counts as a normal window's (a window
+/// manager may draw both alike) only once the window system has placed
+/// the normal window, and it has kept still for kSaveDelayMs since: never
+/// on the time alone, which a busy computer can let run out before the
+/// window manager's answer is heard.
 class WindowSizer : public QObject
 {
     Q_OBJECT
@@ -205,6 +209,11 @@ public:
     /// Call before the window is destroyed.
     void flush();
 
+    /// The frame a Fit would size the window with now: the one it has, or,
+    /// while it still has the frame of the maximised or full-screen state
+    /// it left, the one it had when it was last normal. For tests.
+    QMargins frameForFit() const { return marginsForFit(); }
+
     /// The last Fit computed, applied or not (FitResult::valid). For tests
     /// and bug reports.
     const sizing::FitResult &lastFit() const { return m_lastFit; }
@@ -287,10 +296,15 @@ private:
     // The frame the window had in the maximised or full-screen state the
     // program has just asked it to leave, while it differs from m_margins:
     // until the window manager gives the window another frame (or the
-    // window has kept still for kSaveDelayMs), a frame that reads as this
-    // one is that state's, not a normal window's (isFrameOfStateLeft()).
+    // window has kept still for kSaveDelayMs after the window system
+    // placed it), a frame that reads as this one is that state's, not a
+    // normal window's (isFrameOfStateLeft()).
     QMargins m_frameOfStateLeft;
     bool m_frameOfStateLeftValid = false;
+    // The window system has moved or resized the window (a spontaneous
+    // Move or Resize event) since the program asked it to leave that
+    // state: the window manager has given its answer, frame included.
+    bool m_placedSinceStateLeft = false;
     bool m_frameWaitOver = false;   // the Fit's wait for the frame ran out
     // The wait ran out; the window system's news that came meanwhile is
     // heard before the Fit goes ahead without the frame (m_frameTimer).
