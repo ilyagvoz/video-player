@@ -654,14 +654,19 @@ if(VP_UI_TESTS)
     # after the check after the Fit, it sized the window too tall (the wait's
     # twin's third case; once on GitHub's machines). The stand-in window
     # manager of those twins gives back the window's place as the X server
-    # has it when Qt hears it (its fourth case). About 3 s, 9 s, 4 s and
-    # 3 s, beside the others. Only on a display of its own, whose size
-    # it sets.
+    # has it when Qt hears it (its fourth case). And the frame that comes
+    # back late, where the one remembered is another: heard while the Fit
+    # waits, it ends the wait there and then; heard only after the Fit, the
+    # check after the Fit fits once more with it
+    # (fitUsesTheFrameItGetsBackWhenItComes). About 3 s, 9 s, 4 s, 3 s and
+    # 3 s, beside the others. Only on a display of its own, whose size it
+    # sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
                  COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
                          automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame
-                         automaticFitWaitsForTheFrameItGetsBack aFrameThatStaysCountsOnceTheWindowIsPlaced)
+                         automaticFitWaitsForTheFrameItGetsBack aFrameThatStaysCountsOnceTheWindowIsPlaced
+                         fitUsesTheFrameItGetsBackWhenItComes)
         set_tests_properties(tst_window_size_openbox PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
             TIMEOUT 120 COST 50)
