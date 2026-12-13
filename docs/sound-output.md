@@ -61,15 +61,17 @@ After each move the film must have gone on from where it was, at its own
 pace, and the two outputs together may not be silent for more than 1 s.
 Then the sound must stay on the new output alone for 1.5 s, playing on:
 
-- Breaks in the sound may last 0.2 s all together. A sound server on a
-  busy machine can drop about a tenth of a second (80-95 ms was seen),
-  while a pause, a mute or a reload of the sound output in the player
-  leaves more than that limit, though not by much: 0.22-0.28 s for a
-  reload or a 0.25 s pause, and 0.20-0.32 s for a mute (it can be caught
-  as the sound comes back), in runs on an idle machine. A busy machine
-  only makes such a break longer. Choppy sound adds up past the limit.
+- One break in the sound may count 0.1 s, and all of them together
+  0.2 s, once what the machine explains of them is left out (below). A
+  break that the machine caused is explained all but a few hundredths of
+  a second; a pause, a mute or a reload of the sound output in the player
+  leaves more: 0.22-0.28 s for a reload or a 0.25 s pause, and 0.20-0.32 s
+  for a mute (it can be caught as the sound comes back), in runs on an
+  idle machine, and a 0.15 s pause leaves 0.12 s. A busy machine only
+  makes such a break longer. Choppy sound adds up past the 0.2 s.
 - By its pitch, the film may be at most 0.35 s behind where it should be
-  (where it was plus the time since) and 0.6 s ahead. Normal runs beside
+  (where it was plus the time since, by the output's own clock: how much
+  sound it has played) and 0.6 s ahead. Normal runs beside
   full CPU load were at most 0.15 s behind; a jump back of 0.5 s is 0.5 s
   behind. A jump back of 0.3 s or less passes.
 - A break while the threads that carry the sound waited for a CPU is the
@@ -82,9 +84,12 @@ Then the sound must stay on the new output alone for 1.5 s, playing on:
   to w - 0.1 s, never longer than w - 0.057 s in 48 runs. So each break
   counts less the longest that one of them waited, from 0.3 s before it
   began to 0.1 s after it ended, minus 0.08 s; a film behind its pace,
-  less the same share of their waits since. The log names every break,
-  what the threads waited meanwhile and what was counted. Where schedstat
-  can't be read, breaks count in full.
+  less the same share of their waits since. A thread's wait shows in
+  schedstat only once it runs again, so a break is held to the 0.1 s only
+  once it has ended and those 0.1 s after it are over (till then, to
+  0.2 s), and the film's pace is judged only then too. The log names
+  every break, what the threads waited meanwhile and what was counted.
+  Where schedstat can't be read, breaks count in full.
 
 It judges by the samples the outputs get, not by what the player reports.
 
@@ -98,7 +103,9 @@ or 1 s, and mpv's usual (keyframe) jump back of 1 s; a jump ahead of 2 s;
 a pause of 0.3, 0.7 or 1.5 s; a mute of 0.7 or 1.5 s; choppy sound (four
 or five mutes or pauses of 0.1-0.12 s, 0.3 s apart); one reload of the
 sound output; the volume down to 5 %; and a helper that moved the stream
-back to the speakers every 50 ms. One pause of 0.08 or 0.15 s, or one mute
+back to the speakers every 50 ms. Since the 0.1 s limit on one break,
+a 0.15 s pause fails too (it leaves 0.12 s), and one of 0.08 s fails or
+passes by chance (0.08-0.12 s). Before it, one pause of 0.08 or 0.15 s, or one mute
 of 0.1 s, passes; two pauses of 0.08 s fail, as each leaves about 0.12 s
 of silence. A reload of the sound output at the moment the default
 changes, which is what mpv does on Windows and macOS, passes (6 of 6). Choosing `audio-device=pulse/speakers` is no such
@@ -120,7 +127,8 @@ for a CPU. With the waits left out, 0.2, 0.3 and 0.5 s of such
 starvation pass (10 of 10), while every break-on-purpose above (a pause of
 0.3 s, a mute of 0.7 s, a reload of the sound output, a jump back of 0.5 s
 or to the start, choppy sound) still fails, on an idle machine and beside
-the four busy loops, and a 0.15 s pause still passes.
+the four busy loops; a 0.15 s pause passed then (it fails since the
+0.1 s limit on one break, below).
 
 Why only the part of a wait past 0.08 s: leaving out the whole wait let
 a real fault through when the machine was starved at the same moment. A
@@ -135,7 +143,44 @@ passed 3 of 3), while starvation alone (0.12-0.8 s) counts at most
 machine (0.01-0.05 s) no longer excuse anything, so a frozen player,
 which itself waits for no CPU, counts in full: a 0.3 s freeze leaves a
 break of 0.20-0.24 s and failed 10 of 10, though by as little as
-0.002 s, as the 0.2 s limit sits at its edge.
+0.002 s against the 0.2 s limit that every break was then held to.
+
+Why one break may count only 0.1 s: a pause of 0.3 s with both cores
+taken for 0.2 s inside it still passed 30 of 50 times on main beside
+the four busy loops, counting 0.14-0.20 s against that 0.2 s. A wait explains only the part of a pause it lies in, so such a
+pause counts most of its length less the wait, while starvation alone is
+explained all but a few hundredths of a second. So one break may now
+count 0.1 s, and all breaks together still 0.2 s (choppy sound). Beside
+the four busy loops, on the test's two cores:
+
+| Run | Runs | Result | Most that one break counted |
+|---|---|---|---|
+| Pause 0.3 s, both cores taken for 0.2 s from 0.075 s in | 20 | fail 20 | 0.18-0.21 s |
+| The same, the test's own process on other cores | 5 | fail 5 | 0.19-0.21 s |
+| The same, taken from 0.15 s in | 5 | fail 5 | 0.23-0.25 s |
+| Pause 0.5 s, taken for 0.35 s inside | 3 | fail 3 | 0.24-0.26 s |
+| Freeze 0.3 s; pause 0.3 s; pause 0.15 s; mute 0.3 or 0.7 s | 5, 3, 3, 3+3 | all fail | 0.15-0.32 s |
+| Jump back 0.5 or 1 s, ahead 2 s | 3+3, 2, 2 | all fail | (the pace check) |
+| Starved 0.3 s, nothing else wrong | 20 | pass 20 | 0.041 s |
+| The same, four copies of the test at once | 12 | pass 12 | 0.043 s |
+| Starved 0.3 or 0.5 s, the test's own process not starved | 8+8 | pass 16 | 0.021 s |
+| Nothing wrong; four copies at once | 20+20 | pass 40 | no break |
+
+One case sits near the line: both cores taken from the very moment of a
+0.3 s pause failed 3 of 5. The player can't take the pause while it gets
+no CPU, so that is a stall of 0.2 s and then a pause of about 0.1 s, and
+counted 0.08-0.21 s.
+
+Two more changes came with it, each a false failure found while testing
+this (both failed on main too): a thread's wait for a CPU shows in
+schedstat only once it runs again, and when the sound server itself gets
+no CPU, the outputs' recordings stop growing (it renders what it missed
+once it runs). So with the test's own process not starved, a 0.5 s
+starvation made the film look 0.4 s behind with no wait seen yet (main
+failed 3 of 3; now 8 of 8 pass). A break is therefore held to the 0.1 s
+only once it has ended and the 0.1 s after it are over, and the film's
+pace is judged then too, by the output's own clock: how much sound it
+has played, not the wall clock.
 
 A deeper queue at the server (`pulse-buffer=500`) also rides out a 0.4 s
 stall, but makes a volume change take 0.55 s to be heard instead of
