@@ -20,8 +20,9 @@ name: Format playback
 # across its jobs. One job, because GitHub bills each job rounded up to a
 # whole minute. The clips play in six lanes at once, each on a virtual
 # display of its own (playback is real-time, so the 4 cores are mostly idle):
-# about 65 s for all ~190 of them, instead of several minutes one after
-# another. The job's timeout is the hard cap.
+# about 85 s for all ~215 of them (the audio-only ones last 3 s each, see
+# tests/formats/generate_clips.py, SOUND_SECONDS), instead of several minutes
+# one after another. The job's timeout is the hard cap.
 
 on:
   push:
@@ -188,8 +189,9 @@ jobs:
       # playing, with its log, inside the
       # job's 4-minute cap and with time left to keep the results: each clip
       # has a 60 s limit of its own, but many clips that each hang up to it
-      # would outrun the job. Normally this step ends 1 min 40 s-2 min 20 s
-      # after the job began.
+      # would outrun the job. Normally this step ends 2 min-2 min 40 s
+      # after the job began (about 2 min with 3 s sound clips, 13 December
+      # 2026: they added about 20 s).
       - name: Play every clip in the app
         run: |
           python3 tests/formats/play_lanes.py --lanes 6 --clips clips \
