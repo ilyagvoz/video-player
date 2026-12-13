@@ -32,7 +32,10 @@
        4K HEVC 10-bit and a 4K AV1 clip (once), plays each for 20 s with the
        app's settings and again with hardware decoding off, and reports the
        decoder mpv used, the processor time and the dropped frames of each
-       (tests\formats\measure_decoding.py).
+       (tests\formats\measure_decoding.py). Then the two heaviest videos
+       for drawing, 4K at 60 frames a second (HEVC 10-bit) and 1080p at 120
+       (H.264), 10 s each, played once with the app's settings: their
+       dropped frames out of all their frames, and the decoding path.
    12. The format test (when the code has it and FFmpeg is installed): makes
        ~100 short clips in many video and audio formats and plays each one
        in the app. The clips need an FFmpeg with every encoder they ask for
@@ -1145,8 +1148,11 @@ $HaveFfmpeg = @(Get-FfmpegCandidates).Count -gt 0
 # graphics chip's decoder should take them (mpv's d3d11va-copy, or nvdec on an
 # NVIDIA card). Two 4K clips (HEVC 10-bit, AV1), 20 s each, made once and
 # kept in build\decoding-clips; each played with the app's settings, then
-# with hardware decoding off, for comparison. Reported, not judged, unless
-# the app can't play a clip to the end.
+# with hardware decoding off, for comparison. Then 4K at 60 frames a second
+# (HEVC 10-bit) and 1080p at 120 (H.264), 10 s each, played once: do the
+# heaviest videos play without dropped frames (d3d11va-copy, on AMD and
+# Intel graphics, copies each 4K picture back to memory)? Reported, not
+# judged, unless the app can't play a clip to the end.
 $decName = '4K decoding: decoder and processor use'
 $decTool = Join-Path $Src 'tests\formats\measure_decoding.py'
 $decOut = Join-Path $Dist 'decoding-4k'
@@ -1161,7 +1167,7 @@ if (-not (Test-Path $decTool)) {
         # FFmpeg with every clip encoder has; else the first one found.
         $ff = (Get-ClipFfmpeg).Path
         if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
-        Write-Host 'Video windows open and play 4K clips for about three minutes.' -ForegroundColor Yellow
+        Write-Host 'Video windows open and play 4K and 120 fps clips for about four minutes.' -ForegroundColor Yellow
         $ffArg = if (Test-ScriptOption $decTool '--ffmpeg') { @('--ffmpeg', $ff) } else { @() }
         Native 'measure_decoding.py' {
             & $VenvPy $decTool --app $AppExe --work (Join-Path $Build 'decoding-clips') `

@@ -421,8 +421,12 @@ The app logs the decoder of each file: `[player] video decoder: software`
 or `... hardware (d3d11va-copy)`. The local build scripts' "4K decoding"
 step (`tests/formats/measure_decoding.py`) plays 4K HEVC 10-bit and AV1
 clips with the app's settings and with `hwdec=no`, and reports the decoder,
-the processor time and the dropped frames of each; the format test's
-table shows each clip's decoder too.
+the processor time and the dropped frames of each; then 4K 60 fps HEVC
+10-bit and 1080p 120 fps H.264 clips, once each with the app's settings,
+with their dropped frames out of their frames, the decoding path (copied
+back to memory for `-copy` decoders) and the main screen's refresh rate
+(asked of the system: mpv's `display-fps` is unknown with `vo=libmpv`). The format
+test's table shows each clip's decoder too.
 
 `VP_MPV_LOG=v` shows mpv's choice ("Using hardware decoding (...)" or
 "Using software decoding", and "codec ... is not on whitelist" for a
