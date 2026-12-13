@@ -503,6 +503,16 @@ def picture_stats(png):
             "nonblack": round(nonblack, 3)}
 
 
+def mpv_play_time(text):
+    """Seconds from mpv's "Starting playback..." to the end of the file
+    ("EOF code"), by mpv's own clock in its log; None if either is missing."""
+    start = re.search(r"\[\s*([\d.]+)\]\[\w\]\[cplayer\] Starting playback", text)
+    end = re.search(r"\[\s*([\d.]+)\]\[\w\]\[cplayer\] EOF code", text)
+    if not start or not end:
+        return None
+    return max(0.0, float(end.group(1)) - float(start.group(1)))
+
+
 def play_one(a, exe, clip, clips_dir, outdir):
     name = clip["name"]
     path = os.path.join(clips_dir, clip["file"])
@@ -530,6 +540,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
     picture = None
     tries = []
     no_grab = None
+    quit_before_grab = None   # s: the app had quit before the first picture was taken
     if is_video and clip.get("control") != "unplayable" and not refused:
         # wait for the first frame to reach the renderer, then photograph the
         # window; try again a few times while it plays (a 4K frame can take a
@@ -544,6 +555,8 @@ def play_one(a, exe, clip, clips_dir, outdir):
         sh("xdotool", "mousemove", "0", "0")
         for _ in range(8):
             if not w or p.poll() is not None:
+                if p.poll() is not None and not tries:
+                    quit_before_grab = time.monotonic() - t0
                 break
             why = grab(w, shot + ".try.png", f"play {name}", alive=lambda: p.poll() is None)
             if why and "import failed" not in why:
@@ -598,7 +611,17 @@ def play_one(a, exe, clip, clips_dir, outdir):
         if no_grab and (not picture or "error" in picture):
             r["problems"].append(f"no picture of the window taken while it played: {no_grab}")
         elif not picture or "error" in picture:
-            r["problems"].append("no picture of the window taken while it played")
+            why = ""
+            if quit_before_grab is not None:
+                # Say why: an app that quit this early has played the file
+                # for less than it lasts (video files play twice here), as
+                # raw Dirac did on Windows when its own timing was dropped
+                # (#303). mpv's log tells how long it played.
+                why = f": the app had quit by {quit_before_grab:.1f} s after it started"
+                played = mpv_play_time(text)
+                if played is not None:
+                    why += f", and mpv played it for {played:.1f} s (a {dur:g} s file, played twice here)"
+            r["problems"].append("no picture of the window taken while it played" + why)
         elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
             r["problems"].append(f"window shows a black or flat picture ({picture})")
     if clip.get("control") == "black":
