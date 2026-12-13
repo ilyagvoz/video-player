@@ -50,7 +50,16 @@ same scripts run on the owner's own computers (see "Run it yourself").
      a clip with another bar, or another clip gets a lower share. The run
      itself stops before any clip plays if it is given a lower bar, or no
      number (NaN), or if its clip list, as written, gives a clip a lower
-     share than that (the self-test plants each). A **video** file must be seen playing that far:
+     share than that (the self-test plants each). A script that plays a
+     clip itself (`force_end_race.py`) can't pass a lower bar either. The
+     bar is a share of each clip's length in the clip list, so a shorter
+     length lowers it the same way: the run stops if the list gives a clip
+     less length than `generate_clips.py` makes it, the self-test checks
+     that each clip's length is no less than its FFmpeg commands make it,
+     and a clip fails if the app's player says the file is more than
+     0.25 s longer than the list does (real files: up to 0.12 s longer;
+     the player can't tell the length of raw H.264, HEVC and Dirac streams
+     and Musepack files, which the other two checks cover). A **video** file must be seen playing that far:
      the position is the last frame's, which mpv reports before the end
      (81–98% of every sample clip). The check reads it by request, and
      mpv also sends each new one of itself (it is observed), so a busy

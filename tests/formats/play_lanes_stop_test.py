@@ -30,6 +30,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANES = os.path.join(HERE, "play_lanes.py")
+sys.path.insert(0, HERE)
+from generate_clips import SOUND_SECONDS  # noqa: E402
+# Four of the sound clips generate_clips.py makes, each SOUND_SECONDS long.
+CLIPS = ["audio_mp3", "audio_m4a_aac", "audio_flac", "audio_wav"]
 # Long enough for each lane to start its display and get past its first
 # clip on a busy machine (ctest -j 16 on 4 cores).
 STOP_IN = 10
@@ -61,19 +65,20 @@ def main():
     try:
         clips = os.path.join(work, "clips")
         os.makedirs(clips)
+        # Clips that generate_clips.py makes, at the length it makes them:
+        # play_clips.py refuses a manifest with any other (check_length).
         manifest = {"clips": [], "controls": []}
-        for i in range(4):
-            name = f"clip{i}"
+        for name in CLIPS:
             open(os.path.join(clips, name + ".wav"), "wb").close()
             manifest["clips"].append({
                 "name": name, "file": name + ".wav", "kind": "audio", "container": "WAV",
-                "video_codec": "(none)", "audio_codec": "PCM", "duration": 1.0})
+                "video_codec": "(none)", "audio_codec": "PCM", "duration": SOUND_SECONDS})
         with open(os.path.join(clips, "manifest.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f)
         app = os.path.join(work, "app")
         with open(app, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env python3\nimport sys, time\n"
-                    "if sys.argv[-1].endswith(('clip2.wav', 'clip3.wav')):\n"
+                    f"if sys.argv[-1].endswith(('{CLIPS[2]}.wav', '{CLIPS[3]}.wav')):\n"
                     "    time.sleep(1000)\n")
         os.chmod(app, 0o755)
 
@@ -91,9 +96,9 @@ def main():
                 failures.append(f"lane {lane} not reported as stopped")
         if "Time limit: lane 1, 2 still playing" not in text:
             failures.append("the run did not name the stopped lanes")
-        # Round-robin: lane 1 has clip0 and clip2, lane 2 clip1 and clip3;
-        # each hangs on its second.
-        for lane, clip in ((1, "clip2"), (2, "clip3")):
+        # Round-robin: lane 1 has the first and third clip, lane 2 the second
+        # and fourth; each hangs on its second.
+        for lane, clip in ((1, CLIPS[2]), (2, CLIPS[3])):
             if f"lane {lane} was playing: {clip}" not in text:
                 failures.append(f"lane {lane}'s clip that hung ({clip}) not named")
         time.sleep(1)

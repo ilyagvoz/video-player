@@ -20,7 +20,13 @@ get round it: no script or doc of the repository passes its own
 the bar it read and refuses a lower one, or none (NaN), and stops before
 any clip plays if its manifest gives a clip a lower share of its own but one
 cut short, at 30% (check_run_bar), and no clip in the generated list plays
-to such a lower share (check_clip_bars).
+to such a lower share (check_clip_bars). play_one refuses a caller's lower
+bar, or none, too. The bar is a share of each clip's length in the list,
+so a shorter length lowers it the same way: the run stops if the list
+gives a clip less than generate_clips.py makes it (check_run_bar, which
+plants it), generate_clips.py makes no clip shorter than its FFmpeg
+commands say (check_made_lengths), and a file whose player says it is
+longer than the list fails (the stand-in-length cases below).
 
 A stand-in for the app (written here, started by its #! line) serves mpv's
 IPC for a 1 s sound file, playing it in real time, and quits at its end
@@ -141,6 +147,16 @@ as the app's --mpv-option, make it misbehave:
   behind, must pass.
 - stand-in-codec=NAME: mpv's name for the sound decoder (flac unless
   given).
+- stand-in-length=SECONDS: what it says the file's length is (mpv's
+  "duration"; the clip's length unless given), and stand-in-no-length:
+  none, as mpv says for a raw H.264 stream. The clip list's length of a
+  file is what the bar is a share of, so a list that gives less than the
+  file holds passes it on less (see play_clips.LENGTH_SLACK). A 3 s file
+  listed at 1.5 s must fail, by name, both played whole and stopped at
+  1.4 s (past 75% of what the list says: without the check it passed);
+  so must a 2 s video listed at 1 s. One whose player says 0.2 s more
+  than the list (real files said up to 0.12 s more), or no length at all,
+  must pass.
 - A clip whose blocks are long (its "block" in the manifest, as the TTA,
   WavPack and 8 kHz WAV samples have, generate_clips.py) is allowed more
   (play_clips.block_limits). As one with TTA's 1.04 s frames, a 3 s clip
@@ -291,6 +307,7 @@ import concurrent.futures
 import contextlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -317,6 +334,10 @@ for i, a in enumerate(args):
         k, _, v = args[i + 1].partition("=")
         opts[k] = v
 DURATION = float(opts.get("stand-in-duration", 1.0))   # the clip's length
+# What mpv says the file's length is (its "duration"): the clip's length,
+# or stand-in-length=SECONDS; with stand-in-no-length, none, as mpv says
+# for a raw H.264 stream.
+LENGTH = None if "stand-in-no-length" in opts else float(opts.get("stand-in-length", DURATION))
 CODEC = opts.get("stand-in-codec", "flac")   # mpv's name for its sound decoder
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(opts["input-ipc-server"])
@@ -494,7 +515,7 @@ while True:
         observed[req["command"][2]] = req["command"][1]
         if "stand-in-no-observe" not in opts:
             data = {"audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
-                    "audio-codec-name": CODEC}.get(req["command"][2])
+                    "audio-codec-name": CODEC, "duration": LENGTH}.get(req["command"][2])
             send(json.dumps({"event": "property-change", "id": req["command"][1],
                              "name": req["command"][2], "data": data}).encode() + b"\n")
         send(json.dumps({"request_id": req["request_id"], "error": "success"}).encode() + b"\n")
@@ -587,8 +608,10 @@ while True:
         values = {"time-pos": pos, "idle-active": False, "pause": paused_at is not None,
                   "video-format": "mpeg2video", "hwdec-current": "no",
                   "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
-                  "audio-codec-name": CODEC}
-        if cmd[1] == "time-pos" and no_pos > 0:
+                  "audio-codec-name": CODEC, "duration": LENGTH}
+        if cmd[1] == "duration" and LENGTH is None:
+            reply["error"] = "property unavailable"
+        elif cmd[1] == "time-pos" and no_pos > 0:
             no_pos -= 1
             reply["error"] = "property unavailable"
         elif cmd[1] in values:
@@ -664,6 +687,8 @@ PLAYED_BAR = play_clips.make_parser().get_default("min_played")
 def check_bar():
     expect(f"a format run's default played share (play_clips.py --min-played) is {BAR:.0%}",
            PLAYED_BAR == BAR, f"it is {PLAYED_BAR!r}; the bar is {BAR}")
+    expect(f"... and so is the least a run, or a caller of play_one, may judge by (play_clips.py PLAYED_BAR)",
+           play_clips.PLAYED_BAR == BAR, f"it is {play_clips.PLAYED_BAR!r}; the bar is {BAR}")
     expect(f"... and the least a file cut short may play (play_clips.py CUT_SHORT_BAR) is {CUT_SHORT_BAR:.0%}",
            play_clips.CUT_SHORT_BAR == CUT_SHORT_BAR,
            f"it is {play_clips.CUT_SHORT_BAR!r}; the bar is {CUT_SHORT_BAR}")
@@ -721,9 +746,11 @@ def check_run_bar():
     work = tempfile.mkdtemp(prefix="vp-play-clips-bar-")
     clips_dir = os.path.join(work, "clips")
     os.makedirs(clips_dir)
-    clips = [{"name": "a_video", "file": "a.mkv", "kind": "video", "duration": 2.0},
-             {"name": "a_sound", "file": "b.flac", "kind": "audio", "duration": SOUND_SECONDS}]
-    controls = [{"name": "a_control", "file": "c.mkv", "kind": "video", "duration": 2.0, "control": "black"}]
+    # Clips that generate_clips.py makes, at the lengths it makes them: the
+    # run holds each clip's length to that (play_clips.check_length).
+    made = {c["name"]: generate_clips.manifest_entry(c, 1) for c in generate_clips.CLIPS + generate_clips.CONTROLS}
+    clips = [made["mp4_h264_aac"], made["audio_flac"]]
+    controls = [dict(made["control_black_video"], control="black")]
     with open(os.path.join(clips_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump({"clips": clips, "controls": controls, "skipped": []}, f)
     seen = []
@@ -748,6 +775,8 @@ def check_run_bar():
                 return play_clips.main(argv)
             except SystemExit as e:
                 return f"stopped ({e.code})"
+            except Exception as e:   # named, so the case fails by its name
+                return f"crashed ({type(e).__name__}: {e})"
 
     saved = (play_clips.play_clip, play_clips.add_warnings, play_clips.markdown,
              os.environ.pop("GITHUB_STEP_SUMMARY", None), dict(play_clips.APP_ENV))
@@ -783,7 +812,7 @@ def check_run_bar():
                "a cut-short clip at 29%": ([], planted(sound, min_played=0.29, cut_short=True)),
                "a cut-short clip at NaN": ([], planted(sound, min_played=float("nan"), cut_short=True)),
                "a control at 50%": ([], planted(control, min_played=0.5)),
-               "a sound clip at 50%, with --only another": (["--only", "a_video"], planted(sound, min_played=0.5))}
+               "a sound clip at 50%, with --only another": (["--only", "mp4_h264_aac"], planted(sound, min_played=0.5))}
         got = {k: (run(*extra, manifest=m), list(seen)) for k, (extra, m) in low.items()}
         expect("a run whose manifest gives a clip a lower share of its own (bar one cut short, at "
                f"{CUT_SHORT_BAR:.0%} or more), or NaN, stops before any clip plays",
@@ -796,6 +825,54 @@ def check_run_bar():
         expect("... but one cut short at 30%, or a clip at the bar or higher, plays every clip with the run's bar",
                all(rc == 0 and played == want for rc, played in got.values()),
                "; ".join(f"{k}: {rc}, played {played}" for k, (rc, played) in got.items()))
+        # The bar is a share of each clip's length in the manifest: a length
+        # cut on the way into the list (after manifest_entry, or in the
+        # writer) lowers it the same way, so it must stop the run too, before
+        # any clip plays, whichever clips --only picks. So must a length
+        # that is no number, and a clip that generate_clips.py doesn't make
+        # (its length can't be checked).
+        video = 0
+        short = {"a sound clip at half its length": ([], planted(sound, duration=SOUND_SECONDS / 2)),
+                 "a sound clip 0.01 s short": ([], planted(sound, duration=SOUND_SECONDS - 0.01)),
+                 "a video clip at half its length": ([], planted(video, duration=1.0)),
+                 "a control at half its length": ([], planted(control, duration=1.0)),
+                 "a sound clip at NaN s": ([], planted(sound, duration=float("nan"))),
+                 "a sound clip at infinite s": ([], planted(sound, duration=float("inf"))),
+                 "a sound clip at 0 s": ([], planted(sound, duration=0)),
+                 "a sound clip at '3' (no number)": ([], planted(sound, duration="3")),
+                 "a sound clip with no length": ([], planted(sound, duration=None)),
+                 "a clip generate_clips.py doesn't make": ([], planted(sound, name="not_made")),
+                 "a sound clip at half, with --only another": (["--only", "mp4_h264_aac"],
+                                                               planted(sound, duration=SOUND_SECONDS / 2))}
+        got = {k: (run(*extra, manifest=m), list(seen)) for k, (extra, m) in short.items()}
+        expect("a run whose manifest gives a clip less length than generate_clips.py makes it, or no number, "
+               "stops before any clip plays",
+               all(rc == "stopped (2)" and not played for rc, played in got.values()),
+               "; ".join(f"{k}: {rc}, played {played}" for k, (rc, played) in got.items()))
+        # The plant that found the hole, as generate_clips.py writes the
+        # list: every sound clip it makes (all of them, --offered ones too)
+        # at half its length. Each one must be caught, so each is planted
+        # alone too, against check_length (main's own check, with no run).
+        every = [generate_clips.manifest_entry(c, 1) for c in
+                 generate_clips.CLIPS + generate_clips.offered_module().offered(generate_clips)]
+        halved = [dict(e, duration=e["duration"] / 2) if e["kind"] == "audio" else e for e in every]
+        rc = run(manifest={"clips": halved, "controls": controls, "skipped": []})
+        expect(f"... as does one whose every sound clip of the {len(every)} generate_clips.py makes is at "
+               "half its length", rc == "stopped (2)" and not seen, f"{rc}, played {len(seen)} clips")
+        lengths = play_clips.made_lengths()
+        missed = []
+        every += [generate_clips.manifest_entry(c, 1) for c in generate_clips.CONTROLS]
+        for e in every:
+            try:
+                play_clips.check_length(dict(e, duration=e["duration"] / 2), lengths)
+                missed.append(e["name"])
+            except ValueError:
+                pass
+        expect(f"... and each of the {len(every)} clips, controls too, at half its length alone, is caught",
+               not missed and len(lengths) == len(every), f"missed {missed}; {len(lengths)} made")
+        rc = run(manifest=planted(sound, duration=SOUND_SECONDS + 1))
+        expect("... but a clip listed longer than it is made (a stricter bar) plays every clip",
+               rc == 0 and seen == want, f"exit {rc}, played {seen}")
         # play_one, which a caller may run itself (force_end_race.py), refuses
         # such a clip before it starts the app (here none: it would fail otherwise).
         out = os.path.join(work, "out")
@@ -810,6 +887,32 @@ def check_run_bar():
                 print(f"     | {own}: {type(e).__name__}: {e}")
         expect("... and play_one refuses such a clip before it starts the app", len(refused) == 3,
                f"refused only {refused}")
+        # ... and a caller's own bar, which play_one takes as the run's (main
+        # checks a run's; force_end_race.py passes the default): a lower one,
+        # NaN, or no number at all must be refused before the app starts. A
+        # higher one, or the bar itself, goes on (to an app that isn't
+        # there: no ValueError).
+        def caller(bar, **own):
+            try:
+                play_clips.play_one(os.path.join(work, "no-such-app"), dict(clips[sound], **own), clips_dir,
+                                    out, [], 5.0, bar)
+            except ValueError:
+                return "refused"
+            except Exception:
+                return "went on"
+            return "went on"
+        bars = {"0.5": 0.5, "0.74": 0.74, "NaN": float("nan"), "-inf": float("-inf"), "'0.9'": "0.9",
+                "None": None, "True": True}
+        got = {k: caller(b) for k, b in bars.items()}
+        expect("... and refuses a caller's lower bar, NaN, or one that is no number, before it starts the app",
+               all(v == "refused" for v in got.values()), f"{got}")
+        got = {k: caller(b) for k, b in {"0.75": BAR, "0.9": 0.9, "inf": float("inf")}.items()}
+        expect("... but takes the bar itself, or a higher one",
+               all(v == "went on" for v in got.values()), f"{got}")
+        got = {k: caller(PLAYED_BAR, duration=d) for k, d in
+               {"NaN": float("nan"), "'3'": "3", "0": 0, "None": None}.items()}
+        expect("... and refuses a clip whose length is no number above 0 before it starts the app",
+               all(v == "refused" for v in got.values()), f"{got}")
     finally:
         (play_clips.play_clip, play_clips.add_warnings, play_clips.markdown, summary, app_env) = saved
         if summary is not None:
@@ -840,6 +943,80 @@ def check_clip_bars():
     expect(f"no clip of the {len(entries)} generated plays to a lower share of its own, but one cut short, "
            f"at {CUT_SHORT_BAR:.0%} (now: {', '.join(cut) or 'none'})",
            not low, f"lower: {'; '.join(low)}")
+
+
+# 4. A clip's length is lowered where generate_clips.py defines it ("dur"),
+#    not where it writes the list: then the list matches what the run holds
+#    it to (play_clips.made_lengths), and only the file shows it wrong. The
+#    app's player tells most files' length (LENGTH_SLACK), but not those of
+#    MPV_BLIND, the few it can't tell or tells far too short (measured on
+#    Ubuntu 26.04 with the app, 13 December 2026: raw H.264 and HEVC
+#    streams, none; raw Dirac, 0.03 s; Musepack, 1.67 of 3 s). So each
+#    clip's length must be no less than its FFmpeg or sox commands make it
+#    (the "duration=" of its test source, or a "-t"), but a single picture
+#    (one_frame: its bar is not used); and those clips must be among the
+#    ones so checked. The clips with no such command are ready-made files
+#    or data written here, and the app's player tells each one's length.
+MPV_BLIND = ["off_h264", "off_h265", "off_hevc", "off_264", "off_265", "drc_dirac_raw",
+             "off_mpc", "off_mpp", "off_mp_plus"]
+
+
+def commanded_lengths(clip):
+    """The lengths, in seconds, that a clip's FFmpeg or sox commands ask for."""
+    found = []
+
+    def walk(items):
+        for i, a in enumerate(items):
+            if isinstance(a, (list, tuple)):
+                walk(a)
+            elif isinstance(a, str):
+                found.extend(float(m) for m in re.findall(r"(?<![a-z_])duration=([0-9.]+)", a))
+                if a == "-t" and i + 1 < len(items):
+                    try:
+                        found.append(float(items[i + 1]))
+                    except (TypeError, ValueError):
+                        pass   # sox's -t names a file type
+    walk(clip.get("args", []))
+    walk(clip.get("steps", []))
+    return found
+
+
+def check_made_lengths():
+    defs = generate_clips.CLIPS + generate_clips.offered_module().offered(generate_clips) + generate_clips.CONTROLS
+    short, checked = [], set()
+    for c in defs:
+        asked = commanded_lengths(c)
+        if not asked or c.get("one_frame"):
+            continue
+        checked.add(c["name"])
+        listed = generate_clips.manifest_entry(c, 1)["duration"]
+        if not listed >= min(asked) - 1e-9:
+            short.append(f"{c['name']} (listed {listed:g} s, made {min(asked):g} s)")
+    blind = [n for n in MPV_BLIND if n not in checked]
+    expect(f"no clip generate_clips.py makes is listed shorter than its commands make it "
+           f"({len(checked)} of {len(defs)} checked, every one whose length the app's player can't tell among them)",
+           not short and not blind and len(checked) > 150,
+           f"shorter: {'; '.join(short)}; not checked: {', '.join(blind)}")
+
+
+# 5. The run's slack between a file's length in the list and its player's
+#    (play_clips.LENGTH_SLACK), from both sides: it lets through the most
+#    a real sample's player said over the list (on Ubuntu 26.04 with the
+#    app, all 217: AVI with MP3, 1.123 of 1 s), and it catches the shortest
+#    clip but a single picture listed at half its length.
+REAL_LENGTH_OVER = 0.123
+
+
+def check_length_slack():
+    offered = generate_clips.offered_module().offered(generate_clips)
+    entries = [generate_clips.manifest_entry(c, 1) for c in generate_clips.CLIPS + offered
+               if "expect" not in c and not c.get("one_frame")]
+    shortest = min(e["duration"] for e in entries)
+    expect(f"the slack between a clip's listed length and its player's ({play_clips.LENGTH_SLACK} s) lets "
+           f"through the most a real sample's player said over the list ({REAL_LENGTH_OVER} s), and catches "
+           f"the shortest clip ({shortest:g} s) listed at half",
+           REAL_LENGTH_OVER < play_clips.LENGTH_SLACK < shortest / 2,
+           f"slack {play_clips.LENGTH_SLACK}, shortest clip {shortest}")
 
 
 def check_limits():
@@ -893,6 +1070,8 @@ def main():
     check_bar()
     check_callers()
     check_clip_bars()
+    check_made_lengths()
+    check_length_slack()
     check_run_bar()
     if play_clips.IS_WINDOWS:
         print("skipped: on Windows the app's player is reached through a named pipe")
@@ -913,10 +1092,11 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
-        def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None):
+        def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None):
+            # listed: the clip's length in the list, if not the file's (duration)
             clip = {"name": name, "file": "song.flac", "kind": kind, "container": "flac",
                     "video_codec": "mpeg2video" if kind == "video" else "", "audio_codec": "flac",
-                    "duration": duration, "display_w": 0, "display_h": 0}
+                    "duration": duration if listed is None else listed, "display_w": 0, "display_h": 0}
             if block:
                 clip["block"] = block
             if duration != 1.0:
@@ -1062,6 +1242,17 @@ def main():
                       "tta-playout-6s-clip": (["stand-in-hold=3.5,1.3", "stand-in-hold-plays", "stand-in-end-drain=1.25",
                                                "stand-in-codec=tta"], 30.0, "audio", generate_clips.TTA_SECONDS, tta),
                       "flac-frame-3s-clip": (tta_like[:-1], 30.0, "audio", SOUND_SECONDS)})
+        # A list that gives a file less length than it holds (see
+        # stand-in-length): a 3 s file listed at 1.5 s, played whole or
+        # stopped at 1.4 s; a 2 s video listed at 1 s. And a player that
+        # says a little more than the list, or no length.
+        half = SOUND_SECONDS / 2
+        cases.update({"listed-half-plays": ([], 30.0, "audio", SOUND_SECONDS, None, half),
+                      "listed-half-stop": (["stand-in-stop=1.4"], 30.0, "audio", SOUND_SECONDS, None, half),
+                      "listed-half-video": (["stand-in-pictures=25"], 30.0, "video", 2.0, None, 1.0),
+                      "length-over-plays": ([f"stand-in-length={SOUND_SECONDS + 0.2}"], 30.0, "audio",
+                                            SOUND_SECONDS),
+                      "no-length-plays": (["stand-in-no-length"], 30.0, "audio", SOUND_SECONDS)})
         # Seen at most a little under a quarter of the clip, then standing
         # still while answering for about as long as the clip's position
         # may fall behind, then answering nothing for about as long as it
@@ -1174,6 +1365,24 @@ def main():
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
+
+        named = "the clip list says the file is"
+        r = res["listed-half-plays"]
+        expect(f"a {SOUND_SECONDS:g} s file listed at {half:g} s fails, by name, though played whole: its player "
+               "says how long it is", not r["passed"] and any(named in p for p in r["problems"])
+               and r.get("player_duration") == SOUND_SECONDS, show(r))
+        r = res["listed-half-stop"]
+        expect(f"... and so does one that stops at 1.4 s, past {BAR:.0%} of the {half:g} s the list says, "
+               "which passed it before: only its length fails it",
+               not r["passed"] and [p for p in r["problems"] if named not in p] == []
+               and len(r["problems"]) == 1 and r["played"] >= BAR * half, show(r))
+        r = res["listed-half-video"]
+        expect("... and a 2 s video listed at 1 s", not r["passed"] and any(named in p for p in r["problems"]),
+               show(r))
+        for name, what in (("length-over-plays", "says 0.2 s more than the list"),
+                           ("no-length-plays", "says no length, as for a raw H.264 stream,")):
+            r = res[name]
+            expect(f"... but a file whose player {what} passes", r["passed"], show(r))
 
         r = res["stall"]
         expect("a player that answers nothing for 11 s, then plays the whole file, passes",
