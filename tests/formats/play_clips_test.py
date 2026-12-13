@@ -152,8 +152,8 @@ as the app's --mpv-option, make it misbehave:
   mpv's real cover songs on a busy machine showed the picture up to
   0.23 s, and an early stop passed with it.) Played on its own after the
   batch, as the plain 0.4 s stop is.
-  The stand-in sends the event with its first answer once the picture is
-  over; mpv's event waits in the socket until the watch asks again. With
+  The stand-in sends the event as the sound starts, as mpv does; it waits
+  in the socket until the watch reads it, inside a request. With
   the watch itself held up 0.5 s right after the first position (a busy
   machine; the test holds it), the event is read that late, while the
   sound has played since. With 0.05 s of picture (a song without a cover,
@@ -162,6 +162,15 @@ as the app's --mpv-option, make it misbehave:
   files were), a player that plays the whole file must pass. (Timed by
   when the event was read, the sound played meanwhile didn't count, and
   both failed "ended too soon".)
+- stand-in-drain-unread with stand-in-drain=0.75 and stand-in-drain-answer,
+  and the watch held up the same way: the stand-in plays out the file
+  answering nothing as soon as only 0.75 s is left, whether or not its
+  sound decoder was asked for, as mpv does with a short file it has
+  queued whole (WavPack, 8-bit 8 kHz and A-law WAV). The held watch asks
+  for the decoder only after that. Must pass: the player said that its
+  decoder runs (property-change events of the properties the watch
+  observes). (Asked for only, it failed "no audio was decoded".) With
+  stand-in-no-observe, a player that never says so, it must fail that way.
 
 With none, it plays the file and must pass.
 
@@ -263,6 +272,13 @@ def send(data):
 
 while True:
     check_hold()
+    if PICTURE and not restart_sent and started is not None and paused_at is None \
+            and position() > 0:
+        # The sound has started: said at once, as mpv does, whether or not
+        # a request is in flight (the event waits in the socket until the
+        # watch reads it).
+        restart_sent = True
+        send(json.dumps({"event": "playback-restart"}).encode() + b"\n")
     if hold_from is not None and time.monotonic() - hold_from >= hold[1] and hold[1] >= 0:
         if "stand-in-hold-plays" not in opts:
             # Stood still all that time: says the file ended, and quits.
@@ -294,9 +310,23 @@ while True:
         continue
     line, buf = buf.split(b"\n", 1)
     req = json.loads(line)
+    if req["command"][0] == "observe_property" and "stand-in-hang" not in opts:
+        # The watch's first requests, before it asks for the position: no
+        # stall, delay or start of playback of the cases below applies to
+        # them. As mpv does, the property's value now, and again when it
+        # changes (here it never does); with stand-in-no-observe, as a
+        # player that never says so.
+        if "stand-in-no-observe" not in opts:
+            data = {"audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
+                    "audio-codec-name": "flac"}.get(req["command"][2])
+            send(json.dumps({"event": "property-change", "id": req["command"][1],
+                             "name": req["command"][2], "data": data}).encode() + b"\n")
+        send(json.dumps({"request_id": req["request_id"], "error": "success"}).encode() + b"\n")
+        continue
     if "stand-in-hang" in opts:
         time.sleep(3600)
-    if "stand-in-drain" in opts and started is not None and decoder_read \
+    if "stand-in-drain" in opts and started is not None \
+            and (decoder_read or "stand-in-drain-unread" in opts) \
             and position() >= DURATION - float(opts["stand-in-drain"]):
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
         if "stand-in-drain-answer" in opts:
@@ -375,9 +405,6 @@ while True:
         if held_at is not None:
             paused_for += time.monotonic() - held_at
             held_at = None
-    if PICTURE and not restart_sent and started is not None and time.monotonic() - started >= PICTURE:
-        restart_sent = True
-        send(json.dumps({"event": "playback-restart"}).encode() + b"\n")
     send(json.dumps(reply).encode() + b"\n")
 '''
 
@@ -531,6 +558,9 @@ def main():
         # hold is in this process's watch (play_clips.MpvIpc).
         for name, picture in (("held-watch-restart-plays", 0.05), ("held-watch-picture-plays", 0.2)):
             res[name] = play_held(name, [f"stand-in-picture={picture}", "stand-in-lag=0.3"])
+        drain = ["stand-in-drain=0.75", "stand-in-drain-unread", "stand-in-drain-answer"]
+        res["held-watch-drain"] = play_held("held-watch-drain", drain)
+        res["held-watch-drain-unsaid"] = play_held("held-watch-drain-unsaid", drain + ["stand-in-no-observe"])
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
@@ -611,6 +641,16 @@ def main():
                    "right after the first position, passes: the sound played while its playback-restart "
                    "waited unread",
                    r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["held-watch-drain"]
+        expect("a player that plays out a short file it has queued whole, answering nothing, while the watch is "
+               "held up 0.5 s right after the first position (so the decoder isn't asked for in time), passes: "
+               "it said its decoder runs",
+               r["passed"] and r.get("decoder_audio") == "flac" and r["played"] < 0.75, show(r))
+
+        r = res["held-watch-drain-unsaid"]
+        expect("... but one whose player never says so fails: no audio was decoded",
+               not r["passed"] and "no audio was decoded" in r["problems"], show(r))
 
         r = res["slow-open-lag"]
         expect("a player that answers nothing for 3 s before any position, then plays the whole "

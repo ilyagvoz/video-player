@@ -111,7 +111,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
      hogs and six lanes, the most any audio file was stuck was 0.89 s, TTA;
      mpv's position can lag what it played by a whole block, 1 s on TTA,
      so it can't bound the time instead);
-   - an audio decoder ran (when the file has sound);
+   - an audio decoder ran (when the file has sound): read when the file
+     plays, or, if that read came too late (a short file mpv has queued
+     whole by then, on a busy machine), from what mpv itself said as the
+     decoder started;
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
      framebuffer, the pixels the user sees. The picture inside the black

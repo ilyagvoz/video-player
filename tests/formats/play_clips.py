@@ -171,6 +171,7 @@ class MpvIpc:
         self.events = []
         self.closed = False   # the app's end of the connection is gone
         self.restarted = None # the earliest mpv's first playback-restart event can have come
+        self.props = {}       # each observed property's last value, while it had one (observe_property)
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
@@ -281,9 +282,16 @@ class MpvIpc:
             except ValueError:
                 continue   # a cut-off last line
             if isinstance(msg, dict) and "event" in msg:
-                self.events.append(msg)
+                self._event(msg)
         self.buf = b""
         self.marks = []
+
+    def _event(self, msg):
+        # mpv says that an observed property has no value any more at the
+        # end of the file: keep the last one it had.
+        if msg["event"] == "property-change" and msg.get("data") is not None:
+            self.props[msg.get("name")] = msg["data"]
+        self.events.append(msg)
 
     def _waited(self, seconds, answered=True):
         """Count one wait for an answer: an answered one, or the one in
@@ -323,7 +331,7 @@ class MpvIpc:
                 if "event" in msg:
                     if msg["event"] == "playback-restart" and self.restarted is None:
                         self.restarted = came   # see playback_start
-                    self.events.append(msg)
+                    self._event(msg)
                     continue
                 if msg.get("request_id") == rid:
                     answered = time.monotonic()
@@ -679,6 +687,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         idle_at = None        # one-frame clip: when its player was first seen idle
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
+            if want_audio:
+                # mpv says so itself (property-change events) as soon as its
+                # sound decoder runs, also when no request of this script's
+                # gets there in time: see where decoder_audio is read.
+                for n, prop in enumerate(("audio-params", "audio-codec-name"), 1):
+                    ipc.command("observe_property", n, prop)
             while True:
                 asked = time.monotonic()
                 if first_pos is None:
@@ -812,6 +826,16 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 r["unanswered"] = round(ipc.unanswered, 2)
                 r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
+                if want_audio and not r["decoder_audio"] and ipc.props.get("audio-params"):
+                    # Asked for only after the first position, the decoder
+                    # can be missed: if this script was held up just then
+                    # (a busy machine), mpv may have queued the rest of a
+                    # short file by the time it asks, and plays it out
+                    # answering nothing, then says the file is gone. With
+                    # the watch held 0.5 s right after the first position,
+                    # WavPack, 8-bit 8 kHz WAV and A-law WAV files failed
+                    # "no audio was decoded" every time, played to the end.
+                    r["decoder_audio"] = ipc.props.get("audio-codec-name") or "(unnamed)"
                 for ev in ipc.events:
                     if ev.get("event") == "end-file":
                         r["end_reason"] = ev.get("reason")
