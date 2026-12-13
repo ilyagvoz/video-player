@@ -149,26 +149,29 @@ jobs:
       # sound_follows_output plays a film against a PulseAudio server of its
       # own and checks the sound moves to new headphones and back.
       #
-      # A hung test: ctest stops every test still running 3 min 50 s after
+      # A hung test: ctest stops every test still running 3 min 40 s after
       # the job began (--stop-time), and prints each one's output as a
       # Timeout, so the log names the test that hung and the run ends inside
       # the job's 4-minute cap. Without it the tests' own limits (ctest's
       # TIMEOUT, up to 300 s, and Qt's QTEST_FUNCTION_TIMEOUT, up to 240 s)
       # are longer than the job, and the cap would end it with no word on
       # which test hung. A normal run's tests end 3 min 1 s-3 min 17 s after
-      # the job began (13 December 2026).
+      # the job began (13 December 2026). The clock starts after GitHub's
+      # "Set up job" (1-2 s, longer when it downloads actions), so the stop
+      # keeps 20 s of the cap for that and for the steps after the tests: a
+      # planted hang with 10 s more (3 min 50 s) ended the job at 3 min 55 s.
       - name: Test
         env:
           VP_REQUIRE_PIXELS: '1'
           VP_BIG_FOLDER_REPORT: '1'
         run: |
-          stop_at=$((VP_JOB_START + 230))
+          stop_at=$((VP_JOB_START + 220))
           if [ "$(date +%s)" -ge "$stop_at" ]; then
             echo "::error::The build took the whole job's time: no time is left for the tests."
             exit 1
           fi
           stop="$(date -d "@$stop_at" +%H:%M:%S)"
-          echo "Tests stop at $stop, 3 min 50 s after the job began."
+          echo "Tests stop at $stop, 3 min 40 s after the job began."
           rc=0
           ctest --test-dir build --output-on-failure -j 16 --stop-time "$stop" || rc=$?
           if [ "$rc" -ne 0 ] && [ "$(date +%s)" -ge "$stop_at" ]; then

@@ -17,7 +17,7 @@ own limits are longer than the job (ctest's `TIMEOUT`, up to 300 s, and Qt's
 `QTEST_FUNCTION_TIMEOUT`, up to 240 s, which the long window tests need on
 a desktop), so each workflow keeps a clock from the job's first step:
 
-- `ci.yml` runs ctest with `--stop-time` 3 min 50 s after the job began.
+- `ci.yml` runs ctest with `--stop-time` 3 min 40 s after the job began.
   ctest then stops every test still running, prints each one's output as
   `***Timeout`, and the step says the tests stopped at the job's time limit.
   A normal run's tests end 3 min 1 s-3 min 17 s after the job began.
