@@ -16,10 +16,19 @@ more than one: every clip is played and checked exactly once.
         --screen-grab --mpv-option gpu-dumb-mode=yes
 
 Everything after "--" goes to play_clips.py as it is.
+
+--stop-at TIME (seconds since 1970, as `date +%s` prints them): lanes still
+playing then are stopped, and the run fails, naming them and the clip each
+was playing (its app log, under the lane's logs/, is the newest of the
+lane's: play_clips.py starts one per clip, in order). Each clip has its own limit in
+play_clips.py (--timeout, 60 s), but many clips that each hang up to it, or
+a lane that hangs between clips, would otherwise run on until CI's job cap
+ends the job with no word on what hung (.github/workflows/formats.yml).
 """
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -37,6 +46,8 @@ def main():
     ap.add_argument("--out", required=True, help="folder for the joined results.json")
     ap.add_argument("--lanes-dir", required=True, help="folder for each lane's own output")
     ap.add_argument("--screen", default="1920x1080x24", help="each lane's virtual screen")
+    ap.add_argument("--stop-at", type=float, default=0.0,
+                    help="stop lanes still playing at this time (seconds since 1970)")
     ap.add_argument("play_args", nargs=argparse.REMAINDER,
                     help='after "--": arguments for play_clips.py')
     args = ap.parse_args()
@@ -60,17 +71,57 @@ def main():
         log = open(os.path.join(args.lanes_dir, f"lane-{i}.log"), "w", encoding="utf-8")
         cmd = [WITH_XVFB, sys.executable, PLAY, "--clips", args.clips, "--out", out,
                "--only", ",".join(names)] + play_args
+        # A process group of its own, so a stop (--stop-at) reaches the
+        # lane's app too, which may not quit with its display.
         procs.append((i, names, out, log, subprocess.Popen(
-            cmd, env=env, stdout=log, stderr=subprocess.STDOUT)))
+            cmd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)))
 
     rc = 0
-    for i, names, out, log, p in procs:
-        code = p.wait()
-        log.close()
-        print(f"== lane {i}: {len(names)} clips, exit {code}, "
-              f"done after {time.monotonic() - start:.0f} s")
-        if code != 0:
-            rc = 1
+    stopped = []
+
+    def signal_lanes(sig):
+        for i, names, out, log, p in procs:
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                pass   # the whole group has gone
+
+    def stop_lanes():
+        # TERM to each lane's whole group: with-xvfb.sh then stops its
+        # display, and play_clips.py and the app stop too. KILL after 5 s,
+        # for any of them that doesn't stop.
+        for i, names, out, log, p in procs:
+            if p.poll() is None:
+                stopped.append(i)
+        signal_lanes(signal.SIGTERM)
+        grace = time.monotonic() + 5
+        for i, names, out, log, p in procs:
+            try:
+                p.wait(timeout=max(0.0, grace - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+        signal_lanes(signal.SIGKILL)
+        for i, names, out, log, p in procs:
+            p.wait()
+
+    try:
+        for i, names, out, log, p in procs:
+            try:
+                code = p.wait(timeout=max(0.0, args.stop_at - time.time()) if args.stop_at else None)
+            except subprocess.TimeoutExpired:
+                stop_lanes()
+                code = p.wait()
+            log.close()
+            print(f"== lane {i}: {len(names)} clips, exit {code}, "
+                  f"{'STOPPED at the time limit' if i in stopped else 'done'} "
+                  f"after {time.monotonic() - start:.0f} s")
+            if code != 0:
+                rc = 1
+    except KeyboardInterrupt:
+        # The lanes, in groups of their own, don't get the terminal's Ctrl-C.
+        stopped.clear()
+        stop_lanes()
+        raise
     for i, names, out, log, p in procs:
         print(f"\n== lane {i} log")
         with open(log.name, encoding="utf-8", errors="replace") as f:
@@ -100,6 +151,14 @@ def main():
         rc = 1
     print(f"\n{len(results)} results from {len(procs)} lanes for {len(order)} clips "
           f"in {time.monotonic() - start:.0f} s")
+    if stopped:
+        print(f"Time limit: lane {', '.join(map(str, stopped))} still playing when the run's "
+              "time ran out (--stop-at), so stopped.", file=sys.stderr)
+        for i, names, out, log, p in procs:
+            if i in stopped:
+                print(f"  lane {i} was playing: {playing_clip(out, names) or 'no clip yet'}",
+                      file=sys.stderr)
+        rc = 1
 
     results.sort(key=lambda r: order.index(r["name"]) if r["name"] in order else len(order))
     os.makedirs(args.out, exist_ok=True)
@@ -107,6 +166,14 @@ def main():
         json.dump({"label": _label(play_args), "results": results, "skipped": skipped},
                   f, indent=2)
     return rc
+
+
+def playing_clip(out, names):
+    """The clip a stopped lane was playing: play_clips.py plays its clips in
+    order and starts each one's app log (logs/NAME.log) as it starts it, so
+    the last of the lane's clips with a log is the one it was on."""
+    started = [n for n in names if os.path.exists(os.path.join(out, "logs", n + ".log"))]
+    return started[-1] if started else None
 
 
 def _label(play_args):

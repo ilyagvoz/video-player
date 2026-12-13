@@ -79,6 +79,11 @@ jobs:
       # that code the same from run to run.
       QT_RCC_SOURCE_DATE_OVERRIDE: '1'
     steps:
+      # The job's own clock, for the last step's stop time (below): lanes
+      # that hang then fail with their logs, before the job's cap.
+      - name: Start the job's clock
+        run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       # Installing the packages is the slowest step to set up (30-55 s with
@@ -178,10 +183,17 @@ jobs:
       # lanes took as long for ~190 clips as four did for ~120 (61 s in
       # Ubuntu 26.04 Docker on 4 cores, 82 s held to 2, every clip passing;
       # 11 December 2026).
+      # A lane still playing 3 min 40 s after the job began is stopped
+      # (--stop-at), and the step fails naming it and the clip it was
+      # playing, with its log, inside the
+      # job's 4-minute cap and with time left to keep the results: each clip
+      # has a 60 s limit of its own, but many clips that each hang up to it
+      # would outrun the job. Normally this step ends 1 min 40 s-2 min 20 s
+      # after the job began.
       - name: Play every clip in the app
         run: |
           python3 tests/formats/play_lanes.py --lanes 6 --clips clips \
-            --out results --lanes-dir lanes -- \
+            --out results --lanes-dir lanes --stop-at "$((VP_JOB_START + 220))" -- \
             --app build/bin/VideoPlayer --label Linux --screen-grab \
             --mpv-option gpu-dumb-mode=yes
 
