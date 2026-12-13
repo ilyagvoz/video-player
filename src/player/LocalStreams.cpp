@@ -386,7 +386,10 @@ bool sameFileName(const QString &a, const QString &b, bool windows)
     if (!windows)
         return a == b;
     const auto plain = [](const QString &name) {
-        QString s = QDir::fromNativeSeparators(name);
+        // (Not QDir::fromNativeSeparators(): it changes nothing off Windows,
+        // where the test of this runs too.)
+        QString s = name;
+        s.replace(QLatin1Char('\\'), QLatin1Char('/'));
         if (s.startsWith(QLatin1String("//?/UNC/"), Qt::CaseInsensitive))
             s = QLatin1String("//") + s.mid(8);
         else if (s.startsWith(QLatin1String("//?/")))
