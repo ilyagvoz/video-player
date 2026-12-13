@@ -156,6 +156,20 @@ as the app's --mpv-option, make it misbehave:
   0.23 s, and an early stop passed with it.) Played on its own after the
   batch, as the plain 0.4 s stop is.
 
+- stand-in-pictures=RATE: a video, like the DVD clip (VTS_01_1.VOB): its
+  position moves on in steps of 1/RATE s, as mpv's does with each picture
+  shown, and it sends each new one of itself once observed
+  (observe_property), as mpv does. With 15, a watch held up 0.8 s right
+  after the first position past 0.3 s (as on a busy machine; the case's
+  watch is a subclass of MpvIpc) reads nothing more before the end: the
+  file is past the 75% bar only from 0.8 s to its end at 1 s. Must pass
+  that check: mpv's own positions show it played that far (read only by
+  request, it failed "played only", as the DVD clip did once on CI). With
+  stand-in-stop=0.7 too, it stops after its picture at 0.67 s and says it
+  ended. Must fail, held up or not: no position past the bar ever came.
+  (The stand-in draws no picture, so both fail "no frame captured" as
+  well; only how far they played is checked.)
+
 With none, it plays the file and must pass.
 
 Usage: play_clips_test.py     (exit 0 when every case holds)
@@ -167,6 +181,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -231,6 +246,10 @@ plays_held = plays_at is not None   # until that stall is played and a position 
 # still there for SECONDS while every request is answered at once.
 hold = [float(t) for t in opts["stand-in-hold"].split(",")] if "stand-in-hold" in opts else None
 hold_from = None        # when the position first stood still at hold[0]
+# stand-in-pictures=RATE: a video whose position moves on a picture at a time.
+PICTURES = float(opts.get("stand-in-pictures", 0))
+observed = set()        # property names the client observes
+pushed = None           # the last time-pos sent of itself
 
 
 def check_hold():
@@ -246,6 +265,12 @@ def position():
     if held_at is not None:
         now = min(now, held_at)
     return max(0.0, now - started - paused_for - PICTURE)
+
+
+def shown():
+    # The position mpv reports: on a video, the last picture shown.
+    pos = position()
+    return round(int(pos * PICTURES) / PICTURES, 6) if PICTURES else pos
 
 
 def send(data):
@@ -270,6 +295,10 @@ while True:
             print("End of the list: every file played to its end", flush=True)
             sys.exit(0)
         hold[1] = -1    # played on meanwhile: the position catches up
+    if started is not None and "time-pos" in observed and position() < end and shown() != pushed:
+        # As mpv does with an observed property: each new value, unasked.
+        pushed = shown()
+        send(json.dumps({"event": "property-change", "id": 1, "name": "time-pos", "data": pushed}).encode() + b"\n")
     if started is not None and position() >= end:
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
         print("End of the list: every file played to its end", flush=True)
@@ -353,8 +382,9 @@ while True:
     reply = {"request_id": req["request_id"], "error": "success"}
     if cmd[0] == "get_property":
         check_hold()
-        pos = hold[0] if hold_from is not None and hold[1] >= 0 else max(0.0, position() - LAG)
+        pos = hold[0] if hold_from is not None and hold[1] >= 0 else max(0.0, shown() - LAG)
         values = {"time-pos": pos, "idle-active": False, "pause": paused_at is not None,
+                  "video-format": "mpeg2video", "hwdec-current": "no",
                   "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
                   "audio-codec-name": "flac"}
         if cmd[1] == "time-pos" and no_pos > 0:
@@ -364,6 +394,8 @@ while True:
             reply["data"] = values[cmd[1]]
         else:
             reply["error"] = "property unavailable"
+    elif cmd[0] == "observe_property":
+        observed.add(cmd[2])
     elif cmd[:2] == ["set_property", "pause"]:
         if cmd[2] and paused_at is None:
             paused_at = time.monotonic()
@@ -414,10 +446,10 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
-        def play(name, options, timeout=30.0):
-            clip = {"name": name, "file": "song.flac", "kind": "audio", "container": "flac",
-                    "video_codec": "", "audio_codec": "flac", "duration": 1.0,
-                    "display_w": 0, "display_h": 0}
+        def play(name, options, timeout=30.0, kind="audio"):
+            clip = {"name": name, "file": "song.flac", "kind": kind, "container": "flac",
+                    "video_codec": "mpeg2video" if kind == "video" else "", "audio_codec": "flac",
+                    "duration": 1.0, "display_w": 0, "display_h": 0}
             r = play_clips.play_one(app, clip, clips, out, options, timeout, 0.75)
             play_clips.add_warnings(r)
             return r
@@ -525,6 +557,27 @@ def main():
             res[name] = play(name, [f"stand-in-hold={at},{secs}"])
         res["frozen-then-playing-stall-stop"] = play("frozen-then-playing-stall-stop", [
             "stand-in-stall=0,1.5,0.4", "stand-in-stall-plays-at=2", "stand-in-stop=0.45"])
+
+        # A video watched by a watch held up 0.8 s right after the first
+        # position past 0.3 s: its next read comes after the file's end.
+        class HeldWatch(play_clips.MpvIpc):
+            held = False
+
+            def get(self, name):
+                value = super().get(name)
+                if name == "time-pos" and isinstance(value, (int, float)) and value > 0.3 and not self.held:
+                    self.held = True
+                    time.sleep(0.8)
+                return value
+        watch = play_clips.MpvIpc
+        play_clips.MpvIpc = HeldWatch
+        try:
+            for name, options in (("held-watch-pictures", ["stand-in-pictures=15"]),
+                                  ("held-watch-pictures-stop", ["stand-in-pictures=15", "stand-in-stop=0.7"])):
+                res[name] = play(name, options, kind="video")
+        finally:
+            play_clips.MpvIpc = watch
+        res["pictures-stop"] = play("pictures-stop", ["stand-in-pictures=15", "stand-in-stop=0.7"], kind="video")
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
@@ -694,6 +747,22 @@ def main():
         expect("a player whose position stands still at 0.5 s for the rest of the file while it plays it "
                "out answering, then says the file ended, passes (a position a block behind at the end)",
                r["passed"] and r["played"] < 0.75, show(r))
+
+        # Only how far they played: the stand-in draws no picture.
+        def played_problems(r):
+            return [p for p in r["problems"] if "played only" in p or "ended too soon" in p]
+
+        r = res["held-watch-pictures"]
+        expect("a video whose watch was held up past its last pictures (as on a busy machine), and that "
+               "played to its end, is seen playing that far by the positions mpv sent of itself",
+               not played_problems(r) and r["played"] >= 0.75 and r.get("played_polled", 1) < 0.75, show(r))
+
+        for name, what in (("held-watch-pictures-stop", "with its watch held up the same way"),
+                           ("pictures-stop", "read as usual")):
+            r = res[name]
+            expect(f"a video that stops after its picture at 0.67 s of 1 s and says it ended, {what}, "
+                   "fails: no position past the bar ever came",
+                   any("played only 0.67" in p for p in played_problems(r)), show(r))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",
