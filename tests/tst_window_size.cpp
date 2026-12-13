@@ -423,11 +423,15 @@ private:
 /// frame and geometry as they are by then, in one ConfigureNotify, as a
 /// window manager may send one (Qt reads the frame again on each), and lets
 /// later events through. With `afterStateMs` >= 0 that happens by itself so
-/// many ms after the player has heard of the first change of the window's
-/// state. A window manager is a program of its own: it sends the frame from
-/// a thread and an X connection of its own, so a player held up meanwhile
-/// (a busy computer drawing a 4K picture in software) doesn't hold it up
-/// too, and finds the frame in once it goes on.
+/// many ms after the player has heard that the window's state is no longer
+/// maximised. Not from the first notice of its state: on a busy computer
+/// one came while the window was still maximised (after the test had seen
+/// it so, before the Fit), and the frame, given back from that one, came
+/// before the window even left maximised: the Fit had nothing to wait for
+/// (once in 30 runs). A window manager is a program of its own: it sends
+/// the frame from a thread and an X connection of its own, so a player held
+/// up meanwhile (a busy computer drawing a 4K picture in software) doesn't
+/// hold it up too, and finds the frame in once it goes on.
 class LateFrame : public QAbstractNativeEventFilter
 {
 public:
@@ -438,6 +442,8 @@ public:
         xcb_connection_t *qt = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
         m_frameExtents = atom(qt, "_NET_FRAME_EXTENTS");
         m_state = atom(qt, "_NET_WM_STATE");
+        m_maximisedVert = atom(qt, "_NET_WM_STATE_MAXIMIZED_VERT");
+        m_maximisedHorz = atom(qt, "_NET_WM_STATE_MAXIMIZED_HORZ");
         m_own = xcb_connect(nullptr, nullptr);   // DISPLAY, Qt's display
         if (xcb_connection_has_error(m_own))
             qWarning("A window manager slow to give the frame back: could not open an X connection of its own");
@@ -522,7 +528,7 @@ public:
                 ++m_held;
                 return true;
             }
-            if (change->atom == m_state) {
+            if (change->atom == m_state && !maximisedNow()) {
                 const std::lock_guard<std::mutex> lock(m_mutex);
                 if (!m_stateSeen) {
                     m_stateSeen = true;
@@ -538,6 +544,26 @@ public:
     }
 
 private:
+    /// The window's state as the window manager has it now
+    /// (_NET_WM_STATE): maximised either way. Read on the window manager's
+    /// own connection, which nothing holds back; without one, never.
+    bool maximisedNow() const
+    {
+        if (xcb_connection_has_error(m_own))
+            return false;
+        xcb_get_property_reply_t *reply = xcb_get_property_reply(
+            m_own, xcb_get_property(m_own, 0, m_window, m_state, XCB_ATOM_ATOM, 0, 32), nullptr);
+        bool maximised = false;
+        if (reply) {
+            const auto *states = static_cast<const xcb_atom_t *>(xcb_get_property_value(reply));
+            const int count = xcb_get_property_value_length(reply) / int(sizeof(xcb_atom_t));
+            for (int i = 0; i < count; ++i)
+                maximised = maximised || states[i] == m_maximisedVert || states[i] == m_maximisedHorz;
+            free(reply);
+        }
+        return maximised;
+    }
+
     static xcb_atom_t atom(xcb_connection_t *connection, const char *name)
     {
         xcb_intern_atom_reply_t *reply = xcb_intern_atom_reply(
@@ -584,6 +610,8 @@ private:
     int m_afterStateMs;
     xcb_atom_t m_frameExtents = XCB_ATOM_NONE;
     xcb_atom_t m_state = XCB_ATOM_NONE;
+    xcb_atom_t m_maximisedVert = XCB_ATOM_NONE;
+    xcb_atom_t m_maximisedHorz = XCB_ATOM_NONE;
     std::atomic<int> m_held{0};
     std::atomic<bool> m_released{false};
     bool m_reported = false;
