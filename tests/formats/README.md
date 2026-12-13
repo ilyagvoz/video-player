@@ -47,7 +47,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
      lower share of its own (30%). The self-test fails if the default
      changes, a script or doc sets the bar itself (it looks for the
      option's name in every one, so this text leaves it out), the run plays
-     a clip with another bar, or another clip gets a lower share. A **video** file must be seen playing that far:
+     a clip with another bar, or another clip gets a lower share. The run
+     itself stops before any clip plays if it is given a lower bar, or no
+     number (NaN), or if its clip list, as written, gives a clip a lower
+     share than that (the self-test plants each). A **video** file must be seen playing that far:
      the position is the last frame's, which mpv reports before the end
      (81–98% of every sample clip). The check reads it by request, and
      mpv also sends each new one of itself (it is observed), so a busy

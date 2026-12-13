@@ -784,6 +784,33 @@ def tail_problem(r):
             "so it stood still, and the time that passed doesn't show how much played")
 
 
+# A file cut short (an interrupted download: truncated_mkv, truncated_mp4 in
+# generate_clips.py) holds less than its stated length, so its manifest
+# entry may set a lower share of its own to play ("min_played"), but not
+# below this. No other clip's own share may be under the run's bar.
+CUT_SHORT_BAR = 0.3
+
+
+def clip_bar(clip, run_bar):
+    """The share of `clip` that must be seen played: the run's bar, or the
+    clip's own "min_played" from the manifest. Raises ValueError for an own
+    share that would judge the clip by less: below the run's bar on a clip
+    that isn't cut short, below CUT_SHORT_BAR on one that is, or no number
+    at all (NaN compares False, so every test is written as "not >=").
+    main() checks every clip so before any plays; play_one again, for a
+    caller that plays a clip itself."""
+    if "min_played" not in clip:
+        return run_bar
+    own = clip["min_played"]
+    floor = CUT_SHORT_BAR if clip.get("cut_short") else run_bar
+    if isinstance(own, bool) or not isinstance(own, (int, float)) or not own >= floor:
+        raise ValueError(
+            f"clip {clip.get('name')!r} in the manifest plays to {own!r} of its own, not at or "
+            + (f"above {CUT_SHORT_BAR:.0%}, the least for a file cut short" if clip.get("cut_short")
+               else f"above the run's bar of {run_bar:.0%}; only a file cut short may go lower"))
+    return own
+
+
 def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     """play_one, played again while it fails only for a start of its sound
     that this script was held up across (see START_REPLAYS)."""
@@ -801,6 +828,7 @@ def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
+    min_played = clip_bar(clip, min_played)   # before it plays: raises for a lower own share
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
     window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
@@ -1147,7 +1175,6 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         app_log = f.read()
     if refused:
         return refused_verdict(r, clip, path, app_log, killed.is_set())
-    min_played = clip.get("min_played", min_played)
     if r.get("still_stuck"):
         pass   # said above; the app was stopped then
     elif killed.is_set() and r.get("quit_seconds") is not None:
@@ -1439,9 +1466,11 @@ def main(argv=None):
     # The bar a run judges every clip by (bar a cut-short clip's own,
     # generate_clips.py): a run may ask for more, never for less, so no
     # caller can pass sound files sooner. play_clips_test.py checks that
-    # this value, unchanged, is what each clip is played with.
-    if args.min_played < ap.get_default("min_played"):
-        ap.error(f"--min-played {args.min_played} is below the bar of "
+    # this value, unchanged, is what each clip is played with. Written as
+    # "not >=", so a bar of NaN (which compares False both ways, and with
+    # which every clip would pass) is refused too.
+    if not args.min_played >= ap.get_default("min_played"):
+        ap.error(f"--min-played {args.min_played} is not at or above the bar of "
                  f"{ap.get_default('min_played'):.0%}: a run may raise it, never lower it")
     # On Windows, output to a pipe is in the ANSI code page, and one letter
     # outside it (of a user name in a path, or a byte mpv logged that isn't
@@ -1459,6 +1488,15 @@ def main(argv=None):
     if args.screen_grab:
         os.makedirs(os.path.join(args.out, "screens"), exist_ok=True)
     only = {n for n in args.only.split(",") if n}
+    # A clip of the manifest with a lower share of its own (clip_bar) stops
+    # the whole run before any clip plays, whichever clips --only picks:
+    # the manifest was written wrong, so no result of it can be trusted.
+    for clip in manifest["clips"] + manifest.get("controls", []):
+        try:
+            clip_bar(clip, args.min_played)
+        except ValueError as e:
+            print(f"play_clips.py: error: {e}", file=sys.stderr)
+            sys.exit(2)
 
     results = []
     for clip in manifest["clips"] + manifest.get("controls", []):

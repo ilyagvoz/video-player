@@ -17,9 +17,10 @@ below plays with that same default, so a lowered one would pass every real
 run's sound files sooner and nothing else here would notice. Nor may a run
 get round it: no script or doc of the repository passes its own
 --min-played (check_callers), play_clips.py's own run plays every clip with
-the bar it read and refuses a lower one (check_run_bar), and no clip in the
-generated list plays to a lower share of its own but one cut short, at 30%
-(check_clip_bars).
+the bar it read and refuses a lower one, or none (NaN), and stops before
+any clip plays if its manifest gives a clip a lower share of its own but one
+cut short, at 30% (check_run_bar), and no clip in the generated list plays
+to such a lower share (check_clip_bars).
 
 A stand-in for the app (written here, started by its #! line) serves mpv's
 IPC for a 1 s sound file, playing it in real time, and quits at its end
@@ -663,6 +664,9 @@ PLAYED_BAR = play_clips.make_parser().get_default("min_played")
 def check_bar():
     expect(f"a format run's default played share (play_clips.py --min-played) is {BAR:.0%}",
            PLAYED_BAR == BAR, f"it is {PLAYED_BAR!r}; the bar is {BAR}")
+    expect(f"... and the least a file cut short may play (play_clips.py CUT_SHORT_BAR) is {CUT_SHORT_BAR:.0%}",
+           play_clips.CUT_SHORT_BAR == CUT_SHORT_BAR,
+           f"it is {play_clips.CUT_SHORT_BAR!r}; the bar is {CUT_SHORT_BAR}")
 
 
 # The default alone can't keep a real run at the bar: three more ways round
@@ -703,9 +707,16 @@ def check_callers():
 #    plays a clip with another: main runs here as a real run would, on a
 #    manifest of three clips, with play_clip standing in, which notes the
 #    bar it is given. Each clip must get the default, unchanged; a lower
-#    --min-played (or an abbreviation of it) must stop the run before any
+#    --min-played (or an abbreviation of it, or NaN, which compares False
+#    both ways and would pass every clip) must stop the run before any
 #    clip plays, and a higher one must reach the clips as it is (so the
 #    refusal is no blanket one).
+#    The same run reads the manifest as generate_clips.py wrote it, so a
+#    lower share added on the way (after manifest_entry, or in the writer),
+#    which check_clip_bars can't see, must stop it too, before any clip
+#    plays: here manifests with such a clip are planted, beside ones that
+#    must play (a cut-short clip at CUT_SHORT_BAR, a clip with a higher
+#    share). play_one refuses such a clip too, before it starts the app.
 def check_run_bar():
     work = tempfile.mkdtemp(prefix="vp-play-clips-bar-")
     clips_dir = os.path.join(work, "clips")
@@ -723,8 +734,10 @@ def check_run_bar():
             pass
         return dict(clip, passed=True, problems=[], seconds=0.0)
 
-    def run(*extra):
+    def run(*extra, manifest=None):
         del seen[:]
+        with open(os.path.join(clips_dir, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest or {"clips": clips, "controls": controls, "skipped": []}, f)
         out = os.path.join(work, "out")
         shutil.rmtree(out, ignore_errors=True)
         argv = ["--app", os.path.join(work, "VideoPlayer"), "--clips", clips_dir, "--out", out] + list(extra)
@@ -747,13 +760,56 @@ def check_run_bar():
         expect(f"a run plays every clip, controls too, with the bar it read, {BAR:.0%}, unchanged",
                rc == 0 and seen == want, f"exit {rc}, played {seen}, expected {want}")
         lower = {flags: (run(*flags), list(seen)) for flags in
-                 (("--min-played", "0.5"), ("--min-played=0.74",), ("--min-p", "0.5"), ("--min", "0.5"))}
-        expect("a run with a lower --min-played, or an abbreviation of it, stops before any clip plays",
+                 (("--min-played", "0.5"), ("--min-played=0.74",), ("--min-p", "0.5"), ("--min", "0.5"),
+                  ("--min-played", "nan"), ("--min-played", "-inf"))}
+        expect("a run with a lower --min-played, NaN, or an abbreviation of it, stops before any clip plays",
                all(rc == "stopped (2)" and not got for rc, got in lower.values()),
                "; ".join(f"{' '.join(k)}: {rc}, played {got}" for k, (rc, got) in lower.items()))
         rc = run("--min-played", "0.9")
         expect("... and a higher one reaches every clip as it is",
                rc == 0 and seen == [(n, 0.9) for n, _ in want], f"exit {rc}, played {seen}")
+
+        def planted(i, **own):
+            """The manifest with clip i (of clips + controls) given `own`."""
+            every = [dict(c) for c in clips + controls]
+            every[i].update(own)
+            return {"clips": every[:len(clips)], "controls": every[len(clips):], "skipped": []}
+        sound, control = 1, len(clips)
+        low = {"a sound clip at 50%": ([], planted(sound, min_played=0.5)),
+               "a sound clip at 74%": ([], planted(sound, min_played=0.74)),
+               "a sound clip at NaN": ([], planted(sound, min_played=float("nan"))),
+               "a sound clip at '0.9' (no number)": ([], planted(sound, min_played="0.9")),
+               "a sound clip at 80% in a run at 90%": (["--min-played", "0.9"], planted(sound, min_played=0.8)),
+               "a cut-short clip at 29%": ([], planted(sound, min_played=0.29, cut_short=True)),
+               "a cut-short clip at NaN": ([], planted(sound, min_played=float("nan"), cut_short=True)),
+               "a control at 50%": ([], planted(control, min_played=0.5)),
+               "a sound clip at 50%, with --only another": (["--only", "a_video"], planted(sound, min_played=0.5))}
+        got = {k: (run(*extra, manifest=m), list(seen)) for k, (extra, m) in low.items()}
+        expect("a run whose manifest gives a clip a lower share of its own (bar one cut short, at "
+               f"{CUT_SHORT_BAR:.0%} or more), or NaN, stops before any clip plays",
+               all(rc == "stopped (2)" and not played for rc, played in got.values()),
+               "; ".join(f"{k}: {rc}, played {played}" for k, (rc, played) in got.items()))
+        fine = {"a cut-short clip at 30%": planted(sound, min_played=CUT_SHORT_BAR, cut_short=True),
+                "a sound clip at 90%": planted(sound, min_played=0.9),
+                "a sound clip at 75%": planted(sound, min_played=BAR)}
+        got = {k: (run(manifest=m), list(seen)) for k, m in fine.items()}
+        expect("... but one cut short at 30%, or a clip at the bar or higher, plays every clip with the run's bar",
+               all(rc == 0 and played == want for rc, played in got.values()),
+               "; ".join(f"{k}: {rc}, played {played}" for k, (rc, played) in got.items()))
+        # play_one, which a caller may run itself (force_end_race.py), refuses
+        # such a clip before it starts the app (here none: it would fail otherwise).
+        out = os.path.join(work, "out")
+        refused = []
+        for own in ({"min_played": 0.5}, {"min_played": float("nan")}, {"min_played": 0.2, "cut_short": True}):
+            try:
+                play_clips.play_one(os.path.join(work, "no-such-app"), dict(clips[sound], **own), clips_dir,
+                                    out, [], 5.0, PLAYED_BAR)
+            except ValueError:
+                refused.append(own)
+            except Exception as e:   # it went on to play
+                print(f"     | {own}: {type(e).__name__}: {e}")
+        expect("... and play_one refuses such a clip before it starts the app", len(refused) == 3,
+               f"refused only {refused}")
     finally:
         (play_clips.play_clip, play_clips.add_warnings, play_clips.markdown, summary, app_env) = saved
         if summary is not None:
