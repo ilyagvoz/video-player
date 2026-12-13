@@ -442,6 +442,20 @@ def main():
         expect("stalls between different reads of a position that stands still count as separate gaps",
                abs(got - 0.8) < 1e-9, f"frozen {got}, expected 0.8 (2 x (0.5 - 0.1))")
 
+        # ... and five stalls of 0.3 s between the same two positions (as on
+        # the other requests of one round), over which the position moved
+        # on 0.2 s, are one gap: ANSWER_FLOOR and the move come off once,
+        # 1.5 - 0.1 - 0.2. With ANSWER_FLOOR taken off each stall it came
+        # to 0.8 s, and every other case still held: the frozen-then-
+        # playing case below has only two stalls in its gap, one floor
+        # apart, too close to tell on a busy machine. (No clock here, so no
+        # load can move it.)
+        class Ipc:
+            answered_stalls = [(1.0, 1.3), (1.3, 1.6), (1.6, 1.9), (1.9, 2.2), (2.2, 2.5)]
+        got = play_clips.frozen_time(Ipc(), [(0.9, 0.5), (2.6, 0.7)], 0.0, 0.5)
+        expect("several stalls before the same next position take ANSWER_FLOOR off once, not once each",
+               abs(got - 1.2) < 1e-9, f"frozen {got}, expected 1.2 (5 x 0.3 - 0.1 - 0.2 moved)")
+
         # Every case plays at once in this process, each app's player on a
         # socket of its own: the path came from a hash of the case's name,
         # cut to 5 digits, and two names shared one about once in 650 runs.
