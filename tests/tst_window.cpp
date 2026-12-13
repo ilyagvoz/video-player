@@ -3263,6 +3263,114 @@ private slots:
         QCOMPARE(loads.count(files.at(2)), 0);
     }
 
+    // A download that lacks its last few bytes: mpv's reader warns of a
+    // "partial file" as it reads the end, but the film plays to within a
+    // moment of its end, so nothing is said when it ends (MpvPlayer,
+    // MPV_EVENT_END_FILE). Also when the person presses Next as it ends,
+    // and the window reads that press before mpv's word that the film
+    // ended, as on a busy computer: the place and length the film had at
+    // the press count, not the next file's none (the window had said
+    // "Nearly.mp4 ended early: the file is cut short"). On a drive slow to
+    // close the film, a Next pressed before mpv says it ended is one mpv
+    // takes while it waits, and it says the film was stopped. A download
+    // that stopped half way is still called cut short.
+    void wholeFilmThatWarnsIsNotCutShortAfterNext_data()
+    {
+        QTest::addColumn<bool>("half");        // only half the film is there
+        QTest::addColumn<QString>("next");     // Next pressed as it ends: "", "busy", "slow drive"
+        QTest::newRow("last bytes missing, ends on its own") << false << QString();
+        QTest::newRow("last bytes missing, Next on a busy computer") << false << QStringLiteral("busy");
+        QTest::newRow("last bytes missing, Next on a slow drive") << false << QStringLiteral("slow drive");
+        QTest::newRow("half missing, ends on its own") << true << QString();
+        QTest::newRow("half missing, Next on a busy computer") << true << QStringLiteral("busy");
+    }
+
+    void wholeFilmThatWarnsIsNotCutShortAfterNext()
+    {
+        QFETCH(bool, half);
+        QFETCH(QString, next);
+        const bool slowDrive = next == QStringLiteral("slow drive");
+        if (slowDrive && !slowdrive::available())
+            QSKIP("A drive slow to close a file can be made on Linux only (SlowDrive.h)");
+        const QString share = m_dir.path() + QStringLiteral("/Share");
+        const QString film = share + (half ? QStringLiteral("/Half.mp4") : QStringLiteral("/Nearly.mp4"));
+        QVERIFY(QDir().mkpath(share));
+        if (!QFile::exists(film)) {
+            QVERIFY(QFile::copy(data("clip_30s.mp4"), film));
+            QFile file(film);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            // Its index comes first. Without its last 256 bytes the last
+            // picture (at 29.8 s) is gone and the one before is broken:
+            // mpv warns, and plays to 29.6 s. Half of it plays to 15 s.
+            QVERIFY(file.resize(half ? file.size() / 2 : file.size() - 256));
+        }
+        MpvPlayer *player = m_window->player();
+        QStringList warnings;
+        QObject scope;
+        connect(player, &MpvPlayer::logMessage, &scope, [&warnings](const QString &, const QString &text) {
+            if (text.contains(QStringLiteral("partial file")))
+                warnings << text;
+        });
+        QSignalSpy incomplete(player, &MpvPlayer::fileIncomplete);
+        const QStringList files = {data("clip_160x90.mp4"), film, data("tone.opus")};
+        m_window->openFiles(files);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), film) && !player->isStarting()
+                                     && player->duration() > 1,
+                                 10000);
+        player->seek(half ? 12 : 28);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > (half ? 11.5 : 27.5) && !player->isSeeking(), 5000);
+        // mpv's reader has read the end of the film, and warned.
+        QTRY_VERIFY_WITH_TIMEOUT(!warnings.isEmpty(), 5000);
+        LoadsSince loads(*player);
+        slowdrive::Scope slow;
+        if (slowDrive) {
+            slowdrive::holdClosing(share, 10000);
+            holdmpv::TimeWatch mpvTime(*player);
+            // The film ends where its data does, and mpv closes its file:
+            // the drive holds it, so mpv hasn't said yet that it ended.
+            QTRY_VERIFY_WITH_TIMEOUT(slowdrive::closingHeld() && mpvTime.gone(), 10000);
+            QCOMPARE(m_window->playlist()->currentIndex(), 1);
+            m_window->playNext();
+            slowdrive::letGo();
+        } else if (!next.isEmpty()) {
+            // Near its end, as the window last read it: paused there, so
+            // the window reads mpv's place before it gets busy.
+            player->pause();
+            const double lastRead = half ? 14.0 : 29.5;
+            player->seekTo(lastRead, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1, 5000);
+            QTest::qWait(100);
+            qInfo("Read last at %.3f s", player->position());
+            // The film plays on to its end, and mpv says it ended, but the
+            // window is busy: the press of Next is read first, mpv's word
+            // after it.
+            player->setMpvProperty(QStringLiteral("pause"), false);
+            QVERIFY(holdmpv::untilIdle(*player));
+            QCOMPARE(m_window->playlist()->currentIndex(), 1);
+            m_window->playNext();
+        }
+        if (!next.isEmpty()) {
+            QCOMPARE(m_window->playlist()->currentIndex(), 2);
+            QVERIFY(player->isStarting());
+        }
+        // mpv says the film ended, and the next file plays.
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.count(files.at(2)) > 0
+                                     && holdmpv::sameFile(player->currentFile(), files.at(2)),
+                                 20000);
+        QTest::qWait(300);
+        const QString message = m_window->controls()->message();
+        if (half) {
+            QCOMPARE(incomplete.count(), 1);
+            QVERIFY2(message.contains(QStringLiteral("Half.mp4 ended early: the file is cut short")),
+                     qPrintable(message));
+        } else {
+            QVERIFY2(incomplete.isEmpty(), qPrintable(QStringLiteral("said to be cut short; message '%1'").arg(message)));
+            QVERIFY2(!message.contains(QStringLiteral("cut short")), qPrintable(message));
+        }
+    }
+
     void volumeIsRemembered()
     {
         m_window->setVolumeLevel(35);
