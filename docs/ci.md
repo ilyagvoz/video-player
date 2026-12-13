@@ -33,6 +33,17 @@ a desktop), so each workflow keeps a clock from the job's first step:
 
 The job's `timeout-minutes: 4` stays the hard cap behind both.
 
+**A Fit that never comes** fails its test at once, not at that stop. Qt
+6.4's `QTRY_*` (Ubuntu 24.04) counts its steps, not the time, and a step
+can take a second or more while a busy runner draws a 4K picture in
+software; a failing `QTRY` then waits twice its timeout again. So the window
+tests wait for a Fit with `VP_TRY_FIT` and `VP_TRY_FITS`
+(`tests/FitWait.h`): by the clock, and ending as soon as the player says it
+dropped the Fit (`WindowSizer::fitDropped`), with the reason in the
+failure. A Fit lost with no word fails at the wait's own limit: 11 s for
+the Fit button, whose look for bars in the picture may take 9 s, and 5 s
+for most automatic Fits.
+
 ## The workflows
 
 | Workflow | Job | What it proves |

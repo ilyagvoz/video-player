@@ -1758,7 +1758,7 @@ private slots:
         qInfo("Full screen covers the screen: %s", covers ? "yes" : "no (no window manager)");
         FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isFullScreen(), 5000);
+        VP_TRY_FIT(fitted, !m_window->isFullScreen(), 5000);
         VP_TRY_FITS(fitted, 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
@@ -2125,7 +2125,7 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(sizeWhenPressed.isValid(), 10000);
         qInfo("Fit pressed while the size known was %dx%d", sizeWhenPressed.width(), sizeWhenPressed.height());
-        VP_TRY_FITS(fitted, 1, 10000 + fitwait::kButtonMs);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), next);
         QCOMPARE(m_window->player()->videoSize(), nextVideo);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
@@ -2735,7 +2735,7 @@ private slots:
         // Maximised: normal again, and fitted.
         STEP(enterState(false));
         STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        VP_TRY_FIT(fitted, !m_window->isMaximized(), 5000);
         STEP(checkFittedAutomatically(fitted, 3, {3840, 2160}));
     }
 
@@ -2842,7 +2842,7 @@ private slots:
             }
         };
         STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        VP_TRY_FIT(fitted, !m_window->isMaximized(), 5000);
         if (afterTheCheck) {
             // The Fit, the save of the window's place after it and the check
             // after it run before the window manager's answer is heard.
@@ -3007,7 +3007,7 @@ private slots:
         } else {
             STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        VP_TRY_FIT(fitted, !m_window->isMaximized(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
         VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + 5000);
         const auto checkMeasured = [&] {
@@ -3562,7 +3562,7 @@ private:
             QVERIFY2(m_window->isMaximized(), "a new video keeps the window's size");
             m_window->fitWindowToVideo();
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        VP_TRY_FIT(fitted, !m_window->isMaximized(), 5000);
         VP_TRY_FIT(fitted, !measured.isEmpty(),
                    WindowSizer::kStateChangeTimeoutMs + (button ? fitwait::kButtonMs : 5000));
         QVERIFY2(waits > 0, "the Fit waited for a normal window's frame");
