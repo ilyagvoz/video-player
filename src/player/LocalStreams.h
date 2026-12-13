@@ -132,6 +132,13 @@ Route routeFor(const QString &path);
 /// about a file and must not wait on parts of it it never needs.
 bool openToRead(QFile &file, const QString &path, bool unbuffered = false);
 
+/// Whether `a` and `b` name the same local file, as the player handed it to
+/// mpv and as mpv reports it back (its "stream-open-filename"). On Windows
+/// (`windows`) mpv turns the player's forward slashes into backslashes, and
+/// a name may come with or without the long-path prefix (\\?\); case
+/// doesn't count there either. Elsewhere the names are compared as they are.
+bool sameFileName(const QString &a, const QString &b, bool windows);
+
 /// Decides, for each file mpv is about to open, how it is opened, on a
 /// thread of this object's own: mpv's "on_load" hook, on a client of its
 /// own, with routeFor() there. mpv waits for this before it opens the

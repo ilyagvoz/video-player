@@ -381,6 +381,24 @@ OnLoad::~OnLoad()
     mpv_destroy(m_client);
 }
 
+bool sameFileName(const QString &a, const QString &b, bool windows)
+{
+    if (!windows)
+        return a == b;
+    const auto plain = [](const QString &name) {
+        // (Not QDir::fromNativeSeparators(): it changes nothing off Windows,
+        // where the test of this runs too.)
+        QString s = name;
+        s.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (s.startsWith(QLatin1String("//?/UNC/"), Qt::CaseInsensitive))
+            s = QLatin1String("//") + s.mid(8);
+        else if (s.startsWith(QLatin1String("//?/")))
+            s = s.mid(4);
+        return s;
+    };
+    return plain(a).compare(plain(b), Qt::CaseInsensitive) == 0;
+}
+
 Route OnLoad::routeOf(const QString &path)
 {
     quint64 ticket;
@@ -412,7 +430,14 @@ void OnLoad::abandonAllBut(const QString &path)
 {
     {
         const std::lock_guard<std::mutex> lock(m_shared->mutex);
-        if (m_shared->path == path || m_shared->answered == m_shared->asked)
+#ifdef Q_OS_WIN
+        constexpr bool kWindows = true;
+#else
+        constexpr bool kWindows = false;
+#endif
+        // The file mpv is opening now is `path`, which mpv may spell in its
+        // own way (sameFileName()): its own look goes on.
+        if (sameFileName(m_shared->path, path, kWindows) || m_shared->answered == m_shared->asked)
             return;
         m_shared->abandoned = m_shared->asked;
     }

@@ -644,6 +644,30 @@ private slots:
         QVERIFY(failed.isEmpty());
     }
 
+    // A file's own header look (crop, the streams that fix a file's times)
+    // isn't abandoned as mpv starts that same file: on Windows mpv hands the
+    // hook the player's path with backslashes ("C:/a/b.mp4" comes back as
+    // "C:\\a\\b.mp4"), and before, every look still running then was
+    // dropped, so a crop or a RealMedia, ADPCM WAV or Motion JPEG fix was
+    // left out now and then (seen under Wine with mpv 0.42).
+    void mpvsSpellingOfAFileIsTheSameFile()
+    {
+        using localstreams::sameFileName;
+        QVERIFY(sameFileName(QStringLiteral("C:/Users/me/a b.mp4"), QStringLiteral("C:\\Users\\me\\a b.mp4"), true));
+        QVERIFY(sameFileName(QStringLiteral("c:/users/ME/A B.MP4"), QStringLiteral("C:\\Users\\me\\a b.mp4"), true));
+        QVERIFY(sameFileName(QStringLiteral("\\\\?\\C:\\long\\a.mp4"), QStringLiteral("C:\\long\\a.mp4"), true));
+        QVERIFY(sameFileName(QStringLiteral("\\\\?\\UNC\\server\\share\\a.mp4"), QStringLiteral("//server/share/a.mp4"), true));
+        QVERIFY(sameFileName(QStringLiteral("Z:/data/Café ✨.mkv"), QStringLiteral("Z:\\data\\Café ✨.mkv"), true));
+        // Other files stay other files.
+        QVERIFY(!sameFileName(QStringLiteral("C:/a/b.mp4"), QStringLiteral("C:\\a\\c.mp4"), true));
+        QVERIFY(!sameFileName(QStringLiteral("C:/a/b.mp4"), QStringLiteral("D:\\a\\b.mp4"), true));
+        QVERIFY(!sameFileName(QStringLiteral("C:/a/b.mp4"), QString(), true));
+        // Elsewhere a backslash is part of a name, and case counts.
+        QVERIFY(sameFileName(QStringLiteral("/home/me/a.mp4"), QStringLiteral("/home/me/a.mp4"), false));
+        QVERIFY(!sameFileName(QStringLiteral("/home/me/a.mp4"), QStringLiteral("/home/me/A.mp4"), false));
+        QVERIFY(!sameFileName(QStringLiteral("/home/me/a\\b.mp4"), QStringLiteral("/home/me/a/b.mp4"), false));
+    }
+
     // The reason shown for a file that can't be played says what is wrong
     // in plain words.
     // Windows: a path too long for plain CreateFileW (what mpv opens files
