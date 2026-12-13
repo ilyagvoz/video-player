@@ -50,7 +50,8 @@ same scripts run on the owner's own computers (see "Run it yourself").
      clip, 15 pictures a second, is past 75% only for its last 0.15 s. An
      **audio-only** file passes that way too, or when mpv reported
      the end of the file after at least that much playing time (real time
-     from the answer that first gave a position until the app quit; a first
+     from the answer that first gave a position until mpv's first answer
+     after it reported the end, or until the app quit if none came; a first
      answer slower than 0.1 s is stuck time, not playing, so it counts from
      0.1 s before that answer; and never before mpv's playback-restart
      event, its "playback has started": a song with its album cover inside
@@ -61,7 +62,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the sound plays on, so a hold counts as playing only as far as the
      position read after it shows; a file that fails only for that, and
      would pass were its sound's start as early as it can have been, is
-     played again, up to 3 times).
+     played again, up to 3 times; with no position seen at all, as when
+     mpv plays a short song out whole as it opens, it counts from that
+     event alone, read as late as it can have come, not from the app's
+     start: with the app's start and mpv opening the file counted, about
+     0.65 s here, a player that stopped at 0.4 s of a 1 s song passed on
+     2 or 3 of 54 songs in every run).
      A later answer slower than 0.1 s is taken
      out of the playing time too, as far as the next position seen doesn't
      show that the file moved on across it: a player that answered once,
@@ -85,8 +91,9 @@ same scripts run on the owner's own computers (see "Run it yourself").
      then saying the file is gone as the app quits (TTA, 0.99 s; WavPack,
      0.56 s; no real file stalled anywhere else). But only as far as the
      file had that much left: mpv's position never runs ahead of what
-     played, so from the last position seen to the player's last answer
-     (or the app's quit, while a request waited) may take no longer than
+     played, so from the last position seen to the player's first answer
+     after it reported the end (with none, to its last answer, or to the
+     app's quit while a request waited) may take no longer than
      the clip's length less that position, plus 0.6 s. Longer, and the
      player stood still there, so the time doesn't show how much played,
      and the file must be seen playing 75% of its length: a player that
@@ -97,20 +104,30 @@ same scripts run on the owner's own computers (see "Run it yourself").
      be told from mpv playing out the end, and passes: one of 0.9 s at
      0.2 s of a 1 s file does. Its position alone
      can stop short: mpv reports the end while the last audio is still
-     queued and plays it out before the app quits (most of a 1 s WavPack
-     clip, whose blocks are 0.5 s long). mpv's end report alone is not
-     enough either: a player that stops early also reports it, and then its
-     playing time is too short. That playing time runs until the app quit,
-     so it counts the quit too (about 0.2 s): on video, with the picture
-     requests, that was 0.2–0.45 s, enough for a 1 s video stopped at 50–70%
-     to pass, which is why video goes by its position alone. The playing
+     queued and plays it out, answering nothing, before it answers again
+     (most of a 1 s WavPack clip, whose blocks are 0.5 s long). mpv's end
+     report alone is not enough either: a player that stops early also
+     reports it, and then its playing time is too short. That playing time
+     ends at mpv's first answer after its end report: by then it has played
+     out the last of the file (mpv 0.37 and 0.41 alike), and nothing plays
+     after that. It doesn't run on to the app's quit, which comes later: the
+     app first saves its settings, with two syncs to disk, and a disk busy
+     with other writes (a Docker build, clip making and large file writes
+     on the machine's other cores) held one sync up to 0.37 s. With each
+     sync 0.3 s slow, a player that stopped at 0.4 s of a 1 s song passed on
+     49 of 54 songs while the quit counted, and on none now. Only with no
+     answer after the end report does it run to the quit. Video goes by its
+     position alone: there the picture requests count too, and with the
+     quit counted (0.2–0.45 s in all), a 1 s video stopped at 50–70% passed.
+     The playing
      time doesn't count either once the app's player was stuck, answering
      nothing, for more than 2.5 s in all during that playing time: every
      wait for an answer beyond 0.1 s adds up, also a request still
      unanswered when the app quit, from the round of requests that first
-     saw a position (or from the app's start, if none was seen). Waits
-     before it, as when a file is slow to open, add nothing to the playing
-     time, so they don't count. The
+     saw a position (or from the app's start, if none was seen) to the end
+     of the playing time. Waits before it, as when a file is slow to open,
+     add nothing to the playing time, so they don't count, and nor do those
+     after it, as while the app is slow to quit. The
      time it was stuck counted as playing: a player stuck for 11 s, 4.9 s
      or twice 3 s that then stopped 0.05 s into a 1 s file passed. Such a
      file must be seen playing 75% of its length. (On 2 cores with two CPU
@@ -296,9 +313,10 @@ picture of the whole screen per video clip.
   quits, so the last position seen is short of the end. The script shrinks
   the buffers (`ao-null-buffer`, `audio-buffer`, with 64-sample bursts so an
   8 kHz file is not cut) and counts mpv's own end-of-file report as proof of
-  reaching the end, when the playing time until the app quit also covers 75%
-  of the clip. This is a test-only effect: in normal use mpv plays out the
-  buffer. With large audio blocks (WavPack's are 0.5 s) the last position
+  reaching the end, when the playing time until its next answer (or the
+  app's quit, if none came) also covers 75% of the clip. This is a
+  test-only effect: in normal use mpv plays out the buffer. With large
+  audio blocks (WavPack's are 0.5 s) the last position
   seen stays near a quarter of a 1 s clip, so the end-of-file report decides;
   the script keeps the events mpv sent before the app closed the connection,
   even those behind the last reply. `force_end_race.py` forces that race

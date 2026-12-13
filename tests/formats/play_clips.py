@@ -22,9 +22,11 @@ A clip passes when all of these hold:
   * it played at least --min-played (default 75%) of the clip: seen playing
     that far (on video, also by a position mpv sent of itself), or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the answer
-    that first gave a position to the app's quit, less the time its player
-    stood still: frozen_time, or the time its position fell behind real
-    time: held_time), and its player was stuck, answering
+    that first gave a position, or, with none, from mpv's playback-restart
+    event, to mpv's first answer after it said the file ended, or to the
+    app's quit if none came: file_gone; less the time its player stood
+    still: frozen_time, or the time its position
+    fell behind real time: held_time), and its player was stuck, answering
     nothing, for no more than 2.5 s in all over that time (STALL_BUDGET:
     from the round of requests that first saw a position, or from the
     app's start if none was seen), nor went on after the last position it
@@ -114,9 +116,11 @@ ANSWER_FLOOR = 0.1
 # 4.9 s, that then stopped 0.05 s into a 1 s file, passed with the 5 s rule
 # alone. Only stalls within the playing time count: from the round of
 # requests that first saw a position (that round's start is where the
-# playing time starts), or, with no position seen, from the app's start. A
-# stall before that adds nothing to the playing time, so a file that is
-# slow to open, then plays, can't fail for it. On 2 cores with two CPU hogs and six lanes, the most of any audio
+# playing time starts), or, with no position seen, from the app's start,
+# to the end of the file (file_gone). A stall before that adds nothing to
+# the playing time, so a file that is slow to open, then plays, can't fail
+# for it, and nor can a file whose app is slow to quit. On 2 cores with two
+# CPU hogs and six lanes, the most of any audio
 # file was 0.89 s (TTA, one 0.99 s answer; WavPack 0.43 s; every other file
 # under 0.1 s): 2.5 s leaves room for slower machines. (TTA's and
 # WavPack's waits are mpv playing out the end of the file; answered waits
@@ -126,10 +130,11 @@ STALL_BUDGET = 2.5
 # seen, the player can still play out what was left of the file (mpv's
 # position can only trail what played, so no more than the clip's length
 # less that position), and then the app quits. The time from that position
-# to the player's last sign (its last answer, or the app's quit while a
-# request waited) may be longer than that by this much at most: more, and
-# the player stood still in it, so the time doesn't show how much played
-# (see tail_problem). On 2 cores with two CPU hogs and six lanes, no real
+# to the end of the file (file_gone), or, with no answer after mpv said the
+# file ended, to the player's last sign (its last answer, or the app's quit
+# while a request waited), may be longer than that by this much at most:
+# more, and the player stood still in it, so the time doesn't show how much
+# played (see tail_problem). On 2 cores with two CPU hogs and six lanes, no real
 # audio file went on more than 0.13 s past what was left (tracker modules,
 # which run a little past their length). In the self-test, 12 at once on 2
 # cores beside 4 CPU hogs, a file that plays to its end went on up to 0.5 s
@@ -190,6 +195,9 @@ class MpvIpc:
         self.closed = False   # the app's end of the connection is gone
         self.restarted = None # the earliest mpv's first playback-restart event can have come
         self.restart_read = None   # and when the read that brought it returned: the latest
+        # The same two, when it was read only once the app had closed the
+        # connection (take_rest): see play_one, where no position was seen.
+        self.restarted_late = None
         self.props = {}       # each observed property's last value, while it had one (observe_property)
         # The highest time-pos mpv sent of itself (observe_property, see
         # play_one): every change, also while this script was held up.
@@ -200,6 +208,11 @@ class MpvIpc:
         self.long_waits = []  # each wait longer than ANSWER_FLOOR, in seconds
         self.answered_stalls = []  # (asked, answered) of each answered one of those
         self.last_answer = None    # when the last answer of any kind came
+        # mpv said the file ended (its end-file event, "eof"), and then
+        # answered: by that answer nothing plays any more (see file_gone()).
+        self.eof_read = False      # that event has been read
+        self.gone_at = None        # when the first answer after it came
+        self.stuck_at_gone = None  # self.stuck then
         self.f = None
         self.sock = None
         if IS_WINDOWS:
@@ -298,14 +311,20 @@ class MpvIpc:
                     self._fill(wait=False)
             except (IpcError, OSError):
                 pass
-        for line in self.buf.split(b"\n"):
+        while self.buf:
+            if b"\n" in self.buf:
+                line, came = self._line()
+            else:
+                line, came, self.buf = self.buf, self.last_read, b""
             try:
                 msg = json.loads(line) if line.strip() else None
             except ValueError:
                 continue   # a cut-off last line
             if isinstance(msg, dict) and "event" in msg:
+                if msg["event"] == "playback-restart" and self.restarted is None \
+                        and self.restarted_late is None:
+                    self.restarted_late = (came, self.last_read)
                 self._event(msg)
-        self.buf = b""
         self.marks = []
 
     def _event(self, msg):
@@ -316,6 +335,8 @@ class MpvIpc:
                 self.props[msg.get("name")] = msg["data"]
             if msg.get("name") == "time-pos" and isinstance(msg.get("data"), (int, float)):
                 self.top_pos = max(self.top_pos or 0.0, float(msg["data"]))
+        if msg["event"] == "end-file" and msg.get("reason") == "eof":
+            self.eof_read = True
         self.events.append(msg)
 
     def _waited(self, seconds, answered=True):
@@ -365,6 +386,12 @@ class MpvIpc:
                     self._waited(answered - asked)
                     if answered - asked > ANSWER_FLOOR:
                         self.answered_stalls.append((asked, answered))
+                    if self.eof_read and self.gone_at is None:
+                        # The first answer that came after mpv's end-file
+                        # event (read before it, on the way to it or
+                        # earlier): see file_gone().
+                        self.gone_at = answered
+                        self.stuck_at_gone = self.stuck
                     return msg
         except (OSError, ValueError) as e:
             raise IpcError(str(e))
@@ -628,6 +655,41 @@ def held_time(positions, since, at):
     return max(0.0, (positions[-1][0] - since) - (top - at) - HOLD_ALLOWANCE)
 
 
+def file_gone(ipc, positions):
+    """When mpv was last seen with sound of the file left to play: its first
+    answer after it said the file ended (its end-file event, "eof"), or
+    None if no answer came after that (the app quit first), or a position
+    was read after it (the file played on).
+
+    By that answer nothing of the file plays any more, so the playing time
+    ends there, not at the app's quit. mpv says the file ended once its
+    decoder is done, while the sound output still holds the last of it (up
+    to 1 s on TTA), and plays that out as it goes idle, answering nothing
+    until it is done (player/loadfile.c, then idle_loop() in
+    player/playloop.c: uninit_audio_out(), "draining left over audio"; the
+    same in mpv 0.37 and 0.41). So an answer that came after the event, in
+    the order mpv wrote them, came after the sound ended. (mpv's position
+    can be unavailable earlier, while that sound still plays: an A-law WAV
+    answered so 0.03 s before the event, then 0.5 s later.)
+
+    The app quits after that, and the quit can take long: it first saves
+    its settings, with two syncs to disk, while mpv, idle with no file,
+    answers at once. A disk busy with other writes (a Docker build, clip
+    making and large writes on the machine's other cores) held one sync
+    up to 0.37 s, and the quit after this answer took up to 1.36 s.
+    Counted to the quit, that time passed for playing: a player that
+    stopped 0.4 s into a 1 s song, with each sync 0.3 s slow, passed on 49
+    of 54 songs (the other five failed for other reasons), and with each
+    sync 0.6 s slow on none, counted to this answer. Real audio samples
+    judged by their playing time kept at least 0.23 s over the bar, on 2
+    cores with two or four CPU hogs and six lanes, and beside that disk.
+    """
+    gone = getattr(ipc, "gone_at", None)
+    if gone is None or (positions and positions[-1][0] > gone):
+        return None
+    return gone
+
+
 def tail_problem(r):
     """What is wrong with the end of an audio-only file's playing time
     (None: nothing): the player went on, after the last position seen,
@@ -731,6 +793,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         stuck_before = 0.0    # ipc.stuck before the playing time began (see STALL_BUDGET)
         paused = 0.0          # seconds this script held the clip paused
         ended_at = None       # when the app closed its player's connection
+        gone = None           # when the file had surely ended (see file_gone)
         shot_taken = False
         hw_settled = False
         window_asked = None
@@ -880,9 +943,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         finally:
             if ipc:
                 r["slowest_answer"] = round(ipc.slowest, 2)
-                # Stuck within the playing time, the one judged; with no
-                # position seen, all of it (stuck_before stays 0).
-                r["stuck"] = round(ipc.stuck - stuck_before, 2)
+                gone = file_gone(ipc, positions)
+                # Stuck within the playing time, the one judged: to the end
+                # of the file (file_gone), or to the app's quit if mpv
+                # answered nothing after the end; with no position seen,
+                # from the app's start (stuck_before stays 0). Once the
+                # file has ended, a slow answer holds up no playing.
+                r["stuck"] = round((ipc.stuck_at_gone if gone is not None else ipc.stuck) - stuck_before, 2)
                 r["stuck_before_playing"] = round(stuck_before, 2)
                 r["unanswered"] = round(ipc.unanswered, 2)
                 r["long_waits"] = ipc.long_waits[-20:]
@@ -935,27 +1002,65 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # The most of the clip that can have played: playback runs in real
         # time (ao=null keeps time like a sound card), so from the first
         # position seen it can have moved on by no more than the time that
-        # passed, less the time this script held it paused, until the app
-        # closed its player. Without a position seen, from the app's start.
+        # passed, less the time this script held it paused, until mpv's
+        # first answer after it said the file ended (file_gone: it has
+        # played out its last sound by then), or, with no answer after
+        # that, until the app closed its player. Not to the app's quit
+        # after that answer: the quit plays nothing, and on a busy disk it
+        # took long enough for an early stop to pass. Without a position
+        # seen, from mpv's playback-restart (audio only, see below), or,
+        # with none read, from the app's start.
         # The first position counts from its answer, less ANSWER_FLOOR (see
         # where it is read): a slow first answer is stuck time, not playing.
-        # Past that, a busy machine makes this larger (the quit, and a late
-        # look at the closed connection, count too); a player that stops
-        # early, even one that says it reached the end, makes it small.
+        # Past that, a busy machine makes this larger (a slow answer, and,
+        # with none after the end, the quit and a late look at the closed
+        # connection, count too); a player that stops early, even one that
+        # says it reached the end, makes it small.
         # A later stall is no playing time either, unless the position
         # shows that the file played on through it (see frozen_time).
         since, at = first_pos if first_pos else (start, 0.0)
+        if not first_pos and not want_video and ipc is not None:
+            # Audio with no position seen: mpv played a short file out whole
+            # as it opened, its core too busy to answer (it queues all of a
+            # WavPack, 8-bit 8 kHz or A-law WAV file at once), or this
+            # script was held up throughout. Its sound starts with mpv's
+            # playback-restart ("playback has started"); before it the app
+            # was starting and mpv opening the file. Counted from the app's
+            # start, that opening (0.65 s here) was playing time, and a
+            # player planted to stop 0.4 s into a 1 s song passed: 2 to 3 of
+            # 54 songs on every run, with no other load, once observed
+            # properties told their sound decoder (with no position, they
+            # had failed "no audio was decoded" before). The event says
+            # only that it came between the read before the one that
+            # brought it and that read's return; nothing after it shows
+            # which, so, as in playback_start, the start is the latest: a
+            # hold across it counts as no playing, and a file that fails
+            # only for that is played again (START_REPLAYS).
+            if ipc.restarted is not None:
+                earliest, latest = ipc.restarted, max(ipc.restarted, ipc.restart_read or ipc.restarted)
+            else:
+                earliest, latest = ipc.restarted_late or (None, None)
+            if earliest is not None:
+                since = latest
+                r["start_unseen"] = round(latest - earliest, 2)
+        play_end = gone if gone is not None else ended_at
+        if gone is not None:
+            r["quit_after_end"] = round(ended_at - gone, 2)   # not counted
         r["frozen"] = round(frozen_time(ipc, positions, since, at), 2) if first_pos else 0.0
         # Audio only, as below: video is paused for its picture, and is
         # judged by its position alone.
         r["held"] = round(held_time(positions, since, at), 2) if first_pos and not want_video else 0.0
-        r["playing_time"] = round(at + (ended_at - since) - paused - max(r["frozen"], r["held"]), 2)
+        r["playing_time"] = round(at + (play_end - since) - paused - max(r["frozen"], r["held"]), 2)
         if first_pos and positions and not want_video:
             # The end of the playing time (audio only: video is never judged
             # by it, and is paused for its picture): from the last position
-            # seen to the player's last sign of life (see TAIL_SLACK).
+            # seen to the player's last sign of life (see TAIL_SLACK), or to
+            # the end of the file, if mpv answered after it (file_gone).
             seen_at = positions[-1][0]
-            last_sign = ended_at if ipc.unanswered > ANSWER_FLOOR else (ipc.last_answer or seen_at)
+            if gone is not None:
+                last_sign = gone
+            else:
+                last_sign = ended_at if ipc.unanswered > ANSWER_FLOOR else (ipc.last_answer or seen_at)
             r["after_last_position"] = round(max(0.0, last_sign - seen_at), 2)
             r["left_at_last_position"] = round(max(0.0, clip["duration"] - r["played"]), 2)
     if window_asked is not None:
@@ -992,10 +1097,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     # long) without answering requests, and the app quits. mpv's report
     # alone is not enough either: a player that stops early ("length=", a
     # file cut short) also reports "eof", so its playing time must cover
-    # min_played of the clip too. That playing time runs to the app's quit,
-    # so it is loose by the quit (and, on video, by the picture requests):
-    # about 0.2 s on audio, 0.2-0.45 s on video, enough for a 1 s video that
-    # stops at 50-70% to pass. Video needs no such bound: its position is
+    # min_played of the clip too. That playing time runs to the end of the
+    # file (file_gone), not to the app's quit, which can be slow; so it is
+    # loose only by mpv's next answer there, and, on video, by the picture
+    # requests: with the quit counted too (0.2-0.45 s), a 1 s video that
+    # stopped at 50-70% passed. Video needs no such bound: its position is
     # the last frame's, which mpv reports before the end (0.81-0.98 of every
     # sample clip), so a video clip must be seen playing that far: in an
     # answer, or in a position mpv sent of itself (ipc.top_pos), which a
