@@ -14,7 +14,12 @@ clip, which then played to its end, failed as "played only 0.00 s".
 First, with no player at all, the default share of a clip that a format
 run must see played (play_clips.py --min-played) must be 75%: every case
 below plays with that same default, so a lowered one would pass every real
-run's sound files sooner and nothing else here would notice.
+run's sound files sooner and nothing else here would notice. Nor may a run
+get round it: no script or doc of the repository passes its own
+--min-played (check_callers), play_clips.py's own run plays every clip with
+the bar it read and refuses a lower one (check_run_bar), and no clip in the
+generated list plays to a lower share of its own but one cut short, at 30%
+(check_clip_bars).
 
 A stand-in for the app (written here, started by its #! line) serves mpv's
 IPC for a 1 s sound file, playing it in real time, and quits at its end
@@ -282,6 +287,8 @@ Usage: play_clips_test.py     (exit 0 when every case holds)
 """
 
 import concurrent.futures
+import contextlib
+import json
 import os
 import shutil
 import stat
@@ -658,6 +665,127 @@ def check_bar():
            PLAYED_BAR == BAR, f"it is {PLAYED_BAR!r}; the bar is {BAR}")
 
 
+# The default alone can't keep a real run at the bar: three more ways round
+# it, each checked here with no player, in well under a second.
+#
+# 1. A caller passes its own --min-played: the CI workflow, play_lanes.py,
+#    the PC's and Mac's build scripts, or a command in the docs. play_clips.py
+#    refuses a lower one when it runs, but a script on the PC or the Mac runs
+#    only there; so no file of the repository but play_clips.py itself (and
+#    this one) may pass it at all. The parser takes no abbreviation, so
+#    "--min-played" is the only spelling to look for.
+CALLER_PLACES = [".github", "scripts", "tests", "docs", "packaging", "cmake",
+                 "CMakeLists.txt", "README.md", "BUILDING.md", "BUILDING-ON-YOUR-COMPUTER.md", "CLAUDE.md"]
+
+
+def check_callers():
+    root = os.path.normpath(os.path.join(HERE, "..", ".."))
+    own = {os.path.join(HERE, "play_clips.py"), os.path.abspath(__file__)}
+    found, looked = [], 0
+    for place in CALLER_PLACES:
+        top = os.path.join(root, place)
+        paths = [top] if os.path.isfile(top) else \
+            [os.path.join(d, n) for d, _, names in os.walk(top) if "__pycache__" not in d for n in names]
+        for path in paths:
+            if os.path.abspath(path) in own:
+                continue
+            looked += 1
+            with open(path, "rb") as f:
+                if b"--min-played" in f.read():
+                    found.append(os.path.relpath(path, root))
+    expect(f"no caller of play_clips.py sets its own --min-played ({looked} files looked at)",
+           looked > 100 and not found,
+           f"set in: {', '.join(found)}; a run's bar is the default, {BAR:.0%}" if found
+           else f"only {looked} files found under {root}")
+
+
+# 2. play_clips.main changes the bar after reading its command line, or
+#    plays a clip with another: main runs here as a real run would, on a
+#    manifest of three clips, with play_clip standing in, which notes the
+#    bar it is given. Each clip must get the default, unchanged; a lower
+#    --min-played (or an abbreviation of it) must stop the run before any
+#    clip plays, and a higher one must reach the clips as it is (so the
+#    refusal is no blanket one).
+def check_run_bar():
+    work = tempfile.mkdtemp(prefix="vp-play-clips-bar-")
+    clips_dir = os.path.join(work, "clips")
+    os.makedirs(clips_dir)
+    clips = [{"name": "a_video", "file": "a.mkv", "kind": "video", "duration": 2.0},
+             {"name": "a_sound", "file": "b.flac", "kind": "audio", "duration": SOUND_SECONDS}]
+    controls = [{"name": "a_control", "file": "c.mkv", "kind": "video", "duration": 2.0, "control": "black"}]
+    with open(os.path.join(clips_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump({"clips": clips, "controls": controls, "skipped": []}, f)
+    seen = []
+
+    def fake_play_clip(app, clip, clips_in, out, extra_opts, timeout, min_played):
+        seen.append((clip["name"], min_played))
+        with open(os.path.join(out, "logs", clip["name"] + ".log"), "w", encoding="utf-8"):
+            pass
+        return dict(clip, passed=True, problems=[], seconds=0.0)
+
+    def run(*extra):
+        del seen[:]
+        out = os.path.join(work, "out")
+        shutil.rmtree(out, ignore_errors=True)
+        argv = ["--app", os.path.join(work, "VideoPlayer"), "--clips", clips_dir, "--out", out] + list(extra)
+        # Its output (and the parser's refusal) to a file: only what it did counts.
+        with open(os.path.join(work, "run.log"), "w", encoding="utf-8") as log, \
+                contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            try:
+                return play_clips.main(argv)
+            except SystemExit as e:
+                return f"stopped ({e.code})"
+
+    saved = (play_clips.play_clip, play_clips.add_warnings, play_clips.markdown,
+             os.environ.pop("GITHUB_STEP_SUMMARY", None), dict(play_clips.APP_ENV))
+    play_clips.play_clip = fake_play_clip
+    play_clips.add_warnings = lambda r: r.setdefault("warnings", [])
+    play_clips.markdown = lambda *a: ""
+    try:
+        rc = run()
+        want = [(c["name"], BAR) for c in clips + controls]
+        expect(f"a run plays every clip, controls too, with the bar it read, {BAR:.0%}, unchanged",
+               rc == 0 and seen == want, f"exit {rc}, played {seen}, expected {want}")
+        lower = {flags: (run(*flags), list(seen)) for flags in
+                 (("--min-played", "0.5"), ("--min-played=0.74",), ("--min-p", "0.5"), ("--min", "0.5"))}
+        expect("a run with a lower --min-played, or an abbreviation of it, stops before any clip plays",
+               all(rc == "stopped (2)" and not got for rc, got in lower.values()),
+               "; ".join(f"{' '.join(k)}: {rc}, played {got}" for k, (rc, got) in lower.items()))
+        rc = run("--min-played", "0.9")
+        expect("... and a higher one reaches every clip as it is",
+               rc == 0 and seen == [(n, 0.9) for n, _ in want], f"exit {rc}, played {seen}")
+    finally:
+        (play_clips.play_clip, play_clips.add_warnings, play_clips.markdown, summary, app_env) = saved
+        if summary is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary
+        play_clips.APP_ENV.clear()
+        play_clips.APP_ENV.update(app_env)
+        play_clips.SCREEN_GRAB = False
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# 3. A clip in the generated list carries a lower share of its own (its
+#    manifest entry's "min_played", which play_one takes over the run's).
+#    Only a file cut short may: it holds less than its stated length, and
+#    plays CUT_SHORT_BAR of it (truncated_mkv, truncated_mp4). Any other
+#    clip's own share is at the bar or above, and a cut-short one's is at
+#    CUT_SHORT_BAR or above.
+CUT_SHORT_BAR = 0.3
+
+
+def check_clip_bars():
+    offered = generate_clips.offered_module().offered(generate_clips)
+    entries = [generate_clips.manifest_entry(c, 1)
+               for c in generate_clips.CLIPS + offered + generate_clips.CONTROLS]
+    own = [e for e in entries if "min_played" in e]
+    low = [f"{e['name']} ({e['min_played']}{', cut short' if e.get('cut_short') else ''})" for e in own
+           if not e["min_played"] >= (CUT_SHORT_BAR if e.get("cut_short") else BAR)]
+    cut = sorted(e["name"] for e in own if e.get("cut_short") and e["min_played"] < BAR)
+    expect(f"no clip of the {len(entries)} generated plays to a lower share of its own, but one cut short, "
+           f"at {CUT_SHORT_BAR:.0%} (now: {', '.join(cut) or 'none'})",
+           not low, f"lower: {'; '.join(low)}")
+
+
 def check_limits():
     offered = generate_clips.offered_module().offered(generate_clips)
     clips = [generate_clips.manifest_entry(c, 1) for c in generate_clips.CLIPS + offered
@@ -707,6 +835,9 @@ def check_limits():
 
 def main():
     check_bar()
+    check_callers()
+    check_clip_bars()
+    check_run_bar()
     if play_clips.IS_WINDOWS:
         print("skipped: on Windows the app's player is reached through a named pipe")
         return 1 if FAILURES else 0
