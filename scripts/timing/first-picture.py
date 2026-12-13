@@ -162,6 +162,11 @@ def stop_app(proc):
         proc.wait()
 
 
+def same_file(step, path):
+    # The app writes paths with forward slashes, also on Windows.
+    return step.replace("\\", "/").endswith(path.replace("\\", "/"))
+
+
 def ends(step, path, sound_only):
     return step == (RESTART if sound_only else PICTURE)
 
@@ -181,17 +186,19 @@ def run_open(args, clips, folder, work):
             played = None     # asked to play: not ahead, or taken over from ahead
             restart = None    # a sound-only file's playback restart
             done = None
+            moved_on = False  # it failed, and the list moved on to another file
             deadline = time.time() + args.limit
-            while done is None and time.time() < deadline and proc.poll() is None:
+            while done is None and not moved_on and time.time() < deadline and proc.poll() is None:
                 time.sleep(0.01)
                 for wall, _, step in log.poll():
-                    if step.startswith("file asked of mpv") and step.endswith(path):
+                    if step.startswith("file asked of mpv") and same_file(step, path):
                         if asked is None:
                             asked = wall
                         if "out of sight" not in step:
                             played = wall
                     elif step.startswith("file asked of mpv") and played is not None:
-                        break   # it failed, and the list moved on: not its picture
+                        moved_on = True   # what shows next is not this file's
+                        break
                     elif asked is not None and sound_only and step == RESTART:
                         restart = wall
                     elif played is not None and not sound_only and step == PICTURE:

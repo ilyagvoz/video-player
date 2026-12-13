@@ -246,13 +246,14 @@ the slowest single run:
 
 | Case | Files | Idle: median (90th pct) | Idle: slowest | Busy: median (90th pct) | Busy: slowest |
 |---|---|---|---|---|---|
-| Double-click, video | 132 | 355 (360) | 474 | 566 (601) | 931 |
-| Double-click, sound | 73 | 354 (358) | 393 | 460 (483) | 618 |
+| Double-click, video | 129 | 355 (359) | 474 | 565 (598) | 931 |
+| Double-click, sound | 73 | 354 (358) | 393 | 460 (481) | 624 |
 | Next, video | 125 | 65 (140) | 2046 | 141 (351) | 2277 |
 | Next, sound | 68 | 14 (21) | 89 | 46 (67) | 264 |
 
-Files this Linux mpv can't play (H.266/VVC, IAMF, LC3, MIDI without a sound
-font here, the empty file) have no time; the formats workflow plays them on
+Files this Linux mpv can't play (H.266/VVC, APV, IAMF, LC3, MIDI without a
+sound font here, the empty file, the MP4s with a broken header or no index)
+have no time; the formats workflow plays them on
 Ubuntu 26.04. Next times every file in the list but the first, and a file
 reached after one that failed (the list moves on by itself).
 
