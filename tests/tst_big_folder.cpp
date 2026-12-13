@@ -1019,18 +1019,31 @@ private slots:
 
     void movingRowsWhileReadingKeepsTheFolderTogether()
     {
-        media::setFolderDelayForTests(50);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        // The drive is held at "Extras" (DriveGate), so the folder is still
+        // being read, for sure, when the row is moved: its 13 loose files are
+        // in the list and the other 1987 come after the move. (A delay per
+        // folder raced: on a busy runner the window's thread can be held up
+        // longer than the whole reading takes, and then it saw the first
+        // files and the end of the reading at once.)
         const QString a = kData + QStringLiteral("/clip_30s.mp4");
         const QString b = kData + QStringLiteral("/clip_160x90.mp4");
         m_window->openFiles({a, b});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
         // Dropped on the panel between A and B.
         emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 2, 10000);
+        // A drop is handled on the window's next turn: wait with its
+        // events running.
+        QTRY_VERIFY_WITH_TIMEOUT(gate.waitUntilHeldAt(extras, 0), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(),
+                                  QStringList({a}) + m_tree.expected.mid(0, 13) + QStringList({b}), 10000);
         QVERIFY(m_window->isReadingFolders());
         // A dragged to the end while the folder is still being read.
         m_window->playlist()->move({0}, m_window->playlist()->count());
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13) + QStringList({b, a}));
+        gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + QStringList({b, a}));
         QCOMPARE(m_window->playlist()->current(), a);
