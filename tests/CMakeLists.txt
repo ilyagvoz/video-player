@@ -635,9 +635,9 @@ if(VP_UI_TESTS)
     # that makes openbox that slow every time (WindowSizer waits for the
     # frame). And the wait itself, where the frame remembered from the last
     # normal window is not the one openbox gives back, so only the wait sizes
-    # the window right (automaticFitWaitsForTheFrameItGetsBack). About 3 s,
-    # 7 s and 2 s, beside the others. Only on a display of its own, whose
-    # size it sets.
+    # the window right, also when the player is held up through all of it
+    # (automaticFitWaitsForTheFrameItGetsBack). About 3 s, 7 s and 4 s,
+    # beside the others. Only on a display of its own, whose size it sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
                  COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
