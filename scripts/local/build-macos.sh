@@ -47,6 +47,10 @@
 #      each for 20 s with the app's settings and again with hardware
 #      decoding off, and reports the decoder mpv used, the processor time
 #      and the dropped frames of each (tests/formats/measure_decoding.py).
+#      Then the two heaviest videos for drawing, 4K at 60 frames a second
+#      (HEVC 10-bit) and 1080p at 120 (H.264), 10 s each, played once with
+#      the app's settings: their dropped frames out of all their frames,
+#      beside the screen's refresh rate (60 or 120 Hz).
 #  11. The format test (when the code has it): makes ~100 short clips in many
 #      video and audio formats with FFmpeg and plays each one in the app.
 #      The clips need encoders that Homebrew's plain ffmpeg leaves out
@@ -811,9 +815,12 @@ window_size() {
 # Big 4K films must play smoothly without the processor running flat out:
 # Apple's hardware decoder should take them. Two 4K clips (HEVC 10-bit, AV1),
 # 20 s each, made once and kept in build/decoding-clips; each played with
-# the app's settings, then with hardware decoding off, for comparison.
-# Reported, not judged, unless the app can't play a clip to the end. (AV1
-# needs an M3 or newer chip for hardware decoding.)
+# the app's settings, then with hardware decoding off, for comparison. Then
+# 4K at 60 frames a second (HEVC 10-bit) and 1080p at 120 (H.264), 10 s
+# each, played once: do the heaviest videos play without dropped frames (a
+# MacBook Pro's 120 Hz screen shows all 120)? Reported, not judged, unless
+# the app can't play a clip to the end. (AV1 needs an M3 or newer chip for
+# hardware decoding.)
 need_ffmpeg() {
     with_brew
     if ! command -v ffmpeg >/dev/null; then
@@ -823,7 +830,7 @@ need_ffmpeg() {
 }
 decoding_4k() {
     need_ffmpeg
-    echo "${C_YELLOW}Video windows open and play 4K clips for about three minutes.${C_OFF}"
+    echo "${C_YELLOW}Video windows open and play 4K and 120 fps clips for about four minutes.${C_OFF}"
     "$VENV/bin/python" "$SRC/tests/formats/measure_decoding.py" --app "$(app_bin)" \
         --work "$BUILD/decoding-clips" --out "$DIST/decoding-4k" --seconds 20 \
         --label "macOS (this Mac)"

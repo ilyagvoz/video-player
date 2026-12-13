@@ -236,12 +236,21 @@ installs a test copy in a temporary folder, which it deletes.
   didn't take it: please paste the summary. (AV1 needs a recent chip: an
   Apple M3 or newer, an NVIDIA RTX 30, AMD RX 6000 or Intel 11th-generation
   or newer; on older ones "software" for AV1 is normal.) The full table is in
-  `dist/decoding-4k/decoding.md`. The first run makes the two clips, which
-  takes a minute or two; the check then takes about two minutes. If FFmpeg
-  can make only the HEVC clip, the line says "4K AV1: not measured" and the
-  check still passes. **FAIL: NOT MEASURED** means FFmpeg could make neither
-  clip, so nothing was checked; the line gives FFmpeg's reason: please paste
-  the summary.
+  `dist/decoding-4k/decoding.md`. The same line then gives, for the two
+  heaviest videos to draw, 4K at 60 frames a second and 1080p at 120 (10 s
+  each, played once with the app's settings), how many of their frames
+  were dropped: "3 of 600 frames dropped". On a 60 Hz screen a 120 fps
+  video can show only half its frames in any player, so the line adds
+  "on a 60 Hz screen" there, and the table says how many of those drops no
+  player could avoid; a MacBook Pro's 120 Hz screen shows them all. The
+  table's "Decoding path" says whether the graphics chip handed each
+  picture straight to drawing, or copied it back to memory first (Windows
+  with AMD or Intel graphics), which costs more at 4K 60. The first run
+  makes the four clips, which takes two or three minutes; the check then
+  takes about two and a half minutes. If FFmpeg can make only some clips,
+  the line names the others as "not measured" and the check still passes.
+  **FAIL: NOT MEASURED** means FFmpeg could make no clip, so nothing was
+  checked; the line gives FFmpeg's reason: please paste the summary.
 - If the window-size test crashes on the Mac, the script saves the crash
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger
