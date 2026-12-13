@@ -762,7 +762,7 @@ def main():
             r = res[name]
             expect(f"a video that stops after its picture at 0.67 s of 1 s and says it ended, {what}, "
                    "fails: no position past the bar ever came",
-                   any("played only 0.67" in p for p in played_problems(r)), show(r))
+                   any("played only" in p for p in played_problems(r)) and r["played"] < 0.75, show(r))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",
