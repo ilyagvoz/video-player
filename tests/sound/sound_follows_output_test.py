@@ -23,7 +23,11 @@ than MAX_GAP_S. Once the sound has arrived on an output it must play on
 there, at its own pace: breaks that together last up to HOLD_GAP_S pass (a
 busy machine's sound server can miss a tenth of a second), more fails (a
 pause, a mute, a stall, choppy sound), and so does a film more than
-POS_BEHIND_S behind where it should be (a jump back).
+POS_BEHIND_S behind where it should be (a jump back). A break while the
+threads that carry the sound (the player's and the sound server's) waited
+for a CPU is the machine's, not the player's: those waits are left out
+(Linux's run-queue wait, /proc/.../schedstat), as tst_big_folder does for
+the window's stalls.
 
 Needs pulseaudio, pactl and parec (Ubuntu: pulseaudio, pulseaudio-utils) and
 an X display for the app (ctest runs it under tests/tools/with-xvfb.sh).
@@ -73,6 +77,18 @@ HOLD_GAP_S = 0.2
 # out, was at most 0.15 s behind in 20 runs beside full CPU load.
 POS_BEHIND_S = 0.35
 POS_AHEAD_S = 0.6
+# A break in the sound is left out as far as the threads that carry it
+# waited for a CPU from this long before it began until it ended: the
+# player keeps about 0.1 s of sound queued at the sound server (mpv's
+# pulse-buffer), so a stall of its threads, or of the server's, shows up
+# as a break somewhat later and shorter than the stall itself. On a CI
+# runner busy with other tests these threads were seen to wait 0.3 s and
+# more for a CPU (docs/sound-output.md).
+CPU_WAIT_BEFORE_S = 0.3
+# The player's threads that carry the sound: mpv's core (decodes it), its
+# demuxer (reads it), its sound output ("ao"), and libpulse's own thread.
+# The sound server's threads all count.
+APP_SOUND_THREADS = ("core", "demux", "ao", "threaded-ml")
 
 
 def log(msg):
@@ -132,6 +148,57 @@ class Recorder:
                 self.proc.kill()
                 self.proc.wait()
         self.file.close()
+
+
+class CpuWaits:
+    """How long the threads that carry the sound waited for a CPU (the
+    kernel's run-queue wait, the second number in a thread's schedstat):
+    sampled at each look, so a break can be set against the waits around
+    it. Where schedstat can't be read, every wait is 0, and breaks count in
+    full."""
+
+    def __init__(self):
+        self.procs = []        # (pid, thread names that count, or None for all)
+        self.samples = []      # (time, {(pid, tid): ns waited so far})
+
+    def watch(self, pid, names=None):
+        self.procs.append((pid, names))
+
+    def sample(self, now):
+        waits = {}
+        for pid, names in self.procs:
+            task = f"/proc/{pid}/task"
+            try:
+                tids = os.listdir(task)
+            except OSError:
+                continue
+            for tid in tids:
+                try:
+                    if names is not None:
+                        with open(f"{task}/{tid}/comm") as f:
+                            if f.read().strip() not in names:
+                                continue
+                    with open(f"{task}/{tid}/schedstat") as f:
+                        waits[(pid, tid)] = int(f.read().split()[1])
+                except (OSError, ValueError, IndexError):
+                    continue
+        self.samples.append((now, waits))
+
+    def longest(self, start, end):
+        """The longest that any one of the threads waited for a CPU between
+        `start` and `end`, in s (from the sample before `start` to the one
+        after `end`, where there are such)."""
+        if not self.samples:
+            return 0.0
+        before = self.samples[0][1]
+        after = self.samples[-1][1]
+        for t, waits in self.samples:
+            if t <= start:
+                before = waits
+            if t >= end:
+                after = waits
+                break
+        return max((after[k] - before[k] for k in after if k in before), default=0) / 1e9
 
 
 def peak(samples):
@@ -212,6 +279,7 @@ class Run:
         self.recorders = {}
         self.headphones_module = None
         self.samples = []   # (time, peak on speakers, peak on headphones)
+        self.cpu = CpuWaits()
 
     # The sound server
 
@@ -252,6 +320,7 @@ class Run:
             time.sleep(0.1)
         else:
             raise Failure("pulseaudio didn't answer within 10 s")
+        self.cpu.watch(self.server.pid)
         # The headphones' output exists from the start, unused, as a device
         # the system knows but doesn't play to: a new null output delivers
         # its first samples only after about 2 s (its first block), which
@@ -292,6 +361,7 @@ class Run:
                 *self.args.extra_mpv_option, self.args.clip]
         self.app_log = open(os.path.join(self.tmp, "app.log"), "wb")
         self.app = subprocess.Popen(argv, env=app_env, stdout=self.app_log, stderr=subprocess.STDOUT)
+        self.cpu.watch(self.app.pid, APP_SOUND_THREADS)
         log("app started: " + " ".join(argv[1:]))
 
     def check_app(self):
@@ -302,6 +372,7 @@ class Run:
 
     def look(self):
         now = time.monotonic()
+        self.cpu.sample(now)
         seen = {}
         for sink in ("speakers", "headphones"):
             rec = self.recorders.get(sink)
@@ -333,10 +404,20 @@ class Run:
     def hold(self, sink, other, at, pos_at, what):
         """`sink` plays, alone, for HOLD_S, and the film goes on at its own
         pace from (at, pos_at), with breaks in the sound that together last
-        no longer than HOLD_GAP_S. Returns the newest (time, position)."""
+        no longer than HOLD_GAP_S, once the sound's waits for a CPU are left
+        out. Returns the newest (time, position)."""
         rec = self.recorders[sink]
+        self.cpu.sample(time.monotonic())
         offset = os.path.getsize(rec.path) & ~1
-        silent_run = longest = breaks = 0
+        # The sample at byte `o` of the recording played at about this time
+        # (the recording trails by its latency, which CPU_WAIT_BEFORE_S
+        # covers).
+        t_first, o_first = time.monotonic(), offset
+        def played_at(o):
+            return t_first + (o - o_first) / 2 / RATE
+        silent_run = 0
+        silent_from = offset
+        breaks = []   # (when it began, how long), of 20 ms or more
         BREAK_MIN = int(0.02 * RATE)
         end = time.monotonic() + HOLD_S
         last = (at, pos_at)
@@ -345,47 +426,69 @@ class Run:
             self.check_app()
             time.sleep(0.1)
             now, seen = self.look()
-            # Every sample the output got since the hold began: the longest
-            # run of silence in them is the longest break in the sound.
+            # Every sample the output got since the hold began: each run of
+            # silence of 20 ms or more in them is a break in the sound (a
+            # tone's own crossings are a sample or two). All breaks together
+            # may last HOLD_GAP_S, so sound that keeps breaking off (choppy)
+            # fails too.
+            start_o = offset
             samples, offset = rec.read_from(offset)
-            # A run of 20 ms or more is a break (a tone's own crossings are
-            # a sample or two); all breaks together may last HOLD_GAP_S, so
-            # sound that keeps breaking off (choppy) fails too.
-            for x in samples:
+            for i, x in enumerate(samples):
                 if -QUIET <= x <= QUIET:
+                    if silent_run == 0:
+                        silent_from = start_o + 2 * i
                     silent_run += 1
-                    longest = max(longest, silent_run)
                 else:
                     if silent_run >= BREAK_MIN:
-                        breaks += silent_run
+                        breaks.append((played_at(silent_from), silent_run / RATE))
                     silent_run = 0
-            in_breaks = breaks + (silent_run if silent_run >= BREAK_MIN else 0)
-            if longest / RATE > HOLD_GAP_S or in_breaks / RATE > HOLD_GAP_S:
+            going = [(played_at(silent_from), silent_run / RATE)] if silent_run >= BREAK_MIN else []
+            # Each break, less what the sound's threads waited for a CPU
+            # from CPU_WAIT_BEFORE_S before it to its end.
+            judged = []
+            for began, length in breaks + going:
+                waited = self.cpu.longest(began - CPU_WAIT_BEFORE_S, min(now, began + length + 0.1))
+                judged.append((length, waited, max(0.0, length - waited)))
+            longest = max((j[2] for j in judged), default=0.0)
+            in_breaks = sum(j[2] for j in judged)
+            if longest > HOLD_GAP_S or in_breaks > HOLD_GAP_S:
+                raw = max(judged, key=lambda j: j[0])
                 raise Failure(f"{what}: the sound on '{sink}' broke off after it had arrived: "
-                              f"longest break {longest / RATE:.2f} s, all breaks {in_breaks / RATE:.2f} s "
-                              f"(at most {HOLD_GAP_S} s)")
+                              f"longest break {longest:.2f} s, all breaks {in_breaks:.2f} s "
+                              f"(at most {HOLD_GAP_S} s), with the sound's waits for a CPU left out "
+                              f"(the longest break {raw[0]:.2f} s, while they waited {raw[1]:.2f} s)")
             if seen[other][0] > QUIET:
                 raise Failure(f"{what}: sound on '{other}' too (peak {seen[other][0]}), not only on '{sink}'")
             p, pos = seen[sink]
             if p < LOUD or pos is None:
                 # A short break can spoil one look or two; a longer one, or
-                # sound that isn't the film's tone, fails.
+                # sound that isn't the film's tone, fails, unless the
+                # sound's threads were waiting for a CPU.
                 bad_since = now if bad_since is None else bad_since
-                if now - bad_since > HOLD_GAP_S + WINDOW_S:
+                waited = self.cpu.longest(bad_since - CPU_WAIT_BEFORE_S, now)
+                if now - bad_since > HOLD_GAP_S + WINDOW_S + waited:
                     raise Failure(f"{what}: the sound on '{sink}' stopped or broke off after it had arrived "
-                                  f"(newest quarter second: peak {p}, " + ("no steady tone)" if p >= LOUD else "silent)"))
+                                  f"(newest quarter second: peak {p}, " + ("no steady tone" if p >= LOUD else "silent")
+                                  + f"; the sound's threads waited {waited:.2f} s for a CPU meanwhile)")
                 continue
             bad_since = None
             self.check_pace(at, pos_at, now, pos, what)
             last = (now, pos)
             if now >= end:
+                for length, waited, counted in judged:
+                    if waited >= 0.01:
+                        log(f"  a break of {length:.2f} s on '{sink}' while the sound's threads waited "
+                            f"{waited:.2f} s for a CPU: counted {counted:.2f} s")
                 return last
 
     def check_pace(self, at, pos_at, now, pos, what):
         expected = pos_at + (now - at)
-        if pos < expected - POS_BEHIND_S or pos > expected + POS_AHEAD_S:
+        # The sound's waits for a CPU since put it that much behind, too.
+        waited = self.cpu.longest(at, now) if pos < expected - POS_BEHIND_S else 0.0
+        if pos < expected - POS_BEHIND_S - waited or pos > expected + POS_AHEAD_S:
             raise Failure(f"{what}: the film is at {pos:.2f} s by its sound, expected {expected:.2f} s "
-                          f"(it was at {pos_at:.2f} s {now - at:.2f} s before): "
+                          f"(it was at {pos_at:.2f} s {now - at:.2f} s before; the sound's threads "
+                          f"waited {waited:.2f} s for a CPU meanwhile): "
                           + ("it restarted or stalled" if pos < expected else "it jumped ahead"))
 
     def longest_gap(self, since):
