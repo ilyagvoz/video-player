@@ -3323,6 +3323,7 @@ private:
         if (!hasWindowManager()) {
             if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
                 QFAIL("openbox should frame the window here (VP_XVFB_WM=openbox)");
+            stop();   // the caller skips too, and tries no more
             VP_SKIP("needs a window manager that frames the window (VP_XVFB_WM=openbox)");
         }
         STEP(setUserGeometry());
@@ -3330,8 +3331,10 @@ private:
         const QMargins normalFrame = windowFrame();
         bool ownFrame = false;
         STEP(maximiseWithItsOwnFrame(normalFrame, &ownFrame));
-        if (!ownFrame)
+        if (!ownFrame) {
+            stop();
             VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
+        }
         m_window->close();
         cleanupWindow();
 
