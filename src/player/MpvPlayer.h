@@ -506,6 +506,12 @@ private:
     double m_position = 0.0;   // mpv's time-pos
     // mpv said the time is gone before it said the file ended (handlePropertyChange()).
     bool m_timeGoneBeforeEnd = false;
+    // The place and length of the file that played when another was asked
+    // for (forgetLastFilesTime()), for the look, as it ends, at whether it
+    // stopped short (MPV_EVENT_END_FILE). Until it ends, or another starts.
+    bool m_endLookKept = false;
+    double m_endLookPlace = 0.0;
+    double m_endLookLength = 0.0;
 
     // Seek pacing (seekTo()).
     bool m_seeking = false;          // a seek was sent and hasn't finished

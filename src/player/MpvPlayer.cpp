@@ -1859,6 +1859,14 @@ void MpvPlayer::forgetLastFilesTime()
     // previousRightAfterNextOnASlowDriveGoesBack). As mpv says once the new
     // file starts: no place, no length (MPV_EVENT_START_FILE). What mpv
     // reports of the time until then is the last file's (PropTimePos).
+    // Whether that file stopped short is still to be seen as it ends, by
+    // the place and length it had now (MPV_EVENT_END_FILE): mpv's word
+    // that it ended at its end may be on its way, unread (a busy computer).
+    if (m_fileWasLoaded && !m_endLookKept) {
+        m_endLookKept = true;
+        m_endLookPlace = m_position;
+        m_endLookLength = m_duration;
+    }
     m_timeGoneBeforeEnd = false;
     if (m_duration != 0.0) {
         m_duration = 0.0;
@@ -2151,6 +2159,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
+        m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         break;
     }
 
@@ -2200,9 +2209,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // then ends like any other. mpv's demuxer says so in its log
         // ("partial file", "incomplete file?"); only if playback also
         // stopped short of the stated length is the user told, so a
-        // warning about a file that played in full says nothing.
+        // warning about a file that played in full says nothing. Where
+        // another file was asked for before this word was read, the place
+        // and length are those it had then, or any of its own read since
+        // (forgetLastFilesTime()): the new file's none would call a film
+        // that played to its end cut short (tst_window
+        // wholeFilmThatWarnsIsNotCutShortAfterNext).
+        const bool kept = std::exchange(m_endLookKept, false);
+        const double endedAt = kept ? std::max(m_endLookPlace, m_position) : m_position;
+        const double length = kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
         const bool cutShort = reason == EndReason::Eof && m_fileWasLoaded && m_fileCutShort
-                              && (m_duration <= 0.0 || m_position < m_duration - 0.5);
+                              && (length <= 0.0 || endedAt < length - 0.5);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_fileCutShort = false;
