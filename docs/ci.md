@@ -12,6 +12,23 @@ The rule for this repository's GitHub Actions:
 Check a workflow against this rule before pushing a change that would start
 it (a commit message with `[skip ci]` starts nothing).
 
+**A test that hangs** fails by name inside the cap, not at it. The tests'
+own limits are longer than the job (ctest's `TIMEOUT`, up to 300 s, and Qt's
+`QTEST_FUNCTION_TIMEOUT`, up to 240 s, which the long window tests need on
+a desktop), so each workflow keeps a clock from the job's first step:
+
+- `ci.yml` runs ctest with `--stop-time` 3 min 40 s after the job began.
+  ctest then stops every test still running, prints each one's output as
+  `***Timeout`, and the step says the tests stopped at the job's time limit.
+  A normal run's tests end 3 min 1 s-3 min 17 s after the job began.
+- `formats.yml` gives `play_lanes.py` `--stop-at` 3 min 40 s after the job
+  began. Lanes still playing then are stopped (with their app and display)
+  and named, with the clip each was playing. Each clip has
+  its own 60 s limit too, so one clip that hangs fails by itself. The step
+  normally ends 1 min 40 s-2 min 20 s after the job began.
+
+The job's `timeout-minutes: 4` stays the hard cap behind both.
+
 ## The workflows
 
 | Workflow | Job | What it proves |

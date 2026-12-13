@@ -77,14 +77,28 @@ HOLD_GAP_S = 0.2
 # out, was at most 0.15 s behind in 20 runs beside full CPU load.
 POS_BEHIND_S = 0.35
 POS_AHEAD_S = 0.6
-# A break in the sound is left out as far as the threads that carry it
-# waited for a CPU from this long before it began until it ended: the
-# player keeps about 0.1 s of sound queued at the sound server (mpv's
-# pulse-buffer), so a stall of its threads, or of the server's, shows up
-# as a break somewhat later and shorter than the stall itself. On a CI
-# runner busy with other tests these threads were seen to wait 0.3 s and
-# more for a CPU (docs/sound-output.md).
+# A break in the sound is set against what the threads that carry it
+# waited for a CPU from this long before it began until this long after it
+# ended: the player keeps about 0.1 s of sound queued at the sound server
+# (mpv's pulse-buffer), so a stall of its threads, or of the server's,
+# shows up as a break somewhat later than the stall began, and the sound
+# takes a moment to come back once they run again. On a CI runner busy with
+# other tests these threads were seen to wait 0.3 s and more for a CPU
+# (docs/sound-output.md).
 CPU_WAIT_BEFORE_S = 0.3
+CPU_WAIT_AFTER_S = 0.1
+# But that queue plays on through the start of a stall, so a stall leaves a
+# break shorter than itself, while a pause or a mute of the player leaves
+# one as long as itself, longer than any wait inside it, and a frozen
+# player waits for no CPU at all. So a wait of w s excuses only
+# w - CPU_WAIT_QUEUED_S of a break. Measured with two real-time busy loops
+# taking the test's cores for 0.12-0.8 s (48 runs): a wait of w s left a
+# break of w - 0.057 s to w - 0.098 s, so such a break counts for at most
+# 0.023 s. A pause of 0.35 s with the cores taken for 0.2 s inside it left
+# a break of 0.34-0.36 s while they waited 0.20-0.22 s: it counts for
+# 0.22 s or more, and fails. Ordinary waits on a busy machine, 0.01-0.05 s,
+# excuse nothing.
+CPU_WAIT_QUEUED_S = 0.08
 # The player's threads that carry the sound: mpv's core (decodes it), its
 # demuxer (reads it), its sound output ("ao"), and libpulse's own thread.
 # The sound server's threads all count.
@@ -208,6 +222,12 @@ class CpuWaits:
         for k in after:
             used[k] = max(used.get(k, 0), after[k])
         return max(0, longest) / 1e9
+
+
+def excused(waited):
+    """How much of a break, or of the film's lag, a wait of `waited` s for a
+    CPU can explain (CPU_WAIT_QUEUED_S)."""
+    return max(0.0, waited - CPU_WAIT_QUEUED_S)
 
 
 def peak(samples):
@@ -452,15 +472,16 @@ class Run:
                         breaks.append((played_at(silent_from), silent_run / RATE))
                     silent_run = 0
             going = [(played_at(silent_from), silent_run / RATE)] if silent_run >= BREAK_MIN else []
-            # Each break, less what the sound's threads waited for a CPU
-            # from CPU_WAIT_BEFORE_S before it to its end, each wait left
-            # out of one break only (breaks close together share their
-            # look back).
+            # Each break, less what the sound's threads' waits for a CPU
+            # from CPU_WAIT_BEFORE_S before it to CPU_WAIT_AFTER_S after its
+            # end can explain of it (excused()), each wait left out of one
+            # break only (breaks close together share their look back).
             judged = []
             used = {}
             for began, length in breaks + going:
-                waited = self.cpu.longest(began - CPU_WAIT_BEFORE_S, min(now, began + length + 0.1), used)
-                judged.append((length, waited, max(0.0, length - waited)))
+                waited = self.cpu.longest(began - CPU_WAIT_BEFORE_S,
+                                          min(now, began + length + CPU_WAIT_AFTER_S), used)
+                judged.append((length, waited, max(0.0, length - excused(waited))))
             longest = max((j[2] for j in judged), default=0.0)
             in_breaks = sum(j[2] for j in judged)
             if longest > HOLD_GAP_S or in_breaks > HOLD_GAP_S:
@@ -468,7 +489,8 @@ class Run:
                 raise Failure(f"{what}: the sound on '{sink}' broke off after it had arrived: "
                               f"longest break {longest:.2f} s, all breaks {in_breaks:.2f} s "
                               f"(at most {HOLD_GAP_S} s), with the sound's waits for a CPU left out "
-                              f"(the longest break {raw[0]:.2f} s, while they waited {raw[1]:.2f} s)")
+                              f"(the longest break {raw[0]:.3f} s, while they waited {raw[1]:.3f} s, "
+                              f"which can explain {excused(raw[1]):.3f} s of it)")
             if seen[other][0] > QUIET:
                 raise Failure(f"{what}: sound on '{other}' too (peak {seen[other][0]}), not only on '{sink}'")
             p, pos = seen[sink]
@@ -478,7 +500,7 @@ class Run:
                 # sound's threads were waiting for a CPU.
                 bad_since = now if bad_since is None else bad_since
                 waited = self.cpu.longest(bad_since - CPU_WAIT_BEFORE_S, now)
-                if now - bad_since > HOLD_GAP_S + WINDOW_S + waited:
+                if now - bad_since > HOLD_GAP_S + WINDOW_S + excused(waited):
                     raise Failure(f"{what}: the sound on '{sink}' stopped or broke off after it had arrived "
                                   f"(newest quarter second: peak {p}, " + ("no steady tone" if p >= LOUD else "silent")
                                   + f"; the sound's threads waited {waited:.2f} s for a CPU meanwhile)")
@@ -488,16 +510,16 @@ class Run:
             last = (now, pos)
             if now >= end:
                 for length, waited, counted in judged:
-                    if waited >= 0.01:
-                        log(f"  a break of {length:.2f} s on '{sink}' while the sound's threads waited "
-                            f"{waited:.2f} s for a CPU: counted {counted:.2f} s")
+                    log(f"  a break of {length:.3f} s on '{sink}' while the sound's threads waited "
+                        f"{waited:.3f} s for a CPU: counted {counted:.3f} s")
                 return last
 
     def check_pace(self, at, pos_at, now, pos, what):
         expected = pos_at + (now - at)
-        # The sound's waits for a CPU since put it that much behind, too.
+        # The sound's waits for a CPU since put it behind too, by as much
+        # as they can explain of a break (excused()).
         waited = self.cpu.longest(at, now) if pos < expected - POS_BEHIND_S else 0.0
-        if pos < expected - POS_BEHIND_S - waited or pos > expected + POS_AHEAD_S:
+        if pos < expected - POS_BEHIND_S - excused(waited) or pos > expected + POS_AHEAD_S:
             raise Failure(f"{what}: the film is at {pos:.2f} s by its sound, expected {expected:.2f} s "
                           f"(it was at {pos_at:.2f} s {now - at:.2f} s before; the sound's threads "
                           f"waited {waited:.2f} s for a CPU meanwhile): "

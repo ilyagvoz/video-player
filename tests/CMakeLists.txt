@@ -276,6 +276,16 @@ if(Python3_Interpreter_FOUND)
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_clips_test.py")
         set_tests_properties(play_clips_slow_answer PROPERTIES TIMEOUT 90 COST 100)
     endif()
+    # The format check's time limit for its lanes (tests/formats/play_lanes.py
+    # --stop-at): lanes whose app hangs are stopped at it, named, and leave no
+    # process behind, and lanes that end by themselves aren't called stopped
+    # (the app stood in; each lane on its own Xvfb, so Linux only, skipped
+    # without Xvfb). About 12 s, almost all of it waiting.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME play_lanes_stop
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_lanes_stop_test.py")
+        set_tests_properties(play_lanes_stop PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    endif()
     # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
     # sample in the format check (tests/formats/offered_clips.py), or is named
     # there as one no free encoder makes: a type added to the Open dialog
@@ -495,7 +505,8 @@ if(VP_UI_TESTS)
         # functions, so it caps the whole run: with 20 s, tst_window stops
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
-        # hung run.
+        # hung run (on CI, ctest's --stop-time first, inside the job's
+        # 4-minute cap: docs/ci.md).
         # tst_seek too (about 35 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
         # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
@@ -973,7 +984,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up mac_finder_open
-    generate_clips_stuck_ffmpeg play_clips_slow_answer offered_types_have_samples display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list

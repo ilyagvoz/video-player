@@ -76,10 +76,15 @@ Then the sound must stay on the new output alone for 1.5 s, playing on:
   machine's, not the player's, and those waits are left out: the player's
   `core`, `demux`, `ao` and libpulse threads, and all of the sound server's,
   by the kernel's run-queue wait (`/proc/<pid>/task/<tid>/schedstat`), as
-  `tst_big_folder` does for the window's stalls. Each break counts less the
-  longest that one of them waited from 0.3 s before it to its end; a film
-  behind its pace, less their waits since. The log names each break that
-  was left out so. Where schedstat can't be read, breaks count in full.
+  `tst_big_folder` does for the window's stalls. A wait can explain only
+  so much: the 0.1 s of sound queued at the server plays on through the
+  start of a stall, so a stall of w s leaves a break of about w - 0.06 s
+  to w - 0.1 s, never longer than w - 0.057 s in 48 runs. So each break
+  counts less the longest that one of them waited, from 0.3 s before it
+  began to 0.1 s after it ended, minus 0.08 s; a film behind its pace,
+  less the same share of their waits since. The log names every break,
+  what the threads waited meanwhile and what was counted. Where schedstat
+  can't be read, breaks count in full.
 
 It judges by the samples the outputs get, not by what the player reports.
 
@@ -116,6 +121,21 @@ starvation pass (10 of 10), while every break-on-purpose above (a pause of
 0.3 s, a mute of 0.7 s, a reload of the sound output, a jump back of 0.5 s
 or to the start, choppy sound) still fails, on an idle machine and beside
 the four busy loops, and a 0.15 s pause still passes.
+
+Why only the part of a wait past 0.08 s: leaving out the whole wait let
+a real fault through when the machine was starved at the same moment. A
+pause of 0.35 s with both cores taken for 0.2 s inside it leaves a break
+of 0.34-0.36 s, as long as the pause, while the threads waited
+0.20-0.22 s; less the whole wait it counted 0.14-0.16 s and passed. A
+stall, by contrast, leaves a break shorter than itself (the queue plays
+on), so less the wait minus 0.08 s that pause counts 0.21 s or more and
+fails (20 of 20 beside the four busy loops; the whole wait left out, it
+passed 3 of 3), while starvation alone (0.12-0.8 s) counts at most
+0.023 s (0.3 s of it passed 20 of 20 there). Small waits on a busy
+machine (0.01-0.05 s) no longer excuse anything, so a frozen player,
+which itself waits for no CPU, counts in full: a 0.3 s freeze leaves a
+break of 0.20-0.24 s and failed 10 of 10, though by as little as
+0.002 s, as the 0.2 s limit sits at its edge.
 
 A deeper queue at the server (`pulse-buffer=500`) also rides out a 0.4 s
 stall, but makes a volume change take 0.55 s to be heard instead of
