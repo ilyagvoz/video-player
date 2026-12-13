@@ -238,6 +238,20 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME local_build_not_tested
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/not_tested_summary_test.py")
     set_tests_properties(local_build_not_tested PROPERTIES TIMEOUT 60)
+    # The local build's summary ends on the clipboard and in a file beside
+    # the log, also when the run stops early (Ctrl+C, a stop, an error): the
+    # Mac script's own code under bash (also as bash 3.2) with stand-ins for
+    # pbcopy and pbpaste, and the PC script's summary under PowerShell 7
+    # (on CI; skipped elsewhere without it) with stand-in clipboards. Not on
+    # Windows: the stand-ins start by their #! line. About 30 s without
+    # PowerShell, 70-80 s on CI with it, most of it waits (a stand-in pbcopy
+    # that never answers, PowerShell starting), with little CPU: started
+    # among the first.
+    if(NOT WIN32)
+        add_test(NAME local_build_summary_copy
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/summary_copy_test.py")
+        set_tests_properties(local_build_summary_copy PROPERTIES TIMEOUT 150 COST 100)
+    endif()
     # The Windows checks under Wine (scripts/wine/check-wine.py and
     # check-upgrade.py) log a FAIL when a resize or activate by xdotool's
     # --sync didn't happen (xdotool gives up after 15 s and returns success):
@@ -1022,7 +1036,7 @@ set(vp_light_tests
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
-    mac_build_script_guards silent_drive_release_in_looks)
+    mac_build_script_guards silent_drive_release_in_looks local_build_summary_copy)
 get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)
 foreach(test IN LISTS vp_all_tests_so_far)
     if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")
