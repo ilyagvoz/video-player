@@ -96,10 +96,13 @@ def mac_parts():
     if not m:
         raise LookupError("no window-size step in " + MAC)
     window_run = re.sub(r"^    ", "", m.group(0), flags=re.M)
-    m = re.search(r"^# --- summary -+\n.*\Z", text, re.M | re.S)
-    if not m:
-        raise LookupError("no summary section in " + MAC)
-    return "\n\n".join(out) + "\n", ctest_run, window_run, m.group(0)
+    # The summary's functions (defined before the steps run, so that a run
+    # that stops early still gets its summary), then the script's end.
+    m = re.search(r"^# --- summary -+\n.*?^# --- end of summary -+\n", text, re.M | re.S)
+    end = re.search(r"^# --- the end -+\n.*\Z", text, re.M | re.S)
+    if not m or not end:
+        raise LookupError("no summary section, or no end section, in " + MAC)
+    return "\n\n".join(out) + "\n", ctest_run, window_run, m.group(0) + end.group(0)
 
 
 def block(n, total, name, output, passed=True):

@@ -107,7 +107,10 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    test), play short clips and resize themselves: don't touch the mouse or
    keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
-   just above the line "Summary to paste".
+   just above the line "Summary to paste", and puts the summary on the
+   clipboard: paste it into your message to the mission's "Ask or tell" box.
+   The line under "Summary to paste" says that it is on the clipboard, or
+   why it couldn't be put there (then copy it from the file that line names).
 
 The first run takes about 40–60 minutes (it downloads Qt, about 1 GB, and
 libmpv, the playback engine, then makes the 4K clips and about 100 format
@@ -175,7 +178,10 @@ Silicon code; if it can't, it stops at once and says how to run it.
    now and then until the end (the tests, then the disk image's test), play
    short clips and resize themselves: don't touch the mouse or keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
-   just above the line "Summary to paste".
+   just above the line "Summary to paste", and puts the summary on the
+   clipboard: paste it into your message to the mission's "Ask or tell" box.
+   The line under "Summary to paste" says that it is on the clipboard, or
+   why it couldn't be put there (then copy it from the file that line names).
 
 The first run takes about 30–45 minutes: it builds libmpv, the playback
 engine, from source for macOS 13 and later
@@ -188,9 +194,17 @@ installs a test copy in a temporary folder, which it deletes.
 
 ## After a run
 
-- The summary is also saved in `dist/local-build-summary.txt`
-  (`dist\local-build-summary.txt` on Windows). Paste that file's text into the
-  mission's "Ask or tell" box, especially after a FAIL.
+- The summary is on the clipboard and saved in
+  `dist/local-build-summary.txt` (`dist\local-build-summary.txt` on Windows),
+  beside the full log. Paste it into the mission's "Ask or tell" box as it
+  is, especially after a FAIL: it holds the commit, the system and its
+  version, the player's version, each step's PASS or FAIL (with the format
+  test's count and the 4K line's dropped frames), and the full log's path.
+- A run that stops early (Ctrl+C, or an error in the script itself) still
+  saves and copies what it has: its first line then says FAIL and how the
+  run stopped, and the step it stopped in shows **STOPPED**; the steps after
+  it didn't run. (A window closed with its X, or a computer that restarts,
+  may stop it before it can.)
 - Under each **FAIL** line the summary has one to three `why:` lines: the
   lines of that step's own output that say why it failed (its error line, a
   check's own FAIL line, a crash), so the summary alone is enough to fix it.

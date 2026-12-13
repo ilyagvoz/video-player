@@ -157,7 +157,13 @@ LOG="$DIST/local-build-log.txt"
 # keeps escape codes out of the log it reads back.
 ON_TERMINAL=0
 [[ -t 1 ]] && ON_TERMINAL=1
-exec > >(tee "$LOG") 2>&1
+# fd 8 keeps the screen this script started with: Ctrl+C may stop tee too,
+# and a run that stops early still shows its summary there (stop_run). The
+# steps' programs don't get it (run_logged). tee appends, as stop_run and
+# on_exit add to the log beside it.
+exec 8>&1
+: > "$LOG"
+exec > >(tee -a "$LOG") 2>&1
 
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 
@@ -193,7 +199,7 @@ run_logged() {
         tpid=$!
         # A plain command, not part of "if", "||" or "&&": bash ignores set -e
         # inside those, even in a subshell.
-        ( set -e; "$fn" ) > "$fifo" 2>&1
+        ( set -e; "$fn" ) > "$fifo" 2>&1 8>&-
         rc=$?
         # tee ends once nothing writes to the pipe any more. A program the
         # step left running (none should) could hold it open: then tee is
@@ -204,7 +210,7 @@ run_logged() {
         rm -f "$fifo"
         return "$rc"
     fi
-    ( set -e; "$fn" ) 2>&1 | tee "$out"
+    ( set -e; "$fn" ) 2>&1 8>&- | tee "$out"
     return "${PIPESTATUS[0]}"
 }
 
@@ -216,8 +222,10 @@ step() {
     if [[ $BLOCKED == 1 ]]; then record "$name" "NOT RUN"; return; fi
     printf '\n%s=== %s%s\n' "$C_CYAN" "$name" "$C_OFF"
     local t=$SECONDS rc out="$STATE/step-output-${#STEPS[@]}.txt"
+    CURRENT_STEP="$name" STEP_START=$SECONDS   # for a run that stops in this step (finish_run)
     run_logged "$out" "$fn"
     rc=$?
+    CURRENT_STEP=""
     if [[ $rc == 0 ]]; then
         rm -f "$out"
         record "$name" "PASS ($((SECONDS - t)) s)"
@@ -999,7 +1007,192 @@ formats() {
     echo "Results: $DIST/format-results"
 }
 
+# --- summary -------------------------------------------------------------------------
+# The run ends in a summary: on the screen, in dist/local-build-summary.txt
+# beside the log, and on the clipboard, so the person pastes it back in one
+# go. It is defined here, before the steps run, so that a run that stops
+# early (Ctrl+C, its Terminal window closed, a stop from the program that
+# started it, an error in this script) still saves, copies and shows what it
+# has, and says plainly that it stopped and where (the traps under "# --- run").
+SUMMARY="$DIST/local-build-summary.txt"
+CURRENT_STEP=""   # the step running now (step), for a run that stops in it
+STEP_START=0
+FINISHED=0        # finish_run has run
+
+# why_lines <i>: the "why:" lines under step i's FAIL line, from what the step
+# printed (step_cause); every FAIL line gets at least one.
+why_lines() {
+    local i="$1" why=""
+    [[ ${RESULTS[$i]} == FAIL* ]] || return 0
+    if [[ -n ${OUTPUTS[$i]} && -f ${OUTPUTS[$i]} ]]; then
+        why="$(step_cause "${OUTPUTS[$i]}" "${CODES[$i]}" "${RESULTS[$i]}" 2>/dev/null)"
+    fi
+    [[ -n $why ]] || why="no reason found (exit code ${CODES[$i]:-?}): see the lines above 'FAILED: ${STEPS[$i]}' in $LOG"
+    printf '%s\n' "$why" | sed 's/^/    why: /'
+}
+# note_lines <i>: step i's "not tested:" and "note:" lines (test_notes),
+# indented like the why: lines.
+note_lines() { [[ -n ${NOTES[$1]:-} ]] && printf '%s\n' "${NOTES[$1]}" | sed 's/^/    /'; return 0; }
+
+# forget_stage_app: the copy of the app in stage/ has the installed app's ID
+# (the build folder's has its own: src/CMakeLists.txt), and macOS took note
+# of it as the checks opened it: Finder's "Open With" listed it, and a video
+# could open in it rather than in the installed app. Out of macOS's list
+# again, also when the run stops early.
+forget_stage_app() {
+    local lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    [[ -x $lsregister && -n ${STAGE:-} && -d "$STAGE/Video Player.app" ]] && "$lsregister" -u "$STAGE/Video Player.app" 2>/dev/null
+    return 0
+}
+
+# wait_at_most <seconds> <pid>: waits for that background process, and
+# stops it after that long; returns its exit code, or 124 if it was stopped.
+wait_at_most() {
+    local n=0
+    while kill -0 "$2" 2>/dev/null; do
+        # KILL: on a stopped run its TERM is ignored (stop_run), and inherited so
+        if (( n >= $1 * 10 )); then kill -KILL "$2" 2>/dev/null; wait "$2" 2>/dev/null; return 124; fi
+        sleep 0.1
+        n=$((n + 1))
+    done
+    wait "$2"
+}
+
+# copy_summary <file>: puts the file's text on the clipboard (pbcopy, as
+# UTF-8 text) and reads it back (pbpaste) to be sure. Each gets 5 s, as
+# either can wait for ever where no window server answers. Prints why not
+# and returns 1 when the clipboard doesn't hold the text; a failed copy
+# never fails the run.
+copy_summary() {
+    local back="$STATE/clipboard-check.txt"
+    if ! command -v pbcopy >/dev/null 2>&1 || ! command -v pbpaste >/dev/null 2>&1; then
+        echo "no pbcopy or pbpaste here"; return 1
+    fi
+    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy < "$1" > /dev/null 2>&1 8>&- &
+    wait_at_most 5 $! || { echo "pbcopy failed or didn't answer"; return 1; }
+    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbpaste > "$back" 2>/dev/null 8>&- &
+    wait_at_most 5 $! || { echo "pbpaste failed or didn't answer"; return 1; }
+    cmp -s "$1" "$back" || { echo "the clipboard didn't hold the summary when read back"; return 1; }
+    rm -f "$back"
+}
+
+# finish_run [<how the run stopped>]: shows the summary, saves it beside the
+# log and copies it, and says so. With a reason, the run stopped before its
+# end: the verdict is FAIL, the first line says why, and the step it stopped
+# in shows as STOPPED.
+finish_run() {
+    set +u   # bash 3.2 calls an empty array unbound, and a run can stop before its first step ends
+    FINISHED=1
+    local stopped="${1:-}" i r c s w=0 verdict=PASS shown_log="$LOG"
+    forget_stage_app
+    [[ -n $stopped ]] && FAILED=1
+    [[ $FAILED == 1 ]] && verdict=FAIL
+    local head="$verdict"
+    [[ -n $stopped ]] && head="FAIL (the run stopped before its end: $stopped)"
+    local stop_line=""
+    # The log's path with the home folder as ~ (no user name in a pasted summary).
+    [[ -n ${HOME:-} && $HOME != / && $LOG == "${HOME%/}"/* ]] && shown_log="~/${LOG#"${HOME%/}"/}"
+    if [[ -n $stopped && -n $CURRENT_STEP ]]; then
+        stop_line="$CURRENT_STEP"
+        (( ${#stop_line} > w )) && w=${#stop_line}
+    fi
+    WHY=()
+    for i in "${!STEPS[@]}"; do WHY[$i]="$(why_lines "$i")"; done
+    # UNTESTED: some test didn't run.
+    UNTESTED=0
+    for i in "${!STEPS[@]}"; do [[ ${NOTES[$i]:-} == *"not tested: "* ]] && UNTESTED=1; done
+    for s in "${STEPS[@]}"; do (( ${#s} > w )) && w=${#s}; done
+    local stopped_result="STOPPED after $((SECONDS - STEP_START)) s: the steps after it did not run"
+
+    # The file first: on a run that stops, it matters most.
+    {
+        echo "Video Player local build: $head"
+        [[ $UNTESTED == 1 ]] && echo "Some tests did not run on this Mac: see the \"not tested:\" lines below. They were not tested, not passed."
+        echo "macOS: $(sw_vers -productVersion) ($(uname -m)), $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+        if [[ -n $BRANCH ]]; then
+            echo "Code: branch $BRANCH, $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
+        else
+            echo "Code: $(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null), $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
+        fi
+        echo "Version: $(sed -n 's/^ *VERSION \([0-9][0-9.]*\).*/\1/p' "$SRC/CMakeLists.txt" 2>/dev/null | head -n1)"
+        echo "Date: $(date '+%Y-%m-%d %H:%M')"
+        echo
+        for i in "${!STEPS[@]}"; do
+            printf '%-*s  %s\n' "$w" "${STEPS[$i]}" "${RESULTS[$i]}"
+            [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}"
+            note_lines "$i"
+        done
+        [[ -n $stop_line ]] && printf '%-*s  %s\n' "$w" "$stop_line" "$stopped_result"
+        echo "Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
+        echo "Full log: $shown_log"
+    } > "$SUMMARY"
+    local copied=ok why
+    if ! why="$(copy_summary "$SUMMARY")"; then copied="${why:-no reason given}"; fi
+
+    printf '\n%s=== Summary%s\n' "$C_CYAN" "$C_OFF"
+    for i in "${!STEPS[@]}"; do
+        r="${RESULTS[$i]}"
+        case "$r" in PASS*) c=$C_GREEN ;; FAIL*) c=$C_RED ;; *) c=$C_YELLOW ;; esac
+        printf '  %s%-*s  %s%s\n' "$c" "$w" "${STEPS[$i]}" "$r" "$C_OFF"
+        [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}" | sed 's/^/  /'
+        [[ -n ${NOTES[$i]:-} ]] && note_lines "$i" | sed 's/^/  /'
+    done
+    [[ -n $stop_line ]] && printf '  %s%-*s  %s%s\n' "$C_RED" "$w" "$stop_line" "$stopped_result" "$C_OFF"
+    echo "  Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
+    local -a dmgs
+    dmgs=("$DIST"/VideoPlayer-*-macos.dmg)
+    [[ -f ${dmgs[0]} ]] && echo "  Disk image: ${dmgs[0]}"
+    echo "  Log:        $LOG"
+    echo
+    if [[ $FAILED == 1 ]]; then echo "${C_RED}${head}${C_OFF}"; else echo "${C_GREEN}PASS${C_OFF}"; fi
+    [[ $UNTESTED == 1 ]] && echo "${C_YELLOW}Some tests did not run on this Mac: see the \"not tested:\" lines above. They were not tested, not passed.${C_OFF}"
+    echo "Summary to paste: $SUMMARY"
+    if [[ $copied == ok ]]; then
+        echo "The summary is on the clipboard: paste it into your message (it is in the file above too)."
+    else
+        echo "${C_YELLOW}The summary could not be put on the clipboard ($copied): copy it from the file above.${C_OFF}"
+    fi
+    return 0
+}
+
+# stop_run <how it stopped> <exit code>: a signal's trap (see "# --- run").
+# What this script prints goes through tee into the log, and Ctrl+C stops
+# tee too, so the summary goes to the screen this script started with (fd 8)
+# and is added to the log by a tee of its own.
+stop_run() {
+    trap '' INT TERM HUP PIPE
+    if [[ $FINISHED != 1 ]]; then
+        FINISHED=1   # finish_run runs in a pipeline's subshell here
+        printf '\n%sSTOPPED: %s%s\n' "$C_RED" "$1" "$C_OFF" >> "$LOG" 2>/dev/null
+        finish_run "$1" 2>&1 | tee -a "$LOG" >&8 2>/dev/null
+    fi
+    exit "$2"
+}
+# on_exit <exit code>: the run ended without its summary (an error in this
+# script, as an unset variable under set -u): it still gets one.
+on_exit() {
+    [[ $FINISHED == 1 ]] && return
+    FINISHED=1
+    trap '' INT TERM HUP PIPE
+    finish_run "this script stopped on an error (exit code $1): see the end of the log" 2>&1 | tee -a "$LOG" >&8 2>/dev/null
+}
+# --- end of summary ------------------------------------------------------------------
+
 # --- run ---------------------------------------------------------------------------
+# A run that stops early still saves, copies and shows its summary
+# (finish_run): on Ctrl+C, its Terminal window closed, a stop from the
+# program that started it, or an error in this script. (A TERM sent to this
+# script alone, not to its whole group, takes effect when the step's running
+# command ends: bash runs a trap only between commands.)
+trap 'stop_run "interrupted (Ctrl+C)" 130' INT
+trap 'stop_run "stopped by the program that started it (TERM)" 143' TERM
+trap 'stop_run "its Terminal window was closed" 129' HUP
+trap 'on_exit $?' EXIT
+# Ctrl+C or a stop of the whole run also stops tee: then this script's own
+# next line to the screen (bash's "Terminated" note, say) would end it at
+# once, by SIGPIPE, before its trap. A trap that does nothing lets it go on
+# (only this shell: its programs get SIGPIPE as usual).
+trap ':' PIPE
 [[ -n $BRANCH ]] && step "Get branch $BRANCH" get_branch
 step "Check the tools" check_tools
 step "Python tools (aqtinstall, CMake)" python_tools
@@ -1079,72 +1272,7 @@ else
     [[ -n $tally ]] && set_last "${RESULTS[${#RESULTS[@]} - 1]}: $tally (details: dist/format-results/results.md)"
 fi
 
-# The copy of the app in stage/ has the installed app's ID (the build
-# folder's has its own: src/CMakeLists.txt), and macOS took note of it as the
-# checks above opened it: Finder's "Open With" listed it, and a video could
-# open in it rather than in the installed app. Out of macOS's list again.
-LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-[[ -x $LSREGISTER && -d "$STAGE/Video Player.app" ]] && "$LSREGISTER" -u "$STAGE/Video Player.app" 2>/dev/null || true
-
-# --- summary -------------------------------------------------------------------------
-# why_lines <i>: the "why:" lines under step i's FAIL line, from what the step
-# printed (step_cause); every FAIL line gets at least one.
-why_lines() {
-    local i="$1" why=""
-    [[ ${RESULTS[$i]} == FAIL* ]] || return 0
-    if [[ -n ${OUTPUTS[$i]} && -f ${OUTPUTS[$i]} ]]; then
-        why="$(step_cause "${OUTPUTS[$i]}" "${CODES[$i]}" "${RESULTS[$i]}" 2>/dev/null)"
-    fi
-    [[ -n $why ]] || why="no reason found (exit code ${CODES[$i]:-?}): see the lines above 'FAILED: ${STEPS[$i]}' in $LOG"
-    printf '%s\n' "$why" | sed 's/^/    why: /'
-}
-WHY=()
-for i in "${!STEPS[@]}"; do WHY[$i]="$(why_lines "$i")"; done
-# note_lines <i>: step i's "not tested:" and "note:" lines (test_notes),
-# indented like the why: lines. UNTESTED: some test didn't run.
-note_lines() { [[ -n ${NOTES[$1]:-} ]] && printf '%s\n' "${NOTES[$1]}" | sed 's/^/    /'; return 0; }
-UNTESTED=0
-for i in "${!STEPS[@]}"; do [[ ${NOTES[$i]:-} == *"not tested: "* ]] && UNTESTED=1; done
-
-printf '\n%s=== Summary%s\n' "$C_CYAN" "$C_OFF"
-w=0
-for s in "${STEPS[@]}"; do (( ${#s} > w )) && w=${#s}; done
-for i in "${!STEPS[@]}"; do
-    r="${RESULTS[$i]}"
-    case "$r" in PASS*) c=$C_GREEN ;; FAIL*) c=$C_RED ;; *) c=$C_YELLOW ;; esac
-    printf '  %s%-*s  %s%s\n' "$c" "$w" "${STEPS[$i]}" "$r" "$C_OFF"
-    [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}" | sed 's/^/  /'
-    [[ -n ${NOTES[$i]:-} ]] && note_lines "$i" | sed 's/^/  /'
-done
-echo "  Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
-dmgs=("$DIST"/VideoPlayer-*-macos.dmg)
-[[ -f ${dmgs[0]} ]] && echo "  Disk image: ${dmgs[0]}"
-echo "  Log:        $LOG"
-echo
-verdict=PASS; [[ $FAILED == 1 ]] && verdict=FAIL
-if [[ $FAILED == 1 ]]; then echo "${C_RED}FAIL${C_OFF}"; else echo "${C_GREEN}PASS${C_OFF}"; fi
-[[ $UNTESTED == 1 ]] && echo "${C_YELLOW}Some tests did not run on this Mac: see the \"not tested:\" lines above. They were not tested, not passed.${C_OFF}"
-
-# The same summary in a small text file, to paste into a message.
-SUMMARY="$DIST/local-build-summary.txt"
-{
-    echo "Video Player local build: $verdict"
-    [[ $UNTESTED == 1 ]] && echo "Some tests did not run on this Mac: see the \"not tested:\" lines below. They were not tested, not passed."
-    echo "macOS: $(sw_vers -productVersion) ($(uname -m)), $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
-    if [[ -n $BRANCH ]]; then
-        echo "Code: branch $BRANCH, $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
-    else
-        echo "Code: $(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null), $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null)"
-    fi
-    echo "Date: $(date '+%Y-%m-%d %H:%M')"
-    echo
-    for i in "${!STEPS[@]}"; do
-        printf '%-*s  %s\n' "$w" "${STEPS[$i]}" "${RESULTS[$i]}"
-        [[ -n ${WHY[$i]} ]] && printf '%s\n' "${WHY[$i]}"
-        note_lines "$i"
-    done
-    echo "Total time: $(( (SECONDS - STARTED_ALL + 30) / 60 )) min"
-} > "$SUMMARY"
-echo "Summary to paste: $SUMMARY"
+# --- the end ---------------------------------------------------------------------
+finish_run
 [[ $FAILED == 1 ]] && exit 1
 exit 0

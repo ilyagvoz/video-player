@@ -567,6 +567,7 @@ else { Write-Host 'Note: could not ask Windows to stay awake: keep the PC plugge
 
 $Results = [ordered]@{}
 $Causes = @{}   # each failed step's "why:" lines for the summary, by the step's name
+$Notes = @{}    # a test step's "not tested:" and "note:" lines, by the step's name (Get-TestNotes)
 
 # --- an existing install of the player --------------------------------------------
 # The smoke test installs the new build for this user with the same app id,
@@ -757,6 +758,8 @@ function Step($name, [scriptblock]$body, [switch]$Check) {
     if ($script:Blocked) { $script:Results[$name] = 'NOT RUN'; return }
     Banner $name
     $t = Get-Date
+    $script:CurrentStep = $name   # for a run that stops in this step (the summary)
+    $script:StepStart = $t
     $script:StepOutput = New-Object System.Collections.Generic.List[string]
     $script:StepTail = New-Object 'System.Collections.Generic.Queue[string]'
     $script:StepDropped = 0
@@ -779,6 +782,7 @@ function Step($name, [scriptblock]$body, [switch]$Check) {
         $script:StepOutput = $null
         $script:StepTail = $null
     }
+    $script:CurrentStep = ''
 }
 function Skip($name, $why) {
     $script:Results[$name] = if ($script:Blocked) { 'NOT RUN' } else { "SKIPPED ($why)" }
@@ -836,6 +840,16 @@ function From-Src($rel) {
     if (Test-Path $p) { return $p }
     return (Join-Path $Root $rel)
 }
+
+# --- the steps, in one try block -----------------------------------------------
+# From here to the summary, the script runs in one try block, left
+# unindented: its finally block, the summary, also runs when the run stops
+# early (Ctrl+C, or an error outside a step's own checks), so that what the
+# run has is still saved beside the log and copied, and says that it stopped.
+$script:CurrentStep = ''   # the step running now (Step)
+$script:StepStart = $null
+$script:RunStopped = 'interrupted (Ctrl+C)'   # cleared once the steps have run
+try {
 
 # --- 0. the code -----------------------------------------------------------------
 if ($Branch) {
@@ -978,7 +992,6 @@ Step 'Build' {
 # for a skipped or disabled test too). It prints the same lines as
 # build-macos.sh's NOTES_AWK, so both summaries read alike;
 # tests/packaging/pc_not_tested_summary_test.py checks both on Linux.
-$Notes = @{}   # a test step's "not tested:" and "note:" lines, by the step's name
 $LastTestLog = Join-Path $Build 'Testing\Temporary\LastTest.log'
 $CtestOutput = Join-Path $Build 'ctest-output.txt'
 $WindowOutput = Join-Path $Build 'window-size-output.txt'
@@ -1163,8 +1176,9 @@ if (-not (Test-Path $decTool)) {
     Skip $decName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
     Step $decName -Check {
-        # Its two clips need libx265 and libsvtav1 (or libaom-av1), which an
-        # FFmpeg with every clip encoder has; else the first one found.
+        # Its clips need libx265, libx264 (the 1080p 120 clip) and libsvtav1
+        # (or libaom-av1), which an FFmpeg with every clip encoder has; else
+        # the first one found.
         $ff = (Get-ClipFfmpeg).Path
         if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
         Write-Host 'Video windows open and play 4K and 120 fps clips for about four minutes.' -ForegroundColor Yellow
@@ -1274,7 +1288,22 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
     Skip 'Install this build for you' 'the smoke test did not pass'
 }
 
+$script:RunStopped = ''
+} catch {
+    # An error that no step caught (a step's own failure is caught by Step).
+    Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host $_.InvocationInfo.PositionMessage -ForegroundColor Red
+    $script:RunStopped = "this script stopped on an error: $(Format-CauseLine "$($_.Exception.Message)")"
+} finally {
 # --- summary --------------------------------------------------------------------
+# In the try block's finally block, left unindented (see "the steps" above):
+# on the screen, in dist\local-build-summary.txt beside the log, and on the
+# clipboard, so the person pastes it back in one go.
+$ErrorActionPreference = 'Continue'   # nothing here may stop the summary
+# A second Ctrl+C would stop the summary itself: while it is made, Ctrl+C is
+# a plain key (put back before the end).
+$script:CtrlCWas = $null
+try { $script:CtrlCWas = [Console]::TreatControlCAsInput; [Console]::TreatControlCAsInput = $true } catch { }
 # Get-WhyLines <step>: the "why:" lines under a FAIL line; every FAIL line has one.
 function Get-WhyLines($k) {
     if ("$($Results[$k])" -notlike 'FAIL*') { return @() }
@@ -1289,8 +1318,19 @@ function Get-NoteLines($k) {
 }
 $Untested = @($Notes.Values | ForEach-Object { $_ } | Where-Object { "$_" -like 'not tested: *' }).Count -gt 0
 $UntestedLine = 'Some tests did not run on this PC: see the "not tested:" lines {0}. They were not tested, not passed.'
+# A run that stopped early: FAIL, with how it stopped, and the step it
+# stopped in as STOPPED; the steps after it didn't run.
+$StopName = ''
+$StopLine = ''
+if ($script:RunStopped) {
+    $Failed = $true
+    if ($script:CurrentStep) {
+        $StopName = $script:CurrentStep
+        $StopLine = 'STOPPED after {0:N0} s: the steps after it did not run' -f ((Get-Date) - $script:StepStart).TotalSeconds
+    }
+}
 Banner 'Summary'
-$w = ($Results.Keys | Measure-Object -Maximum -Property Length).Maximum
+$w = (@($Results.Keys) + @($StopName) | Measure-Object -Maximum -Property Length).Maximum
 foreach ($k in $Results.Keys) {
     $v = $Results[$k]
     $color = if ($v -like 'PASS*') { 'Green' } elseif ($v -like 'FAIL*') { 'Red' } else { 'Yellow' }
@@ -1298,11 +1338,12 @@ foreach ($k in $Results.Keys) {
     foreach ($line in (Get-WhyLines $k)) { Write-Host "  $line" -ForegroundColor $color }
     foreach ($line in (Get-NoteLines $k)) { Write-Host "  $line" }
 }
+if ($StopName) { Write-Host ("  {0}  {1}" -f $StopName.PadRight($w), $StopLine) -ForegroundColor Red }
 Write-Host ('  Total time: {0:N0} min' -f ((Get-Date) - $StartedAll).TotalMinutes)
 if ($script:Setup -and (Test-Path $script:Setup)) { Write-Host "  Installer:  $script:Setup" }
 Write-Host "  Log:        $LogFile"
 Write-Host ''
-$verdict = if ($Failed) { 'FAIL' } else { 'PASS' }
+$verdict = if ($script:RunStopped) { "FAIL (the run stopped before its end: $script:RunStopped)" } elseif ($Failed) { 'FAIL' } else { 'PASS' }
 Write-Host $verdict -ForegroundColor $(if ($Failed) { 'Red' } else { 'Green' })
 if ($Untested) { Write-Host ($UntestedLine -f 'above') -ForegroundColor Yellow }
 
@@ -1315,20 +1356,87 @@ try {
 } catch { }
 $os = $null
 try { $os = Get-CimInstance Win32_OperatingSystem } catch { }
+$version = ''
+try {
+    $m = Select-String -LiteralPath (Join-Path $Src 'CMakeLists.txt') -Pattern '^\s*VERSION\s+([0-9][0-9.]*)' | Select-Object -First 1
+    if ($m) { $version = $m.Matches[0].Groups[1].Value }
+} catch { }
 $summary = @("Video Player local build: $verdict")
 if ($Untested) { $summary += ($UntestedLine -f 'below') }
 $summary += @("Windows: $(if ($os) { "$($os.Caption) $($os.Version)" } else { [Environment]::OSVersion.VersionString })",
              "Code: $code",
+             "Version: $version",
              "Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm')", '')
 foreach ($k in $Results.Keys) {
     $summary += ("{0}  {1}" -f $k.PadRight($w), $Results[$k])
     $summary += @(Get-WhyLines $k)
     $summary += @(Get-NoteLines $k)
 }
+if ($StopName) { $summary += ("{0}  {1}" -f $StopName.PadRight($w), $StopLine) }
 $summary += ('Total time: {0:N0} min' -f ((Get-Date) - $StartedAll).TotalMinutes)
+$summary += "Full log: $(Format-CauseLine $LogFile)"
 $SummaryFile = Join-Path $Dist 'local-build-summary.txt'
-$summary | Set-Content -Path $SummaryFile -Encoding UTF8
-Write-Host "Summary to paste: $SummaryFile"
+$SummarySaved = ''
+try { $summary | Set-Content -Path $SummaryFile -Encoding UTF8 -ErrorAction Stop } catch { $SummarySaved = Format-CauseLine "$($_.Exception.Message)" }
+
+# Copy-Summary <text>: puts the text on the clipboard and reads it back to
+# be sure; returns '' when the clipboard holds it, else why not. A failed
+# copy never fails the run. Set-Clipboard first (Windows PowerShell 5.1 has
+# it); else clip.exe, given a file of the text as UTF-16 with its byte-order
+# mark, which it reads as Unicode (without one it would read the console's
+# code page, and letters outside it would come out wrong), through cmd's <
+# so that the bytes reach it as they are. clip.exe gets 10 s: it can wait
+# for ever where no desktop answers.
+function Copy-Summary([string]$text) {
+    $want = ($text -replace "`r`n", "`n").TrimEnd()
+    $why = @()
+    $in = $null
+    try {
+        Set-Clipboard -Value $text -ErrorAction Stop
+        if (Test-ClipboardHolds $want) { return '' }
+        $why += 'Set-Clipboard: the clipboard did not hold the summary when read back'
+    } catch { $why += "Set-Clipboard: $(Format-CauseLine "$($_.Exception.Message)")" }
+    try {
+        $clip = Get-Command clip.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $cmd = Get-Command cmd.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $in = Join-Path $Dist 'local-build-summary-utf16.txt'
+        [IO.File]::WriteAllText($in, $text, [Text.Encoding]::Unicode)   # with its byte-order mark
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $cmd.Source
+        $psi.Arguments = '/d /c ""' + $clip.Source + '" < "' + $in + '""'
+        $psi.UseShellExecute = $false
+        $p = [Diagnostics.Process]::Start($psi)
+        if (-not $p.WaitForExit(10000)) {
+            try { $p.Kill() } catch { }
+            $why += "clip.exe didn't answer in 10 s"
+        } elseif ($p.ExitCode -ne 0) {
+            $why += "clip.exe: exit code $($p.ExitCode)"
+        } elseif (Test-ClipboardHolds $want) {
+            $why = @()
+        } else {
+            $why += 'clip.exe: the clipboard did not hold the summary when read back'
+        }
+    } catch { $why += "clip.exe: $(Format-CauseLine "$($_.Exception.Message)")" }
+    if ($in) { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue }
+    return ($why -join '; ')
+}
+function Test-ClipboardHolds([string]$want) {
+    try { $got = Get-Clipboard -Raw -ErrorAction Stop } catch { return $false }
+    return ((("$got") -replace "`r`n", "`n").TrimEnd() -ceq $want)
+}
+if ($SummarySaved) {
+    Write-Host "The summary could not be saved in $SummaryFile ($SummarySaved)." -ForegroundColor Yellow
+} else {
+    Write-Host "Summary to paste: $SummaryFile"
+}
+$copyWhy = Copy-Summary (($summary -join [Environment]::NewLine) + [Environment]::NewLine)
+if (-not $copyWhy) {
+    Write-Host 'The summary is on the clipboard: paste it into your message (it is in the file above too).'
+} else {
+    Write-Host "The summary could not be put on the clipboard ($copyWhy): copy it from the file above." -ForegroundColor Yellow
+}
 try { Stop-Transcript | Out-Null } catch { }
+if ($null -ne $script:CtrlCWas) { try { [Console]::TreatControlCAsInput = $script:CtrlCWas } catch { } }
 if ($script:Awake) { try { [void][VideoPlayerBuild.Power]::SetThreadExecutionState([uint32]2147483648) } catch { } }   # ES_CONTINUOUS alone: sleep as usual again
 if ($Failed) { exit 1 } else { exit 0 }
+}

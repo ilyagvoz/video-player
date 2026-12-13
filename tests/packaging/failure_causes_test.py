@@ -140,10 +140,13 @@ def mac_parts():
             grab(r"^%s\(\) \{\n.*?^\}$" % fn, fn + "()")
         grab(r"^CAUSE_RULES=[^\n]*$", "CAUSE_RULES=")
         grab(r"^CAUSE_AWK='\n.*?^\}'$", "CAUSE_AWK='...'")
-        m = re.search(r"^# --- summary -+\n.*\Z", text, re.M | re.S)
-        if not m:
-            raise LookupError("no summary section in " + MAC)
-        summary = m.group(0)
+        # The summary's functions (defined before the steps run, so that a
+        # run that stops early still gets its summary), then the script's end.
+        m = re.search(r"^# --- summary -+\n.*?^# --- end of summary -+\n", text, re.M | re.S)
+        end = re.search(r"^# --- the end -+\n.*\Z", text, re.M | re.S)
+        if not m or not end:
+            raise LookupError("no summary section, or no end section, in " + MAC)
+        summary = m.group(0) + end.group(0)
     except LookupError as e:
         return None, None, str(e)
     for name in ("OUTPUTS=()", "CODES=()"):
