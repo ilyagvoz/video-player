@@ -23,7 +23,8 @@ than MAX_GAP_S. Once the sound has arrived on an output it must play on
 there, at its own pace: one break may last up to BREAK_GAP_S and all of
 them together up to HOLD_GAP_S; a longer one (a pause, a mute, a stall),
 or more of them (choppy sound), fails, and so does a film more than
-POS_BEHIND_S behind where it should be (a jump back). A break while the
+POS_BEHIND_S behind where it should be (a jump back), or one that plays
+slow: less than PACE_MIN s of film a second of its sound. A break while the
 threads that carry the sound (the player's and the sound server's) waited
 for a CPU is the machine's, not the player's: those waits are left out
 (Linux's run-queue wait, /proc/.../schedstat), as tst_big_folder does for
@@ -88,6 +89,27 @@ BREAK_GAP_S = 0.1
 # out, was at most 0.15 s behind in 20 runs beside full CPU load.
 POS_BEHIND_S = 0.35
 POS_AHEAD_S = 0.6
+# How fast the film goes on while the sound is held on an output: film
+# seconds per second of sound the output got, with the breaks cut out of
+# that sound, by the pitch's rise along it (film_pace()). A healthy player
+# plays the film at 1.0 there, and a machine short of CPU doesn't change
+# that: a starved player or sound server leaves a break, cut out, not
+# slower sound. A player playing slow (mpv's speed below 1, which keeps the
+# pitch, so the film's position by the pitch still reads right) does: a
+# hold at 0.8x reads 0.79, and 0.86-0.91 when it turns slow 0.3 s into the
+# hold. The film's place against the clock (POS_BEHIND_S) can't tell that
+# apart in one hold: 20% slow is 0.3 s behind after 1.5 s, under the
+# 0.35 s, and passed 6 runs in 13. Beside four busy loops, 465 holds with
+# nothing wrong, or with the test's cores taken for 0.3-1.0 s, read 0.984
+# or more (docs/sound-output.md). There is no upper limit: a starved
+# machine's break can lose some of the film's sound, which reads as fast
+# (up to 1.8), never as slow.
+PACE_MIN = 0.93
+# A hold goes on past HOLD_S till it has this much sound, its breaks cut
+# out, to judge the pace by (a starved machine's break of 0.7 s leaves
+# less in HOLD_S); the windows read must then span PACE_MIN_SPAN_S of it.
+PACE_SOUND_S = 1.0
+PACE_MIN_SPAN_S = 0.5
 # A break in the sound is set against what the threads that carry it
 # waited for a CPU from this long before it began until this long after it
 # ended: the player keeps about 0.1 s of sound queued at the sound server
@@ -272,6 +294,31 @@ def pitch(samples):
     return len(spans) / (sum(spans) / RATE)
 
 
+def film_pace(sound, cuts):
+    """How many seconds of film `sound` (one output's samples with the
+    breaks cut out, at the indices `cuts`) plays per second of it: the
+    least-squares slope of the film's position, by the pitch of each
+    WINDOW_S of it (in steps of 50 ms; none across a cut), against where
+    that window lies in the sound. None if the windows read span less than
+    PACE_MIN_SPAN_S."""
+    w, step = int(WINDOW_S * RATE), int(0.05 * RATE)
+    points = []
+    for i in range(0, len(sound) - w + 1, step):
+        if any(i < c < i + w for c in cuts):
+            continue
+        f = pitch(sound[i:i + w])
+        if f is None or f < F0 - 20:
+            continue
+        points.append(((i + w / 2) / RATE, (f - F0) / SLOPE))
+    if len(points) < 2 or points[-1][0] - points[0][0] < PACE_MIN_SPAN_S:
+        return None
+    n = len(points)
+    mt = sum(t for t, _ in points) / n
+    mp = sum(p for _, p in points) / n
+    return (sum((t - mt) * (p - mp) for t, p in points)
+            / sum((t - mt) ** 2 for t, _ in points))
+
+
 def film_position(samples):
     """Where in the clip the newest of its sound in `samples` comes from, in
     s (the sound's pitch says when it was; the window ends now)."""
@@ -442,11 +489,12 @@ class Run:
             time.sleep(0.05)
 
     def hold(self, sink, other, at, pos_at, what):
-        """`sink` plays, alone, for HOLD_S, and the film goes on at its own
-        pace from (at, pos_at), with no break in the sound longer than
-        BREAK_GAP_S and breaks that together last no longer than HOLD_GAP_S,
-        once the sound's waits for a CPU are left out. Returns the newest
-        (time, position)."""
+        """`sink` plays, alone, for HOLD_S (and on till it has played
+        PACE_SOUND_S of sound), and the film goes on at its own pace from
+        (at, pos_at), and at PACE_MIN or faster along its sound, with no
+        break in the sound longer than BREAK_GAP_S and breaks that together
+        last no longer than HOLD_GAP_S, once the sound's waits for a CPU are
+        left out. Returns the newest (time, position)."""
         rec = self.recorders[sink]
         self.cpu.sample(time.monotonic())
         offset = os.path.getsize(rec.path) & ~1
@@ -459,6 +507,10 @@ class Run:
         silent_run = 0
         silent_from = offset
         breaks = []   # (when it began, how long), of 20 ms or more
+        # The hold's sound with its breaks cut out (and where), for its
+        # pace (film_pace()); `quiet` is the run of silence so far, kept
+        # if it ends up too short to be a break (a tone's crossings).
+        sound, cuts, quiet = array.array("h"), [], array.array("h")
         BREAK_MIN = int(0.02 * RATE)
         end = time.monotonic() + HOLD_S
         last = (at, pos_at)
@@ -479,10 +531,17 @@ class Run:
                     if silent_run == 0:
                         silent_from = start_o + 2 * i
                     silent_run += 1
+                    quiet.append(x)
                 else:
                     if silent_run >= BREAK_MIN:
                         breaks.append((played_at(silent_from), silent_run / RATE))
+                        if sound:
+                            cuts.append(len(sound))
+                    else:
+                        sound.extend(quiet)
                     silent_run = 0
+                    del quiet[:]
+                    sound.append(x)
             going = [(played_at(silent_from), silent_run / RATE)] if silent_run >= BREAK_MIN else []
             # Each break, less what the sound's threads' waits for a CPU
             # from CPU_WAIT_BEFORE_S before it to CPU_WAIT_AFTER_S after its
@@ -543,12 +602,13 @@ class Run:
             heard = min(now, played_at(os.path.getsize(rec.path) & ~1))
             self.check_pace(at, pos_at, heard, pos, what)
             last = (heard, pos)
-            if now >= end:
+            if now >= end and len(sound) >= PACE_SOUND_S * RATE:
                 for length, waited, counted, _ in judged:
                     log(f"  a break of {length:.3f} s on '{sink}' while the sound's threads waited "
                         f"{waited:.3f} s for a CPU: counted {counted:.3f} s")
                 log(f"  breaks on '{sink}' counted: longest {longest:.3f} s (at most {BREAK_GAP_S} s), "
                     f"all {in_breaks:.3f} s (at most {HOLD_GAP_S} s)")
+                self.check_film_pace(sound, cuts, sink, what)
                 return last
 
     def check_pace(self, at, pos_at, now, pos, what):
@@ -561,6 +621,17 @@ class Run:
                           f"(it was at {pos_at:.2f} s {now - at:.2f} s before; the sound's threads "
                           f"waited {waited:.2f} s for a CPU meanwhile): "
                           + ("it restarted or stalled" if pos < expected else "it jumped ahead"))
+
+    def check_film_pace(self, sound, cuts, sink, what):
+        pace = film_pace(sound, cuts)
+        if pace is None:
+            raise Failure(f"{what}: too little steady sound on '{sink}' to tell the film's pace "
+                          f"({len(sound) / RATE:.2f} s of it, breaks cut out)")
+        log(f"  the film's pace on '{sink}': {pace:.3f} s of film a second of sound "
+            f"({len(sound) / RATE:.2f} s of it, {len(cuts)} break(s) cut out; at least {PACE_MIN})")
+        if pace < PACE_MIN:
+            raise Failure(f"{what}: the film played slow on '{sink}': {pace:.3f} s of film a second "
+                          f"of its sound (at least {PACE_MIN}), with the breaks in the sound cut out")
 
     def longest_gap(self, since):
         gap, start = 0.0, None

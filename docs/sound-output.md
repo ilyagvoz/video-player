@@ -74,6 +74,11 @@ Then the sound must stay on the new output alone for 1.5 s, playing on:
   sound it has played) and 0.6 s ahead. Normal runs beside
   full CPU load were at most 0.15 s behind; a jump back of 0.5 s is 0.5 s
   behind. A jump back of 0.3 s or less passes.
+- Along the sound the output got, with its breaks cut out, the film must
+  go on at least 0.93 s a second: the slope of its position, by the pitch
+  of each quarter second, against where that quarter second lies in the
+  sound. A player playing slow fails here (below). A hold goes on past its
+  1.5 s till it has 1 s of such sound to judge by.
 - A break while the threads that carry the sound waited for a CPU is the
   machine's, not the player's, and those waits are left out: the player's
   `core`, `demux`, `ao` and libpulse threads, and all of the sound server's,
@@ -181,6 +186,49 @@ failed 3 of 3; now 8 of 8 pass). A break is therefore held to the 0.1 s
 only once it has ended and the 0.1 s after it are over, and the film's
 pace is judged then too, by the output's own clock: how much sound it
 has played, not the wall clock.
+
+Why the pace along the sound: a player playing 20 % slow (mpv's `speed`
+0.8, which keeps the pitch, set once the sound reached the headphones)
+passed 6 runs in 13 before it. Each hold judged the film's place against
+the clock from where it was when the hold began, and 20 % slow over a
+hold of 1.5 s is 0.3 s behind, under the 0.35 s allowed. Judging the
+place across the whole run instead would have to forgive every break
+that a starved machine leaves, all of them added up, and the film's
+place across each move too. The pace along the sound needs neither: a
+break, whoever caused it, is cut out, and a machine short of CPU makes
+breaks, not slower sound. Each hold's sound, breaks cut out, is read a
+quarter second at a time in steps of 50 ms (none across a cut), and the
+slope of the film's place against where in that sound it was is the
+pace. Beside the four busy loops, on the test's two cores (or, "split",
+the test's own process on the other two):
+
+| Run | Runs | Result | Pace read |
+|---|---|---|---|
+| 0.8x from 0.3 s after the sound reached the headphones | 20 | fail 20 | 0.87-0.91 in that hold |
+| The same, split | 10 | fail 10 | 0.86-0.90 |
+| 0.8x from 0.3 s after it came back to the speakers (the last hold) | 10 | fail 10 | 0.87-0.90 |
+| 0.9x from 0.3 s after the sound reached the headphones | 5 | fail 5 | 0.89-0.91 in the last hold |
+| Nothing wrong; split | 40; 10 | pass all | 0.985-1.017 |
+| Cores taken for 0.3, 0.5, 0.8 or 1.0 s | 10, 40, 20, 5 | pass all | 0.984-1.14 |
+| Cores taken for 0.5 s, split | 30 | pass 30 | 0.984-1.80 |
+| Pause 0.3 s, cores taken for 0.2 s inside | 5 | fail 5 (the break) | 0.99-1.01 |
+
+A hold that is 0.8x all through reads 0.79, and 0.85x reads 0.84-0.85.
+Earlier runs, with the limit at 0.9, failed 0.8x 40 of 40 (20 split)
+and passed the same healthy and starved runs, but a player turning slow
+0.3 s into the last hold read 0.87-0.90, too near 0.9: hence 0.93.
+
+Starved runs read up to 1.8, never below 0.984: a starved machine's
+break can lose some of the film's sound, so the film is further on when
+the sound comes back, which reads as fast. So there is no upper limit
+(a jump ahead still fails at 0.6 s ahead).
+
+Each part is needed: with the breaks left in the sound, not cut out,
+cores taken for 0.5 s read 0.61-0.65 and failed 5 of 5 with nothing
+wrong; and with the hold ending at its 1.5 s whatever sound it had,
+cores taken for 1.0 s left 0.64-0.68 s of sound, too little to judge,
+and failed 5 of 5. Main's test, the same day, let 0.8x through 3 runs
+in 5.
 
 A deeper queue at the server (`pulse-buffer=500`) also rides out a 0.4 s
 stall, but makes a volume change take 0.55 s to be heard instead of
