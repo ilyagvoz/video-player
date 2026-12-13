@@ -29,6 +29,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 
 #include <memory>
@@ -349,6 +350,40 @@ private slots:
         QCOMPARE(loaded.count(), 1);
     }
 
+    // A seek back from a held end, and the picture comes back or goes in
+    // that same moment, before mpv says it left the end: the film is where
+    // it was sought to, not at its end, so Play plays on from there (not
+    // the film again from its start), and a file added joins the list.
+    void aSeekBackFromAHeldEndAsThePictureComesBack() { seekBackFromAHeldEnd(Moment::WithTheSeek, true); }
+    void aSeekBackFromAHeldEndAsThePictureGoes() { seekBackFromAHeldEnd(Moment::WithTheSeek, false); }
+    // The same once the seek has landed, before mpv's word that the end
+    // is gone is read: on a busy computer its reports wait unread, and its
+    // state changes come after all the others, after the landing.
+    void aSeekBackFromAHeldEndThenThePictureAsItLands() { seekBackFromAHeldEnd(Moment::AsItLands, true); }
+
+    // Play/Pause pressed as the seek back from a held end goes, before mpv
+    // says it left the end: it plays or pauses where it was sought to, as
+    // anywhere in the film, not the film again from its start.
+    void aSeekBackFromAHeldEndThenPlayAtOnce()
+    {
+        startFailed({kClip});
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && player->duration() > 0, 10000);
+        player->seek(player->duration() - 0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(300);
+        QVERIFY(player->isAtEnd());
+
+        player->seek(5.0);
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 10000);
+        QTest::qWait(500);
+        QVERIFY2(player->position() > 4.5 && player->position() < 8.0,
+                 qPrintable(QStringLiteral("sought to 5 s; then at %1 s").arg(player->position())));
+        QVERIFY(!player->isAtEnd());
+    }
+
     // With nothing open: the window no longer says video can't be shown,
     // and a film opened next has its picture.
     void aPictureAfterAllWithNothingOpenThenAFilm()
@@ -436,6 +471,59 @@ private slots:
     }
 
 private:
+    enum class Moment { WithTheSeek, AsItLands };
+
+    // Held at the end of the film (its picture already back, for the
+    // picture to go), then a seek back to 5 s, and the picture comes back
+    // (on) or goes at `moment`.
+    void seekBackFromAHeldEnd(Moment moment, bool on)
+    {
+        startFailed({kClip});
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && player->duration() > 0, 10000);
+        if (!on) {
+            lateReady();
+            QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        }
+        player->seek(player->duration() - 0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(300);   // mpv's word on the end read, nothing waiting
+        QVERIFY(player->isAtEnd());
+
+        const auto picture = [this, on] {
+            if (on)
+                lateReady();
+            else
+                emit video()->failed(QStringLiteral("OpenGL could not be started"));
+        };
+        int changed = 0;
+        const QMetaObject::Connection landing = connect(player, &MpvPlayer::playbackRestarted, this, [&] {
+            if (moment == Moment::AsItLands && changed++ == 0)
+                picture();   // the landing's own report, read before what follows it
+        });
+        player->seek(5.0);
+        if (moment == Moment::WithTheSeek)
+            picture();
+        else
+            QThread::msleep(500);   // a busy computer: mpv lands meanwhile, its reports read later, its state last
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 5.0) < 0.6, 10000);
+        disconnect(landing);
+        if (moment == Moment::AsItLands)
+            QVERIFY(changed >= 1);   // the picture changed at the landing
+        QTest::qWait(1000);
+        QVERIFY2(!player->isAtEnd(), qPrintable(QStringLiteral("at %1 s, still said to be at its end").arg(player->position())));
+
+        // Play: on from there.
+        const double sought = player->position();
+        if (player->isPaused())
+            m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);
+        QTest::qWait(300);
+        QVERIFY2(player->position() >= sought - 0.3,
+                 qPrintable(QStringLiteral("paused at %1 s; after Play at %2 s").arg(sought).arg(player->position())));
+    }
+
     void makeWindow()
     {
         m_window = std::make_unique<MainWindow>();

@@ -1381,6 +1381,13 @@ bool MpvPlayer::mpvHoldsTheEnd() const
 
 void MpvPlayer::sendSeek(double target, bool exact)
 {
+    // A seek leaves a held end, from now: mpv says so (eof-reached off)
+    // only after the seek has landed, its state changes coming last. Until
+    // then the end it held would still count (setVideoOn(), and Play there
+    // starting the film again, tst_no_opengl
+    // aSeekBackFromAHeldEndAsThePictureComesBack). Playing on to the end,
+    // it says the end again.
+    m_atEnd = false;
     m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
@@ -1888,7 +1895,8 @@ void MpvPlayer::setVideoOn(bool on)
     // CI). Nothing is left to play there, as after a seek to the end, so
     // the file stays at its end, as then (m_endBySeek): it isn't said to
     // end again, and the list stays finished, until the next seek or file.
-    if (isAtEnd())
+    // Not while a seek goes (sendSeek()): that leaves the end.
+    if (isAtEnd() && !m_seeking && !m_seekPending)
         m_endBySeek = true;
     setMpvProperty(QStringLiteral("vid"), on ? QStringLiteral("auto") : QStringLiteral("no"));
 }
