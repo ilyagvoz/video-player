@@ -682,6 +682,25 @@ bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
 
 } // namespace
 
+// Swallows the Leave events of the widgets it is installed on, as if the
+// window system's were still on their way, and notes when one is hidden.
+class LeaveHeldBack : public QObject
+{
+public:
+    QElapsedTimer clock;
+    qint64 hiddenAt = -1;   // ms on `clock`
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Hide && hiddenAt < 0)
+            hiddenAt = clock.elapsed();
+        if (event->type() == QEvent::Leave)
+            return true;
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 class TestWindow : public QObject
 {
     Q_OBJECT
@@ -4356,6 +4375,59 @@ private slots:
         QVERIFY(popup->isVisible());
         bar->hide();
         QVERIFY(!popup->isVisible());
+    }
+
+    // The volume pop-up's close delay (0.4 s) is the pointer's time to come
+    // back, however its leaving is seen. While it is open, its timer looks
+    // at the pointer every 0.4 s, and a look that found the pointer away
+    // before the Leave event came closed it at once: the delay was anything
+    // from 0 to 0.4 s. A busy app reads the system's events late, and
+    // tst_window_size's fitOnAPhoneVideoKeepsVolumeInReach failed so under
+    // load. Here no Leave comes at all, so the timer's look alone sees the
+    // pointer go; three times, at other points of its round.
+    void volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        auto *slider = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = host.findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = host.findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(slider && button && popup && upright);
+        QVERIFY(!slider->isVisible());
+        LeaveHeldBack held;
+        for (QWidget *w : {static_cast<QWidget *>(button), popup, static_cast<QWidget *>(upright)})
+            w->installEventFilter(&held);
+
+        for (int round = 0; round < 3; ++round) {
+            const QByteArray at = "round " + QByteArray::number(round + 1);
+            const QPointF mid(button->width() / 2.0, button->height() / 2.0);
+            QCursor::setPos(button->mapToGlobal(button->rect().center()));
+            QEnterEvent enter(mid, mid, button->mapToGlobal(mid));
+            QApplication::sendEvent(button, &enter);
+            QVERIFY2(popup->isVisible(), at.constData());
+            const QPoint on = upright->mapToGlobal(upright->rect().center());
+            QCursor::setPos(on);
+            if ((QCursor::pos() - on).manhattanLength() > 2)
+                VP_SKIP("The pointer can't be moved here (on a Mac: Terminal may not control this computer)");
+            QTest::qWait(150 + 100 * round);   // another point of the timer's round each time
+            QVERIFY2(popup->isVisible(), (at + ": closed under the pointer").constData());
+
+            held.hiddenAt = -1;
+            held.clock.start();
+            QCursor::setPos(host.mapToGlobal(QPoint(host.width() - 5, 5)));
+            QTRY_VERIFY2_WITH_TIMEOUT(!popup->isVisible(), (at + ": never closed").constData(), 3000);
+            // The timer may fire up to 5 % early (a coarse timer); a late one
+            // only makes the wait longer.
+            QVERIFY2(held.hiddenAt >= 380,
+                     qPrintable(QStringLiteral("%1: closed %2 ms after the pointer left")
+                                    .arg(QString::fromUtf8(at)).arg(held.hiddenAt)));
+        }
     }
 
     void sliderDragsLastThroughMessages()

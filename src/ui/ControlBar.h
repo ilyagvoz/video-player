@@ -172,6 +172,10 @@ private:
     QWidget *m_volumePopup = nullptr;      // a sibling of the bar, over the video
     JumpSlider *m_popupVolume = nullptr;   // the upright slider in it
     QTimer *m_popupCloseTimer = nullptr;
+    // The pointer was seen away from the volume (by a Leave, or by the close
+    // timer's own look): the pop-up closes at the timer's next timeout, so
+    // it always gets the full close delay to come back first.
+    bool m_popupPointerAway = false;
     QLabel *m_time;
     QLabel *m_message;
     QLabel *m_nowPlaying;
