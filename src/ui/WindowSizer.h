@@ -162,6 +162,9 @@ public:
     /// True while a Fit after leaving full screen or maximised waits for the
     /// window manager to give the window a normal window's frame.
     bool fitWaitsForFrame() const { return m_frameTimer.isActive() || m_frameWaitEnding; }
+    /// True once that wait has run out, until the Fit goes ahead: the
+    /// window system's news that is in by then is heard first. For tests.
+    bool frameWaitRanOut() const { return m_frameWaitEnding; }
 
     /// Fit each video by itself as it starts (not an audio file's cover art).
     /// - A window that already has the fitted size stays where it is.

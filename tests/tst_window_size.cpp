@@ -78,6 +78,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <sys/syscall.h>
 #endif
 
 namespace {
@@ -736,6 +737,73 @@ private:
     std::chrono::steady_clock::time_point m_releasedAt;
     QRect m_gaveBack;
     std::thread m_thread;
+};
+
+/// Qt's own thread that reads what the X server sends the player and hands
+/// it on (QXcbEventQueue, Qt's X11 plugin): the player hears an event only
+/// once this thread has taken it in, however long ago the X server sent it,
+/// and on a computer too busy to run that thread at once, the player may go
+/// on before it has.
+class XEventReader
+{
+public:
+    XEventReader()
+    {
+        // QThread names its thread after its class.
+        const QDir tasks(QStringLiteral("/proc/self/task"));
+        const QStringList ids = tasks.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &id : ids) {
+            QFile comm(tasks.filePath(id + QStringLiteral("/comm")));
+            if (comm.open(QIODevice::ReadOnly) && comm.readAll().trimmed() == "QXcbEventQueue")
+                m_tid = id.toInt();
+        }
+    }
+
+    bool found() const { return m_tid > 0; }
+
+    /// Waiting for the X server (in poll()), so it has handed on all it
+    /// took in: libxcb waits there only once its own queue is empty.
+    bool waitsForTheServer() const
+    {
+        QFile call(QStringLiteral("/proc/self/task/%1/syscall").arg(m_tid));
+        if (!call.open(QIODevice::ReadOnly))
+            return false;
+        bool number = false;
+        const long id = call.readAll().split(' ').value(0).trimmed().toLong(&number);   // or "running"
+        if (!number)
+            return false;
+#ifdef SYS_poll
+        if (id == SYS_poll)
+            return true;
+#endif
+#ifdef SYS_ppoll
+        if (id == SYS_ppoll)
+            return true;
+#endif
+        return false;
+    }
+
+    /// Until what the X server has sent the player so far is in Qt's queue,
+    /// with this (the player's) thread held up meanwhile, outside the event
+    /// loop: a round trip to the server on Qt's connection, whose answer
+    /// comes after all of it, then until the reader waits for the server
+    /// again. False if it doesn't within `timeoutMs`.
+    bool waitUntilTakenIn(int timeoutMs) const
+    {
+        xcb_connection_t *qt = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        free(xcb_get_input_focus_reply(qt, xcb_get_input_focus(qt), nullptr));
+        QElapsedTimer waited;
+        waited.start();
+        while (!waitsForTheServer()) {
+            if (waited.elapsed() > timeoutMs)
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return true;
+    }
+
+private:
+    int m_tid = 0;
 };
 #endif
 
@@ -2775,12 +2843,31 @@ private slots:
     // without hearing what came, the Fit sizes the window by the remembered
     // frame (automaticFitWaitsForTheNormalFrame passes then: there the
     // remembered frame is the real one).
+    //
+    // Or the player goes on just long enough for the wait to run out, and is
+    // held up again before Qt has handled the wait's end, while the frame
+    // comes (the last row): the frame is in by the time the player goes on,
+    // and the Fit hears it before it goes ahead without it. Qt sends the
+    // calls queued for it before it reads what the window system sent, so
+    // with the wait's end one queued call after its timer, the Fit went
+    // ahead first and used the remembered frame (the second row on a
+    // loaded computer, where the player only came back to the test after the
+    // wait had run out: 14 test programs on 2 processors beside four busy
+    // loops, about 1 run in 20).
+    //
+    // Held up, the player hears the frame once Qt's own thread that reads
+    // the X server's events has taken it in: the test holds the player
+    // until then, for a frame in by the time it goes on.
     void automaticFitWaitsForTheFrameItGetsBack_data()
     {
         QTest::addColumn<int>("afterStateMs");
         QTest::addColumn<int>("heldUpMs");
-        QTest::newRow("frame back 0.08 s after the state") << 80 << 0;
-        QTest::newRow("frame back while the player is held up past the wait") << -1 << WindowSizer::kFrameWaitMs + 150;
+        QTest::addColumn<bool>("ranOutFirst");
+        QTest::newRow("frame back 0.08 s after the state") << 80 << 0 << false;
+        QTest::newRow("frame back while the player is held up past the wait")
+            << -1 << WindowSizer::kFrameWaitMs + 150 << false;
+        QTest::newRow("frame back once the wait has run out, before its end is handled")
+            << -1 << WindowSizer::kFrameWaitMs + 150 << true;
     }
 
     void automaticFitWaitsForTheFrameItGetsBack()
@@ -2790,6 +2877,7 @@ private slots:
 #else
         QFETCH(int, afterStateMs);
         QFETCH(int, heldUpMs);
+        QFETCH(bool, ranOutFirst);
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
@@ -2851,14 +2939,32 @@ private slots:
             // event loop (as a long drawing of a picture holds it up): Qt
             // then has the wait's overdue end and the frame to handle at
             // once, and runs the timer first.
+            XEventReader reader;
+            QVERIFY2(reader.found(), "Qt's thread that reads the X server's events (QXcbEventQueue) is running");
             QEventLoop untilWaiting;
             connect(m_window->sizer(), &WindowSizer::waitingForFrame, &untilWaiting, &QEventLoop::quit);
             QTimer::singleShot(10000, &untilWaiting, [&untilWaiting] { untilWaiting.exit(1); });
             m_window->openFiles({alone(QStringLiteral("color_3840x2160.mp4"))});
             QVERIFY2(untilWaiting.exec() == 0, "the automatic Fit waits for a normal window's frame");
             QVERIFY(m_window->sizer()->fitWaitsForFrame());
+            if (ranOutFirst) {
+                // The wait runs out, and the player goes on just long
+                // enough for Qt to run its timer, not the end it queues.
+                QTest::qSleep(WindowSizer::kFrameWaitMs + 50);
+                QElapsedTimer ranOut;
+                ranOut.start();
+                while (!m_window->sizer()->frameWaitRanOut() && m_window->sizer()->fitWaitsForFrame()
+                       && ranOut.elapsed() < 10000)
+                    QCoreApplication::processEvents();
+                QVERIFY2(m_window->sizer()->frameWaitRanOut(), "the wait has run out, its end still to come");
+            }
             late.release();
             QTest::qSleep(heldUpMs);
+            // In by then: the X server has sent it (a round trip on the
+            // window manager's connection), and Qt's reader has taken it
+            // in, however long that thread had to wait.
+            late.geometryNow();
+            QVERIFY2(reader.waitUntilTakenIn(20000), "Qt's X event reader takes in the frame within 20 s");
             STEP(waitForPicture(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
         } else {
             STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
