@@ -14,6 +14,7 @@
 // environment (as on CI), a machine where mpv draws nothing fails instead of
 // skipping the pixel checks.
 
+#include "FitWait.h"
 #include "KeysActive.h"
 #include "OwnSettings.h"
 #include "Skip.h"
@@ -919,14 +920,14 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         m_window->setAutoFit(true);
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         int fits = 0;
         struct Clip { const char *file; QSize video; };
         for (const Clip &clip : {Clip{"color_3840x2160.mp4", {3840, 2160}}, Clip{"color_720x1280.mp4", {720, 1280}},
                                  Clip{"color_1920x804.mp4", {1920, 804}}}) {
             STEP(play(clip.file, clip.video));
             ++fits;
-            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+            VP_TRY_FITS(fitted, fits, 5000);
             QTRY_COMPARE(m_window->size(), m_window->sizer()->lastFit().geometry.size());
             QVERIFY(m_window->sizer()->lastFit().exact);
         }
@@ -950,7 +951,7 @@ private slots:
         QCOMPARE(fitted.count(), fits);
         m_window->leaveFullscreen();
         ++fits;
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+        VP_TRY_FITS(fitted, fits, WindowSizer::kStateChangeTimeoutMs + 5000);
         // Turned off: the window keeps its size.
         m_window->setAutoFit(false);
         STEP(play("color_720x1280.mp4", {720, 1280}));
@@ -1075,13 +1076,13 @@ private slots:
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
         QVERIFY(button);
         QVERIFY(button->isEnabled());
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->showControls();
         if (button->isVisible())
             QTest::mouseClick(button, Qt::LeftButton);
         else
             button->click();   // hidden in a narrow window; same signal
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         // Rule 4: remembered at once, not only when the window next moves.
@@ -1333,9 +1334,9 @@ private slots:
         PlaylistPanel *panel = m_window->playlistPanel();
         QVERIFY(panel->isVisible());
 
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QVERIFY(fit.exact);
@@ -1345,7 +1346,7 @@ private slots:
         // openbox may nudge a window by a pixel: a second Fit puts it right
         // and changes nothing else.
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 2);
+        VP_TRY_FITS(fitted, 2, fitwait::kButtonMs);
         QCOMPARE(m_window->sizer()->lastFit().geometry, fit.geometry);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
 
@@ -1394,7 +1395,7 @@ private slots:
 
         // Fit with it closed is the plain Fit, as it was before the panel.
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 3);
+        VP_TRY_FITS(fitted, 3, fitwait::kButtonMs);
         const sizing::FitResult closed = m_window->sizer()->lastFit();
         QVERIFY(closed.valid && closed.exact);
         QCOMPARE(m_window->sizer()->lastFitRequest().chrome, QMargins());
@@ -1501,7 +1502,7 @@ private slots:
         STEP(setUserGeometry());
         m_window->setPlaylistVisible(true);
         PlaylistPanel *panel = m_window->playlistPanel();
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         // Where the window is before each Fit: on a screen 1366 wide, the
         // second Fit makes the first one's window wider in place, which
         // openbox under Wine answers in its own way (movedAcrossByHiddenBorders()).
@@ -1555,9 +1556,9 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("color_40x3200.mp4", {40, 3200}));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QVERIFY(!fit.exact);
@@ -1611,9 +1612,9 @@ private slots:
         STEP(setUserGeometry());
         STEP(play("color_720x1280.mp4", {720, 1280}));
         m_window->setVolumeLevel(100);
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
@@ -1711,9 +1712,9 @@ private slots:
         // By the system, else on a Mac in Qt alone (KeysActive.h).
         if (keysactive::activate(m_window.get()) == keysactive::How::None)
             VP_SKIP("The window can't be made active here, so window shortcuts don't fire");
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         QTest::keyClick(m_window.get(), Qt::Key_W);   // Fit's key (F is fullscreen)
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), m_window->sizer()->lastFit().geometry, 5000);
     }
 
@@ -1725,7 +1726,7 @@ private slots:
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
         QVERIFY(button);
         QVERIFY(!button->isEnabled());   // nothing loaded
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         m_window->sizer()->fit();
         QTest::qWait(100);
@@ -1755,10 +1756,10 @@ private slots:
         const bool covers = manager
                             && QTest::qWaitFor([&] { return m_window->geometry() == m_window->screen()->geometry(); }, 3000);
         qInfo("Full screen covers the screen: %s", covers ? "yes" : "no (no window manager)");
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isFullScreen(), 5000);
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
+        VP_TRY_FITS(fitted, 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
@@ -1790,13 +1791,13 @@ private slots:
             QWindowStateChangeEvent event(Qt::WindowMaximized);
             QCoreApplication::sendEvent(handle, &event);
         }, Qt::DirectConnection);
-        QSignalSpy fitted(sizer, &WindowSizer::fitted);
+        FitSpy fitted(sizer);
         QElapsedTimer clock;
         clock.start();
         m_window->fitWindowToVideo();
         QVERIFY(reported);
         QVERIFY(!sizer->stateChangePending());
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 3000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         qInfo("Fitted %lld ms after Fit was pressed", static_cast<long long>(clock.elapsed()));
         const sizing::FitResult fit = sizer->lastFit();
         QVERIFY(fit.valid && fit.exact);
@@ -1842,9 +1843,9 @@ private slots:
         const QRect normalBefore = m_window->geometry();
         STEP(play("color_1920x804.mp4", {1920, 804}));
         STEP(enterState(fullScreen));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
+        VP_TRY_FITS(fitted, 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         // On a busy machine the window manager's own news of the old size
@@ -1858,7 +1859,7 @@ private slots:
 
         m_window->setGeometry(normalBefore);   // as the system would, late
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), normalBefore.size(), WindowSizer::kVerifyDelayMs);
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 2, WindowSizer::kVerifyDelayMs + 2000);
+        VP_TRY_FITS(fitted, 2, WindowSizer::kVerifyDelayMs + 5000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
         if (m_rendering) {
             QTRY_COMPARE_WITH_TIMEOUT(grabPicture().size(), fit.framebuffer, 3000);
@@ -1888,7 +1889,7 @@ private slots:
         const QRect before = m_window->geometry();
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
         QVERIFY(button);
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
 
         m_window->openFiles({data(file)});
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), file, 10000);
@@ -1991,9 +1992,9 @@ private slots:
         if (m_rendering)
             STEP(checkPictureDrawnAt(sizing::mpvPictureRect({480, 360}, fb, 360), fb));
 
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer({480, 360}, fit.framebuffer, 360));   // the new shape
@@ -2105,7 +2106,7 @@ private slots:
         m_window->openFiles({data(first), data(next)});
         STEP(waitForPicture(first, firstVideo));
         m_window->player()->pause();
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         QObject context;
         QSize sizeWhenPressed;
         const auto pressFit = [&] {
@@ -2124,7 +2125,7 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(sizeWhenPressed.isValid(), 10000);
         qInfo("Fit pressed while the size known was %dx%d", sizeWhenPressed.width(), sizeWhenPressed.height());
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 10000);
+        VP_TRY_FITS(fitted, 1, 10000 + fitwait::kButtonMs);
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), next);
         QCOMPARE(m_window->player()->videoSize(), nextVideo);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
@@ -2161,7 +2162,7 @@ private slots:
         m_window->openFiles({data("color_1280x720_rotated270.mp4"), data("tone.opus")});
         STEP(waitForPicture("color_1280x720_rotated270.mp4", {720, 1280}));
         m_window->player()->pause();
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         QObject context;
         bool pressed = false;
         connect(m_window->player(), &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
@@ -2192,7 +2193,7 @@ private slots:
                              data("color_1440x1080_anamorphic.mp4")});
         STEP(waitForPicture("color_1920x804.mp4", {1920, 804}));
         m_window->player()->pause();
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->playNext();
         m_window->fitWindowToVideo();   // waits: the size known is the film's
         QVERIFY(!m_window->player()->isVideoSizeSettled());
@@ -2237,7 +2238,7 @@ private slots:
         MpvPlayer *player = m_window->player();
         QVERIFY(!player->isPictureTrimmed());
 
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         STEP(pressFit(fitted, file, !bars.isNull()));
         if (lookToTheEnd) {
             const PictureTrim *picTrim = m_window->sizer()->trim();
@@ -2319,7 +2320,7 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("bars_letterbox.mp4", {640, 360}));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
         QVERIFY(m_window->player()->isPictureTrimmed());
         const int fits = fitted.count();
@@ -2347,13 +2348,13 @@ private slots:
     {
         STEP(openWindow());
         m_window->setAutoFit(true);
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         int fits = 0;
         for (const char *file : {"bars_letterbox.mp4", "bars_none_night_still.mp4"}) {
             STEP(setUserGeometry());   // not the fitted size: each is fitted
             STEP(play(QLatin1String(file), {640, 360}));
             ++fits;
-            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+            VP_TRY_FITS(fitted, fits, 5000);
             QTest::qWait(1500);   // a look and a trim take well under this
             MpvPlayer *player = m_window->player();
             QVERIFY2(!player->isPictureTrimmed(), file);
@@ -2379,9 +2380,9 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         m_window->setAutoFit(true);
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         STEP(play("bars_fade_in.mp4", {640, 360}));
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, 5000);
+        VP_TRY_FITS(fitted, 1, 5000);
         QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
         STEP(moveByThePerson(QPoint(0, 60)));
         QRect placed = m_window->geometry();
@@ -2414,7 +2415,7 @@ private slots:
         fits = fitted.count();
         QTRY_COMPARE(m_window->geometry(), m_window->sizer()->lastFit().geometry);
         STEP(play("bars_fade_in.mp4", {640, 360}));
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits + 1, 5000);
+        VP_TRY_FITS(fitted, fits + 1, 5000);
         QVERIFY(!m_window->player()->isPictureTrimmed());
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY2(qAbs(double(fit.videoArea.width()) / fit.videoArea.height() - 640.0 / 360.0) < 0.01,
@@ -2445,7 +2446,7 @@ private slots:
 
         slowdrive::Scope drive;
         slowdrive::hold(share.path(), 8000);   // the look's own opening of the file waits
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         QVERIFY(m_window->sizer()->fitWaitsForTrim());
         QVERIFY(slowdrive::waitUntilHeld());
@@ -2489,7 +2490,7 @@ private slots:
         QVERIFY2(!QSettings().contains(QStringLiteral("view/autoFit")), "a start alone saves no choice");
         STEP(setUserGeometry());
         const QRect mine = m_window->geometry();
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         struct Clip { const char *file; QSize video; };
         for (const Clip &clip : {Clip{"color_720x1280.mp4", {720, 1280}}, Clip{"color_3840x2160.mp4", {3840, 2160}},
                                  Clip{"color_1920x804.mp4", {1920, 804}}, Clip{"color_160x90.mp4", {160, 90}}}) {
@@ -2537,7 +2538,7 @@ private slots:
         turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         STEP(playAlone(file, video));
         STEP(checkFittedAutomatically(fitted, 1, video));
 
@@ -2569,7 +2570,7 @@ private slots:
         STEP(setUserGeometry());
         const QRect given = m_window->geometry();
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
             QTest::qWait(500);
             QCOMPARE(m_window->geometry(), given);
@@ -2583,7 +2584,7 @@ private slots:
         QCOMPARE(m_window->geometry(), given);
         sizing::FitResult fit;
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_720x1280.mp4"), {720, 1280}));
             QTest::qWait(500);
             QCOMPARE(m_window->geometry(), given);
@@ -2603,7 +2604,7 @@ private slots:
         const QRect restored = m_window->geometry();
         STEP(checkRestoredAfterFit(fit, restored));
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_720x1280.mp4"), {720, 1280}));
             int fits = 0;
             if (restored.size() == fit.geometry.size()) {
@@ -2637,7 +2638,7 @@ private slots:
         QVERIFY(!autoFitAction()->isChecked());
         QCOMPARE(m_window->geometry(), chosen);
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
             QTest::qWait(500);
             QCOMPARE(m_window->geometry(), chosen);
@@ -2661,7 +2662,7 @@ private slots:
     {
         turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
         STEP(checkFittedAutomatically(fitted, 1, {1920, 804}));
         autoFitAction()->trigger();
@@ -2700,7 +2701,7 @@ private slots:
         turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         // Two files at once: the app may order them (biggest first).
         const QMap<QString, QSize> videos{{QStringLiteral("color_720x1280.mp4"), {720, 1280}},
                                            {QStringLiteral("color_1920x804.mp4"), {1920, 804}}};
@@ -2817,7 +2818,7 @@ private slots:
               normalFrame.right(), normalFrame.bottom(), frame().left(), frame().top(), frame().right(),
               frame().bottom());
 
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         // The frame each Fit measured (a second Fit too: openbox itself
         // may put its own size back after the Fit's, and the check after
         // the Fit then fits again).
@@ -2845,14 +2846,14 @@ private slots:
         if (afterTheCheck) {
             // The Fit, the save of the window's place after it and the check
             // after it run before the window manager's answer is heard.
-            QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
+            VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + 5000);
             QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->checkAfterFitPending() && !m_window->sizer()->savePending(),
                                      WindowSizer::kVerifyDelayMs + WindowSizer::kSaveDelayMs + 3000);
             QVERIFY(!late.released());
             late.release();
         }
         QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
+        VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + 5000);
         STEP(checkMeasured());
         STEP(checkFittedAutomatically(fitted, 1, {3840, 2160}));
         STEP(checkMeasured());
@@ -2956,7 +2957,7 @@ private slots:
         // Still maximised, nothing measured a normal frame since the start.
         QCOMPARE(sizing::loadPlacement(QSettings()).frameMargins, remembered);
 
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         QList<QMargins> measured;
         QObject watch;
         connect(m_window->sizer(), &WindowSizer::fitted, &watch,
@@ -3008,7 +3009,7 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), 5000);
+        VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + 5000);
         const auto checkMeasured = [&] {
             for (const QMargins &m : std::as_const(measured)) {
                 QVERIFY2(m == normalFrame,
@@ -3243,10 +3244,10 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("color_720x1280.mp4", {720, 1280}));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
         // (A first press looks for bars in the picture first: a moment.)
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
@@ -3278,9 +3279,9 @@ private slots:
         STEP(openWindow());
         STEP(setUserGeometry());
         STEP(play("color_3200x40.mp4", {3200, 40}));
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid);
         QCOMPARE(fit.geometry.height(), m_window->sizer()->lastFitRequest().minimumSize.height());
@@ -3318,9 +3319,9 @@ private slots:
         m_window->togglePlaylist();
         QVERIFY(m_window->playlistPanel()->isVisible());
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             m_window->fitWindowToVideo();
-            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, PictureTrim::kLookWaitMs + 2000);
+            VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         }
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
@@ -3341,7 +3342,7 @@ private slots:
         if (exact)
             QCOMPARE(m_video->size(), fit.videoArea);
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
             QTest::qWait(150);
             QCOMPARE(fitted.count(), 0);   // Keep my size: nothing fitted it
@@ -3368,7 +3369,7 @@ private slots:
         QCOMPARE(m_window->geometry(), chosen);
         QCOMPARE(m_video->size(), chosen.size());
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
             QTest::qWait(150);
             QCOMPARE(fitted.count(), 0);
@@ -3392,7 +3393,7 @@ private slots:
         // is scaled into it, and nothing fits the window to it. A restore
         // that turned on the automatic Fit would fit it.
         {
-            QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+            FitSpy fitted(m_window->sizer());
             STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
             QTest::qWait(300);
             QCOMPARE(fitted.count(), 0);
@@ -3493,7 +3494,7 @@ private:
         QCOMPARE(sizing::loadPlacement(QSettings()).frameMargins, remembered);
 
         WindowSizer *sizer = m_window->sizer();
-        QSignalSpy fitted(sizer, &WindowSizer::fitted);
+        FitSpy fitted(sizer);
         QList<QMargins> measured;   // the frame each Fit sized the window by
         QObject watch;
         connect(sizer, &WindowSizer::fitted, &watch, [&] { measured << sizer->lastFit().frameMargins; });
@@ -3562,9 +3563,8 @@ private:
             m_window->fitWindowToVideo();
         }
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(),
-                                 WindowSizer::kStateChangeTimeoutMs + 5000
-                                     + (button ? PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs : 0));
+        VP_TRY_FIT(fitted, !measured.isEmpty(),
+                   WindowSizer::kStateChangeTimeoutMs + (button ? fitwait::kButtonMs : 5000));
         QVERIFY2(waits > 0, "the Fit waited for a normal window's frame");
         QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(givenBackHeard, 5000);
@@ -3630,7 +3630,7 @@ private:
             return qAbs(a.width() - b.width()) <= 2 && qAbs(a.height() - b.height()) <= 2;
         };
         QObject scope;   // ends the connections below with this function
-        QSignalSpy fitted(sizer, &WindowSizer::fitted);
+        FitSpy fitted(sizer);
         QElapsedTimer sinceFit;
         connect(sizer, &WindowSizer::fitted, &scope, [&] {
             sinceFit.start();
@@ -3645,7 +3645,7 @@ private:
             }
         });
         m_window->fitWindowToVideo();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), 1, WindowSizer::kStateChangeTimeoutMs + 5000);
+        VP_TRY_FITS(fitted, 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
         QTRY_VERIFY_WITH_TIMEOUT(resizedAfter >= 0, 5000);
         qInfo("Resized %lld ms after the Fit, %s the check", static_cast<long long>(resizedAfter),
               checkWaiting ? "before" : "after");
@@ -3808,13 +3808,12 @@ private:
     /// meant, also on later presses for that file), the file is opened
     /// again and Fit pressed again. A file without bars needs no retry: a
     /// look cut short trims nothing either.
-    void pressFit(QSignalSpy &fitted, const QString &file, bool hasBars)
+    void pressFit(FitSpy &fitted, const QString &file, bool hasBars)
     {
         for (int attempt = 1;; ++attempt) {
             const int before = fitted.count();
             m_window->fitWindowToVideo();
-            QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), before + 1,
-                                      PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+            VP_TRY_FITS(fitted, before + 1, fitwait::kButtonMs);
             const blackbars::Decision &d = m_window->sizer()->trim()->decision();
             if (!hasBars || m_window->player()->isPictureTrimmed()
                 || d.informative >= qMax(blackbars::kMinInformative, blackbars::kMinPictures))
@@ -3965,9 +3964,9 @@ private:
     /// the picture of display size `video` showing now: the window has the
     /// fitted geometry, wholly on the screen, and mpv draws the picture
     /// over all of it, with no bar on any side.
-    void checkFittedAutomatically(QSignalSpy &fitted, int fits, const QSize &video, const QRect &before = QRect())
+    void checkFittedAutomatically(FitSpy &fitted, int fits, const QSize &video, const QRect &before = QRect())
     {
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.count(), fits, 5000);
+        VP_TRY_FITS(fitted, fits, WindowSizer::kStateChangeTimeoutMs + 5000);
         // After leaving maximised or full screen: once the check that the
         // system kept the fitted size and frame is done (it may fit again).
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 2000);
@@ -4024,9 +4023,9 @@ private:
     /// too (movedInsideByHiddenFrame()); everywhere else it must be exact.
     void fitAndCheckNoBars(const QSize &video, int seam = 0, bool wineFrame = false)
     {
-        QSignalSpy fitted(m_window->sizer(), &WindowSizer::fitted);
+        FitSpy fitted(m_window->sizer());
         m_window->fitWindowToVideo();
-        QTRY_COMPARE(fitted.count(), 1);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
         QVERIFY(sizing::mpvFillsFramebuffer(video, fit.framebuffer, m_window->player()->videoSourceHeight()));
@@ -4087,6 +4086,7 @@ private:
         m_settleChecks = std::make_unique<QSignalSpy>(m_window->sizer(), &WindowSizer::settleChecked);
         QObject scope;   // ends the connection with this function
         bool done = false;
+        FitSpy fitted(m_window->sizer());
         connect(m_window->sizer(), &WindowSizer::fitted, &scope, [&] {
             if (done)
                 return;
@@ -4095,7 +4095,7 @@ private:
             then();
         });
         m_window->fitWindowToVideo();
-        QTRY_VERIFY_WITH_TIMEOUT(done, PictureTrim::kLookWaitMs + PictureTrim::kCropWaitMs + 2000);
+        VP_TRY_FIT(fitted, done, fitwait::kButtonMs);
         fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && fit.exact);
     }

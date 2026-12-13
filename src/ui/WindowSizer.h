@@ -251,6 +251,13 @@ signals:
     /// seen beside a second test suite on 2 processors): tests wait for this
     /// rather than for a time.
     void settleChecked();
+    /// A Fit that was asked for (the button, or the automatic Fit) was
+    /// dropped before it resized the window, for `why` (also in the log as
+    /// "Fit: dropped, ..."): the video changed, another file was opened, or
+    /// the person resized or moved the window while it looked for bars. It
+    /// will not come. Tests that wait for a Fit hook it, to fail there and
+    /// then rather than wait out their time.
+    void fitDropped(const QString &why);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

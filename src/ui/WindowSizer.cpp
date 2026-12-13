@@ -40,7 +40,6 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     // for it; else one still waiting for the window state fits what shows now.
     connect(m_trim, &PictureTrim::ready, this, &WindowSizer::onTrimReady);
     connect(m_trim, &PictureTrim::dropped, this, [this] {
-        m_fitAfterTrim = false;
         cancelFit("the file ended, or another was opened, while looking for bars in the picture");
     });
 
@@ -180,6 +179,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         // window by itself.
         if (m_player->loadSerial() != m_fitWhenSettledLoad) {
             qInfo("Fit: dropped, another file was opened before the picture's size was known");
+            emit fitDropped(QStringLiteral("another file was opened before the picture's size was known"));
             return;
         }
         fitVideo(m_fitWhenSettledLooks);
@@ -749,11 +749,16 @@ void WindowSizer::cancelFit(const char *why)
 {
     if (m_fitPending || m_verifyTimer.isActive() || m_fitAfterTrim)
         qInfo("Fit: dropped, %s", why);
+    // Only the check after a Fit already made (m_verifyTimer): the window
+    // has its Fit.
+    const bool notMade = m_fitPending || m_fitAfterTrim;
     m_fitPending = false;
     m_fitAfterTrim = false;
     m_verifyTimer.stop();
     m_frameTimer.stop();
     m_frameWaitEnding = false;
+    if (notMade)
+        emit fitDropped(QString::fromUtf8(why));
 }
 
 bool WindowSizer::isSizeFromBeforeFit() const
@@ -929,6 +934,8 @@ void WindowSizer::onTrimReady()
             qInfo("Fit: dropped, the window was %s while looking for bars in the picture; keeping what the person "
                   "gave it",
                   resized ? "resized" : "moved");
+            emit fitDropped(QStringLiteral("the window was %1 while looking for bars in the picture")
+                                .arg(QLatin1String(resized ? "resized" : "moved")));
             return;
         }
     }

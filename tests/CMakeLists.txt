@@ -959,7 +959,8 @@ endif()
 # Four were out of date that evening, by their median on 24 CI runs in this
 # order: play_clips_slow_answer took 55-59 s, not 27, since the format
 # check's 3 s sound clips (#330, #332), and, started after 31 others, it held
-# the timing tests at the end back 1-11 s on every run. tst_window_size_openbox
+# the timing tests at the end back on 16 of 22 runs, by up to 7 s (about 5 s
+# typically), and not at all on the other 6. tst_window_size_openbox
 # took 58-85 s, not 38; pc_kit_explorer_open 66, not 56; and
 # tst_window_size_small_1.75x 1 s, not 7.
 set(vp_test_seconds
