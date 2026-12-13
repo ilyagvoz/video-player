@@ -184,14 +184,27 @@ ControlBar::ControlBar(QWidget *parent)
     m_popupCloseTimer->setSingleShot(true);
     m_popupCloseTimer->setInterval(kPopupCloseMs);
     // Checked again and again while it is open, not only on a Leave event:
-    // one may never come (on macOS while another app is in front).
+    // one may never come (on macOS while another app is in front). The
+    // pointer gets the whole delay to come back however its leaving is
+    // seen: the first look that finds it away waits one more round. That
+    // look can come before the Leave event, which restarts the timer (a
+    // busy app reads the system's events late), and closing there cut the
+    // delay to anything from 0 to 0.4 s.
     connect(m_popupCloseTimer, &QTimer::timeout, this, [this] {
-        if (m_popupVolume->isSliderDown())
-            m_popupCloseTimer->start();   // being dragged: never closed under the pointer
-        else if (!m_volume->isVisibleTo(this) && pointerOnVolume())
-            m_popupCloseTimer->start();   // still in use
-        else
+        if (m_popupVolume->isSliderDown()) {
+            m_popupPointerAway = false;   // being dragged: never closed under the pointer
+            m_popupCloseTimer->start();
+        } else if (m_volume->isVisibleTo(this)) {
+            hideVolumePopup();            // the slider has room in the bar again
+        } else if (pointerOnVolume()) {
+            m_popupPointerAway = false;   // still in use
+            m_popupCloseTimer->start();
+        } else if (!m_popupPointerAway) {
+            m_popupPointerAway = true;    // just seen away: its full delay to come back
+            m_popupCloseTimer->start();
+        } else {
             hideVolumePopup();
+        }
     });
     popup->installEventFilter(this);
     m_mute->installEventFilter(this);   // opens the pop-up when pointed at
@@ -580,8 +593,10 @@ bool ControlBar::eventFilter(QObject *watched, QEvent *event)
                 showVolumePopup();
             break;
         case QEvent::Leave:
-            if (m_volumePopup->isVisible())
+            if (m_volumePopup->isVisible()) {
+                m_popupPointerAway = true;
                 m_popupCloseTimer->start();
+            }
             break;
         default:
             break;
@@ -597,6 +612,7 @@ void ControlBar::showVolumePopup()
     placeVolumePopup();
     m_volumePopup->show();
     m_volumePopup->raise();
+    m_popupPointerAway = false;
     m_popupCloseTimer->start();
 }
 
@@ -616,6 +632,7 @@ void ControlBar::placeVolumePopup()
 void ControlBar::hideVolumePopup()
 {
     m_popupCloseTimer->stop();
+    m_popupPointerAway = false;
     m_volumePopup->hide();
 }
 

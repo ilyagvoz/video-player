@@ -938,28 +938,44 @@ private slots:
         // a busy machine. MpvPlayer now asks without waiting.)
     }
 
+    // These hold the drive at "Extras" (DriveGate) while they act, so the
+    // folder is surely still being read: a delay per folder raced, as the
+    // window's thread can be held up on a busy runner for longer than the
+    // whole reading takes.
+
     void clearWhileReadingStopsIt()
     {
-        media::setFolderDelayForTests(50);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
         m_window->openFiles({m_tree.root});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), m_tree.expected.mid(0, 13), 10000);
         QVERIFY(m_window->isReadingFolders());
         m_window->clearPlaylist();
         QVERIFY(!m_window->isReadingFolders());
+        // The drive answers again: what the stopped reading finds is dropped.
+        gate.releaseAll();
+        QVERIFY(FolderScan::waitForAllThreads(10000));
         QTest::qWait(300);
         QVERIFY(m_window->playlist()->isEmpty());
+        QVERIFY(!m_window->isReadingFolders());
     }
 
     void openingSomethingElseWhileReadingReplacesIt()
     {
-        media::setFolderDelayForTests(50);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
         m_window->openFiles({m_tree.root});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), m_tree.expected.mid(0, 13), 10000);
+        QVERIFY(m_window->isReadingFolders());
         const QString clip = kData + QStringLiteral("/clip_30s.mp4");
         m_window->openFiles({clip});
         QCOMPARE(m_window->playlist()->files(), QStringList({clip}));
+        gate.releaseAll();
+        QVERIFY(FolderScan::waitForAllThreads(10000));
         QTest::qWait(300);
         QCOMPARE(m_window->playlist()->files(), QStringList({clip}));
         QVERIFY(!m_window->isReadingFolders());
@@ -1019,18 +1035,31 @@ private slots:
 
     void movingRowsWhileReadingKeepsTheFolderTogether()
     {
-        media::setFolderDelayForTests(50);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        // The drive is held at "Extras" (DriveGate), so the folder is still
+        // being read, for sure, when the row is moved: its 13 loose files are
+        // in the list and the other 1987 come after the move. (A delay per
+        // folder raced: on a busy runner the window's thread can be held up
+        // longer than the whole reading takes, and then it saw the first
+        // files and the end of the reading at once.)
         const QString a = kData + QStringLiteral("/clip_30s.mp4");
         const QString b = kData + QStringLiteral("/clip_160x90.mp4");
         m_window->openFiles({a, b});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), a, 10000);
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
         // Dropped on the panel between A and B.
         emit m_window->playlistPanel()->pathsDropped({m_tree.root}, 1);
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 2, 10000);
+        // A drop is handled on the window's next turn: wait with its
+        // events running.
+        QTRY_VERIFY_WITH_TIMEOUT(gate.waitUntilHeldAt(extras, 0), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(),
+                                  QStringList({a}) + m_tree.expected.mid(0, 13) + QStringList({b}), 10000);
         QVERIFY(m_window->isReadingFolders());
         // A dragged to the end while the folder is still being read.
         m_window->playlist()->move({0}, m_window->playlist()->count());
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13) + QStringList({b, a}));
+        gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + QStringList({b, a}));
         QCOMPARE(m_window->playlist()->current(), a);
@@ -1079,17 +1108,24 @@ private slots:
 
     void undoAfterClearWhileReadingBringsBackTheWholeFolder()
     {
-        media::setFolderDelayForTests(50);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
         MpvPlayer *player = m_window->player();
         m_window->openFiles({m_tree.root});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), m_tree.expected.mid(0, 13), 10000);
         QVERIFY(untilLoaded(*player, m_tree.expected.first()));
         QVERIFY(m_window->isReadingFolders());
         m_window->clearPlaylist();
         QVERIFY(m_window->playlist()->isEmpty());
         LoadsSince loads(*player);
         m_window->undoClear();
+        // The 13 files are back at once, and the folder is read again
+        // after them: let the drive answer.
+        QCOMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13));
+        QVERIFY(m_window->isReadingFolders());
+        gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected);
         QVERIFY(loadedFirst(loads.spy(), m_tree.expected.first()));
@@ -1126,15 +1162,19 @@ private slots:
 
     void closingWhileReadingDoesNotWait()
     {
-        media::setFolderDelayForTests(50);
-        const auto undo = qScopeGuard([] { media::setFolderDelayForTests(0); });
+        // The drive hangs at "Extras" until the window has closed.
+        DriveGate gate;
+        const QString extras = m_tree.root + QStringLiteral("/Extras");
+        gate.hold(extras);
         m_window->openFiles({m_tree.root});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->count() > 0, 10000);
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), m_tree.expected.mid(0, 13), 10000);
         QVERIFY(m_window->isReadingFolders());
         QElapsedTimer clock;
         clock.start();
         m_window.reset();
         QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        gate.releaseAll();
         QVERIFY(FolderScan::waitForAllThreads(2000));
         init();   // a window for cleanup()
     }

@@ -72,6 +72,14 @@ Then the sound must stay on the new output alone for 1.5 s, playing on:
   (where it was plus the time since) and 0.6 s ahead. Normal runs beside
   full CPU load were at most 0.15 s behind; a jump back of 0.5 s is 0.5 s
   behind. A jump back of 0.3 s or less passes.
+- A break while the threads that carry the sound waited for a CPU is the
+  machine's, not the player's, and those waits are left out: the player's
+  `core`, `demux`, `ao` and libpulse threads, and all of the sound server's,
+  by the kernel's run-queue wait (`/proc/<pid>/task/<tid>/schedstat`), as
+  `tst_big_folder` does for the window's stalls. Each break counts less the
+  longest that one of them waited from 0.3 s before it to its end; a film
+  behind its pace, less their waits since. The log names each break that
+  was left out so. Where schedstat can't be read, breaks count in full.
 
 It judges by the samples the outputs get, not by what the player reports.
 
@@ -90,6 +98,30 @@ of 0.1 s, passes; two pauses of 0.08 s fail, as each leaves about 0.12 s
 of silence. A reload of the sound output at the moment the default
 changes, which is what mpv does on Windows and macOS, passes (6 of 6). Choosing `audio-device=pulse/speakers` is no such
 break on Linux: PulseAudio moves the stream anyway.
+
+Why the waits are left out: on 13 Dec 2026 main's CI failed here once with
+a 0.21 s break just after the switch, and mpv's "Audio device underrun
+detected". The switch itself was not the cause: in 29 runs here (20 on two
+cores beside four busy loops, 9 beside the window tests as CI runs them)
+it left no break at all. mpv 0.37 keeps only 0.1 s of sound queued at
+PulseAudio (`pulse-buffer`), so when its threads, or the server's, get no
+CPU for longer than that, the sound breaks off: taking both cores from the
+test for 0.3 s just after the switch (two real-time busy loops) gave
+0.22-0.24 s breaks and that same message, 3 of 3 runs; stopping the app
+for 0.2 s before the switch left a 0.11 s break too. That CI run was
+starved: its build took 52 s against 27-37 s in the runs around it, and
+`tst_big_folder` there measured the window's threads waiting up to 0.65 s
+for a CPU. With the waits left out, 0.2, 0.3 and 0.5 s of such
+starvation pass (10 of 10), while every break-on-purpose above (a pause of
+0.3 s, a mute of 0.7 s, a reload of the sound output, a jump back of 0.5 s
+or to the start, choppy sound) still fails, on an idle machine and beside
+the four busy loops, and a 0.15 s pause still passes.
+
+A deeper queue at the server (`pulse-buffer=500`) also rides out a 0.4 s
+stall, but makes a volume change take 0.55 s to be heard instead of
+0.15 s, as mpv's volume works on the sound before the queue; the app keeps
+mpv's 0.1 s. It's Linux only either way: Windows and macOS don't use
+PulseAudio.
 
 Details of the set-up, learned the hard way:
 

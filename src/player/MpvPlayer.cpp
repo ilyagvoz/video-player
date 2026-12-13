@@ -1382,6 +1382,13 @@ bool MpvPlayer::mpvHoldsTheEnd() const
 
 void MpvPlayer::sendSeek(double target, bool exact)
 {
+    // A seek leaves a held end, from now: mpv says so (eof-reached off)
+    // only after the seek has landed, its state changes coming last. Until
+    // then the end it held would still count (setVideoOn(), and Play there
+    // starting the film again, tst_no_opengl
+    // aSeekBackFromAHeldEndAsThePictureComesBack). Playing on to the end,
+    // it says the end again.
+    m_atEnd = false;
     m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
@@ -1859,6 +1866,14 @@ void MpvPlayer::forgetLastFilesTime()
     // previousRightAfterNextOnASlowDriveGoesBack). As mpv says once the new
     // file starts: no place, no length (MPV_EVENT_START_FILE). What mpv
     // reports of the time until then is the last file's (PropTimePos).
+    // Whether that file stopped short is still to be seen as it ends, by
+    // the place and length it had now (MPV_EVENT_END_FILE): mpv's word
+    // that it ended at its end may be on its way, unread (a busy computer).
+    if (m_fileWasLoaded && !m_endLookKept) {
+        m_endLookKept = true;
+        m_endLookPlace = m_position;
+        m_endLookLength = m_duration;
+    }
     m_timeGoneBeforeEnd = false;
     if (m_duration != 0.0) {
         m_duration = 0.0;
@@ -1897,6 +1912,24 @@ void MpvPlayer::setHoldAtEnd(bool hold)
     // "yes" holds every file that ends. mpv reads it when the file ends, so
     // a change counts for the file that is playing.
     setMpvProperty(QStringLiteral("keep-open"), hold ? QStringLiteral("yes") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setVideoOn(bool on)
+{
+    // At a held end, video on or off makes mpv decode the picture again:
+    // a seek of its own to where it is, which takes it a frame or so back
+    // and off its end (eof-reached) until it reaches the end again, some
+    // milliseconds later. Paused there, mpv may never say that it did: it
+    // reports eof-reached again only with a seek, its restart or a change
+    // of core-idle, and on a busy computer the end can come after all of
+    // them (tst_no_opengl aPictureAfterAllAtAHeldEndReplaysNothing, once on
+    // CI). Nothing is left to play there, as after a seek to the end, so
+    // the file stays at its end, as then (m_endBySeek): it isn't said to
+    // end again, and the list stays finished, until the next seek or file.
+    // Not while a seek goes (sendSeek()): that leaves the end.
+    if (isAtEnd() && !m_seeking && !m_seekPending)
+        m_endBySeek = true;
+    setMpvProperty(QStringLiteral("vid"), on ? QStringLiteral("auto") : QStringLiteral("no"));
 }
 
 // --- events ----------------------------------------------------------------
@@ -2151,6 +2184,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
+        m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         break;
     }
 
@@ -2200,9 +2234,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // then ends like any other. mpv's demuxer says so in its log
         // ("partial file", "incomplete file?"); only if playback also
         // stopped short of the stated length is the user told, so a
-        // warning about a file that played in full says nothing.
+        // warning about a file that played in full says nothing. Where
+        // another file was asked for before this word was read, the place
+        // and length are those it had then, or any of its own read since
+        // (forgetLastFilesTime()): the new file's none would call a film
+        // that played to its end cut short (tst_window
+        // wholeFilmThatWarnsIsNotCutShortAfterNext).
+        const bool kept = std::exchange(m_endLookKept, false);
+        const double endedAt = kept ? std::max(m_endLookPlace, m_position) : m_position;
+        const double length = kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
         const bool cutShort = reason == EndReason::Eof && m_fileWasLoaded && m_fileCutShort
-                              && (m_duration <= 0.0 || m_position < m_duration - 0.5);
+                              && (length <= 0.0 || endedAt < length - 0.5);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_fileCutShort = false;
@@ -2392,8 +2434,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_atEnd) {
+            // Held there already (m_endBySeek): said once.
+            const bool wasAtEnd = isAtEnd();
             m_atEnd = v;
-            if (v)
+            if (v && !wasAtEnd)
                 emit reachedEnd();
         }
         break;

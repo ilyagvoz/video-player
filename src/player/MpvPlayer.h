@@ -291,6 +291,9 @@ public slots:
     /// last frame, and reachedEnd() is emitted in place of endOfFile(Eof)
     /// (mpv's keep-open). The seek bar keeps working there. Off by default.
     void setHoldAtEnd(bool hold);
+    /// Video on (mpv's vid=auto) or off (vid=no), as the video surface
+    /// comes or goes (MainWindow). A file held at its end stays there.
+    void setVideoOn(bool on);
 
 public:
     /// Why `path` can't be played, in words for the user, from mpv's error
@@ -499,6 +502,7 @@ private:
     // end (eof-reached stays off until it plays again), but there is nothing
     // left to play, as at the end it holds. Until the next seek or file
     // (resetSeeking()); Play there starts the file again (MainWindow).
+    // So too once video is turned on or off at a held end (setVideoOn()).
     bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
@@ -506,6 +510,12 @@ private:
     double m_position = 0.0;   // mpv's time-pos
     // mpv said the time is gone before it said the file ended (handlePropertyChange()).
     bool m_timeGoneBeforeEnd = false;
+    // The place and length of the file that played when another was asked
+    // for (forgetLastFilesTime()), for the look, as it ends, at whether it
+    // stopped short (MPV_EVENT_END_FILE). Until it ends, or another starts.
+    bool m_endLookKept = false;
+    double m_endLookPlace = 0.0;
+    double m_endLookLength = 0.0;
 
     // Seek pacing (seekTo()).
     bool m_seeking = false;          // a seek was sent and hasn't finished

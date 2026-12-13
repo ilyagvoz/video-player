@@ -20,7 +20,7 @@ for the expected reason; that proves on every machine that the checks bite.
 A clip passes when all of these hold:
   * the app exits by itself with code 0 (it reached the end, no error),
   * it played at least --min-played (default 75%) of the clip: seen playing
-    that far, or, for audio-only files, mpv reported the end of the file
+    that far (on video, also by a position mpv sent of itself), or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the answer
     that first gave a position to the app's quit, less the time its player
     stood still: frozen_time, or the time its position fell behind real
@@ -191,6 +191,9 @@ class MpvIpc:
         self.restarted = None # the earliest mpv's first playback-restart event can have come
         self.restart_read = None   # and when the read that brought it returned: the latest
         self.props = {}       # each observed property's last value, while it had one (observe_property)
+        # The highest time-pos mpv sent of itself (observe_property, see
+        # play_one): every change, also while this script was held up.
+        self.top_pos = None
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
@@ -306,10 +309,13 @@ class MpvIpc:
         self.marks = []
 
     def _event(self, msg):
-        # mpv says that an observed property has no value any more at the
-        # end of the file: keep the last one it had.
-        if msg["event"] == "property-change" and msg.get("data") is not None:
-            self.props[msg.get("name")] = msg["data"]
+        if msg["event"] == "property-change":
+            # mpv says that an observed property has no value any more at
+            # the end of the file: keep the last one it had.
+            if msg.get("data") is not None:
+                self.props[msg.get("name")] = msg["data"]
+            if msg.get("name") == "time-pos" and isinstance(msg.get("data"), (int, float)):
+                self.top_pos = max(self.top_pos or 0.0, float(msg["data"]))
         self.events.append(msg)
 
     def _waited(self, seconds, answered=True):
@@ -732,6 +738,16 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         idle_at = None        # one-frame clip: when its player was first seen idle
         try:
             ipc = connect_ipc(ipc_path, proc, start + timeout)
+            if want_video:
+                # mpv then sends every new position of itself, as it shows
+                # each picture (ipc.top_pos). Read only by request, a busy
+                # machine's late round can miss the last ones: the DVD clip
+                # (VTS_01_1.VOB) shows 15 pictures a second, at 0.74, 0.81
+                # and 0.88 s, then ends at 0.96 s, so it is past the 75% bar
+                # for only about 0.15 s, and a round of requests held up
+                # 0.3 s after 0.74 saw nothing later (on CI, 13 December
+                # 2026). A player that stops early sends no later position.
+                ipc.command("observe_property", 3, "time-pos")
             if want_audio:
                 # mpv says so itself (property-change events) as soon as its
                 # sound decoder runs, also when no request of this script's
@@ -881,6 +897,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     # WavPack, 8-bit 8 kHz WAV and A-law WAV files failed
                     # "no audio was decoded" every time, played to the end.
                     r["decoder_audio"] = ipc.props.get("audio-codec-name") or "(unnamed)"
+                if want_video and ipc.top_pos is not None and ipc.top_pos > r["played"]:
+                    r["played_polled"] = r["played"]   # as read by request
+                    r["played"] = ipc.top_pos
                 for ev in ipc.events:
                     if ev.get("event") == "end-file":
                         r["end_reason"] = ev.get("reason")
@@ -978,8 +997,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     # about 0.2 s on audio, 0.2-0.45 s on video, enough for a 1 s video that
     # stops at 50-70% to pass. Video needs no such bound: its position is
     # the last frame's, which mpv reports before the end (0.81-0.98 of every
-    # sample clip, also on a busy machine), so a video clip must be seen
-    # playing that far.
+    # sample clip), so a video clip must be seen playing that far: in an
+    # answer, or in a position mpv sent of itself (ipc.top_pos), which a
+    # watch held up on a busy machine can't miss (the DVD clip is past the
+    # bar for only its last 0.15 s).
     limit = clip["duration"] * min_played
     r["reached_end"] = r.get("end_reason") == "eof"
     if r.get("end_reason") not in (None, "eof"):

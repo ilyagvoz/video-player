@@ -682,6 +682,25 @@ bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
 
 } // namespace
 
+// Swallows the Leave events of the widgets it is installed on, as if the
+// window system's were still on their way, and notes when one is hidden.
+class LeaveHeldBack : public QObject
+{
+public:
+    QElapsedTimer clock;
+    qint64 hiddenAt = -1;   // ms on `clock`
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Hide && hiddenAt < 0)
+            hiddenAt = clock.elapsed();
+        if (event->type() == QEvent::Leave)
+            return true;
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 class TestWindow : public QObject
 {
     Q_OBJECT
@@ -3200,6 +3219,11 @@ private slots:
         QTest::newRow("Next") << false << false;
         QTest::newRow("picked") << false << true;
         QTest::newRow("Next as the film ended") << true << false;
+        // mpv has told the time on, and the window hasn't read it yet at the
+        // press, as on a busy computer: that report, of the film's time,
+        // comes after the press, and mpv's word that the time is gone after
+        // it (MpvPlayer, PropTimePos: no place kept while a file starts).
+        QTest::newRow("Next, film time unread") << false << false;
     }
 
     void previousRightAfterNextOnASlowDriveGoesBack()
@@ -3234,6 +3258,8 @@ private slots:
             QTest::qWait(200);
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
         }
+        if (QByteArray(QTest::currentDataTag()) == "Next, film time unread")
+            QVERIFY(mpvTime.untilNewTimeAfter(player->position()));
         if (picked)
             m_window->playRow(2);
         else
@@ -3261,6 +3287,114 @@ private slots:
                                 .arg(player->currentFile())));
         QVERIFY2(player->position() < 5, qPrintable(QString::number(player->position())));
         QCOMPARE(loads.count(files.at(2)), 0);
+    }
+
+    // A download that lacks its last few bytes: mpv's reader warns of a
+    // "partial file" as it reads the end, but the film plays to within a
+    // moment of its end, so nothing is said when it ends (MpvPlayer,
+    // MPV_EVENT_END_FILE). Also when the person presses Next as it ends,
+    // and the window reads that press before mpv's word that the film
+    // ended, as on a busy computer: the place and length the film had at
+    // the press count, not the next file's none (the window had said
+    // "Nearly.mp4 ended early: the file is cut short"). On a drive slow to
+    // close the film, a Next pressed before mpv says it ended is one mpv
+    // takes while it waits, and it says the film was stopped. A download
+    // that stopped half way is still called cut short.
+    void wholeFilmThatWarnsIsNotCutShortAfterNext_data()
+    {
+        QTest::addColumn<bool>("half");        // only half the film is there
+        QTest::addColumn<QString>("next");     // Next pressed as it ends: "", "busy", "slow drive"
+        QTest::newRow("last bytes missing, ends on its own") << false << QString();
+        QTest::newRow("last bytes missing, Next on a busy computer") << false << QStringLiteral("busy");
+        QTest::newRow("last bytes missing, Next on a slow drive") << false << QStringLiteral("slow drive");
+        QTest::newRow("half missing, ends on its own") << true << QString();
+        QTest::newRow("half missing, Next on a busy computer") << true << QStringLiteral("busy");
+    }
+
+    void wholeFilmThatWarnsIsNotCutShortAfterNext()
+    {
+        QFETCH(bool, half);
+        QFETCH(QString, next);
+        const bool slowDrive = next == QStringLiteral("slow drive");
+        if (slowDrive && !slowdrive::available())
+            QSKIP("A drive slow to close a file can be made on Linux only (SlowDrive.h)");
+        const QString share = m_dir.path() + QStringLiteral("/Share");
+        const QString film = share + (half ? QStringLiteral("/Half.mp4") : QStringLiteral("/Nearly.mp4"));
+        QVERIFY(QDir().mkpath(share));
+        if (!QFile::exists(film)) {
+            QVERIFY(QFile::copy(data("clip_30s.mp4"), film));
+            QFile file(film);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            // Its index comes first. Without its last 256 bytes the last
+            // picture (at 29.8 s) is gone and the one before is broken:
+            // mpv warns, and plays to 29.6 s. Half of it plays to 15 s.
+            QVERIFY(file.resize(half ? file.size() / 2 : file.size() - 256));
+        }
+        MpvPlayer *player = m_window->player();
+        QStringList warnings;
+        QObject scope;
+        connect(player, &MpvPlayer::logMessage, &scope, [&warnings](const QString &, const QString &text) {
+            if (text.contains(QStringLiteral("partial file")))
+                warnings << text;
+        });
+        QSignalSpy incomplete(player, &MpvPlayer::fileIncomplete);
+        const QStringList files = {data("clip_160x90.mp4"), film, data("tone.opus")};
+        m_window->openFiles(files);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), film) && !player->isStarting()
+                                     && player->duration() > 1,
+                                 10000);
+        player->seek(half ? 12 : 28);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > (half ? 11.5 : 27.5) && !player->isSeeking(), 5000);
+        // mpv's reader has read the end of the film, and warned.
+        QTRY_VERIFY_WITH_TIMEOUT(!warnings.isEmpty(), 5000);
+        LoadsSince loads(*player);
+        slowdrive::Scope slow;
+        if (slowDrive) {
+            slowdrive::holdClosing(share, 10000);
+            holdmpv::TimeWatch mpvTime(*player);
+            // The film ends where its data does, and mpv closes its file:
+            // the drive holds it, so mpv hasn't said yet that it ended.
+            QTRY_VERIFY_WITH_TIMEOUT(slowdrive::closingHeld() && mpvTime.gone(), 10000);
+            QCOMPARE(m_window->playlist()->currentIndex(), 1);
+            m_window->playNext();
+            slowdrive::letGo();
+        } else if (!next.isEmpty()) {
+            // Near its end, as the window last read it: paused there, so
+            // the window reads mpv's place before it gets busy.
+            player->pause();
+            const double lastRead = half ? 14.0 : 29.5;
+            player->seekTo(lastRead, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1, 5000);
+            QTest::qWait(100);
+            qInfo("Read last at %.3f s", player->position());
+            // The film plays on to its end, and mpv says it ended, but the
+            // window is busy: the press of Next is read first, mpv's word
+            // after it.
+            player->setMpvProperty(QStringLiteral("pause"), false);
+            QVERIFY(holdmpv::untilIdle(*player));
+            QCOMPARE(m_window->playlist()->currentIndex(), 1);
+            m_window->playNext();
+        }
+        if (!next.isEmpty()) {
+            QCOMPARE(m_window->playlist()->currentIndex(), 2);
+            QVERIFY(player->isStarting());
+        }
+        // mpv says the film ended, and the next file plays.
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && loads.count(files.at(2)) > 0
+                                     && holdmpv::sameFile(player->currentFile(), files.at(2)),
+                                 20000);
+        QTest::qWait(300);
+        const QString message = m_window->controls()->message();
+        if (half) {
+            QCOMPARE(incomplete.count(), 1);
+            QVERIFY2(message.contains(QStringLiteral("Half.mp4 ended early: the file is cut short")),
+                     qPrintable(message));
+        } else {
+            QVERIFY2(incomplete.isEmpty(), qPrintable(QStringLiteral("said to be cut short; message '%1'").arg(message)));
+            QVERIFY2(!message.contains(QStringLiteral("cut short")), qPrintable(message));
+        }
     }
 
     void volumeIsRemembered()
@@ -4434,6 +4568,59 @@ private slots:
         QVERIFY(popup->isVisible());
         bar->hide();
         QVERIFY(!popup->isVisible());
+    }
+
+    // The volume pop-up's close delay (0.4 s) is the pointer's time to come
+    // back, however its leaving is seen. While it is open, its timer looks
+    // at the pointer every 0.4 s, and a look that found the pointer away
+    // before the Leave event came closed it at once: the delay was anything
+    // from 0 to 0.4 s. A busy app reads the system's events late, and
+    // tst_window_size's fitOnAPhoneVideoKeepsVolumeInReach failed so under
+    // load. Here no Leave comes at all, so the timer's look alone sees the
+    // pointer go; three times, at other points of its round.
+    void volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        auto *slider = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = host.findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = host.findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(slider && button && popup && upright);
+        QVERIFY(!slider->isVisible());
+        LeaveHeldBack held;
+        for (QWidget *w : {static_cast<QWidget *>(button), popup, static_cast<QWidget *>(upright)})
+            w->installEventFilter(&held);
+
+        for (int round = 0; round < 3; ++round) {
+            const QByteArray at = "round " + QByteArray::number(round + 1);
+            const QPointF mid(button->width() / 2.0, button->height() / 2.0);
+            QCursor::setPos(button->mapToGlobal(button->rect().center()));
+            QEnterEvent enter(mid, mid, button->mapToGlobal(mid));
+            QApplication::sendEvent(button, &enter);
+            QVERIFY2(popup->isVisible(), at.constData());
+            const QPoint on = upright->mapToGlobal(upright->rect().center());
+            QCursor::setPos(on);
+            if ((QCursor::pos() - on).manhattanLength() > 2)
+                VP_SKIP("The pointer can't be moved here (on a Mac: Terminal may not control this computer)");
+            QTest::qWait(150 + 100 * round);   // another point of the timer's round each time
+            QVERIFY2(popup->isVisible(), (at + ": closed under the pointer").constData());
+
+            held.hiddenAt = -1;
+            held.clock.start();
+            QCursor::setPos(host.mapToGlobal(QPoint(host.width() - 5, 5)));
+            QTRY_VERIFY2_WITH_TIMEOUT(!popup->isVisible(), (at + ": never closed").constData(), 3000);
+            // The timer may fire up to 5 % early (a coarse timer); a late one
+            // only makes the wait longer.
+            QVERIFY2(held.hiddenAt >= 380,
+                     qPrintable(QStringLiteral("%1: closed %2 ms after the pointer left")
+                                    .arg(QString::fromUtf8(at)).arg(held.hiddenAt)));
+        }
     }
 
     void sliderDragsLastThroughMessages()

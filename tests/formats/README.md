@@ -44,7 +44,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
    - the app played it to the end by itself (exit code 0) and at least 75%
      of its length played. A **video** file must be seen playing that far:
      the position is the last frame's, which mpv reports before the end
-     (81–98% of every sample clip, also on a busy machine). An
+     (81–98% of every sample clip). The check reads it by request, and
+     mpv also sends each new one of itself (it is observed), so a busy
+     machine that holds the check up can't miss the last ones: the DVD
+     clip, 15 pictures a second, is past 75% only for its last 0.15 s. An
      **audio-only** file passes that way too, or when mpv reported
      the end of the file after at least that much playing time (real time
      from the answer that first gave a position until the app quit; a first
