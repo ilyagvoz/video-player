@@ -1382,6 +1382,13 @@ bool MpvPlayer::mpvHoldsTheEnd() const
 
 void MpvPlayer::sendSeek(double target, bool exact)
 {
+    // A seek leaves a held end, from now: mpv says so (eof-reached off)
+    // only after the seek has landed, its state changes coming last. Until
+    // then the end it held would still count (setVideoOn(), and Play there
+    // starting the film again, tst_no_opengl
+    // aSeekBackFromAHeldEndAsThePictureComesBack). Playing on to the end,
+    // it says the end again.
+    m_atEnd = false;
     m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
@@ -1907,6 +1914,24 @@ void MpvPlayer::setHoldAtEnd(bool hold)
     setMpvProperty(QStringLiteral("keep-open"), hold ? QStringLiteral("yes") : QStringLiteral("no"));
 }
 
+void MpvPlayer::setVideoOn(bool on)
+{
+    // At a held end, video on or off makes mpv decode the picture again:
+    // a seek of its own to where it is, which takes it a frame or so back
+    // and off its end (eof-reached) until it reaches the end again, some
+    // milliseconds later. Paused there, mpv may never say that it did: it
+    // reports eof-reached again only with a seek, its restart or a change
+    // of core-idle, and on a busy computer the end can come after all of
+    // them (tst_no_opengl aPictureAfterAllAtAHeldEndReplaysNothing, once on
+    // CI). Nothing is left to play there, as after a seek to the end, so
+    // the file stays at its end, as then (m_endBySeek): it isn't said to
+    // end again, and the list stays finished, until the next seek or file.
+    // Not while a seek goes (sendSeek()): that leaves the end.
+    if (isAtEnd() && !m_seeking && !m_seekPending)
+        m_endBySeek = true;
+    setMpvProperty(QStringLiteral("vid"), on ? QStringLiteral("auto") : QStringLiteral("no"));
+}
+
 // --- events ----------------------------------------------------------------
 
 void MpvPlayer::onWakeup()
@@ -2409,8 +2434,10 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
         if (v != m_atEnd) {
+            // Held there already (m_endBySeek): said once.
+            const bool wasAtEnd = isAtEnd();
             m_atEnd = v;
-            if (v)
+            if (v && !wasAtEnd)
                 emit reachedEnd();
         }
         break;

@@ -451,7 +451,7 @@ MainWindow::MainWindow(QWidget *parent)
         // video back on, for the file playing now too, and the card's "can't
         // be shown" goes. Without this, sound alone played until a restart.
         if (!m_noVideoReason.isEmpty()) {
-            m_player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("auto"));
+            m_player->setVideoOn(true);
             m_noVideoReason.clear();
             updatePictureState();
         }
@@ -459,7 +459,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_video, &MpvVideoWidget::failed, this, [this, addPending](const QString &reason) {
         // Without OpenGL there is no picture, but sound can still play.
-        m_player->setMpvProperty(QStringLiteral("vid"), QStringLiteral("no"));
+        m_player->setVideoOn(false);
         m_noVideoReason = tr("Video can't be shown on this computer (%1). Sound still plays.").arg(reason);
         m_controls->showMessage(tr("Video can't be shown: %1").arg(reason));
         updatePictureState();
