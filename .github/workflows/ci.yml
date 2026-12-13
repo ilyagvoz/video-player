@@ -46,6 +46,11 @@ jobs:
       # that code the same from run to run.
       QT_RCC_SOURCE_DATE_OVERRIDE: '1'
     steps:
+      # The job's own clock, for the Test step's stop time (below): a hung
+      # test then fails with its name and output, before the job's cap.
+      - name: Start the job's clock
+        run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       # A few seconds, needs nothing installed.
@@ -143,11 +148,33 @@ jobs:
       # scaling under openbox (a window manager, with its resize steps).
       # sound_follows_output plays a film against a PulseAudio server of its
       # own and checks the sound moves to new headphones and back.
+      #
+      # A hung test: ctest stops every test still running 3 min 50 s after
+      # the job began (--stop-time), and prints each one's output as a
+      # Timeout, so the log names the test that hung and the run ends inside
+      # the job's 4-minute cap. Without it the tests' own limits (ctest's
+      # TIMEOUT, up to 300 s, and Qt's QTEST_FUNCTION_TIMEOUT, up to 240 s)
+      # are longer than the job, and the cap would end it with no word on
+      # which test hung. A normal run's tests end 3 min 1 s-3 min 17 s after
+      # the job began (13 December 2026).
       - name: Test
         env:
           VP_REQUIRE_PIXELS: '1'
           VP_BIG_FOLDER_REPORT: '1'
-        run: ctest --test-dir build --output-on-failure -j 16
+        run: |
+          stop_at=$((VP_JOB_START + 230))
+          if [ "$(date +%s)" -ge "$stop_at" ]; then
+            echo "::error::The build took the whole job's time: no time is left for the tests."
+            exit 1
+          fi
+          stop="$(date -d "@$stop_at" +%H:%M:%S)"
+          echo "Tests stop at $stop, 3 min 50 s after the job began."
+          rc=0
+          ctest --test-dir build --output-on-failure -j 16 --stop-time "$stop" || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$(date +%s)" -ge "$stop_at" ]; then
+            echo "::error::Tests stopped at the job's time limit: the tests marked Timeout above were still running (a test that hung, or a very slow run)."
+          fi
+          exit "$rc"
 
       # How close the big-folder and slow-drive cases came to their bars
       # (the window's longest stop, what it was made of), passed or not:
