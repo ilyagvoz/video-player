@@ -53,11 +53,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -462,6 +464,15 @@ public:
         m_open = true;
         m_changed.notify_all();
     }
+    /// Lets every reading go on by itself once `ms` have passed, unless the
+    /// test released it before: a reading the code under test waits for
+    /// without end can't hang the test.
+    void releaseAllAfter(int ms)
+    {
+        const std::lock_guard<std::mutex> lock(m_lock);
+        m_openAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        m_changed.notify_all();
+    }
     /// Lets the reading go on past `folder` alone.
     void release(const QString &folder)
     {
@@ -481,11 +492,20 @@ private:
     void arrive(const QString &folder)
     {
         std::unique_lock<std::mutex> lock(m_lock);
-        if (m_open || !m_held.contains(folder))
+        const auto letGo = [&] {
+            return m_open || !m_held.contains(folder)
+                || (m_openAt && std::chrono::steady_clock::now() >= *m_openAt);
+        };
+        if (letGo())
             return;
         m_waiting.insert(folder);
         m_changed.notify_all();
-        m_changed.wait(lock, [&] { return m_open || !m_held.contains(folder); });
+        while (!letGo()) {
+            if (m_openAt)
+                m_changed.wait_until(lock, *m_openAt);
+            else
+                m_changed.wait(lock);
+        }
         m_waiting.remove(folder);
     }
 
@@ -494,6 +514,7 @@ private:
     QSet<QString> m_held;
     QSet<QString> m_waiting;
     bool m_open = false;
+    std::optional<std::chrono::steady_clock::time_point> m_openAt;   // releaseAllAfter()
 };
 
 /// Where the big trees of the library tests go: memory (/dev/shm) where
@@ -1162,7 +1183,11 @@ private slots:
 
     void closingWhileReadingDoesNotWait()
     {
-        // The drive hangs at "Extras" until the window has closed.
+        // The drive hangs at "Extras" until the window has closed. A window
+        // that waited for the reading without end would wait for that drive
+        // for good, so the drive lets go by itself 3 s after the close
+        // starts: such a window fails here, on the time it took, instead of
+        // hanging until the test runner kills every test left in the run.
         DriveGate gate;
         const QString extras = m_tree.root + QStringLiteral("/Extras");
         gate.hold(extras);
@@ -1171,9 +1196,13 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), m_tree.expected.mid(0, 13), 10000);
         QVERIFY(m_window->isReadingFolders());
         QElapsedTimer clock;
+        gate.releaseAllAfter(3000);
         clock.start();
         m_window.reset();
-        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        const qint64 closeMs = clock.elapsed();
+        QVERIFY2(closeMs < 1500, qPrintable(QStringLiteral("close took too long: %1 ms (the bar is 1500 ms; "
+                                                           "3000 ms or more means it waited for the held reading)")
+                                                .arg(closeMs)));
         gate.releaseAll();
         QVERIFY(FolderScan::waitForAllThreads(2000));
         init();   // a window for cleanup()
