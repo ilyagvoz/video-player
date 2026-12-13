@@ -2231,7 +2231,7 @@ void MainWindow::playCurrent()
 
 void MainWindow::waitForDownload(const QString &path)
 {
-    qInfo("Not on this Mac yet, being downloaded: %s", qPrintable(path));
+    qInfo("Not on this computer yet, being downloaded: %s", qPrintable(path));
     m_player->stop();
     m_player->play();   // not paused once it is here, whatever the last file was
     m_download = new cloudfiles::Download(path, this);
@@ -2293,7 +2293,11 @@ void MainWindow::showDownload()
               .arg(QLocale().formattedDataSize(size, 1, QLocale::DataSizeTraditionalFormat));
     detail += QLatin1Char('\n');
     if (m_download->isStalled())
+#ifdef Q_OS_MACOS
         detail += tr("Nothing has come for a while: is this Mac online?");
+#else
+        detail += tr("Nothing has come for a while: is this computer online?");
+#endif
     else if (m_playlist->count() > 1)
         detail += tr("It plays when it's here. You can pick another file meanwhile.");
     else
@@ -2632,7 +2636,7 @@ void MainWindow::updatePictureState()
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
         m_outsideStillComing = false;
     if (m_download) {
-        // The file asked for is not on this Mac yet (waitForDownload()).
+        // The file asked for is not on this computer yet (waitForDownload()).
         showDownload();
         m_empty->show();
     } else if (nothingLoaded() && (m_filesOnTheWay || m_outsideStillComing)) {

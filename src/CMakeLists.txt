@@ -82,6 +82,9 @@ if(WIN32)
     # SingleInstance checks which account the running player belongs to;
     # sizing asks each monitor's physical pixels (GetMonitorInfo).
     target_link_libraries(vp_core_parts PRIVATE advapi32 user32)
+    # Files in OneDrive that are only in the cloud: fetched by a read on a
+    # thread of their own (player/CloudFiles.h).
+    target_sources(vp_core_parts PRIVATE player/CloudFilesWindows.cpp)
 endif()
 # The screen stays on while a video plays (power/SystemKeepAwake.cpp): an
 # IOKit power assertion on macOS; on Linux the desktop's screen saver over

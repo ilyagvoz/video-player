@@ -49,7 +49,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the end of the file after at least that much playing time (real time
      from the answer that first gave a position until the app quit; a first
      answer slower than 0.1 s is stuck time, not playing, so it counts from
-     0.1 s before that answer). A later answer slower than 0.1 s is taken
+     0.1 s before that answer; and never before mpv's playback-restart
+     event, its "playback has started": a song with its album cover inside
+     shows position 0 with the picture, and its sound starts up to 0.23 s
+     later on a busy machine, so a player that stopped at 0.4 s of a 1 s
+     song with its cover passed 22 times in 54 with that time counted).
+     A later answer slower than 0.1 s is taken
      out of the playing time too, as far as the next position seen doesn't
      show that the file moved on across it: a player that answered once,
      stood still 1 s, then stopped at 0.4 s of a 1 s file, passed with 1.43 s

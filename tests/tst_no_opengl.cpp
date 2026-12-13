@@ -37,6 +37,7 @@ namespace {
 // test with a data folder relative to its working folder ("data").
 const QString kClip = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/chirp_30s.mp4")).absoluteFilePath();   // a picture and sound
 const QString kTone = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/tone.flac")).absoluteFilePath();       // sound alone
+const QString kCover = QFileInfo(QStringLiteral(VP_TEST_DATA_DIR "/tone_cover.mp3")).absoluteFilePath(); // sound and cover art
 } // namespace
 
 class TestNoOpenGL : public QObject
@@ -158,6 +159,179 @@ private slots:
         QCOMPARE(text->text(), QStringLiteral("Audio"));   // not a moment later: now
     }
 
+    // The cases below are the same late success at other moments, each
+    // one a way the fix could be broken later. Without the fix (the
+    // ready() handler in MainWindow) all of them fail but the last, which
+    // shows what the cover-art case should look like.
+
+    // While a film is paused: it stays paused where it was, and gets its
+    // picture back. (mpv 0.37, Linux's, moves a paused film about a tenth
+    // of a second on as the picture comes back: no exact position here.)
+    void aPictureAfterAllWhilePausedKeepsItPaused()
+    {
+        startFailed({kClip});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->currentFile() == kClip && m_window->player()->position() > 1.0,
+                                 10000);
+        m_window->player()->pause();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isPaused(), 5000);
+        const double before = m_window->player()->position();
+        const int opened = loaded.count();
+
+        lateReady();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+        QVERIFY(m_window->player()->isPaused());
+        QVERIFY(m_window->player()->getMpvProperty(QStringLiteral("pause")).toBool());
+        QVERIFY2(qAbs(m_window->player()->position() - before) < 0.5,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(before).arg(m_window->player()->position())));
+        QCOMPARE(loaded.count(), opened);   // the same film, not opened again
+    }
+
+    // While the next file, a film, is still opening: it opens with its picture.
+    void aPictureAfterAllWhileAFilmOpensShowsIt()
+    {
+        startFailed({kTone, kClip});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kTone);
+
+        m_window->playRow(1);
+        lateReady();   // before the film has loaded
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kClip);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+    }
+
+    // While the next file, sound alone, is still opening: it says "Audio".
+    void aPictureAfterAllWhileASoundFileOpensSaysAudio()
+    {
+        startFailed({kClip, kTone});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kClip);
+
+        m_window->playRow(1);
+        lateReady();   // before the sound file has loaded
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kTone);
+        expectAudioCard();
+        QVERIFY(!m_window->player()->videoSize().isValid());
+    }
+
+    // During a sound file, then a film next: the film has its picture.
+    void aPictureAfterAllThenAFilmNextShowsIt()
+    {
+        startFailed({kTone, kClip});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kTone);
+
+        lateReady();
+        expectAudioCard();
+        m_window->playRow(1);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kClip);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+    }
+
+    // Ready said twice, then the picture lost again, then back again: each
+    // time the window says the right thing, and the film plays on.
+    void thePictureLostAgainAndBackAgain()
+    {
+        startFailed({kClip});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+
+        lateReady();
+        emit video()->ready();   // said twice
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+
+        emit video()->failed(QStringLiteral("OpenGL could not be started"));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->videoSize().isValid(), 10000);
+        expectNoPictureCard();
+
+        emit video()->ready();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+        QCOMPARE(m_window->player()->currentFile(), kClip);
+        QCOMPARE(m_window->playlist()->count(), 1);
+        QCOMPARE(loaded.count(), 1);
+    }
+
+    // When the last film is held at its end: video comes back on, the film
+    // stays there, and nothing plays again. Nothing is sent when nothing
+    // happens, so this one waits a fixed while once video is back on.
+    void aPictureAfterAllAtAHeldEndReplaysNothing()
+    {
+        startFailed({kClip});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QSignalSpy endOfFile(m_window->player(), &MpvPlayer::endOfFile);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && m_window->player()->duration() > 0, 10000);
+        m_window->player()->seek(m_window->player()->duration() - 0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isAtEnd(), 10000);
+        const double position = m_window->player()->position();
+        const int ends = endOfFile.count();
+
+        lateReady();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->getMpvProperty(QStringLiteral("vid")).toString(),
+                                  QStringLiteral("1"), 10000);
+        QTest::qWait(2000);
+        QCOMPARE(loaded.count(), 1);
+        QCOMPARE(endOfFile.count(), ends);
+        QVERIFY(m_window->player()->isAtEnd());
+        QVERIFY2(qAbs(m_window->player()->position() - position) < 0.6,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(position).arg(m_window->player()->position())));
+    }
+
+    // With nothing open: the window no longer says video can't be shown,
+    // and a film opened next has its picture.
+    void aPictureAfterAllWithNothingOpenThenAFilm()
+    {
+        startFailed({});
+        lateReady();
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->text().startsWith(QStringLiteral("Video can't be shown")),
+                                  qPrintable(card()->text()), 10000);
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        m_window->openFiles({kClip});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QCOMPARE(m_window->player()->currentFile(), kClip);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+    }
+
+    // A sound file with cover art: once the picture comes, its cover shows,
+    // as it does where the picture worked from the start (the next case).
+    void coverArtAfterAllShowsAsNormal()
+    {
+        startFailed({kCover});
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        expectNoPictureCard();
+
+        lateReady();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+        QCOMPARE(m_window->player()->currentFile(), kCover);
+    }
+
+    // The same file in a window whose picture never failed: the cover shows
+    // (mpv draws nowhere, vo=null, as in the cases above).
+    void coverArtShowsWhereThePictureNeverFailed()
+    {
+        makeWindow();
+        m_window->player()->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        m_window->playlist()->insert(0, {kCover});
+        m_window->playRow(0);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!card()->isVisibleTo(m_window.get()), qPrintable(card()->text()), 10000);
+    }
+
     // The widget alone: Qt tries to start OpenGL on a resize to a real
     // size, and again on each paint; either try failing is reported, once.
     // A resize to nothing is no try (Qt waits for a real size).
@@ -211,6 +385,29 @@ private:
 
     MpvVideoWidget *video() const { return m_window->findChild<MpvVideoWidget *>(); }
 
+    // Where the picture would be: the card that says why there is none.
+    QLabel *card() const { return m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText")); }
+
+    // Shown, with no OpenGL: the widget says it can't show a picture; then
+    // the files given are opened.
+    void startFailed(const QStringList &files)
+    {
+        makeWindow();
+        QSignalSpy failed(video(), &MpvVideoWidget::failed);
+        m_window->show();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10000);
+        if (!files.isEmpty())
+            m_window->openFiles(files);
+    }
+
+    // The stand-in for Qt starting OpenGL after all, as in
+    // aPictureAfterAllTurnsVideoBackOn(): mpv decodes video to nowhere.
+    void lateReady()
+    {
+        m_window->player()->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        emit video()->ready();
+    }
+
     // Where the picture would be: the file's name, and why there is no
     // picture, in words, not "Audio".
     void expectNoPictureCard()
@@ -221,6 +418,13 @@ private:
                                       && text->text().startsWith(QStringLiteral("Video can't be shown on this computer")),
                                   qPrintable(text->text()), 5000);
         QVERIFY2(text->text().contains(QStringLiteral("Sound still plays")), qPrintable(text->text()));
+    }
+
+    void expectAudioCard()
+    {
+        QVERIFY(card());
+        QTRY_VERIFY2_WITH_TIMEOUT(card()->isVisibleTo(m_window.get()) && card()->text() == QStringLiteral("Audio"),
+                                  qPrintable(card()->text()), 10000);
     }
 
     std::unique_ptr<MainWindow> m_window;
