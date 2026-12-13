@@ -737,6 +737,43 @@ private:
     QRect m_gaveBack;
     std::thread m_thread;
 };
+
+/// Calls `then` once, as Qt is about to handle the first news of
+/// `window`'s geometry (its ConfigureNotify) once `armed()`: with a
+/// LateFrame, the first since it gave the frame back. Not necessarily the
+/// one it sent: given back as openbox was placing the window, Qt handled
+/// only openbox's own that followed it (it seems to keep the last of
+/// several in its queue for a window). Either way Qt reads the window's
+/// frame again with it.
+class ConfigureHeard : public QAbstractNativeEventFilter
+{
+public:
+    ConfigureHeard(QWidget *window, std::function<bool()> armed, std::function<void()> then)
+        : m_window(xcb_window_t(window->winId()))
+        , m_armed(std::move(armed))
+        , m_then(std::move(then))
+    {
+        qGuiApp->installNativeEventFilter(this);
+    }
+    ~ConfigureHeard() override { qGuiApp->removeNativeEventFilter(this); }
+
+    bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override
+    {
+        const auto *configure = static_cast<const xcb_configure_notify_event_t *>(message);
+        if (!m_heard && (configure->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && configure->window == m_window
+            && m_armed()) {
+            m_heard = true;
+            m_then();
+        }
+        return false;
+    }
+
+private:
+    xcb_window_t m_window;
+    std::function<bool()> m_armed;
+    std::function<void()> m_then;
+    bool m_heard = false;
+};
 #endif
 
 } // namespace
@@ -2975,6 +3012,62 @@ private slots:
 #endif
     }
 
+    // A Fit from maximised, where the frame remembered from the window when
+    // it was last normal is not the one the window manager gives back
+    // (remembered at another scaling, say), and the window manager gives
+    // the borders back late (LateFrame). The automatic Fit, which takes the
+    // same way as Fit pressed, without the look for bars in the picture
+    // first: on a busy computer that look took seconds, and the player's
+    // own check of the window against the screen, meanwhile, ended the Fit
+    // (the window the stand-in keeps at its maximised size counts as
+    // larger than the screen).
+    //
+    // While the Fit waits for the frame: the frame's arrival ends the wait
+    // there and then, and the Fit sizes the window by it. Checked as the
+    // frame comes, not by the clock: right after the player has heard the
+    // move or resize that brings it, nothing waits any more. (A wait that
+    // only ran out still found the frame by then, and passed every other
+    // check, only 0.2 s later.)
+    //
+    // Only after the Fit, which then had to size the window by the frame
+    // remembered: the check after the Fit sees the window has other
+    // borders than the Fit used, and fits once more with them, so the
+    // window, frame included, is as large as the screen allows and on it.
+    //
+    // What decides is whether the player heard the frame in time, inside
+    // the wait or before the check after the Fit, not the clock: on a busy
+    // computer it can hear it seconds after it was sent (16 copies of this
+    // test on 2 processors), so a try where it came too late gets another
+    // go. One in time that goes wrong fails at once.
+    void fitUsesTheFrameItGetsBackWhenItComes_data()
+    {
+        QTest::addColumn<bool>("inTheWait");
+        QTest::newRow("frame back while the Fit waits") << true;
+        QTest::newRow("frame back only after the Fit, other than the one remembered") << false;
+    }
+
+    void fitUsesTheFrameItGetsBackWhenItComes()
+    {
+#ifndef VP_HAVE_XCB
+        VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
+#else
+        QFETCH(bool, inTheWait);
+        if (QGuiApplication::platformName() != QLatin1String("xcb")
+            || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
+            VP_SKIP("plays an X11 window manager: needs the X11 platform");
+        constexpr int kTries = 3;
+        for (int attempt = 1; attempt <= kTries; ++attempt) {
+            bool inTime = false;
+            STEP(fitWithTheFrameGivenBackLate(inTheWait, &inTime));
+            if (inTime)
+                return;
+            qInfo("Try %d: the player heard the frame too late to tell; trying again", attempt);
+            cleanup();
+        }
+        QFAIL("the player never heard the frame given back in time");
+#endif
+    }
+
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
@@ -3215,6 +3308,174 @@ private:
         m_video = nullptr;
         m_window.reset();
     }
+
+#ifdef VP_HAVE_XCB
+    /// One try of fitUsesTheFrameItGetsBackWhenItComes: `inTime` is false
+    /// if the player heard the frame too late for the try to tell.
+    void fitWithTheFrameGivenBackLate(bool inTheWait, bool *inTime)
+    {
+        *inTime = false;
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
+        turnAutoFitOnAsThePersonDid();
+        // A first start learns this window manager's frames, and closes
+        // maximised.
+        STEP(openWindow(true));
+        if (!hasWindowManager()) {
+            if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
+                QFAIL("openbox should frame the window here (VP_XVFB_WM=openbox)");
+            VP_SKIP("needs a window manager that frames the window (VP_XVFB_WM=openbox)");
+        }
+        STEP(setUserGeometry());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QMargins normalFrame = windowFrame();
+        bool ownFrame = false;
+        STEP(maximiseWithItsOwnFrame(normalFrame, &ownFrame));
+        if (!ownFrame)
+            VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
+        m_window->close();
+        cleanupWindow();
+
+        // Remembered with wider borders than this window manager's.
+        sizing::WindowPlacement saved = sizing::loadPlacement(QSettings());
+        QVERIFY(saved.isValid() && saved.maximized);
+        QCOMPARE(saved.frameMargins, normalFrame);
+        const QMargins remembered = normalFrame + QMargins(2, 6, 2, 2);
+        saved.frameMargins = remembered;
+        {
+            QSettings settings;
+            sizing::savePlacement(settings, saved);
+        }
+
+        // Back maximised: nothing measured a normal frame since the start.
+        STEP(openWindow(true));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && windowFrame() != normalFrame
+                                     && !m_window->sizer()->stateChangePending(),
+                                 WindowSizer::kStateChangeTimeoutMs + 3000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).frameMargins, remembered);
+
+        WindowSizer *sizer = m_window->sizer();
+        QSignalSpy fitted(sizer, &WindowSizer::fitted);
+        QList<QMargins> measured;   // the frame each Fit sized the window by
+        QObject watch;
+        connect(sizer, &WindowSizer::fitted, &watch, [&] { measured << sizer->lastFit().frameMargins; });
+        LateFrame late(m_window.get(), -1);
+        int waits = 0;
+        QElapsedTimer waiting;
+        // Runs out before the wait's own timer can (Qt may run that one 5 %
+        // early; this one is precise, and started just after it), and Qt
+        // runs the two in that order: while this one hasn't run, the
+        // wait's hasn't either.
+        bool waitCouldBeOver = false;
+        QTimer beforeTheWaitsEnd;
+        beforeTheWaitsEnd.setSingleShot(true);
+        beforeTheWaitsEnd.setTimerType(Qt::PreciseTimer);
+        beforeTheWaitsEnd.setInterval(WindowSizer::kFrameWaitMs * 8 / 10);
+        connect(&beforeTheWaitsEnd, &QTimer::timeout, &watch, [&] { waitCouldBeOver = true; });
+        connect(sizer, &WindowSizer::waitingForFrame, &watch, [&] {
+            ++waits;
+            waiting.start();
+            if (!beforeTheWaitsEnd.isActive() && !waitCouldBeOver)
+                beforeTheWaitsEnd.start();
+            if (inTheWait) {
+                late.release();
+                // A round trip on the window manager's connection: the X
+                // server has handled the frame's news, and sent it to Qt.
+                late.geometryNow();
+            }
+        });
+        if (!inTheWait)
+            connect(sizer, &WindowSizer::fitted, &watch, [&late] { late.release(); });
+        // As Qt is about to hear the window's geometry, and with it its
+        // frame, for the first time since the stand-in gave the frame back:
+        // whether the check after the Fit is still to come, and then reads
+        // the frame given back.
+        bool givenBackHeard = false;
+        bool checkToComeThen = false;
+        const ConfigureHeard givenBack(
+            m_window.get(), [&late] { return late.released(); },
+            [&] {
+                givenBackHeard = true;
+                checkToComeThen = sizer->checkAfterFitPending();
+            });
+        // The first move or resize the player hears with the frame given
+        // back, as the player measures it then (this filter, installed
+        // after the player's, sees each event before it): whether the Fit
+        // still waited for it, and on the player's next turn, whether
+        // anything still waits.
+        bool heard = false;
+        bool waitedThen = false;
+        bool inTheWaitThen = false;
+        qint64 heardAfterMs = -1;
+        bool checkedAfterIt = false;
+        bool stillWaitingAfterIt = false;
+        const auto onMoveOrResize = [&] {
+            if (heard || !late.released() || windowFrame() != normalFrame)
+                return;
+            heard = true;
+            waitedThen = sizer->fitWaitsForFrame();
+            inTheWaitThen = waitedThen && waiting.isValid() && !waitCouldBeOver;
+            heardAfterMs = waiting.isValid() ? waiting.elapsed() : -1;
+            QMetaObject::invokeMethod(
+                &watch,
+                [&] {
+                    checkedAfterIt = true;
+                    stillWaitingAfterIt = sizer->fitWaitsForFrame();
+                },
+                Qt::QueuedConnection);
+        };
+        const EventWatch moves(m_window.get(), QEvent::Move, onMoveOrResize);
+        const EventWatch resizes(m_window.get(), QEvent::Resize, onMoveOrResize);
+
+        // The video's automatic Fit leaves maximised.
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + 5000);
+        QVERIFY2(waits > 0, "the automatic Fit waited for a normal window's frame");
+        QTRY_VERIFY_WITH_TIMEOUT(late.released(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(givenBackHeard, 5000);
+        if (inTheWait)
+            QTRY_VERIFY_WITH_TIMEOUT(heard && checkedAfterIt, 5000);
+        // The check after the Fit has run (it may fit again), and its Fit's
+        // own check too.
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 3000);
+        QStringList fits;
+        for (const QMargins &m : std::as_const(measured))
+            fits << describeFrame(m);
+        qInfo("Fits by the frames %s (%s remembered, %s given back); %s",
+              qPrintable(fits.join(QStringLiteral(", "))), qPrintable(describeFrame(remembered)),
+              qPrintable(describeFrame(normalFrame)),
+              inTheWait ? qPrintable(QStringLiteral("the frame heard %1 ms into the wait, %2")
+                                         .arg(heardAfterMs)
+                                         .arg(inTheWaitThen ? "inside the wait"
+                                              : waitedThen  ? "the wait maybe over"
+                                                            : "the Fit not waiting"))
+                        : checkToComeThen ? "heard before the check after the Fit"
+                                          : "heard after the check after the Fit");
+        if (inTheWait) {
+            // Heard while the wait's timer can't have run out.
+            if (!inTheWaitThen)
+                return;
+            QVERIFY2(!stillWaitingAfterIt,
+                     "the Fit still waited for the frame after the player heard the window get it: the frame's arrival "
+                     "did not end the wait");
+            QCOMPARE(measured.size(), 1);
+        } else {
+            if (!checkToComeThen)
+                return;
+            QVERIFY2(measured.size() == 2,
+                     qPrintable(QStringLiteral("the window got the frame %1 back after a Fit by the frame %2: it was "
+                                               "fitted %3 time(s) in all, not once more with the frame it got")
+                                    .arg(describeFrame(normalFrame), describeFrame(remembered))
+                                    .arg(measured.size())));
+            QCOMPARE(measured.first(), remembered);
+        }
+        *inTime = true;
+        QCOMPARE(measured.last(), normalFrame);
+        STEP(checkFittedAutomatically(fitted, int(measured.size()), {3840, 2160}));
+        QCOMPARE(windowFrame(), normalFrame);
+    }
+#endif
 
     /// resizeRightAfterFitIsKept(): Fit from full screen or maximised, then
     /// the user resizes at once. `inTime` is false (and nothing is checked)
