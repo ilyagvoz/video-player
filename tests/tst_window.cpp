@@ -3406,6 +3406,7 @@ private slots:
             double mpvEnd = -1;
             while ((mpvEnd = mpvTime.last()) < 0 && clock.elapsed() < 5000)
                 QThread::msleep(2);
+            QVERIFY2(mpvEnd >= 0, "mpv didn't report its time while it waited at its hook");
             hold.goOn();
             QVERIFY(hold.reached());
             qInfo("Read last at %.3f s; mpv's last time, unread: %.3f s, of %.3f s", player->position(), mpvEnd,
