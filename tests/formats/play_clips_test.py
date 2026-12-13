@@ -116,6 +116,22 @@ as the app's --mpv-option, make it misbehave:
   its position stands still for up to a block: with 0.2,0.5 its position
   then catches up, and with 0.5,0.6 it plays out the rest of the file
   that way (never seen past half of it). Both must pass.
+  With stand-in-hold-quiet=SECONDS it then answers nothing for that long,
+  still standing still, before it says the file ended.
+- stand-in-duration=SECONDS: the clip's length (1 s unless given). On a
+  clip as long as the sound samples (SOUND_SECONDS, 3 s), these must fail:
+  stand-in-hold=0.5,3; stand-in-hold=0.2,1.5 with stand-in-hold-quiet=0.3
+  (on a 1 s clip both passed: the 0.35 s the position may trail by, and
+  what mpv plays out at the end, were a third of it); and
+  stand-in-hold=0.6,0 with stand-in-hold-quiet=2 (shows 0.6 s, then answers
+  nothing for 2 s, under the stall budget and the 2.4 s left: mpv plays out
+  no more than about a block so, play_clips.PLAYOUT_MAX). Playing it all,
+  playing out its last 1.05 s answering nothing, or with its position 0.8 s
+  behind, must pass.
+- stand-in-codec=NAME: mpv's name for the sound decoder (flac unless
+  given). With tta, a 3 s clip whose position stands still 1.2 s at 1 s
+  while it plays, then plays out its last 0.8 s answering nothing (mpv
+  with a TTA file's 1.04 s frames), must pass; as flac it must fail.
 - stand-in-lag=SECONDS: reports a position that lags what played by that
   much, as mpv's does on audio by up to one block (1 s on TTA, 0.5 s on
   WavPack). With stand-in-lag=0.5 and stand-in-stall=2, a file that is
@@ -256,6 +272,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import play_clips  # noqa: E402
+from generate_clips import SOUND_SECONDS  # noqa: E402
 
 FAILURES = []
 # How long the watch is held up in the held-watch cases (see main).
@@ -270,7 +287,8 @@ for i, a in enumerate(args):
     if a == "--mpv-option" and i + 1 < len(args):
         k, _, v = args[i + 1].partition("=")
         opts[k] = v
-DURATION = 1.0
+DURATION = float(opts.get("stand-in-duration", 1.0))   # the clip's length
+CODEC = opts.get("stand-in-codec", "flac")   # mpv's name for its sound decoder
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(opts["input-ipc-server"])
 server.listen(1)
@@ -382,7 +400,10 @@ while True:
         send(json.dumps({"event": "playback-restart"}).encode() + b"\n")
     if hold_from is not None and time.monotonic() - hold_from >= hold[1] and hold[1] >= 0:
         if "stand-in-hold-plays" not in opts:
-            # Stood still all that time: says the file ended, and quits.
+            # Stood still all that time: says the file ended, and quits;
+            # with stand-in-hold-quiet=SECONDS, after answering nothing,
+            # still standing still, for that long.
+            time.sleep(float(opts.get("stand-in-hold-quiet", 0)))
             send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
             print("End of the list: every file played to its end", flush=True)
             sys.exit(0)
@@ -444,7 +465,7 @@ while True:
         observed[req["command"][2]] = req["command"][1]
         if "stand-in-no-observe" not in opts:
             data = {"audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
-                    "audio-codec-name": "flac"}.get(req["command"][2])
+                    "audio-codec-name": CODEC}.get(req["command"][2])
             send(json.dumps({"event": "property-change", "id": req["command"][1],
                              "name": req["command"][2], "data": data}).encode() + b"\n")
         send(json.dumps({"request_id": req["request_id"], "error": "success"}).encode() + b"\n")
@@ -537,7 +558,7 @@ while True:
         values = {"time-pos": pos, "idle-active": False, "pause": paused_at is not None,
                   "video-format": "mpeg2video", "hwdec-current": "no",
                   "audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
-                  "audio-codec-name": "flac"}
+                  "audio-codec-name": CODEC}
         if cmd[1] == "time-pos" and no_pos > 0:
             no_pos -= 1
             reply["error"] = "property unavailable"
@@ -594,10 +615,12 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
-        def play(name, options, timeout=30.0, kind="audio"):
+        def play(name, options, timeout=30.0, kind="audio", duration=1.0):
             clip = {"name": name, "file": "song.flac", "kind": kind, "container": "flac",
                     "video_codec": "mpeg2video" if kind == "video" else "", "audio_codec": "flac",
-                    "duration": 1.0, "display_w": 0, "display_h": 0}
+                    "duration": duration, "display_w": 0, "display_h": 0}
+            if duration != 1.0:
+                options = options + [f"stand-in-duration={duration}"]
             r = play_clips.play_clip(app, clip, clips, out, options, timeout, 0.75)
             play_clips.add_warnings(r)
             return r
@@ -715,6 +738,22 @@ def main():
                  "early-eof-plays": (["stand-in-early-eof=0.2"], 30.0),
                  "short-plays": (["stand-in-short=0.5,1"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
+        # Good players of a 3 s clip (SOUND_SECONDS): one that plays it all;
+        # one that plays out its last 1.05 s answering nothing, as mpv does
+        # a TTA file's last frame; one whose position lags 0.8 s, as TTA's
+        # did on its 3 s sample.
+        # And like mpv with a TTA file: its position stands still at 1 s,
+        # the start of a frame, for 1.2 s (a little more than the most seen,
+        # 1.04 s) while it plays and answers, then it says the file ended and
+        # plays out the last 0.8 s answering nothing. Passes as TTA, by its
+        # decoder's own allowance (play_clips.BLOCK_ALLOWANCE); as FLAC it
+        # fails (below): its position fell behind by more than FLAC's blocks.
+        tta_like = ["stand-in-hold=1.0,1.2", "stand-in-hold-plays", "stand-in-end-drain=0.8"]
+        cases.update({"plays-3s-clip": ([], 30.0, "audio", SOUND_SECONDS),
+                      "end-drain-3s-clip": (["stand-in-end-drain=1.05"], 30.0, "audio", SOUND_SECONDS),
+                      "lag-3s-clip": (["stand-in-lag=0.8"], 30.0, "audio", SOUND_SECONDS),
+                      "tta-frame-3s-clip": (tta_like + ["stand-in-codec=tta"], 30.0, "audio", SOUND_SECONDS),
+                      "flac-frame-3s-clip": (tta_like, 30.0, "audio", SOUND_SECONDS)})
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
         res = {name: run.result() for name, run in runs.items()}
@@ -740,6 +779,13 @@ def main():
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
             res[name] = play(name, [f"stand-in-hold={at},{secs}"])
+        # The same on a 3 s clip, as long as the sound samples are
+        # (generate_clips.py, SOUND_SECONDS): on a 1 s clip the first two
+        # passed, the slack of the playing time being a third of the clip.
+        for name, options in (("late-hold-3s-clip", ["stand-in-hold=0.5,3"]),
+                              ("hold-quiet-3s-clip", ["stand-in-hold=0.2,1.5", "stand-in-hold-quiet=0.3"]),
+                              ("quiet-2s-3s-clip", ["stand-in-hold=0.6,0", "stand-in-hold-quiet=2"])):
+            res[name] = play(name, options, duration=SOUND_SECONDS)
         res["frozen-then-playing-stall-stop"] = play("frozen-then-playing-stall-stop", [
             "stand-in-stall=0,1.5,0.4", "stand-in-stall-plays-at=2", "stand-in-stop=0.45"])
         # The watch itself held up 0.5 s right after the first position, as
@@ -992,6 +1038,38 @@ def main():
                    "(it passed, the position being read until the end)",
                    not r["passed"] and any("ended too soon" in p for p in r["problems"])
                    and r.get("held", 0) > 0.3, show(r))
+
+        for name, what in (("late-hold-3s-clip", "stands still 3 s at 0.5 s of a 3 s file while it keeps "
+                                                 "answering, then says the file ended"),
+                           ("hold-quiet-3s-clip", "stands still 1.5 s at 0.2 s of a 3 s file while it keeps "
+                                                  "answering, then answers nothing for 0.3 s and says the file "
+                                                  "ended")):
+            r = res[name]
+            expect(f"a player that {what}, fails: on a 1 s file the 0.35 s its position may trail by took it "
+                   "over the bar, but not on the 3 s the sound samples last",
+                   not r["passed"] and any("ended too soon" in p for p in r["problems"])
+                   and r.get("held", 0) > 0.3, show(r))
+
+        r = res["quiet-2s-3s-clip"]
+        expect("a player that shows 0.6 s of a 3 s file, then stands still answering nothing for 2 s (under "
+               "the stall budget, and under the 2.4 s left) and says the file ended, fails: mpv plays out "
+               "no more than about a block that way",
+               not r["passed"] and any("after the last position" in p for p in r["problems"]), show(r))
+
+        for name, what in (("plays-3s-clip", "plays a 3 s file to its end"),
+                           ("end-drain-3s-clip", "plays a 3 s file, says it ended 1.05 s before its end, and "
+                                                 "plays that out answering nothing (mpv with a TTA file's last "
+                                                 "frame)"),
+                           ("lag-3s-clip", "plays a 3 s file with its position 0.8 s behind"),
+                           ("tta-frame-3s-clip", "plays a 3 s TTA file, its position standing still 1.2 s at "
+                                                 "1 s, then plays out the last 0.8 s answering nothing (mpv's "
+                                                 "order with a TTA file's frames)")):
+            r = res[name]
+            expect(f"a player that {what}, passes", r["passed"], show(r))
+
+        r = res["flac-frame-3s-clip"]
+        expect("... but the same as a FLAC file fails: its position stood still longer than FLAC's blocks",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
 
         r = res["hold-plays"]
         expect("a player whose position stands still 0.5 s about 0.2 s into the file while it plays on, "
