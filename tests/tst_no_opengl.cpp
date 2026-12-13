@@ -275,11 +275,11 @@ private slots:
 
     // When the last film is held at its end: video comes back on, the film
     // stays there, and nothing plays again. Turning video on makes mpv seek
-    // to where it is, which takes it off its end for some milliseconds;
-    // paused there, it may never say it is back (once on CI). The film is
-    // at its end all the while, and isn't said to end again: watched on
-    // each turn of the event loop. Nothing is sent when nothing happens, so
-    // this one then waits a fixed while.
+    // to where it is, which takes it a frame back and off its end for some
+    // milliseconds, and on a busy computer for good (twice on Linux CI).
+    // The film is at its end all the while, and isn't said to end again:
+    // watched on each turn of the event loop. Nothing is sent when nothing
+    // happens, so this one then waits a fixed while.
     void aPictureAfterAllAtAHeldEndReplaysNothing()
     {
         startFailed({kClip});
@@ -300,8 +300,9 @@ private slots:
         watch.start();
         lateReady();
         QTRY_COMPARE_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vid")).toString(), QStringLiteral("1"), 10000);
-        // mpv back at its end: its own word, read directly.
-        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("eof-reached")).toBool(), 10000);
+        // mpv is not waited for to be at its end again: on a busy computer
+        // it stays a frame short of it, its own eof-reached off (2 of 96
+        // runs here, 12 at once on 2 busy cores).
         QTest::qWait(2000);
         watch.stop();
         QCOMPARE(loaded.count(), 1);
@@ -338,7 +339,6 @@ private slots:
         watch.start();
         emit video()->failed(QStringLiteral("OpenGL could not be started"));
         QTRY_VERIFY_WITH_TIMEOUT(!player->videoSize().isValid(), 10000);   // video off (vid=no)
-        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("eof-reached")).toBool(), 10000);
         expectNoPictureCard();
         QTest::qWait(1000);
         watch.stop();
