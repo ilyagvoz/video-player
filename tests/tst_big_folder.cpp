@@ -33,6 +33,7 @@
 #include "ui/WindowSizer.h"
 
 #include <QApplication>
+#include <QThread>
 #include <QDeadlineTimer>
 #include <QFile>
 #include <QElapsedTimer>
@@ -693,6 +694,8 @@ private slots:
 
     void openBigFolder()
     {
+        // PLANTED HANG, throwaway branch only: proves CI's time limit.
+        QThread::sleep(3600);
         const Times t = measure([this] { m_window->openFiles({m_tree.root}); });
         check(t, QStringLiteral("open"));
     }

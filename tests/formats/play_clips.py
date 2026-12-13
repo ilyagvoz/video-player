@@ -122,6 +122,7 @@ ANSWER_FLOOR = 0.1
 # WavPack's waits are mpv playing out the end of the file; answered waits
 # before that are also taken out of the playing time: see frozen_time.)
 STALL_BUDGET = 2.5
+PLANTED_HANG = None
 # On an audio-only file judged by its playing time: after the last position
 # seen, the player can still play out what was left of the file (mpv's
 # position can only trail what played, so no more than the clip's length
@@ -622,6 +623,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
+        if name == PLANTED_HANG:   # PLANTED HANG, throwaway branch only
+            time.sleep(10 ** 6)
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=APP_ENV)
         killed = threading.Event()
 
@@ -1138,6 +1141,8 @@ def main():
 
     with open(os.path.join(args.clips, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
+    global PLANTED_HANG
+    PLANTED_HANG = manifest["clips"][0]["name"]
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     os.makedirs(os.path.join(args.out, "frames"), exist_ok=True)
     os.makedirs(os.path.join(args.out, "window"), exist_ok=True)
