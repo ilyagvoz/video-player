@@ -147,6 +147,24 @@ TAIL_SLACK = 0.6
 # none. The self-test's position that lags 0.5 s (standing at 0 for its
 # first 0.5 s) needs most of it.
 HOLD_ALLOWANCE = 0.35
+# An audio-only file that fails "ended too soon" only because this script
+# was held up across the start of its sound (see playback_start: the hold
+# counts as playing only as far as a position read after it shows), and
+# that would pass were that start as early as it can have been, is played
+# again, up to this many times: the verdict is the last play's. A player
+# that stops early fails each play: with the watch held 0.5 s right after
+# the first position every time, a player stopped at 0.4 s of a 1 s song
+# with its cover failed all of them. Only such a failure is played again,
+# and only when the hold is longer than one round of requests and covers
+# what it missed by: a player that fails for anything else (no sound
+# decoder, a stall, an end it didn't play) fails at once, also if the
+# check was held up (a replay after any hold let a player that sometimes
+# plays without sound pass). On 2 cores with four CPU hogs and six lanes,
+# with the watch held that way, 6 plays of WavPack, 8-bit 8 kHz WAV and
+# A-law WAV in 1404 of all audio samples failed so without this: mpv plays
+# out such a short file answering nothing, so no position after the hold
+# shows its sound.
+START_REPLAYS = 3
 
 
 class MpvIpc:
@@ -171,6 +189,7 @@ class MpvIpc:
         self.events = []
         self.closed = False   # the app's end of the connection is gone
         self.restarted = None # the earliest mpv's first playback-restart event can have come
+        self.restart_read = None   # and when the read that brought it returned: the latest
         self.props = {}       # each observed property's last value, while it had one (observe_property)
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
@@ -331,6 +350,7 @@ class MpvIpc:
                 if "event" in msg:
                     if msg["event"] == "playback-restart" and self.restarted is None:
                         self.restarted = came   # see playback_start
+                        self.restart_read = self.last_read
                     self._event(msg)
                     continue
                 if msg.get("request_id") == rid:
@@ -470,11 +490,12 @@ def ipc_path_for(name):
     return os.path.join(tmp, f"vpf-{os.getpid()}-{next(_IPC_NUMBERS)}.sock")
 
 
-def playback_start(first_pos, positions, restarted):
+def playback_start(first_pos, positions, restarted, restart_read=None):
     """Where the playing time of an audio-only file starts: (when, the
     position then). At the first position seen (`first_pos`), or, if mpv's
-    first playback-restart event (its "playback has started") came later
-    (`restarted`, the earliest it can have come), there.
+    first playback-restart event (its "playback has started") came later,
+    there: some time between the earliest it can have come (`restarted`)
+    and when the read that brought it returned (`restart_read`).
 
     A song with its album cover inside has a video track, the picture: mpv
     gives the position 0 as soon as it shows the picture, and starts the
@@ -490,21 +511,30 @@ def playback_start(first_pos, positions, restarted):
     stays at the first position.
 
     The event is read only inside a request: it waits in the socket until
-    then, while the sound plays. Timed by when it was read, the start moved
-    on by any time this script was held up just then (a busy machine), and
-    that playing didn't count: with the watch held 0.5 s right after the
-    first position, 8 plays in 54 of six real audio samples failed "ended
-    too soon" (none with the start at the first position). So the event is
-    timed by the earliest it can have come (MpvIpc._line): when the read
-    of the socket before the one that brought it returned. Read on time,
-    that is within one round of requests of when it came; held up across
-    it, the start can come as early as the first position, as before the
-    event was looked at, and a song's cover picture then counts as playing.
-    The position there is the last one read by then.
+    then, while the sound plays, and nothing says when it came. Read on
+    time, that is within one round of requests; held up across it, as this
+    script is on a busy machine, anywhere in that hold. With the watch held
+    0.5 s right after the first position: timed by its read, the sound
+    played meanwhile didn't count, and 8 plays in 54 of six real audio
+    samples failed "ended too soon"; timed by the earliest it can have
+    come (MpvIpc._line), the hold counted as playing, and a player stopped
+    at 0.4 s of a 1 s song with its cover passed 16 times in 54 (0.45 s:
+    28), most of them having ended within the hold. So the start counts
+    only what was seen: the playing time (from `since` at position `at`)
+    gets at - since, the most that the latest, or any position p read
+    after it at t, shows (p - t: the position moves on no faster than real
+    time, so the sound started no later than that), and never more than
+    the earliest gives. A song that plays on after the hold shows it by
+    its position; one that ended within it shows nothing, and its hold
+    counts as no playing. The position there is the last one read by the
+    earliest.
     """
     if restarted is None or restarted <= first_pos[0]:
         return first_pos
-    return restarted, max((p for t, p in positions if t <= restarted), default=first_pos[1])
+    at = max((p for t, p in positions if t <= restarted), default=first_pos[1])
+    latest = restarted if restart_read is None else max(restarted, restart_read)
+    shown = max([at - latest] + [p - t for t, p in positions if t >= latest])
+    return at - min(at - restarted, shown), at
 
 
 def frozen_time(ipc, positions, since, at):
@@ -618,6 +648,21 @@ def tail_problem(r):
             f"but its player went on for {after:.2f} s after the last position it showed, with only "
             f"{left:.2f} s of the file left to play, so it stood still, and the time that passed "
             "doesn't show how much played")
+
+
+def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
+    """play_one, played again while it fails only for a start of its sound
+    that this script was held up across (see START_REPLAYS)."""
+    plays = 0
+    while True:
+        r = play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played)
+        plays += 1
+        if plays > START_REPLAYS or r["passed"] or not r.get("start_unknown") or len(r["problems"]) != 1:
+            break
+    r["plays"] = plays
+    if plays > 1 and not r["passed"]:
+        r["problems"][-1] += f" (played {plays} times, held up so each time)"
+    return r
 
 
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
@@ -859,9 +904,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     if first_pos and ipc is not None and not want_video:
         # Audio only: no playing time before mpv says that playback has
         # started (a song's cover picture shows first; see playback_start).
-        restart = playback_start(first_pos, positions, ipc.restarted)
+        restart = playback_start(first_pos, positions, ipc.restarted, ipc.restart_read)
+        if ipc.restarted is not None and ipc.restart_read is not None:
+            r["restart_window"] = round(ipc.restart_read - ipc.restarted, 2)
         if restart != first_pos:
             r["started_after_first_position"] = round(restart[0] - first_pos[0], 2)
+            # Held up across it: how much earlier the sound can have started.
+            r["start_unseen"] = round(restart[0] - max(first_pos[0], ipc.restarted), 2)
             first_pos = restart
     if ended_at is not None:
         # The most of the clip that can have played: playback runs in real
@@ -977,6 +1026,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             f"of playing, for {clip['duration']:.1f} s of the clip (seen up to {r['played']:.2f} s"
             + (f"; its player stood still for {max(r['frozen'], r.get('held', 0.0)):.2f} s more"
                if r.get("frozen") or r.get("held") else "") + ")")
+        unseen = r.get("start_unseen", 0.0)
+        if unseen > ANSWER_FLOOR and r["playing_time"] + unseen >= limit:
+            # See START_REPLAYS.
+            r["start_unknown"] = True
+            r["problems"][-1] += (f"; this check was held up across the start of its sound, "
+                                  f"which can have come up to {unseen:.2f} s earlier")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
     if clip.get("cut_short"):
@@ -1100,6 +1155,9 @@ def add_warnings(r):
         r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
     if r["passed"] and r.get("quit_seconds", 0) > SLOW_QUIT:
         r["warnings"].append(f"slow to quit: {r['quit_seconds']:.0f} s after the file ended")
+    if r["passed"] and r.get("plays", 1) > 1:
+        r["warnings"].append(f"passed on play {r['plays']}: before, this check was held up across "
+                             "the start of its sound, and it fell short without that time")
     if r.get("slowest_answer", 0) > SLOW_ANSWER:
         r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
                              "to answer one request (busy, as when it sets up a decoder)")
@@ -1191,7 +1249,7 @@ def main():
     for clip in manifest["clips"] + manifest.get("controls", []):
         if only and clip["name"] not in only:
             continue
-        r = play_one(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
+        r = play_clip(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
         add_warnings(r)
         results.append(r)
         if clip.get("control"):

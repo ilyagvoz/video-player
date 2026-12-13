@@ -54,8 +54,11 @@ same scripts run on the owner's own computers (see "Run it yourself").
      shows position 0 with the picture, and its sound starts up to 0.23 s
      later on a busy machine, so a player that stopped at 0.4 s of a 1 s
      song with its cover passed 22 times in 54 with that time counted;
-     the event is timed by the earliest it can have come, not by when the
-     check read it, which a busy machine can hold up while the sound plays).
+     the check reads the event late if a busy machine holds it up, while
+     the sound plays on, so a hold counts as playing only as far as the
+     position read after it shows; a file that fails only for that, and
+     would pass were its sound's start as early as it can have been, is
+     played again, up to 3 times).
      A later answer slower than 0.1 s is taken
      out of the playing time too, as far as the next position seen doesn't
      show that the file moved on across it: a player that answered once,
