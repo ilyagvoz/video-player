@@ -286,6 +286,14 @@ if(Python3_Interpreter_FOUND)
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_lanes_stop_test.py")
         set_tests_properties(play_lanes_stop PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
     endif()
+    # CI's warning for a long test that ctest starts late, with no COST
+    # (tests/tools/late_starts.py, run after the tests): on made-up ctest
+    # output it names such a test and its time, and leaves alone the tests
+    # with a COST, the timing tests at the end (DEPENDS) and short ones.
+    # Under a second.
+    add_test(NAME late_starts_check
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/late_starts_test.py")
+    set_tests_properties(late_starts_check PROPERTIES TIMEOUT 30)
     # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
     # sample in the format check (tests/formats/offered_clips.py), or is named
     # there as one no free encoder makes: a type added to the Open dialog
@@ -935,27 +943,39 @@ endif()
 
 # The order ctest starts the tests in (COST, highest first): how long each
 # test took on GitHub's 4-core runner beside the others, in seconds (the
-# median of 34 CI runs on 11 December 2026); for a program split into shares
+# median of 52 CI runs on 13 December 2026); for a program split into shares
 # (VP_TEST_SHARDS), its whole time over the number of shares. The longest
-# start first, so they end with the others rather than after them: in
-# declaration order, with COST 100 or 50 each, tst_black_bars and the 200 %
-# window test started late and ended last on CI, and the busy part of the
-# run waited for them. These replace the COST values above where they name
-# the same test; a test that takes under 5 s keeps its own.
-# pc_kit_explorer_open, most of it compiling, took 26-40 s with 16 tests at
-# once (23 s with 12) and ended the busy part last, so it counts 38.
+# start first, so they end with the others rather than after them. A test
+# not named here starts after all those that are: with 16 slots kept full
+# until the end of the busy part, it starts then, and if it is long the
+# timing tests at the end wait for it. So every test of 2 s or more is named,
+# and a new one of that length belongs here too (CI's step "Long tests
+# started late" names one of 5 s or more that isn't). These replace the COST
+# values above where they name the same test. tst_no_opengl counts more than
+# it takes: it waits most of its 13-22 s with little CPU, and, started last,
+# it was the last busy test to end on 50 of 52 runs, up to 14 s after the
+# others. On 4 cores here these times took the tests from 148-150 s to
+# 130-137 s, and 125 s with CI's shared shader cache (.github/workflows/ci.yml).
 set(vp_test_seconds
-    tst_window_size 140  tst_big_folder 152  tst_window 114  tst_player 93
-    tst_vanished_files 38  tst_open_files 36  tst_window_size_at_2x 35
-    tst_window_size_at_1.5x 34  mac_finder_open 28  tst_black_bars 26
-    tst_screens 26  tst_window_size_at_1.75x 23  tst_shipped 23
-    pc_kit_explorer_open 38  tst_window_size_at_1.25x 22
-    wine_checks_sync_give_up 22  local_build_failure_causes 18
-    tst_access_keys_without_system 18  generate_clips_stuck_ffmpeg 16
-    tst_access 14  tst_closing 14  tst_hdr_colour 14
-    tst_window_size_small_1.5x 13  tst_mixed_folder 11  tst_odd_names 10
-    sound_follows_output 9  tst_keep_awake 8  app_quit_during_count 6
-    display_launcher_start 6)
+    tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 108
+    pc_kit_explorer_open 56 tst_open_files 54 tst_vanished_files 50
+    tst_window_size_at_2x 49 tst_window_size_at_1.5x 42
+    tst_window_size_openbox 38 tst_shipped 34 mac_finder_open 31
+    tst_black_bars 31 tst_screens 28 play_clips_slow_answer 27
+    wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
+    tst_window_size_at_1.25x 21 local_build_failure_causes 21
+    generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17
+    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
+    tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
+    tst_mixed_folder 11 sound_follows_output 9 tst_keep_awake 8
+    tst_cloud_files 8 tst_window_size_small_1.75x 7 app_quit_during_count 6
+    display_launcher_start 6 tst_window_size_short_1.5x 6
+    tst_window_size_short_1x 5 local_build_not_tested 5
+    tst_window_keys_1366x768_1.25x 4 tst_window_keys_1920x1080_1x 4
+    tst_window_keys_1366x768_1.25x_no_wm 4 local_build_not_tested_pc 4
+    tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
+    tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
+    app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)
 math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
@@ -990,7 +1010,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up mac_finder_open
-    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop offered_types_have_samples display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
