@@ -13,7 +13,8 @@ the clips describes each one for play_clips.py:
 
 display_w/display_h are the size the picture should be shown at (after
 rotation and pixel aspect ratio); play_clips.py checks the player's picture
-against them.
+against them. A sound clip whose blocks are long also has "block": their
+length in seconds (see SOUND_SECONDS).
 
 Usage:
     python3 tests/formats/generate_clips.py OUT_DIR [--ffmpeg PATH] [--only NAME,...]
@@ -82,6 +83,26 @@ def vsrc(w, h, rate=25, dur=2.0):
 # player fails. Each extra second adds about 1 s / 6 lanes per clip to the
 # Linux check (about 20 s in all for ~60 sound clips).
 SOUND_SECONDS = 3.0
+# A few sound files come in long blocks, and mpv's position on them stands
+# still for up to a block while it plays, then it plays out up to about a
+# block at the end answering nothing: the check allows each such clip that
+# much more (its "block", in seconds, below; play_clips.py, block_limits).
+# That looseness is a block or two, whatever the clip's length, so these
+# clips are longer, to keep it to the same share of the clip as on the
+# others: a player that stands still, then goes quiet before it says the
+# file ended, fails unless it was seen past about a quarter of the clip.
+# The blocks, from mpv 0.37 / FFmpeg 6.1 on 2 cores beside four CPU hogs
+# (the most its position fell behind, and the most it played out at the
+# end): TTA's frames are 1.04 s (1.04 s, 1.00 s); WavPack's blocks 0.5 s
+# (0.49 s, 0.58 s); a WAV file of 8-bit or A-law sound at 8 kHz is read in
+# 4096-byte packets, 0.512 s (0.52 s, 0.52 s). Every other sound sample
+# fell behind 0.12 s at most and played out 0.22 s at most (musepack and
+# IMA ADPCM come in long packets too, but their decoders split them).
+TTA_FRAME = 1.045
+TTA_SECONDS = 6.0
+WAVPACK_BLOCK = 0.5
+WAV_8K_PACKET = 0.512
+LONG_BLOCK_SECONDS = 4.0
 COVER_RATE = f"1/{SOUND_SECONDS + 1:g}"   # a cover picture's frame rate (below)
 
 
@@ -389,14 +410,17 @@ CLIPS = [
          args=asrc(rate=192000, dur=SOUND_SECONDS) + ["-c:a", "flac", "-sample_fmt", "s32"]),
     dict(name="audio_alac_24bit_96k", dur=SOUND_SECONDS, file="audio_alac_24bit_96k.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless 24-bit 96 kHz", kind="audio",
          args=asrc(rate=96000, dur=SOUND_SECONDS) + ["-c:a", "alac", "-sample_fmt", "s32p"]),
-    dict(name="audio_wavpack", dur=SOUND_SECONDS, file="audio_wavpack.wv", container="WavPack", ac="WavPack (lossless)", kind="audio",
-         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "wavpack"]),
-    dict(name="audio_tta", dur=SOUND_SECONDS, file="audio_tta.tta", container="True Audio", ac="TTA (lossless)", kind="audio",
-         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "tta"]),   # one TTA frame is 1.04 s
+    dict(name="audio_wavpack", dur=LONG_BLOCK_SECONDS, block=WAVPACK_BLOCK, file="audio_wavpack.wv", container="WavPack",
+         ac="WavPack (lossless)", kind="audio",
+         args=asrc(rate=44100, dur=LONG_BLOCK_SECONDS) + ["-c:a", "wavpack"]),
+    dict(name="audio_tta", dur=TTA_SECONDS, block=TTA_FRAME, file="audio_tta.tta", container="True Audio",
+         ac="TTA (lossless)", kind="audio",
+         args=asrc(rate=44100, dur=TTA_SECONDS) + ["-c:a", "tta"]),
     dict(name="audio_wav_float_96k", dur=SOUND_SECONDS, file="audio_wav_float_96k.wav", container="WAV", ac="PCM 32-bit float 96 kHz", kind="audio",
          args=asrc(rate=96000, dur=SOUND_SECONDS) + ["-c:a", "pcm_f32le"]),
-    dict(name="audio_wav_8bit_8k", dur=SOUND_SECONDS, file="audio_wav_8bit_8k.wav", container="WAV", ac="PCM 8-bit 8 kHz mono", kind="audio",
-         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "pcm_u8"]),
+    dict(name="audio_wav_8bit_8k", dur=LONG_BLOCK_SECONDS, block=WAV_8K_PACKET, file="audio_wav_8bit_8k.wav", container="WAV",
+         ac="PCM 8-bit 8 kHz mono", kind="audio",
+         args=asrc(rate=8000, dur=LONG_BLOCK_SECONDS, layout="mono") + ["-c:a", "pcm_u8"]),
     dict(name="audio_w64", dur=SOUND_SECONDS, file="audio_w64.w64", container="Sony Wave64", ac="PCM 24-bit", kind="audio",
          args=asrc(dur=SOUND_SECONDS) + ["-c:a", "pcm_s24le"]),
     dict(name="audio_au_mulaw", dur=SOUND_SECONDS, file="audio_au_mulaw.au", container="Sun AU", ac="µ-law 8 kHz", kind="audio",
@@ -544,9 +568,9 @@ CLIPS = [
     dict(name="audio_wav_ima_adpcm", dur=SOUND_SECONDS, file="audio_wav_ima_adpcm.wav", container="WAV (voice recorder)",
          ac="IMA ADPCM 16 kHz mono", kind="audio",
          args=asrc(rate=16000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "adpcm_ima_wav", "-f", "wav"]),
-    dict(name="audio_wav_alaw", dur=SOUND_SECONDS, file="audio_wav_alaw.wav", container="WAV (recorded phone call)",
-         ac="G.711 A-law 8 kHz mono", kind="audio",
-         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "pcm_alaw", "-f", "wav"]),
+    dict(name="audio_wav_alaw", dur=LONG_BLOCK_SECONDS, block=WAV_8K_PACKET, file="audio_wav_alaw.wav",
+         container="WAV (recorded phone call)", ac="G.711 A-law 8 kHz mono", kind="audio",
+         args=asrc(rate=8000, dur=LONG_BLOCK_SECONDS, layout="mono") + ["-c:a", "pcm_alaw", "-f", "wav"]),
     # Field and studio recorders write RF64 once a take passes 4 GB, under .wav
     dict(name="audio_wav_rf64", dur=SOUND_SECONDS, file="audio_wav_rf64.wav", container="RF64 WAV (field recorder, over 4 GB)",
          ac="PCM 24-bit", kind="audio",
@@ -835,7 +859,7 @@ def make_clip(c, args, run):
         "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
         "duration": dur, "bytes": os.path.getsize(out),
     }
-    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has"):
+    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block"):
         if key in c:
             entry[key] = c[key]
     print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")

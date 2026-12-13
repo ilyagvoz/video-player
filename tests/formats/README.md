@@ -79,9 +79,11 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the 0.4 s it played was taken off each of the two.
      A player can also stand still while it answers at once: then its
      position falls behind real time. Past 0.35 s (mpv's position trails
-     what played by up to a block: 0.51 s at most on a 3 s file judged
-     this way, on 2 busy cores, but TTA's, whose frames are 1.04 s, stands
-     still up to a whole frame, so a TTA decoder gets 1.1 s), the time it
+     what played by up to a block: 0.12 s at most on 2 busy cores, but on
+     the samples whose blocks are long, TTA's 1.04 s frames, WavPack's
+     0.5 s blocks and 8 kHz WAV's 0.512 s packets, up to a whole block,
+     so those clips name their block in the manifest and get it plus
+     0.1 s), the time it
      fell behind, from the first
      position seen to the last, is taken out instead, when that is more.
      A player that kept answering while its position stood still 1.5 s at
@@ -103,11 +105,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      and quit, passed with 1.77 s of playing time. (On 2 busy cores with six
      lanes, no real audio file went on more than 0.13 s past what was
      left.) Nor longer than what mpv ever plays out that way, about a
-     block of the file's sound, 1.1 s at most, plus 0.6 s, however much
-     was left: on a 3 s clip, a player that showed 0.6 s, then stood still
-     answering nothing for 2 s and said the file ended, passed. (TTA went
-     on 0.97 s after its last position, on its 3 s sample, WavPack 0.56 s,
-     every other file under 0.2 s.) A stall no longer than both, then a
+     block of the file's sound, plus 0.6 s, however much was left: 0.5 s,
+     or a clip's own block plus 0.2 s: on a 3 s clip, a player that showed
+     0.6 s, then stood still answering nothing for 2 s and said the file
+     ended, passed. (TTA went on 1.00 s after its last position, WavPack
+     0.58 s, 8 kHz WAV 0.52 s, every other file 0.22 s at most.) A stall no
+     longer than both, then a
      quit, still can't be told from mpv playing out the end, and passes:
      one of 0.9 s at 0.2 s of a 1 s file does. Its position alone
      can stop short: mpv reports the end while the last audio is still
@@ -216,6 +219,12 @@ by what mpv plays out at the end answering nothing: on a 1 s clip that was
 a third of it, so a player whose position stood still 0.4 s in, or that
 went quiet 0.3 s before it said the file ended, passed. On 3 s it is an
 eighth, and both fail. The longer sound adds about 20 s to the Linux run.
+The files that come in long blocks are allowed a block more of each, so
+they are longer: TTA 6 s, WavPack and the 8 kHz 8-bit and A-law WAV files
+4 s. On every sound clip of 3 s or more, a player that stands still as
+long as it may, then goes quiet as long as it may before it says the file
+ended, fails unless it was seen past about a quarter of the clip (it
+passed on a 3 s TTA clip from 0.05 s, and on the others from 0.25 s).
 
 Rarer files (added for the files that commonly trip players up; 1 s and
 small, so they add about 45 s to the run):

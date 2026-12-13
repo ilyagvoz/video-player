@@ -142,15 +142,19 @@ STALL_BUDGET = 2.5
 TAIL_SLACK = 0.6
 # ... and no more than this is ever left to play out then, however much of
 # the file is left: mpv plays out, answering nothing, only what it has
-# queued, which is at most about one block of the file's sound (a TTA
-# frame, 1.04 s, the longest of the samples). Of the audio samples, 3 s
-# long, on 2 cores beside four CPU hogs with six lanes, TTA went on up to
-# 0.97 s after its last position, WavPack 0.56 s, every other file under
-# 0.2 s. Without this bound a 3 s clip left room for a stall nearly as long
-# as the clip: a player that showed 0.6 s, then stood still answering
-# nothing for 2 s and said the file ended, passed (playing time 2.6 s, its
-# 2 s stall under STALL_BUDGET and under the 2.4 s left plus TAIL_SLACK).
-PLAYOUT_MAX = 1.1
+# queued, which is at most about one block of the file's sound. Of the 3 s
+# sound samples, on 2 cores beside four CPU hogs with six lanes, every file
+# whose blocks are short went on at most 0.22 s after its last position.
+# A clip whose blocks are long says so in the manifest ("block",
+# generate_clips.py), and gets that block and BLOCK_PLAYOUT_SLACK instead
+# (block_limits). Without this bound a 3 s clip left room for a stall
+# nearly as long as the clip: a player that showed 0.6 s, then stood still
+# answering nothing for 2 s and said the file ended, passed (playing time
+# 2.6 s, its 2 s stall under STALL_BUDGET and under the 2.4 s left plus
+# TAIL_SLACK). And with one bound for all, as long as TTA's 1.04 s frame
+# (1.1 s), a FLAC player that stood still 1 s at 0.25 s, then answered
+# nothing for 1.65 s, passed.
+PLAYOUT_MAX = 0.5
 # On an audio-only file judged by its playing time: how far the position
 # may fall behind real time, from the first position seen to the last,
 # before the time it fell behind beyond this counts as standing still (see
@@ -166,14 +170,35 @@ PLAYOUT_MAX = 1.1
 # WavPack fell up to 0.51 s behind and kept at least 0.59 s to spare;
 # every other file stayed under 0.14 s.
 HOLD_ALLOWANCE = 0.35
-# ... but a decoder whose blocks are longer than that has its own: mpv's
-# position on a TTA file stands still at the start of a frame (1.04 s of
-# sound) for up to a whole frame while it plays, answering at once, then it
-# plays out the last frame answering nothing. On 3 s TTA clips it fell up
-# to 1.04 s behind, seen only up to 1.0 s (4 s and 5 s clips alike), and
-# kept 0.07 s to spare with HOLD_ALLOWANCE; a 2.5 s one failed. (On its old
-# 2 s clip it was lucky: 0.34 s at most.) By mpv's name for the decoder.
-BLOCK_ALLOWANCE = {"tta": 1.1}
+# ... but a clip whose blocks are longer than that has its own (its
+# "block" in the manifest, generate_clips.py; block_limits): mpv's position
+# on a TTA file stands still at the start of a frame (1.04 s of sound) for
+# up to a whole frame while it plays, answering at once, then it plays out
+# the last frame answering nothing. On 2 cores beside four CPU hogs with
+# six lanes, 16 rounds, the 6 s TTA clip fell up to 1.04 s behind and
+# played out up to 0.85 s (1.00 s on 3 s), WavPack (0.5 s blocks, 4 s)
+# 0.49 s and 0.58 s, 8-bit and A-law WAV at 8 kHz (0.512 s packets, 4 s)
+# 0.50 s and 0.50 s; each kept 0.72 s or more to spare at the end
+# (tail_problem), and 0.98 s or more over the bar, or was seen past it.
+# Its position may fall behind by its block and BLOCK_LAG_SLACK, and it may
+# play out its block and BLOCK_PLAYOUT_SLACK. These are loose by a block or
+# two however long the clip is, so such clips are longer (6 s for TTA, 4 s
+# for the others): a player that stands still, then goes quiet before it
+# says the file ended, must still be seen past about a quarter of the clip.
+BLOCK_LAG_SLACK = 0.1
+BLOCK_PLAYOUT_SLACK = 0.2
+
+
+def block_limits(clip):
+    """How far an audio-only clip's position may fall behind real time
+    (see held_time), and the most it may play out after its last position
+    answering nothing (see tail_problem): HOLD_ALLOWANCE and PLAYOUT_MAX,
+    or more for a clip whose blocks are long (its "block" in the manifest,
+    in seconds)."""
+    block = clip.get("block") or 0.0
+    return max(HOLD_ALLOWANCE, block + BLOCK_LAG_SLACK), max(PLAYOUT_MAX, block + BLOCK_PLAYOUT_SLACK)
+
+
 # An audio-only file that fails "ended too soon" only because this script
 # was held up across the start of its sound (see playback_start: the hold
 # counts as playing only as far as a position read after it shows), and
@@ -670,7 +695,7 @@ def held_time(positions, since, at, allowance=HOLD_ALLOWANCE):
     up behind real time counts, and then only past HOLD_ALLOWANCE (a
     position that trails what played by a block at the end of the file).
     A position that only goes on slowly falls behind too, and counts.
-    `allowance`: HOLD_ALLOWANCE, or the decoder's own (BLOCK_ALLOWANCE).
+    `allowance`: HOLD_ALLOWANCE, or the clip's own (block_limits).
     """
     return max(0.0, behind_time(positions, since, at) - allowance)
 
@@ -725,7 +750,8 @@ def tail_problem(r):
     """What is wrong with the end of an audio-only file's playing time
     (None: nothing): the player went on, after the last position seen,
     for longer than what was left of the file can play, or than mpv ever
-    plays out so (PLAYOUT_MAX), plus TAIL_SLACK.
+    plays out so (PLAYOUT_MAX, or the clip's own: block_limits), plus
+    TAIL_SLACK.
 
     After its last position, mpv can still play out the end of a file
     answering nothing (TTA: 0.99 s, WavPack: 0.56 s, on 2 busy cores), then
@@ -739,16 +765,17 @@ def tail_problem(r):
     been playing, with 0.8 s of the file left, so the time that passed
     doesn't show how much played, and the file must be seen playing far
     enough. Nor can it be longer than what mpv had queued, about a block
-    (PLAYOUT_MAX): on a 3 s clip a player that stood still 2 s at 0.6 s,
+    (r["playout_max"]): on a 3 s clip a player that stood still 2 s at 0.6 s,
     answering nothing, then said the file ended, passed. A stall no longer
     than both can't be told from mpv playing out the end: one of 0.9 s at
     0.2 s of a 1 s file still passes.
     """
     after, left = r.get("after_last_position"), r.get("left_at_last_position")
-    if after is None or left is None or after <= min(left, PLAYOUT_MAX) + TAIL_SLACK:
+    playout = r.get("playout_max", PLAYOUT_MAX)
+    if after is None or left is None or after <= min(left, playout) + TAIL_SLACK:
         return None
-    if left > PLAYOUT_MAX:
-        why = (f"with {left:.2f} s of the file left, more than the {PLAYOUT_MAX:.1f} s that mpv ever "
+    if left > playout:
+        why = (f"with {left:.2f} s of the file left, more than the {playout:.2f} s that mpv ever "
                "plays out answering nothing")
     else:
         why = f"with only {left:.2f} s of the file left to play"
@@ -1088,7 +1115,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["frozen"] = round(frozen_time(ipc, positions, since, at), 2) if first_pos else 0.0
         # Audio only, as below: video is paused for its picture, and is
         # judged by its position alone.
-        allowance = max(HOLD_ALLOWANCE, BLOCK_ALLOWANCE.get(r.get("decoder_audio"), 0.0))
+        allowance, r["playout_max"] = block_limits(clip)
         r["held"] = round(held_time(positions, since, at, allowance), 2) if first_pos and not want_video else 0.0
         if first_pos and not want_video:
             r["behind"] = round(behind_time(positions, since, at), 2)
