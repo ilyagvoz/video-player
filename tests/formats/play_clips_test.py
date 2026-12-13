@@ -142,6 +142,16 @@ as the app's --mpv-option, make it misbehave:
   - with stand-in-no-pos=999 and stand-in-stall=3: never shows a position,
     and plays the whole file after a 3 s stall. Must fail: with no position
     seen, the playing time runs from the app's start and every stall counts.
+- stand-in-picture=SECONDS: like mpv with a song whose album cover is
+  inside the file, the position is 0 for that long while nothing plays (it
+  shows the picture), then a playback-restart event says that the sound
+  has started, and it plays. With 0.4 s, a player that then plays the
+  whole file must pass; one that then stops 0.4 s in (stand-in-stop=0.4)
+  must fail: the playing time starts at that event. (From the first
+  position, the 0.4 s of picture counted as playing, and it passed;
+  mpv's real cover songs on a busy machine showed the picture up to
+  0.23 s, and an early stop passed with it.) Played on its own after the
+  batch, as the plain 0.4 s stop is.
 
 With none, it plays the file and must pass.
 
@@ -181,6 +191,11 @@ started = None          # playback starts at the first request (mpv: once loaded
 # One stall (answering nothing) on each of the first requests.
 stalls = [float(t) for t in opts.get("stand-in-stall", "").split(",") if t]
 LAG = float(opts.get("stand-in-lag", 0))
+# stand-in-picture=SECONDS: like mpv with a song's cover picture, the
+# position is 0 for that long while nothing plays (the picture shows), then
+# a playback-restart event says the sound has started.
+PICTURE = float(opts.get("stand-in-picture", 0))
+restart_sent = False
 no_pos = int(opts.get("stand-in-no-pos", 0))   # position requests answered "unavailable"
 answer_first = int(opts.get("stand-in-stall-after", 0))   # requests answered before them
 # Each of those answered requests (with no stand-in-stall-after, every one)
@@ -217,7 +232,7 @@ def position():
     now = paused_at if paused_at is not None else time.monotonic()
     if held_at is not None:
         now = min(now, held_at)
-    return max(0.0, now - started - paused_for)
+    return max(0.0, now - started - paused_for - PICTURE)
 
 
 def send(data):
@@ -347,6 +362,9 @@ while True:
         if held_at is not None:
             paused_for += time.monotonic() - held_at
             held_at = None
+    if PICTURE and not restart_sent and started is not None and time.monotonic() - started >= PICTURE:
+        restart_sent = True
+        send(json.dumps({"event": "playback-restart"}).encode() + b"\n")
     send(json.dumps(reply).encode() + b"\n")
 '''
 
@@ -428,6 +446,7 @@ def main():
                                                          "stand-in-answer-delay=0.1", "stand-in-no-reply",
                                                          "stand-in-stop=0.05"], 30.0),
                  "lag-short-stall": (["stand-in-lag=0.5", "stand-in-stall=2"], 30.0),
+                 "picture-plays": (["stand-in-picture=0.4"], 30.0),
                  "slow-open-lag": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-lag=0.5"], 30.0),
                  "slow-open-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-stop=0.05"], 30.0),
                  "slow-open-slow-answers-stop": (["stand-in-no-pos=1", "stand-in-stall=3", "stand-in-answer-delay=0.1",
@@ -463,6 +482,7 @@ def main():
         # that stop at 0.4 s after a stall: their margin is the same, and with
         # 24 watches in the batch the first of them passed 2 times in 120
         # (playing time 0.76 and 1.1).
+        res["picture-stop"] = play("picture-stop", ["stand-in-picture=0.4", "stand-in-stop=0.4"])
         res["stop"] = play("stop", ["stand-in-stop=0.4"])
         res["slow-first-answer-stop"] = play("slow-first-answer-stop", ["stand-in-stall=1", "stand-in-stop=0.4"])
         res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
@@ -533,6 +553,17 @@ def main():
         expect("a player whose position lags 0.5 s, and that answers nothing for 2 s once, "
                "then plays the whole file, passes",
                r["passed"] and r["played"] < 0.75, show(r))
+
+        r = res["picture-plays"]
+        expect("a player that shows a song's cover picture at position 0 for 0.4 s, says the sound has "
+               "started (playback-restart), then plays the whole file, passes",
+               r["passed"] and r.get("started_after_first_position", 0) >= 0.3, show(r))
+
+        r = res["picture-stop"]
+        expect("... but one that then stops 0.4 s into the file fails: the playing time starts when "
+               "the sound starts, not at the picture's position 0",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("started_after_first_position", 0) >= 0.3, show(r))
 
         r = res["slow-open-lag"]
         expect("a player that answers nothing for 3 s before any position, then plays the whole "
