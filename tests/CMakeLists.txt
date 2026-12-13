@@ -657,9 +657,10 @@ if(VP_UI_TESTS)
     # has it when Qt hears it (its fourth case). And the frame that comes
     # back late, where the one remembered is another: heard while the Fit
     # waits, it ends the wait there and then; heard only after the Fit, the
-    # check after the Fit fits once more with it
+    # check after the Fit fits once more with it, also for a frame
+    # remembered narrower than openbox's, and by the Fit button
     # (fitUsesTheFrameItGetsBackWhenItComes). About 3 s, 9 s, 4 s, 3 s and
-    # 3 s, beside the others. Only on a display of its own, whose size it
+    # 9 s, beside the others. Only on a display of its own, whose size it
     # sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
