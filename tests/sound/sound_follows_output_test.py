@@ -111,7 +111,7 @@ LAST_HOLD_S = 2.5
 # further on after it, which read as fast as 2.0 when the fit ran across
 # the breaks, and hid a slow player in the same hold. Fitted between
 # them, holds beside four busy loops with nothing wrong, or with the
-# test's cores taken for 0.5-2.0 s, read 0.985-1.019
+# test's cores taken for 0.5-2.0 s, read 0.984-1.019
 # (docs/sound-output.md).
 PACE_MIN = 0.95
 PACE_MAX = 1.05
@@ -121,8 +121,8 @@ PACE_MAX = 1.05
 # a player that turns slow late in a hold reads too near 1.0 over the
 # whole of it. Shorter stretches are too uneven to judge by: mpv's
 # time-stretching (which keeps the pitch at 0.9x) makes the pitch jitter,
-# so a 0.9x player's 1.0 s stretches read 0.78-0.97, its 1.5 s ones
-# 0.89-0.92. A hold goes on past its HOLD_S (a starved machine's breaks
+# so a 0.9x player's 0.75 s stretches read 0.78-0.97, its 1.5 s ones
+# 0.88-0.92. A hold goes on past its HOLD_S (a starved machine's breaks
 # leave less steady sound in it) till its sound has such a stretch, for at
 # most PACE_WAIT_S more.
 PACE_STRETCH_S = 1.5
