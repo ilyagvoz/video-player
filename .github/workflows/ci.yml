@@ -155,15 +155,33 @@ jobs:
       # the job's 4-minute cap. Without it the tests' own limits (ctest's
       # TIMEOUT, up to 300 s, and Qt's QTEST_FUNCTION_TIMEOUT, up to 240 s)
       # are longer than the job, and the cap would end it with no word on
-      # which test hung. A normal run's tests end 3 min 1 s-3 min 17 s after
-      # the job began (13 December 2026). The clock starts after GitHub's
-      # "Set up job" (1-2 s, longer when it downloads actions), so the stop
-      # keeps 20 s of the cap for that and for the steps after the tests: a
-      # planted hang with 10 s more (3 min 50 s) ended the job at 3 min 55 s.
+      # which test hung. The clock starts after GitHub's "Set up job" (1-4 s,
+      # once 25 s), so the stop keeps 20 s of the cap for that and for the
+      # steps after the tests: a planted hang with 10 s more (3 min 50 s)
+      # ended the job at 3 min 55 s.
+      #
+      # A normal run's tests must end well before that stop. The step says
+      # how long before ("room"), and warns under 40 s. On 120 runs of 11-13
+      # December 2026 they ended 2 min 4 s-3 min 32 s after the job began,
+      # 8 s before the stop at the latest: the build (8-62 s, by how many
+      # files the compiler cache had) and the tests (100-159 s) both keep the
+      # 4 cores busy, and some runners are about a third slower. Two things
+      # keep the tests short:
+      # - every test of 2 s or more has its CI time as its COST
+      #   (vp_test_seconds in tests/CMakeLists.txt), so the long ones start
+      #   first. A test with none started after all the others, at the end of
+      #   the busy part, and the timing tests waited for it (tst_no_opengl:
+      #   up to 14 s). The step "Long tests started late" names any such test.
+      # - one shader cache for all the tests (MESA_SHADER_CACHE_DIR). The
+      #   sharded and scaled window tests each have a home of their own, so
+      #   each compiled Mesa's shaders for the software OpenGL again, a few
+      #   seconds of CPU each.
+      # Together, on 4 cores here, the tests went from 148-150 s to 125 s.
       - name: Test
         env:
           VP_REQUIRE_PIXELS: '1'
           VP_BIG_FOLDER_REPORT: '1'
+          MESA_SHADER_CACHE_DIR: ${{ runner.temp }}/mesa-shader-cache
         run: |
           stop_at=$((VP_JOB_START + 220))
           if [ "$(date +%s)" -ge "$stop_at" ]; then
@@ -176,10 +194,28 @@ jobs:
           ctest --test-dir build --output-on-failure -j 16 --stop-time "$stop" || rc=$?
           # ctest stops the tests up to a second before the stop it was
           # given (seen on GitHub), so "at the stop" is within 5 s of it.
-          if [ "$rc" -ne 0 ] && [ "$(date +%s)" -ge "$((stop_at - 5))" ]; then
+          now=$(date +%s)
+          if [ "$rc" -ne 0 ] && [ "$now" -ge "$((stop_at - 5))" ]; then
             echo "::error::Tests stopped at the job's time limit: the tests marked Timeout above were still running (a test that hung, or a very slow run). Tests not started by then did not run."
+          else
+            room=$((stop_at - now))
+            echo "Tests ended $((now - VP_JOB_START)) s after the job began: room $room s before the stop."
+            if [ "$room" -lt 40 ]; then
+              echo "::warning::Tests ended only $room s before the job's stop for hung tests: a slow test, or a test that started late (next step), leaves a normal run little room."
+            fi
           fi
           exit "$rc"
+
+      # A test of 5 s or more with no COST in tests/CMakeLists.txt: ctest
+      # started it after every other, so the run waited for it (above).
+      # Warns, never fails; under a second.
+      - name: Long tests started late
+        if: always()
+        run: |
+          [ -f build/Testing/Temporary/CTestCostData.txt ] || exit 0
+          ctest --test-dir build --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
+          python3 -I tests/tools/late_starts.py "$RUNNER_TEMP/tests.json" \
+            build/Testing/Temporary/CTestCostData.txt || true
 
       # How close the big-folder and slow-drive cases came to their bars
       # (the window's longest stop, what it was made of), passed or not:

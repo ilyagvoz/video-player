@@ -20,7 +20,11 @@ a desktop), so each workflow keeps a clock from the job's first step:
 - `ci.yml` runs ctest with `--stop-time` 3 min 40 s after the job began.
   ctest then stops every test still running, prints each one's output as
   `***Timeout`, and the step says the tests stopped at the job's time limit.
-  A normal run's tests end 3 min 1 s-3 min 17 s after the job began.
+  A normal run's tests must end well before that stop: the step prints how
+  long before ("room"), and warns under 40 s. On 120 runs of 11-13
+  December 2026 they ended 2 min 4 s-3 min 32 s after the job began, the
+  latest 8 s before the stop; the start order and the shared shader cache
+  below were then put in to give a normal run more room.
 - `formats.yml` gives `play_lanes.py` `--stop-at` 3 min 40 s after the job
   began. Lanes still playing then are stopped (with their app and display)
   and named, with the clip each was playing. Each clip has
@@ -121,10 +125,21 @@ How the time is kept down, all inside the one job:
   app's exit against 1 s or 3 s, run last of all, together, after those:
   beside the busy tests every program waits its turn for a core, and the
   app's exit took up to 1.8 s there with nothing slow in the app. The
-  longest tests start first: each has a `COST`, its median time on CI on
-  11 December (`vp_test_seconds` in `tests/CMakeLists.txt`, a sharded
-  program's total split among its shares), so ctest starts them longest
-  first whatever its own record of earlier runs says. Light tests that
+  longest tests start first: every test of 2 s or more has a `COST`, its
+  median time on CI on 13 December (`vp_test_seconds` in
+  `tests/CMakeLists.txt`, a sharded program's total split among its
+  shares), so ctest starts them longest first whatever its own record of
+  earlier runs says. A test with no `COST` starts after all of those, at the
+  end of the busy part, and the timing tests wait for it: `tst_no_opengl`,
+  new and without one, held them back by up to 14 s that way. The step
+  **Long tests started late** names a test of 5 s or more that has none
+  (`tests/tools/late_starts.py`); add it to `vp_test_seconds` with its CI
+  time. The tests share one shader cache (`MESA_SHADER_CACHE_DIR`): the
+  sharded and display-scaled window tests each get a home folder of their
+  own, and each compiled the software OpenGL's shaders again, a few seconds
+  of CPU each. With both, the tests took 125 s on 4 cores here, against
+  148-150 s before (the build and the tests keep CI's 4 cores busy, so
+  CPU saved is time saved). Light tests that
   disturb no timing (`vp_light_tests`: scripts, headless checks,
   `tst_player`) start with the busy ones but don't hold back the quiet
   tests at the end. One after another the tests take ~130 s; side by side
