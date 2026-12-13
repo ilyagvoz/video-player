@@ -7,6 +7,7 @@
 //
 // No display needed: the window is never drawn into (offscreen).
 
+#include "HoldMpv.h"
 #include "OwnSettings.h"
 #include "player/VideoProbe.h"
 #include "sizing/WindowSizing.h"
@@ -125,26 +126,38 @@ private slots:
 
     // A tall video picked in a wide window that is already open: the window
     // is fitted to it as it is asked for, from its header, before its first
-    // picture. (No picture here: the window's video can't be shown
-    // offscreen, so the automatic Fit, which waits for one, never comes.)
+    // picture. mpv is held before it starts the file, so no picture comes,
+    // and with it no automatic Fit (which waits for one), and no error that
+    // moves the list on: only the fit ahead can make the window tall. (A
+    // file that isn't there stood in for it before: on a busy computer its
+    // error could come first, and the list moved on without the fit.)
     void fitsAheadWhenOpen()
     {
-        videoprobe::setForTest([](const QString &path) {
-            return path.endsWith(QLatin1String("tall.mp4")) ? QSize(720, 1280) : QSize(1280, 720);
-        });
+        const QString tall = data("color_640x360_rotated90.mkv");   // shown 360x640, read on every system
         MainWindow window;
         window.useAppDefaults();
         window.setAutoFit(true);
-        window.showForFile(data("wide.mp4"));
+        window.showForFile(data("color_640x360.mkv"));
         QVERIFY(window.width() > window.height());
-        window.player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-        window.openFiles({data("chirp_30s.mp4")});   // anything, as the tall one stands in for it
-        QTest::qWait(50);
-        // As a pick in the list: the file is the tall one, by its name.
-        window.playlist()->insert(0, {data("tall.mp4")});
+        MpvPlayer *player = window.player();
+        player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        const QString first = data("chirp_30s.mp4");
+        window.openFiles({first});
+        // Playing, so that the hold below is for the next file, not this one.
+        QTRY_VERIFY(holdmpv::sameFile(player->getMpvProperty(QStringLiteral("path")).toString(), first)
+                    && player->getMpvProperty(QStringLiteral("time-pos")).isValid());
+        const QSize before = window.size();
+        QVERIFY(before.width() > before.height());
+        holdmpv::BeforeNextFile hold(*player);
+        // As a pick in the list.
+        window.playlist()->insert(0, {tall});
         window.playRow(0);
+        QVERIFY(hold.reached());   // mpv waits before the file: no picture, no error
         QTRY_VERIFY2(window.height() > window.width(),
                      qPrintable(QStringLiteral("%1x%2").arg(window.width()).arg(window.height())));
+        // Still the file asked for, and still before its first picture.
+        QCOMPARE(window.playlist()->current(), tall);
+        QVERIFY(!player->isVideoSizeSettled());
     }
 
     // With the automatic Fit off, or no size known, it opens as it was.

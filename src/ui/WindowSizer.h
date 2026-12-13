@@ -106,11 +106,13 @@ public:
     /// border on a maximised window). openbox gives it back together with
     /// the window's normal geometry, right after reporting the state, or up
     /// to about 0.1 s later when the computer is busy (0.12 s seen under
-    /// Xvfb while a 4K video started). Past this, the Fit uses the frame the
-    /// window had when it was last normal, which is the one the window
-    /// manager gives back. Short, so a Fit never waits long, and well before
-    /// the check after a monitor change (kScreenSettleMs) and the check after
-    /// a Fit (kVerifyDelayMs).
+    /// Xvfb while a 4K video started). Past this, and once the player has
+    /// heard what the window system sent meanwhile (the player itself may
+    /// have been held up through the wait, and the frame be in already),
+    /// the Fit uses the frame the window had when it was last normal, which
+    /// is the one the window manager gives back. Short, so a Fit never
+    /// waits long, and well before the check after a monitor change
+    /// (kScreenSettleMs) and the check after a Fit (kVerifyDelayMs).
     static constexpr int kFrameWaitMs = 200;
 
     /// Rule 3, before the window is first shown: sets its geometry to the
@@ -155,7 +157,7 @@ public:
     bool fitPending() const { return m_fitPending; }
     /// True while a Fit after leaving full screen or maximised waits for the
     /// window manager to give the window a normal window's frame.
-    bool fitWaitsForFrame() const { return m_frameTimer.isActive(); }
+    bool fitWaitsForFrame() const { return m_frameTimer.isActive() || m_frameWaitEnding; }
 
     /// Fit each video by itself as it starts (not an audio file's cover art).
     /// - A window that already has the fitted size stays where it is.
@@ -226,6 +228,10 @@ public:
 signals:
     /// A Fit was applied: the window now has lastFit().geometry.
     void fitted();
+    /// A Fit after leaving full screen or maximised has started to wait for
+    /// the window manager to give the window a normal window's frame
+    /// (kFrameWaitMs): tests hook it, rather than poll fitWaitsForFrame().
+    void waitingForFrame();
     /// The check after a Fit (kSettleCheckMs) has run, whatever it found.
     /// Its timer may fire late on a busy computer (half a second and more
     /// seen beside a second test suite on 2 processors): tests wait for this
@@ -286,6 +292,9 @@ private:
     QMargins m_frameOfStateLeft;
     bool m_frameOfStateLeftValid = false;
     bool m_frameWaitOver = false;   // the Fit's wait for the frame ran out
+    // The wait ran out; the window system's news that came meanwhile is
+    // heard before the Fit goes ahead without the frame (m_frameTimer).
+    bool m_frameWaitEnding = false;
     mutable QMargins m_hidden;  // their invisible part, last measured (Windows)
     // The part that shows, in physical pixels, measured with m_hidden at
     // m_shownPixelsRatio (0: never measured).
