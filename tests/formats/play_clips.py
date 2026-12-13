@@ -147,6 +147,24 @@ TAIL_SLACK = 0.6
 # none. The self-test's position that lags 0.5 s (standing at 0 for its
 # first 0.5 s) needs most of it.
 HOLD_ALLOWANCE = 0.35
+# An audio-only file that fails "ended too soon" only because this script
+# was held up across the start of its sound (see playback_start: the hold
+# counts as playing only as far as a position read after it shows), and
+# that would pass were that start as early as it can have been, is played
+# again, up to this many times: the verdict is the last play's. A player
+# that stops early fails each play: with the watch held 0.5 s right after
+# the first position every time, a player stopped at 0.4 s of a 1 s song
+# with its cover failed all of them. Only such a failure is played again,
+# and only when the hold is longer than one round of requests and covers
+# what it missed by: a player that fails for anything else (no sound
+# decoder, a stall, an end it didn't play) fails at once, also if the
+# check was held up (a replay after any hold let a player that sometimes
+# plays without sound pass). On 2 cores with four CPU hogs and six lanes,
+# with the watch held that way, 6 plays of WavPack, 8-bit 8 kHz WAV and
+# A-law WAV in 1404 of all audio samples failed so without this: mpv plays
+# out such a short file answering nothing, so no position after the hold
+# shows its sound.
+START_REPLAYS = 3
 
 
 class MpvIpc:
@@ -162,10 +180,17 @@ class MpvIpc:
         self.path = path
         self.alive = alive    # the app still runs (None: assume it does)
         self.buf = b""
+        # Where each read's bytes end in `buf`, and the earliest they can
+        # have come: when the read before it returned (what had come by
+        # then, it would have taken). See _line.
+        self.marks = []
+        self.last_read = time.monotonic()   # when the last read returned
         self.next_id = 1
         self.events = []
         self.closed = False   # the app's end of the connection is gone
-        self.restarted = None # when mpv's first playback-restart event was read
+        self.restarted = None # the earliest mpv's first playback-restart event can have come
+        self.restart_read = None   # and when the read that brought it returned: the latest
+        self.props = {}       # each observed property's last value, while it had one (observe_property)
         # The highest time-pos mpv sent of itself (observe_property, see
         # play_one): every change, also while this script was held up.
         self.top_pos = None
@@ -235,6 +260,28 @@ class MpvIpc:
             raise IpcError("connection closed")
         return data
 
+    def _fill(self, wait=True):
+        """Read what the app sent next into `buf`, noting when it can have
+        come, at the earliest (see _line)."""
+        earliest = self.last_read
+        data = self._recv(wait)
+        self.last_read = time.monotonic()
+        self.buf += data
+        self.marks.append((len(self.buf), earliest))
+
+    def _line(self):
+        """The first line in `buf`, taken out, and the earliest it can have
+        come: when the read before the one that brought its first bytes
+        returned. Lines are read only inside a request, and wait in the
+        socket, or in `buf` after a reply, until then: had this script been
+        held up (a busy machine), the time a line was taken says nothing of
+        when it came."""
+        line, self.buf = self.buf.split(b"\n", 1)
+        used = len(line) + 1
+        earliest = self.marks[0][1] if self.marks else self.last_read
+        self.marks = [(end - used, e) for end, e in self.marks if end > used]
+        return line, earliest
+
     def take_rest(self):
         """Once the app has closed the connection: keep the events it had
         already sent. They can sit unread in two places: after a reply in
@@ -248,7 +295,7 @@ class MpvIpc:
                 if self.sock:
                     self.sock.settimeout(1.0)
                 for _ in range(64):
-                    self.buf += self._recv(wait=False)
+                    self._fill(wait=False)
             except (IpcError, OSError):
                 pass
         for line in self.buf.split(b"\n"):
@@ -259,11 +306,16 @@ class MpvIpc:
             if isinstance(msg, dict) and "event" in msg:
                 self._event(msg)
         self.buf = b""
+        self.marks = []
 
     def _event(self, msg):
-        if msg["event"] == "property-change" and msg.get("name") == "time-pos" \
-                and isinstance(msg.get("data"), (int, float)):
-            self.top_pos = max(self.top_pos or 0.0, float(msg["data"]))
+        if msg["event"] == "property-change":
+            # mpv says that an observed property has no value any more at
+            # the end of the file: keep the last one it had.
+            if msg.get("data") is not None:
+                self.props[msg.get("name")] = msg["data"]
+            if msg.get("name") == "time-pos" and isinstance(msg.get("data"), (int, float)):
+                self.top_pos = max(self.top_pos or 0.0, float(msg["data"]))
         self.events.append(msg)
 
     def _waited(self, seconds, answered=True):
@@ -296,14 +348,15 @@ class MpvIpc:
             self._send((json.dumps({"command": list(args), "request_id": rid}) + "\n").encode())
             while True:
                 while b"\n" not in self.buf:
-                    self.buf += self._recv()
-                line, self.buf = self.buf.split(b"\n", 1)
+                    self._fill()
+                line, came = self._line()
                 if not line.strip():
                     continue
                 msg = json.loads(line)
                 if "event" in msg:
                     if msg["event"] == "playback-restart" and self.restarted is None:
-                        self.restarted = time.monotonic()   # see playback_start
+                        self.restarted = came   # see playback_start
+                        self.restart_read = self.last_read
                     self._event(msg)
                     continue
                 if msg.get("request_id") == rid:
@@ -443,11 +496,12 @@ def ipc_path_for(name):
     return os.path.join(tmp, f"vpf-{os.getpid()}-{next(_IPC_NUMBERS)}.sock")
 
 
-def playback_start(first_pos, positions, restarted):
+def playback_start(first_pos, positions, restarted, restart_read=None):
     """Where the playing time of an audio-only file starts: (when, the
     position then). At the first position seen (`first_pos`), or, if mpv's
-    first playback-restart event (its "playback has started") was read
-    later (`restarted`), there, at the position last read by then.
+    first playback-restart event (its "playback has started") came later,
+    there: some time between the earliest it can have come (`restarted`)
+    and when the read that brought it returned (`restart_read`).
 
     A song with its album cover inside has a video track, the picture: mpv
     gives the position 0 as soon as it shows the picture, and starts the
@@ -461,10 +515,32 @@ def playback_start(first_pos, positions, restarted):
     requests), so the playing time stays as it was there. With no
     playback-restart read while the app ran, as from a stand-in, the start
     stays at the first position.
+
+    The event is read only inside a request: it waits in the socket until
+    then, while the sound plays, and nothing says when it came. Read on
+    time, that is within one round of requests; held up across it, as this
+    script is on a busy machine, anywhere in that hold. With the watch held
+    0.5 s right after the first position: timed by its read, the sound
+    played meanwhile didn't count, and 8 plays in 54 of six real audio
+    samples failed "ended too soon"; timed by the earliest it can have
+    come (MpvIpc._line), the hold counted as playing, and a player stopped
+    at 0.4 s of a 1 s song with its cover passed 16 times in 54 (0.45 s:
+    28), most of them having ended within the hold. So the start counts
+    only what was seen: the playing time (from `since` at position `at`)
+    gets at - since, the most that the latest, or any position p read
+    after it at t, shows (p - t: the position moves on no faster than real
+    time, so the sound started no later than that), and never more than
+    the earliest gives. A song that plays on after the hold shows it by
+    its position; one that ended within it shows nothing, and its hold
+    counts as no playing. The position there is the last one read by the
+    earliest.
     """
     if restarted is None or restarted <= first_pos[0]:
         return first_pos
-    return restarted, max((p for t, p in positions if t <= restarted), default=first_pos[1])
+    at = max((p for t, p in positions if t <= restarted), default=first_pos[1])
+    latest = restarted if restart_read is None else max(restarted, restart_read)
+    shown = max([at - latest] + [p - t for t, p in positions if t >= latest])
+    return at - min(at - restarted, shown), at
 
 
 def frozen_time(ipc, positions, since, at):
@@ -580,6 +656,21 @@ def tail_problem(r):
             "doesn't show how much played")
 
 
+def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
+    """play_one, played again while it fails only for a start of its sound
+    that this script was held up across (see START_REPLAYS)."""
+    plays = 0
+    while True:
+        r = play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played)
+        plays += 1
+        if plays > START_REPLAYS or r["passed"] or not r.get("start_unknown") or len(r["problems"]) != 1:
+            break
+    r["plays"] = plays
+    if plays > 1 and not r["passed"]:
+        r["problems"][-1] += f" (played {plays} times, held up so each time)"
+    return r
+
+
 def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     name = clip["name"]
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
@@ -656,7 +747,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 # for only about 0.15 s, and a round of requests held up
                 # 0.3 s after 0.74 saw nothing later (on CI, 13 December
                 # 2026). A player that stops early sends no later position.
-                ipc.command("observe_property", 1, "time-pos")
+                ipc.command("observe_property", 3, "time-pos")
+            if want_audio:
+                # mpv says so itself (property-change events) as soon as its
+                # sound decoder runs, also when no request of this script's
+                # gets there in time: see where decoder_audio is read.
+                for n, prop in enumerate(("audio-params", "audio-codec-name"), 1):
+                    ipc.command("observe_property", n, prop)
             while True:
                 asked = time.monotonic()
                 if first_pos is None:
@@ -790,6 +887,16 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 r["unanswered"] = round(ipc.unanswered, 2)
                 r["long_waits"] = ipc.long_waits[-20:]
                 ipc.take_rest()
+                if want_audio and not r["decoder_audio"] and ipc.props.get("audio-params"):
+                    # Asked for only after the first position, the decoder
+                    # can be missed: if this script was held up just then
+                    # (a busy machine), mpv may have queued the rest of a
+                    # short file by the time it asks, and plays it out
+                    # answering nothing, then says the file is gone. With
+                    # the watch held 0.5 s right after the first position,
+                    # WavPack, 8-bit 8 kHz WAV and A-law WAV files failed
+                    # "no audio was decoded" every time, played to the end.
+                    r["decoder_audio"] = ipc.props.get("audio-codec-name") or "(unnamed)"
                 if want_video and ipc.top_pos is not None and ipc.top_pos > r["played"]:
                     r["played_polled"] = r["played"]   # as read by request
                     r["played"] = ipc.top_pos
@@ -816,9 +923,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     if first_pos and ipc is not None and not want_video:
         # Audio only: no playing time before mpv says that playback has
         # started (a song's cover picture shows first; see playback_start).
-        restart = playback_start(first_pos, positions, ipc.restarted)
+        restart = playback_start(first_pos, positions, ipc.restarted, ipc.restart_read)
+        if ipc.restarted is not None and ipc.restart_read is not None:
+            r["restart_window"] = round(ipc.restart_read - ipc.restarted, 2)
         if restart != first_pos:
             r["started_after_first_position"] = round(restart[0] - first_pos[0], 2)
+            # Held up across it: how much earlier the sound can have started.
+            r["start_unseen"] = round(restart[0] - max(first_pos[0], ipc.restarted), 2)
             first_pos = restart
     if ended_at is not None:
         # The most of the clip that can have played: playback runs in real
@@ -936,6 +1047,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             f"of playing, for {clip['duration']:.1f} s of the clip (seen up to {r['played']:.2f} s"
             + (f"; its player stood still for {max(r['frozen'], r.get('held', 0.0)):.2f} s more"
                if r.get("frozen") or r.get("held") else "") + ")")
+        unseen = r.get("start_unseen", 0.0)
+        if unseen > ANSWER_FLOOR and r["playing_time"] + unseen >= limit:
+            # See START_REPLAYS.
+            r["start_unknown"] = True
+            r["problems"][-1] += (f"; this check was held up across the start of its sound, "
+                                  f"which can have come up to {unseen:.2f} s earlier")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
     if clip.get("cut_short"):
@@ -1059,6 +1176,9 @@ def add_warnings(r):
         r["warnings"].append(f"slow: took {r['seconds']:.0f} s for a {r['duration']:.0f} s clip")
     if r["passed"] and r.get("quit_seconds", 0) > SLOW_QUIT:
         r["warnings"].append(f"slow to quit: {r['quit_seconds']:.0f} s after the file ended")
+    if r["passed"] and r.get("plays", 1) > 1:
+        r["warnings"].append(f"passed on play {r['plays']}: before, this check was held up across "
+                             "the start of its sound, and it fell short without that time")
     if r.get("slowest_answer", 0) > SLOW_ANSWER:
         r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
                              "to answer one request (busy, as when it sets up a decoder)")
@@ -1150,7 +1270,7 @@ def main():
     for clip in manifest["clips"] + manifest.get("controls", []):
         if only and clip["name"] not in only:
             continue
-        r = play_one(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
+        r = play_clip(args.app, clip, args.clips, args.out, args.mpv_option, args.timeout, args.min_played)
         add_warnings(r)
         results.append(r)
         if clip.get("control"):

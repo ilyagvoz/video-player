@@ -56,7 +56,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      event, its "playback has started": a song with its album cover inside
      shows position 0 with the picture, and its sound starts up to 0.23 s
      later on a busy machine, so a player that stopped at 0.4 s of a 1 s
-     song with its cover passed 22 times in 54 with that time counted).
+     song with its cover passed 22 times in 54 with that time counted;
+     the check reads the event late if a busy machine holds it up, while
+     the sound plays on, so a hold counts as playing only as far as the
+     position read after it shows; a file that fails only for that, and
+     would pass were its sound's start as early as it can have been, is
+     played again, up to 3 times).
      A later answer slower than 0.1 s is taken
      out of the playing time too, as far as the next position seen doesn't
      show that the file moved on across it: a player that answered once,
@@ -112,7 +117,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
      hogs and six lanes, the most any audio file was stuck was 0.89 s, TTA;
      mpv's position can lag what it played by a whole block, 1 s on TTA,
      so it can't bound the time instead);
-   - an audio decoder ran (when the file has sound);
+   - an audio decoder ran (when the file has sound): read when the file
+     plays, or, if that read came too late (a short file mpv has queued
+     whole by then, on a busy machine), from what mpv itself said as the
+     decoder started;
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
      framebuffer, the pixels the user sees. The picture inside the black
