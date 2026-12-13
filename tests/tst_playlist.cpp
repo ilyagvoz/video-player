@@ -2,6 +2,7 @@
 #include "Skip.h"
 
 #include "player/CloudFiles.h"
+#include "player/WindowsPaths.h"
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -12,6 +13,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
+#include <QHash>
 #include <QPersistentModelIndex>
 #include <QLocale>
 #include <QMimeData>
@@ -32,6 +34,9 @@
 
 #ifdef Q_OS_LINUX
 #include <ctime>
+#endif
+#ifdef Q_OS_WIN
+#include <windows.h>
 #endif
 
 namespace {
@@ -2077,6 +2082,134 @@ private slots:
         QCOMPARE(media::videosBeside(videos.first()), videos);
         const QString inCloud = dir.absoluteFilePath("MOV004.MOD");
         QCOMPARE(media::videosBeside(inCloud), QStringList{inCloud});
+    }
+
+    // Windows' side of the cloud check (cloudfiles::windows), with a
+    // stand-in for Windows, so it runs on every system: a file in OneDrive
+    // that is "online-only" counts as in the cloud by its attributes alone,
+    // so the folder reader never reads it (camcorderModBringsItsFolder()),
+    // and Windows never downloads it unasked.
+    void windowsCloudOnlyFiles()
+    {
+        using namespace cloudfiles::windows;
+        // Attributes as OneDrive's files are reported with (PowerShell's
+        // [int](Get-Item f).Attributes on Windows 10 and 11; not seen on a
+        // real PC from here): online-only, here, and "always keep on this
+        // device".
+        constexpr quint32 onlineOnly = 0x501620;   // 5248544: archive, sparse, reparse point, offline,
+                                                    // unpinned, recall on data access
+        constexpr quint32 hereSynced = 0x620;       // 1568: archive, sparse, reparse point
+        constexpr quint32 alwaysKept = 0x80620;     // 525856: the same, pinned
+        constexpr quint32 archive = 0x20, normal = 0x80;
+        QVERIFY(attributesSayCloudOnly(onlineOnly));
+        QVERIFY(attributesSayCloudOnly(kAttributeRecallOnDataAccess | archive));
+        QVERIFY(attributesSayCloudOnly(kAttributeRecallOnOpen | archive));
+        // Offline alone (Windows 8.1's OneDrive, tape storage): nothing would
+        // tell when it is here, so it is read as before.
+        QVERIFY(!attributesSayCloudOnly(0x1000 | archive));
+        QVERIFY(!attributesSayCloudOnly(hereSynced));
+        QVERIFY(!attributesSayCloudOnly(alwaysKept));
+        QVERIFY(!attributesSayCloudOnly(archive));
+        QVERIFY(!attributesSayCloudOnly(normal));
+        // A OneDrive folder whose list isn't here yet: listing it is fine.
+        QVERIFY(!attributesSayCloudOnly(kAttributeDirectory | kAttributeRecallOnOpen));
+
+        // isCloudOnly() asks Windows by the name CreateFileW takes, and
+        // never about a network path or a link.
+        static QHash<QString, quint32> disk;
+        static QStringList asked;
+        disk.clear();
+        asked.clear();
+        const AttributesQuery ask = [](const QString &name) -> std::optional<quint32> {
+            asked.append(name);
+            const auto it = disk.constFind(name);
+            return it == disk.constEnd() ? std::nullopt : std::optional<quint32>(*it);
+        };
+        disk.insert(QStringLiteral("C:\\Users\\me\\OneDrive\\Videos\\MOV004.MOD"), onlineOnly);
+        disk.insert(QStringLiteral("C:\\Users\\me\\OneDrive\\Videos\\MOV001.MOD"), hereSynced);
+        disk.insert(QStringLiteral("C:\\Users\\me\\OneDrive\\Videos"), kAttributeDirectory | kAttributeRecallOnOpen);
+        disk.insert(QStringLiteral("\\\\?\\D:\\clips\\long.mp4"), kAttributeRecallOnDataAccess);
+        QVERIFY(isCloudOnly(QStringLiteral("C:/Users/me/OneDrive/Videos/MOV004.MOD"), ask));
+        QCOMPARE(asked, QStringList{QStringLiteral("C:\\Users\\me\\OneDrive\\Videos\\MOV004.MOD")});
+        QVERIFY(isCloudOnly(QStringLiteral("C:\\Users\\me\\OneDrive\\Videos\\MOV004.MOD"), ask));
+        QVERIFY(!isCloudOnly(QStringLiteral("C:/Users/me/OneDrive/Videos/MOV001.MOD"), ask));
+        QVERIFY(!isCloudOnly(QStringLiteral("C:/Users/me/OneDrive/Videos"), ask));
+        QVERIFY(!isCloudOnly(QStringLiteral("C:/Users/me/OneDrive/Videos/gone.mp4"), ask));
+        QVERIFY(isCloudOnly(QStringLiteral("\\\\?\\D:\\clips\\long.mp4"), ask));
+        asked.clear();
+        for (const char *network : {"//server/share/MOV004.MOD", "\\\\server\\share\\MOV004.MOD",
+                                "\\\\?\\UNC\\server\\share\\MOV004.MOD", "https://example.com/MOV004.MOD", ""})
+            QVERIFY2(!isCloudOnly(QLatin1String(network), ask), network);
+        QCOMPARE(asked, QStringList());
+        // A long path is asked by its long-path form, which Windows takes
+        // however long it is.
+        const QString deep = QStringLiteral("C:/Users/me/OneDrive/") + QString(120, QLatin1Char('a'))
+                             + QLatin1Char('/') + QString(120, QLatin1Char('b')) + QStringLiteral("/MOV009.MOD");
+        QString deepNative = QStringLiteral("\\\\?\\") + deep;
+        deepNative.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        disk.insert(deepNative, onlineOnly);
+        QVERIFY(isCloudOnly(deep, ask));
+        QCOMPARE(asked, QStringList{deepNative});
+
+        // The service named while it downloads.
+        const QStringList folders = {QStringLiteral("C:\\Users\\me\\OneDrive"),
+                                     QStringLiteral("C:/Users/me/OneDrive - Contoso/")};
+        const QString oneDrive = QStringLiteral("OneDrive");
+        QCOMPARE(serviceName(QStringLiteral("C:/Users/me/OneDrive/Videos/a.mp4"), folders), oneDrive);
+        QCOMPARE(serviceName(QStringLiteral("c:\\users\\ME\\onedrive\\a.mp4"), folders), oneDrive);
+        QCOMPARE(serviceName(QStringLiteral("C:/Users/me/OneDrive - Contoso/a.mp4"), folders), oneDrive);
+        QCOMPARE(serviceName(QStringLiteral("C:/Users/me/OneDriveOld/a.mp4"), folders), QString());
+        QCOMPARE(serviceName(QStringLiteral("C:/Users/me/OneDrive"), folders), QString());
+        QCOMPARE(serviceName(QStringLiteral("D:/Videos/a.mp4"), folders), QString());
+        QCOMPARE(serviceName(QStringLiteral("C:/Users/me/OneDrive/a.mp4"), QStringList()), QString());
+
+#ifdef Q_OS_WIN
+        // On Windows, the real question: a file's own attributes, asked by
+        // the long-path form of a path too long for plain names. (Windows
+        // sets the recall attributes itself: no test can make a file
+        // online-only.) A file that is here counts as here, and the folder
+        // reader reads it.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString folder = tmp.path() + QLatin1Char('/') + QString(120, QLatin1Char('a')) + QLatin1Char('/')
+                               + QString(120, QLatin1Char('b'));
+        QVERIFY(QDir().mkpath(folder));
+        const QString file = folder + QStringLiteral("/MOV001.MOD"), other = folder + QStringLiteral("/MOV002.MOD");
+        for (const QString &one : {file, other}) {
+            QFile f(one);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray::fromRawData("\x00\x00\x01\xBA\x44\x00\x04\x00", 8));
+        }
+        QString native = file;
+        native.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        native = windowspaths::longPathForm(native);
+        QVERIFY(native.startsWith(QLatin1String("\\\\?\\")));
+        const std::wstring name = native.toStdWString();
+        // Read-only: kept by Wine too, which drops most attributes.
+        QVERIFY(SetFileAttributesW(name.c_str(), FILE_ATTRIBUTE_READONLY));
+        const auto writable = qScopeGuard([&name] { SetFileAttributesW(name.c_str(), FILE_ATTRIBUTE_NORMAL); });
+        const std::optional<quint32> attributes = systemAttributes(native);
+        QVERIFY(attributes);
+        QVERIFY(*attributes & FILE_ATTRIBUTE_READONLY);
+        QVERIFY(!(*attributes & FILE_ATTRIBUTE_DIRECTORY));
+        QVERIFY(!systemAttributes(native + QStringLiteral(".gone")));
+        QVERIFY(!cloudfiles::isCloudOnly(file));
+        QVERIFY(!cloudfiles::isCloudOnly(folder));
+        QCOMPARE(media::videosBeside(file), (QStringList{file, other}));
+        // Windows' download of a file that is here: its reading thread
+        // starts and stops, and the wait ends at its first look; one let go
+        // at once (another file picked) ends its thread with nothing said.
+        {
+            delete new cloudfiles::Download(file);
+            cloudfiles::Download download(file);
+            QSignalSpy finished(&download, &cloudfiles::Download::finished);
+            QSignalSpy failed(&download, &cloudfiles::Download::failed);
+            QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
+            QTest::qWait(2 * cloudfiles::Download::kLookMs);
+            QCOMPARE(failed.count(), 0);
+            QCOMPARE(finished.count(), 1);
+        }
+#endif
     }
 
     void biggestFirst()
