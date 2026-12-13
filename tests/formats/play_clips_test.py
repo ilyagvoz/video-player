@@ -11,6 +11,11 @@ held every answer for over 10 s with six lanes on 2 cores. The watch used
 to give up on an answer after 10 s and take that as the app's quit; the
 clip, which then played to its end, failed as "played only 0.00 s".
 
+First, with no player at all, the default share of a clip that a format
+run must see played (play_clips.py --min-played) must be 75%: every case
+below plays with that same default, so a lowered one would pass every real
+run's sound files sooner and nothing else here would notice.
+
 A stand-in for the app (written here, started by its #! line) serves mpv's
 IPC for a 1 s sound file, playing it in real time, and quits at its end
 with exit code 0, as the app does with --exit-on-end. Its options, passed
@@ -639,6 +644,18 @@ REAL_WORST = {"audio_tta": (1.07, 1.00), "audio_wavpack": (0.50, 0.58), "audio_w
 LATE_LOOK = 0.5
 QUARTER = 0.25
 STRICTEST = 0.30
+# The share of a clip a format run must see played: what play_clips.py's
+# --min-played defaults to, read from its own parser, so the cases below
+# judge the bar a real run uses. check_bar pins it at BAR: a lowered default
+# would pass every real run's sound files sooner and nothing else here
+# would notice (the cases follow it), so lowering it fails here.
+BAR = 0.75
+PLAYED_BAR = play_clips.make_parser().get_default("min_played")
+
+
+def check_bar():
+    expect(f"a format run's default played share (play_clips.py --min-played) is {BAR:.0%}",
+           PLAYED_BAR == BAR, f"it is {PLAYED_BAR!r}; the bar is {BAR}")
 
 
 def check_limits():
@@ -667,7 +684,7 @@ def check_limits():
         # seen to reach the bar? (The quiet is within tail_problem's
         # limit only while more than playout is left: true here.)
         quiet = playout + play_clips.TAIL_SLACK
-        pass_from = 0.75 * dur - lag - quiet
+        pass_from = PLAYED_BAR * dur - lag - quiet
         if play_clips.tail_problem({"after_last_position": quiet, "left_at_last_position": dur - pass_from,
                                     "playout_max": playout, "played": pass_from, "duration": dur}):
             pass_from = None   # the quiet alone fails it (then the shares below don't hold)
@@ -689,9 +706,10 @@ def check_limits():
 
 
 def main():
+    check_bar()
     if play_clips.IS_WINDOWS:
         print("skipped: on Windows the app's player is reached through a named pipe")
-        return 0
+        return 1 if FAILURES else 0
     check_limits()
     work = tempfile.mkdtemp(prefix="vp-play-clips-test-")
     try:
@@ -716,7 +734,7 @@ def main():
                 clip["block"] = block
             if duration != 1.0:
                 options = options + [f"stand-in-duration={duration}"]
-            r = play_clips.play_clip(app, clip, clips, out, options, timeout, 0.75)
+            r = play_clips.play_clip(app, clip, clips, out, options, timeout, PLAYED_BAR)
             play_clips.add_warnings(r)
             return r
 

@@ -61,7 +61,8 @@ def main():
         bad = 0
         for i in range(args.runs):
             r = play_clips.play_one(args.app, clips[name], args.clips, args.out,
-                                    args.mpv_option, 60.0, 0.75)
+                                    args.mpv_option, 60.0,
+                                    play_clips.make_parser().get_default("min_played"))
             bad += bool(r["problems"])
             print(f"{name} {i + 1}: {'FAIL' if r['problems'] else 'pass'}  {r['seconds']:.2f} s, "
                   f"end {r.get('end_reason')}, seen {r['played']:.2f} s, "
