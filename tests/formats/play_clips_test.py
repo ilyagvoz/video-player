@@ -210,6 +210,21 @@ as the app's --mpv-option, make it misbehave:
 - stand-in-early-eof=AT: says once, at AT, that the file ended, then plays
   on to the end. With 0.2 s: must pass, as the positions after it show
   that it played on.
+- stand-in-short=OPEN,SECONDS: like mpv with a short song that it queues
+  whole as it opens (WavPack, 8-bit 8 kHz and A-law WAV played 0.4 s): it
+  shows no position, and OPEN s after the watch connected it says that
+  playback has started and that the file ended, in one go, plays SECONDS
+  out answering nothing, then answers with no file, and quits. With 0.5,1:
+  must pass. With 0.5,0.4: must fail, as the playing time starts at that
+  event, not at the app's start (from there, it passed, as real songs
+  planted to stop at 0.4 s did, 2 to 3 in 54). Played on its own after
+  the batch, as the other early stops are. With the watch held up across
+  all of it on the first play (1.3 s, from its first request 0.4 s after
+  it connected; HeldOpenWatch), it reads the event only once the app has
+  closed the connection: with 0.5,1 that play fails, since nothing shows
+  when within the hold the sound played, and the next passes; with
+  0.5,0.4 and a 1 s hold, both fail (timed from the earliest the event
+  can have come, the hold counted, and it passed).
 
 - stand-in-pictures=RATE: a video, like the DVD clip (VTS_01_1.VOB): its
   position moves on in steps of 1/RATE s, as mpv's does with each picture
@@ -314,6 +329,11 @@ gone_until = None       # once the file has ended: when it quits
 QUIT_DELAY = float(opts.get("stand-in-quit-answer-delay", 0))
 # stand-in-early-eof=AT: says once, at AT, that the file ended, and plays on.
 early_eof = float(opts["stand-in-early-eof"]) if "stand-in-early-eof" in opts else None
+# stand-in-short=OPEN,SECONDS: shows no position; after OPEN it says that
+# playback has started and that the file ended, plays SECONDS answering
+# nothing, then answers with no file, and quits.
+SHORT = [float(t) for t in opts["stand-in-short"].split(",")] if "stand-in-short" in opts else None
+short_from = time.monotonic()
 pushed = None           # the last time-pos sent of itself
 
 
@@ -374,6 +394,17 @@ while True:
                          "data": pushed}).encode() + b"\n")
     if gone_until is not None and time.monotonic() >= gone_until:
         sys.exit(0)
+    if SHORT and time.monotonic() - short_from >= SHORT[0]:
+        # Opened: like mpv with a short file that it queues whole at once,
+        # it says playback has started and the file ended in one go, then
+        # plays its sound out answering nothing, whether or not a request
+        # is in flight.
+        send(json.dumps({"event": "playback-restart"}).encode() + b"\n")
+        send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
+        print("End of the list: every file played to its end", flush=True)
+        time.sleep(SHORT[1])
+        SHORT = None
+        gone_until = time.monotonic() + max(QUIT, 0.05)   # answers what came meanwhile, and quits
     if early_eof is not None and started is not None and position() >= early_eof:
         early_eof = None
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
@@ -423,6 +454,11 @@ while True:
     if gone_until is not None:
         # The file has ended: mpv, idle, answers at once, with no file.
         time.sleep(QUIT_DELAY)
+        send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"
+                         if req["command"][0] == "get_property" else "success"}).encode() + b"\n")
+        continue
+    if SHORT:
+        # Still opening: no position, nothing playing.
         send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"
                          if req["command"][0] == "get_property" else "success"}).encode() + b"\n")
         continue
@@ -677,6 +713,7 @@ def main():
                  "end-drain-slow-answers-quit": (["stand-in-end-drain=0.75", "stand-in-quit=3",
                                                   "stand-in-quit-answer-delay=1"], 30.0),
                  "early-eof-plays": (["stand-in-early-eof=0.2"], 30.0),
+                 "short-plays": (["stand-in-short=0.5,1"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
@@ -698,6 +735,7 @@ def main():
         res["slow-first-answer-stop"] = play("slow-first-answer-stop", ["stand-in-stall=1", "stand-in-stop=0.4"])
         res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
         res["stop-slow-quit"] = play("stop-slow-quit", ["stand-in-stop=0.4", "stand-in-quit=0.8"])
+        res["short-stop"] = play("short-stop", ["stand-in-short=0.5,0.4"])
         # Stood still while answering, then said the file ended: their
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
@@ -714,6 +752,34 @@ def main():
         res["held-once-restart-drain"] = play_held("held-once-restart-drain", ["stand-in-picture=0.05"] + drain, plays=1)
         res["held-watch-drain"] = play_held("held-watch-drain", drain)
         res["held-watch-drain-unsaid"] = play_held("held-watch-drain-unsaid", drain + ["stand-in-no-observe"])
+
+        class HeldOpenWatch(play_clips.MpvIpc):
+            """The watch, held up `hold` s before its first request 0.4 s or
+            more after it connected, on the first play only: across all of
+            a short file's sound (stand-in-short), which it then reads only
+            once the app has closed the connection."""
+            plays = 0
+            hold = 0.0
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.born = time.monotonic()
+            def command(self, *args):
+                if HeldOpenWatch.plays > 0 and not getattr(self, "held", False) \
+                        and time.monotonic() - self.born >= 0.4:
+                    self.held = True
+                    HeldOpenWatch.plays -= 1
+                    time.sleep(HeldOpenWatch.hold)
+                return super().command(*args)
+
+        plain = play_clips.MpvIpc
+        play_clips.MpvIpc = HeldOpenWatch
+        try:
+            for name, (sound, held_for) in (("held-once-short-plays", ("1", 1.3)),
+                                            ("held-once-short-stop", ("0.4", 1.0))):
+                HeldOpenWatch.plays, HeldOpenWatch.hold = 1, held_for
+                res[name] = play(name, [f"stand-in-short=0.5,{sound}"])
+        finally:
+            play_clips.MpvIpc = plain
 
         # A video watched by a watch held up 0.8 s right after the first
         # position past 0.3 s: its next read comes after the file's end.
@@ -985,6 +1051,29 @@ def main():
                "player's first answer after the end, not at the quit (to the quit, it passed)",
                not r["passed"] and any("ended too soon" in p for p in r["problems"])
                and r.get("quit_after_end", 0) >= 0.7, show(r))
+
+        r = res["short-plays"]
+        expect("a player that shows no position, then says at 0.5 s that playback has started and the "
+               "file ended, plays out the whole 1 s answering nothing, and quits, passes (mpv with a short "
+               "song it queues whole)",
+               r["passed"] and r["played"] == 0.0 and r.get("playing_time", 0) >= 0.9
+               and r.get("plays") == 1, show(r))
+
+        r = res["short-stop"]
+        expect("... but one that plays out only 0.4 s fails: with no position seen, the playing time "
+               "starts when playback starts, not at the app's start (from there, it passed)",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"])
+               and r.get("playing_time", 9) < 0.6, show(r))
+
+        r = res["held-once-short-plays"]
+        expect("... and the whole 1 s with the watch held up 1.3 s across all of it, on its first play, "
+               "fails that play and passes the next: nothing shows when within the hold it played",
+               r["passed"] and r.get("plays") == 2, show(r))
+
+        r = res["held-once-short-stop"]
+        expect("... and the 0.4 s with the watch held up 1 s across all of it fails, held or not "
+               "(from the earliest its start can have come, the hold counted, and it passed)",
+               not r["passed"] and any("ended too soon" in p for p in r["problems"]), show(r))
 
         r = res["garble"]
         expect("an answer that isn't JSON fails, naming the lost watch",

@@ -22,9 +22,10 @@ A clip passes when all of these hold:
   * it played at least --min-played (default 75%) of the clip: seen playing
     that far (on video, also by a position mpv sent of itself), or, for audio-only files, mpv reported the end of the file
     after at least that much playing time (real time, from the answer
-    that first gave a position to mpv's first answer after it said the
-    file ended, or to the app's quit if none came: file_gone; less the
-    time its player stood still: frozen_time, or the time its position
+    that first gave a position, or, with none, from mpv's playback-restart
+    event, to mpv's first answer after it said the file ended, or to the
+    app's quit if none came: file_gone; less the time its player stood
+    still: frozen_time, or the time its position
     fell behind real time: held_time), and its player was stuck, answering
     nothing, for no more than 2.5 s in all over that time (STALL_BUDGET:
     from the round of requests that first saw a position, or from the
@@ -118,7 +119,8 @@ ANSWER_FLOOR = 0.1
 # playing time starts), or, with no position seen, from the app's start,
 # to the end of the file (file_gone). A stall before that adds nothing to
 # the playing time, so a file that is slow to open, then plays, can't fail
-# for it, and nor can a file whose app is slow to quit. On 2 cores with two CPU hogs and six lanes, the most of any audio
+# for it, and nor can a file whose app is slow to quit. On 2 cores with two
+# CPU hogs and six lanes, the most of any audio
 # file was 0.89 s (TTA, one 0.99 s answer; WavPack 0.43 s; every other file
 # under 0.1 s): 2.5 s leaves room for slower machines. (TTA's and
 # WavPack's waits are mpv playing out the end of the file; answered waits
@@ -193,6 +195,9 @@ class MpvIpc:
         self.closed = False   # the app's end of the connection is gone
         self.restarted = None # the earliest mpv's first playback-restart event can have come
         self.restart_read = None   # and when the read that brought it returned: the latest
+        # The same two, when it was read only once the app had closed the
+        # connection (take_rest): see play_one, where no position was seen.
+        self.restarted_late = None
         self.props = {}       # each observed property's last value, while it had one (observe_property)
         # The highest time-pos mpv sent of itself (observe_property, see
         # play_one): every change, also while this script was held up.
@@ -306,14 +311,20 @@ class MpvIpc:
                     self._fill(wait=False)
             except (IpcError, OSError):
                 pass
-        for line in self.buf.split(b"\n"):
+        while self.buf:
+            if b"\n" in self.buf:
+                line, came = self._line()
+            else:
+                line, came, self.buf = self.buf, self.last_read, b""
             try:
                 msg = json.loads(line) if line.strip() else None
             except ValueError:
                 continue   # a cut-off last line
             if isinstance(msg, dict) and "event" in msg:
+                if msg["event"] == "playback-restart" and self.restarted is None \
+                        and self.restarted_late is None:
+                    self.restarted_late = (came, self.last_read)
                 self._event(msg)
-        self.buf = b""
         self.marks = []
 
     def _event(self, msg):
@@ -662,14 +673,16 @@ def file_gone(ipc, positions):
     answered so 0.03 s before the event, then 0.5 s later.)
 
     The app quits after that, and the quit can take long: it first saves
-    its settings, with two syncs to disk, which a disk busy with other
-    writes held up 0.37 s each, and up to 1.5 s in all once, while mpv,
-    idle with no file, answered at once. Counted to the quit, that time
-    passed for playing: a player that stopped 0.4 s into a 1 s song,
-    with each sync 0.3 s slow, passed on 49 of 54 songs (the other five
-    failed for other reasons). From the end of the file to this answer
-    is up to 0.03 s on every real audio sample (mpv answering the next
-    request), on 2 cores with two CPU hogs and six lanes too.
+    its settings, with two syncs to disk, while mpv, idle with no file,
+    answers at once. A disk busy with other writes (a Docker build, clip
+    making and large writes on the machine's other cores) held one sync
+    up to 0.37 s, and the quit after this answer took up to 1.36 s.
+    Counted to the quit, that time passed for playing: a player that
+    stopped 0.4 s into a 1 s song, with each sync 0.3 s slow, passed on 49
+    of 54 songs (the other five failed for other reasons), and with each
+    sync 0.6 s slow on none, counted to this answer. Real audio samples
+    judged by their playing time kept at least 0.23 s over the bar, on 2
+    cores with two or four CPU hogs and six lanes, and beside that disk.
     """
     gone = getattr(ipc, "gone_at", None)
     if gone is None or (positions and positions[-1][0] > gone):
@@ -995,7 +1008,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # that, until the app closed its player. Not to the app's quit
         # after that answer: the quit plays nothing, and on a busy disk it
         # took long enough for an early stop to pass. Without a position
-        # seen, from the app's start.
+        # seen, from mpv's playback-restart (audio only, see below), or,
+        # with none read, from the app's start.
         # The first position counts from its answer, less ANSWER_FLOOR (see
         # where it is read): a slow first answer is stuck time, not playing.
         # Past that, a busy machine makes this larger (a slow answer, and,
@@ -1005,6 +1019,30 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # A later stall is no playing time either, unless the position
         # shows that the file played on through it (see frozen_time).
         since, at = first_pos if first_pos else (start, 0.0)
+        if not first_pos and not want_video and ipc is not None:
+            # Audio with no position seen: mpv played a short file out whole
+            # as it opened, its core too busy to answer (it queues all of a
+            # WavPack, 8-bit 8 kHz or A-law WAV file at once), or this
+            # script was held up throughout. Its sound starts with mpv's
+            # playback-restart ("playback has started"); before it the app
+            # was starting and mpv opening the file. Counted from the app's
+            # start, that opening (0.65 s here) was playing time, and a
+            # player planted to stop 0.4 s into a 1 s song passed: 2 to 3 of
+            # 54 songs on every run, with no other load, once observed
+            # properties told their sound decoder (with no position, they
+            # had failed "no audio was decoded" before). The event says
+            # only that it came between the read before the one that
+            # brought it and that read's return; nothing after it shows
+            # which, so, as in playback_start, the start is the latest: a
+            # hold across it counts as no playing, and a file that fails
+            # only for that is played again (START_REPLAYS).
+            if ipc.restarted is not None:
+                earliest, latest = ipc.restarted, max(ipc.restarted, ipc.restart_read or ipc.restarted)
+            else:
+                earliest, latest = ipc.restarted_late or (None, None)
+            if earliest is not None:
+                since = latest
+                r["start_unseen"] = round(latest - earliest, 2)
         play_end = gone if gone is not None else ended_at
         if gone is not None:
             r["quit_after_end"] = round(ended_at - gone, 2)   # not counted

@@ -62,7 +62,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the sound plays on, so a hold counts as playing only as far as the
      position read after it shows; a file that fails only for that, and
      would pass were its sound's start as early as it can have been, is
-     played again, up to 3 times).
+     played again, up to 3 times; with no position seen at all, as when
+     mpv plays a short song out whole as it opens, it counts from that
+     event alone, read as late as it can have come, not from the app's
+     start: with the app's start and mpv opening the file counted, about
+     0.65 s here, a player that stopped at 0.4 s of a 1 s song passed on
+     2 or 3 of 54 songs in every run).
      A later answer slower than 0.1 s is taken
      out of the playing time too, as far as the next position seen doesn't
      show that the file moved on across it: a player that answered once,
@@ -310,7 +315,8 @@ picture of the whole screen per video clip.
   8 kHz file is not cut) and counts mpv's own end-of-file report as proof of
   reaching the end, when the playing time until its next answer (or the
   app's quit, if none came) also covers 75% of the clip. This is a
-  test-only effect: in normal use mpv plays out the buffer. With large audio blocks (WavPack's are 0.5 s) the last position
+  test-only effect: in normal use mpv plays out the buffer. With large
+  audio blocks (WavPack's are 0.5 s) the last position
   seen stays near a quarter of a 1 s clip, so the end-of-file report decides;
   the script keeps the events mpv sent before the app closed the connection,
   even those behind the last reply. `force_end_race.py` forces that race
