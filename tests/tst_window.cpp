@@ -60,6 +60,7 @@
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTextLayout>
+#include <QThread>
 #include <QTest>
 #include <QTimer>
 #include <QtTest/qtestspontaneevent.h>
@@ -684,18 +685,20 @@ bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
 
 // Swallows the Leave events of the widgets it is installed on, as if the
 // window system's were still on their way, and notes when one is hidden.
+// With `enters`, their Enter events too: the test sends its own.
 class LeaveHeldBack : public QObject
 {
 public:
     QElapsedTimer clock;
     qint64 hiddenAt = -1;   // ms on `clock`
+    bool enters = false;
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         if (event->type() == QEvent::Hide && hiddenAt < 0)
             hiddenAt = clock.elapsed();
-        if (event->type() == QEvent::Leave)
+        if (event->type() == QEvent::Leave || (enters && event->type() == QEvent::Enter))
             return true;
         return QObject::eventFilter(watched, event);
     }
@@ -3307,6 +3310,12 @@ private slots:
         QTest::newRow("last bytes missing, ends on its own") << false << QString();
         QTest::newRow("last bytes missing, Next on a busy computer") << false << QStringLiteral("busy");
         QTest::newRow("last bytes missing, Next on a slow drive") << false << QStringLiteral("slow drive");
+        // The window last read a place well before the end (more than half
+        // a second), and mpv has told the time on to the end since, unread
+        // as Next is pressed: the window reads it after the press, and only
+        // then mpv's word that the film ended at its end. The film's place
+        // is the later one, not the one at the press.
+        QTest::newRow("last bytes missing, Next with the film's time unread") << false << QStringLiteral("time unread");
         QTest::newRow("half missing, ends on its own") << true << QString();
         QTest::newRow("half missing, Next on a busy computer") << true << QStringLiteral("busy");
     }
@@ -3338,6 +3347,15 @@ private slots:
                 warnings << text;
         });
         QSignalSpy incomplete(player, &MpvPlayer::fileIncomplete);
+        QSignalSpy ended(player, &MpvPlayer::endOfFile);
+        const bool timeUnread = next == QStringLiteral("time unread");
+        if (timeUnread) {
+            if (!m_hasVideo)
+                QSKIP("mpv is held as it lets go of the film's picture: there is none without OpenGL");
+            // mpv closes the film at once as it ends, so the press is taken
+            // only after mpv's word that it ended (holdmpv::AsFileEnds).
+            player->setMpvProperty(QStringLiteral("demuxer-thread"), false);
+        }
         const QStringList files = {data("clip_160x90.mp4"), film, data("tone.opus")};
         m_window->openFiles(files);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
@@ -3360,6 +3378,60 @@ private slots:
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
             m_window->playNext();
             slowdrive::letGo();
+        } else if (timeUnread) {
+            // Well before its end, as the window last read it: paused
+            // there, so the window reads mpv's place before it gets busy.
+            player->pause();
+            const double lastRead = 28.0;
+            player->seekTo(lastRead, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - lastRead) < 0.1, 5000);
+            QTest::qWait(100);
+            const double length = player->duration();
+            QVERIFY2(lastRead < length - 0.5, qPrintable(QString::number(length)));
+            auto *video = m_window->findChild<MpvVideoWidget *>();
+            QVERIFY(video);
+            // The film plays on to its end, but the window is busy: it reads
+            // none of mpv's reports, and only draws the pictures mpv hands
+            // it (mpv waits for each to be drawn, and its time stands still
+            // meanwhile). mpv stops the film, and is held before it lets go.
+            holdmpv::AsFileEnds hold(*player);
+            player->setMpvProperty(QStringLiteral("pause"), false);
+            QElapsedTimer clock;
+            clock.start();
+            while (!hold.unloading(5) && clock.elapsed() < 10000)
+                video->repaint();
+            QVERIFY(hold.unloading(0));
+            // mpv reads its time once more as it waits there (a client of
+            // its own that asks now has it then): the window's copy of it,
+            // still unread, is the film's last time.
+            holdmpv::TimeWatch mpvTime(*player);
+            clock.restart();
+            double mpvEnd = -1;
+            while ((mpvEnd = mpvTime.last()) < 0 && clock.elapsed() < 5000)
+                QThread::msleep(2);
+            QVERIFY2(mpvEnd >= 0, "mpv didn't report its time while it waited at its hook");
+            hold.goOn();
+            QVERIFY(hold.reached());
+            qInfo("Read last at %.3f s; mpv's last time, unread: %.3f s, of %.3f s", player->position(), mpvEnd,
+                  length);
+            QVERIFY2(std::abs(player->position() - lastRead) < 0.1, qPrintable(QString::number(player->position())));
+            QVERIFY2(mpvEnd >= length - 0.5, qPrintable(QString::number(mpvEnd)));
+            QCOMPARE(m_window->playlist()->currentIndex(), 1);
+            m_window->playNext();
+            QCOMPARE(m_window->playlist()->currentIndex(), 2);
+            QVERIFY(player->isStarting());
+            // The window reads mpv's last time of the film after the press;
+            // mpv's word that the film ended comes after it.
+            QTRY_VERIFY2_WITH_TIMEOUT(player->position() >= mpvEnd - 0.001,
+                                      qPrintable(QString::number(player->position())), 2000);
+            ended.clear();
+            QTest::qWait(50);
+            QVERIFY(ended.isEmpty());
+            hold.release();
+            // mpv says the film ended, at its end.
+            QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), 5000);
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY(holdmpv::sameFile(ended.first().at(1).toString(), film));
         } else if (!next.isEmpty()) {
             // Near its end, as the window last read it: paused there, so
             // the window reads mpv's place before it gets busy.
@@ -3377,7 +3449,7 @@ private slots:
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
             m_window->playNext();
         }
-        if (!next.isEmpty()) {
+        if (!next.isEmpty() && !timeUnread) {   // timeUnread: seen above, while mpv was held
             QCOMPARE(m_window->playlist()->currentIndex(), 2);
             QVERIFY(player->isStarting());
         }
@@ -4619,6 +4691,98 @@ private slots:
             // only makes the wait longer.
             QVERIFY2(held.hiddenAt >= 380,
                      qPrintable(QStringLiteral("%1: closed %2 ms after the pointer left")
+                                    .arg(QString::fromUtf8(at)).arg(held.hiddenAt)));
+        }
+    }
+
+    // Leave, come back, leave again: the first Leave came (the pointer
+    // marked away), the pointer came back onto the pop-up before the close
+    // timer looked, and left again while the app was busy, its Leave late.
+    // The mark from the first leaving was still set, so the timer's next
+    // look closed it at once: 0.1-0.2 s after the second leaving, not the
+    // whole 0.4 s. Coming back now clears the mark, whether the pop-up's
+    // Enter event says so or the timer sees the pointer back. The app is
+    // kept from reading events (not a qWait) while the pointer is back, so
+    // the timer can't look early however busy the computer is.
+    void volumePopupGivesTheWholeDelayAfterComingBack()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 560, bar->sizeHint().height());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        auto *slider = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *popup = host.findChild<QWidget *>(QStringLiteral("VolumePopup"));
+        auto *upright = host.findChild<QSlider *>(QStringLiteral("VolumePopupSlider"));
+        QVERIFY(slider && button && popup && upright);
+        QVERIFY(!slider->isVisible());
+        // The pop-up's close timer: the bar's one timer set to its delay
+        // (the others get theirs only when started).
+        QTimer *closer = nullptr;
+        for (QTimer *t : bar->findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (t->interval() == 400 && t->isSingleShot()) {
+                QVERIFY2(!closer, "two timers could be the pop-up's");
+                closer = t;
+            }
+        }
+        QVERIFY2(closer, "no close timer of 0.4 s");
+        LeaveHeldBack held;
+        for (QWidget *w : {static_cast<QWidget *>(button), popup, static_cast<QWidget *>(upright)})
+            w->installEventFilter(&held);
+        const QPoint away = host.mapToGlobal(QPoint(host.width() - 5, 5));
+        // A crossing event to the pop-up as the window system would send
+        // it, past `held`.
+        const auto cross = [&](QEvent &event) {
+            popup->removeEventFilter(&held);
+            QApplication::sendEvent(popup, &event);
+            popup->installEventFilter(&held);
+        };
+
+        for (const bool enterSent : {true, false}) {
+            const QByteArray at = enterSent ? "Enter sent on coming back" : "no Enter on coming back";
+            held.enters = false;
+            const QPointF mid(button->width() / 2.0, button->height() / 2.0);
+            QCursor::setPos(button->mapToGlobal(button->rect().center()));
+            QEnterEvent showing(mid, mid, button->mapToGlobal(mid));
+            QApplication::sendEvent(button, &showing);
+            QVERIFY2(popup->isVisible(), at.constData());
+            held.enters = true;   // from here only this test's own
+            const QPoint on = upright->mapToGlobal(upright->rect().center());
+            QCursor::setPos(on);
+            if ((QCursor::pos() - on).manhattanLength() > 2)
+                VP_SKIP("The pointer can't be moved here (on a Mac: Terminal may not control this computer)");
+
+            // Leaves, and this Leave comes.
+            QCursor::setPos(away);
+            QEvent leave(QEvent::Leave);
+            cross(leave);
+            QVERIFY2(popup->isVisible(), (at + ": closed at the Leave").constData());
+            // Back on the pop-up.
+            QCursor::setPos(on);
+            if (enterSent) {
+                const QPointF inside(popup->width() / 2.0, popup->height() / 2.0);
+                QEnterEvent enter(inside, inside, popup->mapToGlobal(inside));
+                cross(enter);
+            } else {
+                // The timer's look sees it back.
+                QSignalSpy looked(closer, &QTimer::timeout);
+                QVERIFY2(looked.wait(3000), (at + ": the timer never looked").constData());
+                QVERIFY2(popup->isVisible(), (at + ": closed under the pointer").constData());
+            }
+            // Stays a while, the app reading no events: its timer can't look.
+            QThread::msleep(250);
+            // Leaves again; this Leave never comes.
+            held.hiddenAt = -1;
+            held.clock.start();
+            QCursor::setPos(away);
+            QTRY_VERIFY2_WITH_TIMEOUT(!popup->isVisible(), (at + ": never closed").constData(), 3000);
+            // The timer may fire up to 5 % early (a coarse timer); a late one
+            // only makes the wait longer.
+            QVERIFY2(held.hiddenAt >= 380,
+                     qPrintable(QStringLiteral("%1: closed %2 ms after the pointer left again")
                                     .arg(QString::fromUtf8(at)).arg(held.hiddenAt)));
         }
     }

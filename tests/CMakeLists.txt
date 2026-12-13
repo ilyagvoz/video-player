@@ -641,8 +641,10 @@ if(VP_UI_TESTS)
     # system has placed the window (aFrameThatStaysCountsOnceTheWindowIs
     # Placed); taken on the time alone, with openbox's answer heard only
     # after the check after the Fit, it sized the window too tall (the wait's
-    # twin's third case; once on GitHub's machines). About 3 s, 8 s, 4 s
-    # and 3 s, beside the others. Only on a display of its own, whose size
+    # twin's third case; once on GitHub's machines). The stand-in window
+    # manager of those twins gives back the window's place as the X server
+    # has it when Qt hears it (its fourth case). About 3 s, 9 s, 4 s and
+    # 3 s, beside the others. Only on a display of its own, whose size
     # it sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox

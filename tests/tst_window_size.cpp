@@ -452,6 +452,15 @@ private:
 /// the frame from a thread and an X connection of its own, so a player held
 /// up meanwhile (a busy computer drawing a 4K picture in software) doesn't
 /// hold it up too, and finds the frame in once it goes on.
+///
+/// The geometry it gives back is the X server's when Qt hears it, not when
+/// release() read it: read while openbox was still placing the window the
+/// Fit had just sized (its frame moved, the window inside not yet made
+/// bigger: 22,20 820x380 for 22,20 1875x1055), and heard after openbox's own
+/// news of the new size, the old size had the last word, and the player took
+/// the window for 820x380 (automaticFitWaitsForTheNormalFrame under openbox
+/// on a loaded computer, once in a full run). A real window manager never
+/// tells a window an older place after a newer one.
 class LateFrame : public QAbstractNativeEventFilter
 {
 public:
@@ -514,6 +523,16 @@ public:
         m_givesBackFrame = true;
     }
 
+    /// The twin of that loaded computer: release() gives back `before`,
+    /// the window's place before the window manager placed it where the
+    /// player asked, and sends it only once the window manager has placed
+    /// the window at `asked()` and told Qt so.
+    void readBeforeTheWindowManagerPlacesIt(const QRect &before, std::function<QRect()> asked)
+    {
+        m_earlyRead = before;
+        m_asked = std::move(asked);
+    }
+
     /// From any thread.
     void release()
     {
@@ -525,6 +544,24 @@ public:
         xcb_get_geometry_reply_t *size = xcb_get_geometry_reply(m_own, xcb_get_geometry(m_own, m_window), nullptr);
         xcb_translate_coordinates_reply_t *place =
             xcb_translate_coordinates_reply(m_own, xcb_translate_coordinates(m_own, m_window, root, 0, 0), nullptr);
+        if (m_asked && size && place) {
+            // The twin: what was read before, sent once the window manager
+            // has moved on (Qt's request flushed, so it can).
+            xcb_flush(qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection());
+            const QRect asked = m_asked();
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (geometryNow() != asked && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (geometryNow() != asked)
+                qWarning("The window manager did not place the window at %d,%d %dx%d within 3 s", asked.x(), asked.y(),
+                         asked.width(), asked.height());
+            // Its own news of the new place sent too.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            place->dst_x = int16_t(m_earlyRead.x());
+            place->dst_y = int16_t(m_earlyRead.y());
+            size->width = uint16_t(m_earlyRead.width());
+            size->height = uint16_t(m_earlyRead.height());
+        }
         {
             const std::lock_guard<std::mutex> lock(m_mutex);
             m_releasedAt = std::chrono::steady_clock::now();
@@ -549,6 +586,7 @@ public:
             event.width = size->width;
             event.height = size->height;
             event.border_width = size->border_width;
+            event.pad1 = kOurs;
             xcb_send_event(m_own, 0, m_window, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
                            reinterpret_cast<const char *>(&event));
             xcb_flush(m_own);
@@ -561,11 +599,24 @@ public:
     {
         const auto *event = static_cast<const xcb_generic_event_t *>(message);
         if (m_released) {
-            // The frame given back reaches the player: say when (on Qt's
-            // thread, as the test's log wants).
-            if ((event->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && !m_reported
-                && reinterpret_cast<const xcb_configure_notify_event_t *>(event)->window == m_window)
-                report();
+            auto *configure = reinterpret_cast<xcb_configure_notify_event_t *>(message);
+            if ((event->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && configure->window == m_window
+                && configure->pad1 == kOurs && !m_reported) {
+                // The geometry given back, as the X server has it now: what
+                // the window manager did since release() read it comes to
+                // Qt before this, so this must not undo it. Whatever it does
+                // from now on comes after.
+                const QRect now = geometryNow();
+                if (now.isValid()) {
+                    configure->x = int16_t(now.x());
+                    configure->y = int16_t(now.y());
+                    configure->width = uint16_t(now.width());
+                    configure->height = uint16_t(now.height());
+                }
+                // The frame given back reaches the player: say when (on
+                // Qt's thread, as the test's log wants).
+                report(now);
+            }
             return false;
         }
         switch (event->response_type & 0x7f) {
@@ -641,7 +692,7 @@ private:
         release();
     }
 
-    void report()
+    void report(const QRect &heard)
     {
         m_reported = true;
         const std::lock_guard<std::mutex> lock(m_mutex);
@@ -657,8 +708,12 @@ private:
               "%lld ms after the state was heard, heard %lld ms later",
               int(m_held), m_gaveBack.x(), m_gaveBack.y(), m_gaveBack.width(), m_gaveBack.height(),
               m_stateSeen ? ms(m_releasedAt - m_stateAt) : -1LL, ms(now - m_releasedAt));
+        if (heard.isValid() && heard != m_gaveBack)
+            qInfo("The window manager placed the window meanwhile: given back at %d,%d %dx%d, its place when heard",
+                  heard.x(), heard.y(), heard.width(), heard.height());
     }
 
+    static constexpr uint8_t kOurs = 0x56;   // in the ConfigureNotify release() sends (a pad byte)
     xcb_connection_t *m_own = nullptr;   // the window manager's
     xcb_window_t m_window;
     int m_afterStateMs;
@@ -671,6 +726,8 @@ private:
     bool m_reported = false;
     QMargins m_frameGivenBack;            // giveBackFrame()
     bool m_givesBackFrame = false;
+    QRect m_earlyRead;                    // readBeforeTheWindowManagerPlacesIt()
+    std::function<QRect()> m_asked;
     std::mutex m_mutex;                   // guards what follows
     std::condition_variable m_wake;
     bool m_stateSeen = false;
@@ -2599,13 +2656,22 @@ private slots:
     // (0,19,0,0), too tall for the screen once the borders came back.
     // Until the window system has placed the window, its frame is still
     // that state's (aFrameThatStaysCountsOnceTheWindowIsPlaced).
+    //
+    // The last row is the twin of a loaded computer where the stand-in
+    // window manager read the window's place while openbox was still
+    // placing it, and gave that back after openbox's own news of the Fit's
+    // size, heard after the check after the Fit too: the player then took
+    // the window for the old size, 820 x 380 for a Fit of 1875 x 1055, and
+    // said so (LateFrame; the second row, once in a full run).
     void automaticFitWaitsForTheNormalFrame_data()
     {
         QTest::addColumn<int>("afterStateMs");
         QTest::addColumn<bool>("afterTheCheck");
-        QTest::newRow("frame back 0.12 s after the state") << 120 << false;
-        QTest::newRow("frame back only after the Fit") << -1 << false;
-        QTest::newRow("frame back only after the check after the Fit") << -1 << true;
+        QTest::addColumn<bool>("readEarly");
+        QTest::newRow("frame back 0.12 s after the state") << 120 << false << false;
+        QTest::newRow("frame back only after the Fit") << -1 << false << false;
+        QTest::newRow("frame back only after the check after the Fit") << -1 << true << false;
+        QTest::newRow("frame back after the check, the place read before openbox placed it") << -1 << true << true;
     }
 
     void automaticFitWaitsForTheNormalFrame()
@@ -2615,6 +2681,7 @@ private slots:
 #else
         QFETCH(int, afterStateMs);
         QFETCH(bool, afterTheCheck);
+        QFETCH(bool, readEarly);
         // LateFrame needs Qt's X11 connection.
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
@@ -2636,6 +2703,7 @@ private slots:
         // Once the window keeps still, its normal frame is the one known.
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
         const QMargins normalFrame = frame();
+        const QRect normalPlace = m_window->geometry();
         bool ownFrame = false;
         STEP(maximiseWithItsOwnFrame(normalFrame, &ownFrame));
         if (!ownFrame)
@@ -2653,6 +2721,9 @@ private slots:
         connect(m_window->sizer(), &WindowSizer::fitted, &watch,
                 [&] { measured << m_window->sizer()->lastFit().frameMargins; });
         LateFrame late(m_window.get(), afterStateMs);
+        if (readEarly)
+            late.readBeforeTheWindowManagerPlacesIt(normalPlace,
+                                                    [this] { return m_window->sizer()->lastFit().geometry; });
         if (afterStateMs < 0 && !afterTheCheck)
             connect(m_window->sizer(), &WindowSizer::fitted, &watch, [&late] { late.release(); });
         int waits = 0;
