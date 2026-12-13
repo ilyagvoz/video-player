@@ -42,7 +42,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
    in for the app to prove each case).
 3. **Check.** A file passes when all of these hold:
    - the app played it to the end by itself (exit code 0) and at least 75%
-     of its length played. A **video** file must be seen playing that far:
+     of its length played. That bar is the same on every run: a run may
+     ask for more, never for less, and only a file cut short plays to a
+     lower share of its own (30%). The self-test fails if the default
+     changes, a script or doc sets the bar itself (it looks for the
+     option's name in every one, so this text leaves it out), the run plays
+     a clip with another bar, or another clip gets a lower share. A **video** file must be seen playing that far:
      the position is the last frame's, which mpv reports before the end
      (81–98% of every sample clip). The check reads it by request, and
      mpv also sends each new one of itself (it is observed), so a busy

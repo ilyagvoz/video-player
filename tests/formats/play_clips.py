@@ -1413,23 +1413,36 @@ def markdown(results, label, skipped, meta):
 
 def make_parser():
     """The command line, apart so the self-test (play_clips_test.py) reads
-    the same defaults, the --min-played bar above all, that a format run uses."""
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    the same defaults, the --min-played bar above all, that a format run uses.
+    No abbreviations: --min-played is its only spelling, so the self-test's
+    look for callers that set it (check_callers) can't miss one."""
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)
     ap.add_argument("--app", required=True, help="the VideoPlayer executable")
     ap.add_argument("--clips", required=True, help="folder with manifest.json")
     ap.add_argument("--out", required=True)
     ap.add_argument("--label", default=sys.platform)
     ap.add_argument("--mpv-option", action="append", default=[], help="extra NAME=VALUE for the app")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds per clip")
-    ap.add_argument("--min-played", type=float, default=0.75)
+    ap.add_argument("--min-played", type=float, default=0.75,
+                    help="share of each clip that must be seen played (default 75%%); "
+                         "a run may raise it, never lower it")
     ap.add_argument("--only", default="", help="comma-separated clip names")
     ap.add_argument("--screen-grab", action="store_true",
                     help="also save a picture of the whole screen per video clip (evidence only)")
     return ap
 
 
-def main():
-    args = make_parser().parse_args()
+def main(argv=None):
+    ap = make_parser()
+    args = ap.parse_args(argv)
+    # The bar a run judges every clip by (bar a cut-short clip's own,
+    # generate_clips.py): a run may ask for more, never for less, so no
+    # caller can pass sound files sooner. play_clips_test.py checks that
+    # this value, unchanged, is what each clip is played with.
+    if args.min_played < ap.get_default("min_played"):
+        ap.error(f"--min-played {args.min_played} is below the bar of "
+                 f"{ap.get_default('min_played'):.0%}: a run may raise it, never lower it")
     # On Windows, output to a pipe is in the ANSI code page, and one letter
     # outside it (of a user name in a path, or a byte mpv logged that isn't
     # UTF-8) would stop this script after every clip had played.
