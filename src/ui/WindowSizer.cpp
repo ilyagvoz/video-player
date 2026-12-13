@@ -230,6 +230,19 @@ void WindowSizer::keepOnScreen()
     // confirmState()).
     if (!m_window->isVisible() || !isNormal() || m_stateUnconfirmed)
         return;
+    if (m_fitPending) {
+        // So is a Fit on its way after the window left maximised or full
+        // screen: it places the window on a screen itself, and while it
+        // waits for the window manager to give the window a normal
+        // window's frame (kFrameWaitMs), the window still has the
+        // geometry of the state it left (openbox gives both back
+        // together). On a busy computer this check could run in the wait
+        // and shrink that maximised geometry as if a monitor had changed,
+        // just before the Fit. Checked again once the Fit is done (or
+        // dropped).
+        m_screensTimer.start();
+        return;
+    }
     const sizing::Screens screens = sizing::currentScreens();
     const QMargins margins = marginsForFit();
     // Lost, or now larger than the screen it is on (that screen got
@@ -414,11 +427,18 @@ void WindowSizer::save()
     p.geometry = m_window->normalGeometry();
     if (isNormal()) {
         // Only a normal window has its real frame (none in full screen).
-        // The window has kept still for kSaveDelayMs: a frame that still
-        // reads as that of the state left is the one the window manager
-        // draws on this normal window.
+        // The window has kept still for kSaveDelayMs since the window
+        // system placed it: a frame that still reads as that of the state
+        // left is the one the window manager draws on this normal window.
+        // Not before the window system has placed it at all since the
+        // state change: on a busy computer its answer can be heard well
+        // after kSaveDelayMs (0.8 s after a Fit on GitHub's machines).
+        // Taken as a normal window's then, the frame of the state left
+        // became the remembered one, and the check after the Fit
+        // (m_verifyTimer) fitted again with it: the window with its real
+        // borders reached past the screen's bottom.
         const QMargins live = measuredMargins();
-        if (isFrameOfStateLeft(live) && !m_stateUnconfirmed && !m_fitPending)
+        if (isFrameOfStateLeft(live) && m_placedSinceStateLeft && !m_stateUnconfirmed && !m_fitPending)
             m_frameOfStateLeftValid = false;
         if (isNormalFrame(live))
             m_margins = live;
@@ -483,6 +503,7 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
     } else if (!event->spontaneous() && (oldState & kSizeStates) && m_window->isVisible()) {
         m_frameOfStateLeft = measuredMargins();
         m_frameOfStateLeftValid = !m_margins.isNull() && m_frameOfStateLeft != m_margins;
+        m_placedSinceStateLeft = false;
     }
     if (!event->spontaneous() && ((oldState ^ state) & kSizeStates) && m_window->windowHandle()) {
         if (reportedEarly) {
@@ -1013,6 +1034,9 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
         case QEvent::Resize:
             if (m_window->isVisible())
                 m_saveTimer.start();
+            // From the window system, not the program's own setGeometry().
+            if (event->spontaneous())
+                m_placedSinceStateLeft = true;
             onFrameMaybeBack();
             break;
         case QEvent::Show:
