@@ -29,6 +29,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTest>
+#include <QTimer>
 
 #include <memory>
 
@@ -273,28 +274,79 @@ private slots:
     }
 
     // When the last film is held at its end: video comes back on, the film
-    // stays there, and nothing plays again. Nothing is sent when nothing
-    // happens, so this one waits a fixed while once video is back on.
+    // stays there, and nothing plays again. Turning video on makes mpv seek
+    // to where it is, which takes it off its end for some milliseconds;
+    // paused there, it may never say it is back (once on CI). The film is
+    // at its end all the while, and isn't said to end again: watched on
+    // each turn of the event loop. Nothing is sent when nothing happens, so
+    // this one then waits a fixed while.
     void aPictureAfterAllAtAHeldEndReplaysNothing()
     {
         startFailed({kClip});
-        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
-        QSignalSpy endOfFile(m_window->player(), &MpvPlayer::endOfFile);
-        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && m_window->player()->duration() > 0, 10000);
-        m_window->player()->seek(m_window->player()->duration() - 0.5);
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isAtEnd(), 10000);
-        const double position = m_window->player()->position();
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy endOfFile(player, &MpvPlayer::endOfFile);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && player->duration() > 0, 10000);
+        player->seek(player->duration() - 0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        const double position = player->position();
         const int ends = endOfFile.count();
 
+        QSignalSpy reached(player, &MpvPlayer::reachedEnd);
+        int offTheEnd = 0;
+        QTimer watch;
+        watch.setInterval(0);
+        connect(&watch, &QTimer::timeout, this, [&] { offTheEnd += !player->isAtEnd(); });
+        watch.start();
         lateReady();
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->getMpvProperty(QStringLiteral("vid")).toString(),
-                                  QStringLiteral("1"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vid")).toString(), QStringLiteral("1"), 10000);
+        // mpv back at its end: its own word, read directly.
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("eof-reached")).toBool(), 10000);
         QTest::qWait(2000);
+        watch.stop();
         QCOMPARE(loaded.count(), 1);
         QCOMPARE(endOfFile.count(), ends);
-        QVERIFY(m_window->player()->isAtEnd());
-        QVERIFY2(qAbs(m_window->player()->position() - position) < 0.6,
-                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(position).arg(m_window->player()->position())));
+        QVERIFY(player->isAtEnd());
+        QCOMPARE(offTheEnd, 0);
+        QCOMPARE(reached.count(), 0);   // said once, when it ended
+        QVERIFY2(qAbs(player->position() - position) < 0.6,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(position).arg(player->position())));
+    }
+
+    // The same the other way: the picture lost at a held end. mpv 0.37
+    // (Linux's) drops the video there without leaving its end, and newer
+    // ones (the PC's and Mac's) may not: the film stays at its end either
+    // way, and isn't said to end again.
+    void thePictureLostAtAHeldEndKeepsIt()
+    {
+        startFailed({kClip});
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy endOfFile(player, &MpvPlayer::endOfFile);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && player->duration() > 0, 10000);
+        lateReady();
+        QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        player->seek(player->duration() - 0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        const int ends = endOfFile.count();
+
+        QSignalSpy reached(player, &MpvPlayer::reachedEnd);
+        int offTheEnd = 0;
+        QTimer watch;
+        watch.setInterval(0);
+        connect(&watch, &QTimer::timeout, this, [&] { offTheEnd += !player->isAtEnd(); });
+        watch.start();
+        emit video()->failed(QStringLiteral("OpenGL could not be started"));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->videoSize().isValid(), 10000);   // video off (vid=no)
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("eof-reached")).toBool(), 10000);
+        expectNoPictureCard();
+        QTest::qWait(1000);
+        watch.stop();
+        QVERIFY(player->isAtEnd());
+        QCOMPARE(offTheEnd, 0);
+        QCOMPARE(reached.count(), 0);
+        QCOMPARE(endOfFile.count(), ends);
+        QCOMPARE(loaded.count(), 1);
     }
 
     // With nothing open: the window no longer says video can't be shown,
