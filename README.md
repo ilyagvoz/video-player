@@ -59,7 +59,10 @@ in the dialog's file-type list.
 - **At the end of the list** the player pauses on the last frame; Play
   starts that file again, Previous plays the one before it.
 - **Dropping files on a playing video** shows two halves: "Play now" and
-  "Add to playlist" (once the list has finished, one: "Play"). Clearing the
+  "Add to playlist" (once the list has finished, one: "Play"). Added files
+  are sorted into the list by size, as the half says. Dropped files that
+  aren't video or audio (a photo, a text file) are left out, and the bar
+  says which. Clearing the
   playlist can be undone for a few seconds.
 - **Opens files the usual way**: double-click a video in Explorer or Finder
   (once you have chosen Video Player for it), use **Open with**, drop files
