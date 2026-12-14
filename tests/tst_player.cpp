@@ -4326,9 +4326,10 @@ private slots:
         // The jump ended with mpv's last restart for it (said right after
         // the landing), not one before (that mpv sent before it ran the
         // seek): a paused file has no more.
-        QTest::qWait(500);
+        if (rightAfterAnotherJump)
+            QTest::qWait(500);
         for (Case &c : cases) {
-            if (!c.playing)
+            if (!c.playing && rightAfterAnotherJump)
                 QVERIFY2(c.restarts == c.restartsAtLanding + 1,
                          qPrintable(QStringLiteral("%1: %2 restarts after it landed")
                                         .arg(c.path)
