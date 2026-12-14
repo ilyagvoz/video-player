@@ -4821,7 +4821,11 @@ private slots:
         QFETCH(QByteArray, setting);
         if (!m_hasVideo)
             VP_SKIP("No OpenGL video here: no picture to draw");
-        const auto restore = qScopeGuard([] { qunsetenv("VP_VIDEO_DIRECT"); });
+        const QByteArray before = qgetenv("VP_VIDEO_DIRECT");
+        const auto restore = qScopeGuard([&] {
+            if (!setting.isEmpty())
+                qputenv("VP_VIDEO_DIRECT", before);
+        });
         if (!setting.isEmpty()) {
             m_window.reset();
             qputenv("VP_VIDEO_DIRECT", setting);
@@ -4832,7 +4836,7 @@ private slots:
 #ifdef Q_OS_MACOS
         const bool forwards = true;
 #else
-        const bool forwards = setting == "forward";
+        const bool forwards = qgetenv("VP_VIDEO_DIRECT") == "forward";
 #endif
         const QuickerMessages quicker;
         auto *video = m_window->findChild<MpvVideoWidget *>();
