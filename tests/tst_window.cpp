@@ -3799,6 +3799,13 @@ private slots:
         // was stopped, not that it ended. The film had ended on its own
         // before the press all the same (MpvPlayer::forgetLastFilesTime()).
         QTest::newRow("half missing, Next on a slow drive") << true << QStringLiteral("slow drive");
+        // So too where mpv's own thread is late to the press (a busy
+        // computer). Had the drive been let go at the press, mpv would find
+        // the film closed before it took the press, and say that the film
+        // ended (seen once, in a full run under load): the drive is let go
+        // once mpv has taken the press.
+        QTest::newRow("half missing, Next on a slow drive, mpv late to it") << true
+                                                                            << QStringLiteral("late, slow drive");
         // So too where the window hadn't read, as Next was pressed, that
         // mpv had stopped the film (a busy computer).
         QTest::newRow("half missing, Next on a busy computer, slow drive") << true
@@ -3817,6 +3824,7 @@ private slots:
         const bool busySlowDrive = next == QStringLiteral("busy, slow drive");
         const bool beforeCut = next == QStringLiteral("before the cut, slow drive");
         const bool noPress = next == QStringLiteral("busy, no press");
+        const bool lateMpv = next == QStringLiteral("late, slow drive");
         if (slowDrive && !slowdrive::available())
             QSKIP("A drive slow to close a file can be made on Linux only (SlowDrive.h)");
         const QString share = m_dir.path() + QStringLiteral("/Share");
@@ -3898,7 +3906,17 @@ private slots:
                 QTRY_VERIFY_WITH_TIMEOUT(slowdrive::closingHeld() && mpvTime.gone(), 10000);
             }
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
+            std::optional<holdmpv::LateToCommands> late;
+            if (lateMpv) {
+                late.emplace(*player);
+                QVERIFY(late->hold(300));
+            }
             m_window->playNext();
+            // mpv takes the press while the drive holds the film; only then
+            // does the drive answer. (Let go at the press, it could answer
+            // first, where mpv's thread was late to the press: mpv then
+            // found the film closed, and said that it ended.)
+            QVERIFY(holdmpv::untilTaken(*player));
             slowdrive::letGo();
         } else if (timeUnread) {
             // Well before its end, as the window last read it: paused

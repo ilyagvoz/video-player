@@ -13,8 +13,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <utility>
 
+#include <QByteArray>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -383,6 +385,127 @@ public:
 private:
     mpv_handle *m_client;
     uint64_t m_held = 0;   // the hook mpv waits on
+};
+
+/// Holds this thread, without reading the player's reports, until mpv has
+/// taken every command the player has sent it so far. mpv takes the
+/// commands of all its clients in the order they came, on its own thread,
+/// which a busy computer can make late: its answer to a question asked
+/// here now comes once it has taken those before it. True if the answer
+/// came within `ms`.
+inline bool untilTaken(MpvPlayer &player, int ms = 10000)
+{
+    mpv_handle *client = mpv_create_client(player.handle(), "test-taken");
+    if (!client)
+        return false;
+    bool answered = false;
+    if (mpv_get_property_async(client, 1, "pid", MPV_FORMAT_INT64) >= 0) {
+        QElapsedTimer clock;
+        clock.start();
+        while (!answered && clock.elapsed() < ms) {
+            const mpv_event *event = mpv_wait_event(client, 0.05);
+            answered = event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata == 1;
+        }
+    }
+    mpv_destroy(client);
+    return answered;
+}
+
+/// Makes mpv's own thread late to the commands sent to it, as a busy
+/// computer can: hold() stops that thread for `ms` just after it has taken
+/// the commands that came, and before it looks again at what its other
+/// threads have done. A command sent meanwhile (Next) waits until then; a
+/// file's closing that ends meanwhile, on mpv's reading thread, is seen
+/// first. (mpv runs a key's command after it has taken the commands that
+/// came, and tells a client of a message there, on its own thread: this
+/// binds a key no one presses to a message to a client of its own, and
+/// presses it.) Meanwhile no mpv client can be made or ended: that waits
+/// too. The hold always lasts its time: it ends neither early nor with this
+/// object, whose end waits for it.
+class LateToCommands
+{
+public:
+    explicit LateToCommands(MpvPlayer &player)
+        : m_client(mpv_create_client(player.handle(), "test-late"))
+        , m_presser(mpv_create_client(player.handle(), "test-late-key"))
+    {
+        if (!m_client || !m_presser)
+            return;
+        // Only the message comes to this client.
+        for (int id = 1; id < 64; ++id) {
+            if (mpv_event_name(static_cast<mpv_event_id>(id)) && id != MPV_EVENT_SHUTDOWN)
+                mpv_request_event(m_client, static_cast<mpv_event_id>(id), 0);
+        }
+        mpv_request_event(m_client, MPV_EVENT_CLIENT_MESSAGE, 1);
+        mpv_set_wakeup_callback(m_client, &LateToCommands::onWakeup, this);
+        // mpv names the client as it likes ("test_late"): asked back.
+        const QByteArray message = QByteArray("script-message-to ") + mpv_client_name(m_client) + " late";
+        const char *bind[] = {"keybind", kKey, message.constData(), nullptr};
+        m_bound = mpv_command(m_presser, bind) >= 0;
+    }
+    ~LateToCommands()
+    {
+        // Waits for mpv to take it, so for a hold to end.
+        if (m_presser) {
+            if (m_bound) {
+                const char *unbind[] = {"keybind", kKey, "ignore", nullptr};
+                mpv_command(m_presser, unbind);
+            }
+            mpv_destroy(m_presser);
+        }
+        if (m_client)
+            mpv_destroy(m_client);
+    }
+    LateToCommands(const LateToCommands &) = delete;
+    LateToCommands &operator=(const LateToCommands &) = delete;
+
+    /// mpv's thread stops for `ms` the next time it has taken the commands
+    /// that came. True once it has stopped there, within `waitMs`.
+    bool hold(int ms, int waitMs = 10000)
+    {
+        if (!m_bound)
+            return false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_holdMs = ms;
+            m_armed = true;
+            m_held = false;
+        }
+        const char *press[] = {"keypress", kKey, nullptr};
+        if (mpv_command_async(m_presser, 0, press) < 0)
+            return false;
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_wait.wait_for(lock, std::chrono::milliseconds(waitMs), [this] { return m_held; });
+    }
+
+private:
+    static constexpr const char *kKey = "Ctrl+Alt+Shift+Meta+F12";
+
+    // On mpv's own thread, as it tells this client of the message.
+    static void onWakeup(void *self)
+    {
+        auto *late = static_cast<LateToCommands *>(self);
+        int ms = 0;
+        {
+            std::lock_guard<std::mutex> lock(late->m_mutex);
+            if (!late->m_armed)
+                return;
+            late->m_armed = false;
+            late->m_held = true;
+            ms = late->m_holdMs;
+        }
+        late->m_wait.notify_all();
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+
+    mpv_handle *m_client;
+    mpv_handle *m_presser;
+    bool m_bound = false;
+    std::mutex m_mutex;
+    std::condition_variable m_wait;
+    int m_holdMs = 0;
+    bool m_armed = false;
+    bool m_held = false;
 };
 
 } // namespace holdmpv
