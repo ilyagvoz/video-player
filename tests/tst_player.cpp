@@ -41,6 +41,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -79,6 +80,27 @@ bool underWine()
     return false;
 #endif
 }
+
+// Calls `before` as each timer event reaches `target`, before `target`
+// takes it: what a timer's handler is about to read can be read first.
+class BeforeTimerEvents : public QObject
+{
+public:
+    BeforeTimerEvents(QObject *target, std::function<void()> before)
+        : m_before(std::move(before))
+    {
+        target->installEventFilter(this);
+    }
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::Timer)
+            m_before();
+        return false;
+    }
+
+private:
+    std::function<void()> m_before;
+};
 
 // Shows mpv's warnings and errors in the test output, for failures on CI.
 void showLog(MpvPlayer &player)
@@ -7134,9 +7156,14 @@ private slots:
             return player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
         };
         // Loads `path` paused, and as it loads calls `seeks`, as Undo's way
-        // back seeks; how far mpv had read then.
-        const auto loadAndSeek = [&](MpvPlayer &player, const QString &path, const std::function<void()> &seeks) {
-            double readThen = -1;
+        // back seeks; how far mpv had read then, none if it didn't load.
+        // (Not -1 for none: the recording's first packet starts at
+        // -0.0065 s, so how far mpv has read can be below 0 as it loads.
+        // The wait ran out so, after the file had loaded and its seek had
+        // gone, in 1 run of 68 on a busy computer.)
+        const auto loadAndSeek = [&](MpvPlayer &player, const QString &path,
+                                     const std::function<void()> &seeks) -> std::optional<double> {
+            std::optional<double> readThen;
             QMetaObject::Connection once;
             once = connect(&player, &MpvPlayer::fileLoaded, &player, [&] {
                 disconnect(once);
@@ -7145,7 +7172,7 @@ private slots:
             });
             player.pause();
             player.load(path);
-            QTest::qWaitFor([&] { return readThen >= 0; }, kTimeoutMs);
+            QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs);
             return readThen;
         };
 
@@ -7153,8 +7180,9 @@ private slots:
             MpvPlayer player(MpvPlayer::Mode::Headless);
             showLog(player);
             player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-            const double readThen = loadAndSeek(player, radio, [&] { player.seek(8800); });
-            QVERIFY2(readThen >= 0 && readThen < 8800 - 60, qPrintable(QString::number(readThen)));
+            const std::optional<double> readThen = loadAndSeek(player, radio, [&] { player.seek(8800); });
+            QVERIFY(readThen);
+            QVERIFY2(*readThen < 8800 - 60, qPrintable(QString::number(*readThen)));
             QVERIFY(player.isSeeking());
             QCOMPARE(player.position(), 8800.0);
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
@@ -7176,8 +7204,7 @@ private slots:
             QVERIFY(loadAndSeek(player, radio, [&] {
                         player.seekTo(5, /*exact=*/false);
                         player.seek(8800);
-                    })
-                    >= 0);
+                    }));
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
             QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - 8800) < 0.15,
                                       qPrintable(QString::number(timePos(player))), kTimeoutMs);
@@ -7192,8 +7219,7 @@ private slots:
             QVERIFY(loadAndSeek(player, hour, [&] {
                         player.seekTo(3400, /*exact=*/false);
                         player.seek(5);
-                    })
-                    >= 0);
+                    }));
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() && std::abs(timePos(player) - 5) < 0.15, kTimeoutMs);
             QTRY_VERIFY_WITH_TIMEOUT(cache(player).value(QStringLiteral("eof")).toBool(), 2 * kTimeoutMs);
             QTest::qWait(3 * 50);   // looks for mpv's reading, if one went on
@@ -7203,9 +7229,17 @@ private slots:
         {
             // The limit, cut to 1 ms: the seek goes at the first look at
             // mpv's reading, as far as mpv has read then (a second short
-            // of it), not to the length last heard, which lags behind. On a
-            // busy computer a late look may find all of it read: then it is
-            // tried again.
+            // of it), not to the length last heard, which lags behind
+            // (1 to 9 minutes of the recording, here). mpv reads on all
+            // the while, minutes of the recording a second, so what it had
+            // read at that look is known only between a read just before
+            // the look (the timer's event, before the player takes it) and
+            // one just after the seek goes. Read only after, as it once
+            // was, it ran up to 89 s of the recording past the look on a
+            // busy computer (past a bar of 10 s in 3 runs of 32), while the
+            // seek went a second short of the look's, every time.
+            // On a busy computer a late look may find all of it read: then
+            // it is tried again.
             mpvtesthooks::setReadingWaitLimit(1);
             const auto undo = qScopeGuard([] { mpvtesthooks::setReadingWaitLimit(0); });
             QString seen;
@@ -7213,21 +7247,34 @@ private slots:
                 MpvPlayer player(MpvPlayer::Mode::Headless);
                 showLog(player);
                 player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-                // How far mpv had read as the seek went (the place shown
-                // leaves the target then).
-                double readAtGo = -1;
-                connect(&player, &MpvPlayer::positionChanged, &player, [&](double place) {
-                    if (readAtGo < 0 && place > 0 && place < 8800)
-                        readAtGo = cache(player).value(QStringLiteral("cache-end")).toDouble();
+                const auto readTo = [&] { return cache(player).value(QStringLiteral("cache-end")).toDouble(); };
+                // How far mpv had read just before the player's last look,
+                // and just after the seek went (the place shown leaves the
+                // target then).
+                double readBeforeLook = -1;
+                double readBefore = -1;
+                double readAfter = -1;
+                auto *look = player.findChild<QTimer *>(QStringLiteral("readingWait"));
+                QVERIFY(look);
+                const BeforeTimerEvents beforeLook(look, [&] {
+                    if (readAfter < 0)
+                        readBeforeLook = readTo();
                 });
-                QVERIFY(loadAndSeek(player, radio, [&] { player.seek(8800); }) >= 0);
+                connect(&player, &MpvPlayer::positionChanged, &player, [&](double place) {
+                    if (readAfter < 0 && place > 0 && place < 8800) {
+                        readAfter = readTo();
+                        readBefore = readBeforeLook;
+                    }
+                });
+                QVERIFY(loadAndSeek(player, radio, [&] { player.seek(8800); }));
                 QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
                 QTRY_VERIFY_WITH_TIMEOUT(timePos(player) > 0, kTimeoutMs);
                 const double at = timePos(player);
-                seen += QStringLiteral(" landed %1 with %2 read;").arg(at).arg(readAtGo);
-                if (readAtGo < 0 || readAtGo > 8800)
+                seen += QStringLiteral(" landed %1 with %2 to %3 read;").arg(at).arg(readBefore).arg(readAfter);
+                if (readAfter < 0 || readAfter > 8800)
                     continue;   // read on to it before the look: proves nothing
-                QVERIFY2(at > readAtGo - 10 && at < readAtGo, qPrintable(seen));
+                QVERIFY2(readBefore > 0, qPrintable(seen));   // the seek went at a look
+                QVERIFY2(at > readBefore - 1 - 0.15 && at < readAfter - 1 + 0.15, qPrintable(seen));
                 return;
             }
             QFAIL(qPrintable(QStringLiteral("mpv read past the target before each look:") + seen));
