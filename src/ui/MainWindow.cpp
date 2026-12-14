@@ -2905,6 +2905,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
     // Once the list has finished, what is dropped plays whichever half it
     // lands on (addPaths()): one panel then, "Play".
     m_dropZone->setSingle(listFinished());
+    m_dropZone->setSortsBySize(sortsBySize());
     m_dropZone->setPointer(m_dropZone->mapFrom(this, event->position().toPoint()));
     showDropZone(true);
 }

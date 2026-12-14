@@ -1215,6 +1215,53 @@ private slots:
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4"}));   // nothing dropped
     }
 
+    // "Add to playlist" says where dropped files go. In size order (the
+    // app's own), a file bigger than the one playing goes in above it, so
+    // the half must not promise "Plays after the rest"; with the list in
+    // the order things were added, that is what happens, and it says so.
+    void addToPlaylistSaysWhereFilesGo()
+    {
+        MpvPlayer *player = m_window->player();
+        DropZone *zone = m_window->dropZone();
+        const QPointF right(m_window->width() * 3 / 4.0, m_window->height() / 2.0);
+        const auto hintOverRight = [&](const QString &file) {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(file)});
+            QDragEnterEvent enter(dragPoint(right), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(m_window.get(), &enter);
+            const bool shown = zone->isVisible() && zone->highlighted() == DropZone::Choice::AddToPlaylist;
+            const QString hint = zone->hint(DropZone::Choice::AddToPlaylist);
+            QDragLeaveEvent leave;
+            QApplication::sendEvent(m_window.get(), &leave);
+            return shown ? hint : QString();
+        };
+
+        // In size order: the smaller of two plays, a bigger one is dropped.
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}), 10000);
+        m_window->playRow(1);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        const QString sorted = hintOverRight(data("seek_longgop.mp4"));
+        QVERIFY2(!sorted.isEmpty(), "the two halves show over the video");
+        QVERIFY2(!sorted.contains(QLatin1String("after the rest"), Qt::CaseInsensitive), qPrintable(sorted));
+        QVERIFY2(sorted.contains(QLatin1String("size"), Qt::CaseInsensitive), qPrintable(sorted));
+        drop(m_window.get(), {data("seek_longgop.mp4")}, Qt::NoModifier, right);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);   // it went in above the one playing
+
+        // In the order things were added: after the rest, as it says.
+        m_window->setBiggestFirst(false);
+        const QString after = hintOverRight(data("noindex.avi"));
+        QCOMPARE(after, QStringLiteral("Plays after the rest"));
+        drop(m_window.get(), {data("noindex.avi")}, Qt::NoModifier, right);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4", "noindex.avi"}),
+                                  10000);
+        player->stop();
+    }
+
     void dropOnPlayNowPlaysAtOnce()
     {
         MpvPlayer *player = m_window->player();
