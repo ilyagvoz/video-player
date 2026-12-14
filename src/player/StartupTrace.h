@@ -22,6 +22,11 @@ void begin();
 void mark(const char *step);
 void mark(const char *step, const QString &detail);
 
+/// Writes the lines still waiting for their turn at the log (Windows: see
+/// StartupTrace.cpp), waiting up to 5 s for it, then without it. Runs at
+/// exit on its own; main() also calls it before an exit that skips that.
+void end();
+
 /// The next picture drawn is a new file's first (mpv's playback restart):
 /// pictureDrawn() then marks "picture on screen", once.
 void awaitPicture();
@@ -39,6 +44,10 @@ QString extendedLengthPath(const QString &fullPath);
 /// The path begin() hands CreateFileW for `path` (VP_STARTUP_LOG): made full
 /// by GetFullPathNameW, then in its extended-length form.
 QString windowsOpenPath(const QString &path);
+
+/// The name of the mutex that lets one copy at a time write to the log at
+/// `path` (VP_STARTUP_LOG): the same for every way of writing that path.
+QString writeTurnName(const QString &path);
 #endif
 
 } // namespace startuptrace
