@@ -60,14 +60,40 @@ constexpr int kDirectDelayMs = 250;
 /// twice for it (a heavy video late with its frames least of all).
 constexpr int kPresentWaitMs = 120;
 
+/// Whether the native window mpv draws into asks the system to let the mouse
+/// through it to the widgets under it (Qt::WindowTransparentForInput).
+/// Qt's macOS code passes clicks and the wheel through such a window, but
+/// drops every move over it: QNSView's mouseMovedImpl returns early for a
+/// view that is transparent for input, and the window's content view, which
+/// would otherwise take the move, finds the native window the one under the
+/// pointer (QCocoaWindow::childWindowAt() doesn't look at the flag) and
+/// drops it too (Qt 6.4 to 6.10). The controls and the pointer would then
+/// never come back over a playing picture. So on macOS the native window
+/// takes the mouse itself, from the start, and hands it on to the video
+/// widget, which shows the controls over a picture drawn in the window.
+/// Windows hands the mouse of such a window to its parent
+/// (qwindowscontext.cpp, qwindowspointerhandler.cpp), and X11 gives it an
+/// empty input shape: there it goes through. VP_VIDEO_DIRECT=forward
+/// makes any system take the macOS way (tests run it on Linux).
+bool askInputThroughNativeWindow()
+{
+#ifdef Q_OS_MACOS
+    return false;
+#else
+    return qgetenv("VP_VIDEO_DIRECT") != "forward";
+#endif
+}
+
 } // namespace
 
 /// The native window mpv draws into directly. It sits exactly over the video
 /// widget, takes no keyboard focus (the keys stay with the window's widgets)
-/// and lets the mouse through to the widgets under it, so the window behaves
-/// as if it weren't there. Where the system hands it mouse events anyway, it
-/// passes them, the wheel, the right-click menu and drags on to the video
-/// widget, and the video widget stops laying widgets over it.
+/// and, where the system lets it, lets the mouse through to the widgets
+/// under it, so the window behaves as if it weren't there. Where the system
+/// hands it mouse events anyway, or it doesn't ask to let them through
+/// (macOS: askInputThroughNativeWindow()), it passes them, the wheel, the
+/// right-click menu and drags on to the video widget, and the video widget
+/// lays no widgets over it.
 class MpvVideoWidget::DirectWindow : public QWindow
 {
 public:
@@ -77,7 +103,10 @@ public:
         setObjectName(QStringLiteral("DirectVideoWindow"));
         setSurfaceType(QSurface::OpenGLSurface);
         setFlag(Qt::WindowDoesNotAcceptFocus);
-        setFlag(Qt::WindowTransparentForInput);
+        // Not where the system would drop the mouse's moves over it
+        // (macOS): it takes the mouse, and hands it on, below.
+        if (video->m_askInputThrough)
+            setFlag(Qt::WindowTransparentForInput);
     }
 
 protected:
@@ -203,6 +232,11 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     , m_player(player)
     , m_directAllowed(qgetenv("VP_VIDEO_DIRECT") != "0")
     , m_overlaysAllowed(qgetenv("VP_VIDEO_DIRECT") != "bare")
+    , m_askInputThrough(askInputThroughNativeWindow())
+    // A native window that doesn't ask gets the mouse: the controls go
+    // over a picture drawn in the window from the start, never over the
+    // native window, where they would get no mouse.
+    , m_inputNotPassed(!m_askInputThrough)
 {
     Q_ASSERT(player && player->mode() == MpvPlayer::Mode::Render);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);

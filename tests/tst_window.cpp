@@ -731,6 +731,22 @@ protected:
     }
 };
 
+/// Counts the mouse moves the window it watches gets from the system.
+class MoveCount : public QObject
+{
+public:
+    explicit MoveCount(QObject *watched) { watched->installEventFilter(this); }
+    int count = 0;
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseMove)
+            ++count;
+        return false;
+    }
+};
+
 /// How much of the image is covered (its mean alpha, 0 to 1).
 double coverage(const QImage &image)
 {
@@ -4526,6 +4542,10 @@ private slots:
             VP_SKIP("No OpenGL video here: no picture to draw");
         const QuickerMessages quicker;
         auto *video = m_window->findChild<MpvVideoWidget *>();
+        if (video->forwardsInput())
+            VP_SKIP("This system drops mouse moves over a window that lets the mouse through (macOS): "
+                    "the controls never go over mpv's own window here "
+                    "(pointerOverAPlayingPictureBringsTheControlsBack)");
         MpvPlayer *player = m_window->player();
         ControlBar *bar = m_window->controls();
         m_window->openFiles({data("clip_30s.mp4")});
@@ -4600,6 +4620,10 @@ private slots:
             VP_SKIP("No OpenGL video here: no picture to draw");
         const QuickerMessages quicker;
         auto *video = m_window->findChild<MpvVideoWidget *>();
+        if (video->forwardsInput())
+            VP_SKIP("This system drops mouse moves over a window that lets the mouse through (macOS): "
+                    "the controls never go over mpv's own window here "
+                    "(pointerOverAPlayingPictureBringsTheControlsBack)");
         MpvPlayer *player = m_window->player();
         ControlBar *bar = m_window->controls();
         m_window->openFiles({data("clip_30s.mp4")});
@@ -4774,6 +4798,89 @@ private slots:
             QVERIFY(!video->isDirect());
             QVERIFY(!directVideoWindow());
         }
+    }
+
+    void pointerOverAPlayingPictureBringsTheControlsBack_data()
+    {
+        QTest::addColumn<QByteArray>("setting");
+        QTest::newRow("this system's way") << QByteArray();
+        QTest::newRow("mpv's window takes the mouse and hands it on (macOS's way)") << QByteArray("forward");
+    }
+
+    // The controls faded out over a playing picture that mpv draws straight
+    // into a window of its own, and the pointer hidden: a move of the mouse
+    // brings both back. Qt on macOS drops every mouse move over a window that
+    // asks to let the mouse through (qnsview_mouse.mm, mouseMovedImpl), so
+    // there mpv's window never asks: it takes the mouse from the start and
+    // hands it on, and the controls come back over a picture drawn in the
+    // window. Elsewhere the move goes through it to the window under it, and
+    // the controls come back over mpv's own picture. "forward" takes the
+    // macOS way on any system, so Linux runs it too.
+    void pointerOverAPlayingPictureBringsTheControlsBack()
+    {
+        QFETCH(QByteArray, setting);
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: no picture to draw");
+        const auto restore = qScopeGuard([] { qunsetenv("VP_VIDEO_DIRECT"); });
+        if (!setting.isEmpty()) {
+            m_window.reset();
+            qputenv("VP_VIDEO_DIRECT", setting);
+            init();
+            if (QTest::currentTestFailed())
+                return;
+        }
+#ifdef Q_OS_MACOS
+        const bool forwards = true;
+#else
+        const bool forwards = setting == "forward";
+#endif
+        const QuickerMessages quicker;
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        MpvPlayer *player = m_window->player();
+        ControlBar *bar = m_window->controls();
+        // The way is set from the start, before any mouse event.
+        QCOMPARE(video->forwardsInput(), forwards);
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2, 60));
+        QTRY_VERIFY_WITH_TIMEOUT(!bar->isVisible(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(video->isDirect(), 2000);
+        QWindow *direct = directVideoWindow();
+        QVERIFY(direct);
+        QTRY_VERIFY(direct->isExposed());
+        QCOMPARE(bool(direct->flags() & Qt::WindowTransparentForInput), !forwards);
+        QVERIFY(!video->hasOverlay());
+        QCOMPARE(video->cursor().shape(), Qt::BlankCursor);
+        QCOMPARE(direct->cursor().shape(), Qt::BlankCursor);
+
+        // The pointer moves over the playing picture, as the system moves it.
+        const MoveCount moves(direct);
+        QSignalSpy switches(video, &MpvVideoWidget::directChanged);
+        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 + 40, 90));
+        QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible(), 2000);
+        QCOMPARE(video->cursor().shape(), Qt::ArrowCursor);
+        if (forwards) {
+            // mpv's window had the move, and handed it on; the controls are
+            // over a picture drawn in the window, where they get the mouse.
+            QVERIFY2(moves.count > 0, "the move reached the controls some other way");
+            QTRY_VERIFY(!video->isDirect());
+            QVERIFY(!video->hasOverlay());
+            QVERIFY(!directVideoWindow());
+        } else {
+            // Through mpv's window: the controls are laid over its picture.
+            QCOMPARE(moves.count, 0);
+            QTRY_VERIFY(video->hasOverlay());
+            QVERIFY(video->isDirect());
+            QCOMPARE(switches.count(), 0);
+        }
+        // At rest again, the controls fade, and mpv draws directly again.
+        QTRY_VERIFY_WITH_TIMEOUT(!bar->isVisible(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(video->isDirect(), 2000);
+        QCOMPARE(video->forwardsInput(), forwards);
+        // Again: the second time round works as the first.
+        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 - 40, 70));
+        QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible(), 2000);
+        QCOMPARE(video->cursor().shape(), Qt::ArrowCursor);
     }
 
     void narrowWindowKeepsTheMainControls()

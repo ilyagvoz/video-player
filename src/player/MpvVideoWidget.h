@@ -44,6 +44,16 @@ struct mpv_render_context;
 /// only while nothing is over the picture: the controls then show over a
 /// frame drawn here. VP_VIDEO_DIRECT=bare in the environment does that
 /// anyway; VP_VIDEO_DIRECT=0 always draws here.
+///
+/// macOS is such a system, by Qt's own code: it lets clicks and the wheel
+/// through a native window that asks for it (Qt::WindowTransparentForInput),
+/// but drops every mouse move over it (qnsview_mouse.mm, mouseMovedImpl), so
+/// a move over a playing picture would reach nothing, and the controls and
+/// the pointer would never come back. There the native window never asks:
+/// it takes the mouse from the start and hands it on (forwardsInput()), as
+/// VP_VIDEO_DIRECT=forward makes it do on any system. Windows hands the
+/// mouse of such a window to the one under it (qwindowscontext.cpp), and
+/// X11 lets it through, so they lay the controls over the picture.
 class MpvVideoWidget : public QOpenGLWidget
 {
     Q_OBJECT
@@ -72,6 +82,11 @@ public:
     /// True while mpv draws straight into the native window over this widget;
     /// false while it draws here.
     bool isDirect() const { return m_direct; }
+    /// True where the native window takes the mouse itself and hands it on
+    /// to this widget, from the start (macOS, VP_VIDEO_DIRECT=forward) or
+    /// since the system gave it the mouse in spite of its asking to let it
+    /// through. The widgets over the picture are then never laid over it.
+    bool forwardsInput() const { return m_inputNotPassed; }
     /// True while the widgets over the picture are laid over each frame in
     /// the native window (isDirect(), and something is over the picture).
     bool hasOverlay() const { return m_direct && !m_overlay.isNull(); }
@@ -150,7 +165,8 @@ private:
 
     const bool m_directAllowed;               // not VP_VIDEO_DIRECT=0
     const bool m_overlaysAllowed;             // not VP_VIDEO_DIRECT=bare
-    bool m_inputNotPassed = false;            // the native window gets the mouse
+    const bool m_askInputThrough;             // the native window asks to let the mouse through
+    bool m_inputNotPassed;                    // the native window gets the mouse
     bool m_directBroken = false;              // the native window failed: not again
     bool m_direct = false;
     bool m_checkPosted = false;
