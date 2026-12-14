@@ -41,7 +41,8 @@ done
 # The same MP4, its tracks stored one after another (all the video, then
 # all the sound), and with its video starting 5 s late (an empty edit
 # first): tst_player, a cut-short MP4's length by its longest track, and
-# one with such edits left to mpv
+# one with an empty edit first counted in the film's time (other edit
+# lists, made from it in the test, are left to mpv)
 python3 make_mp4_apart.py clip_30s_sound.mp4 clip_30s_sound_apart.mp4
 
 # The same Matroska file with its index (Cues) before its frames, nothing
@@ -50,6 +51,12 @@ python3 make_mp4_apart.py clip_30s_sound.mp4 clip_30s_sound_apart.mp4
 ffmpeg -i clip_30s_sound.mkv -c copy -cues_to_front 1 clip_30s_sound_cues_first.mkv
 ffmpeg -i clip_30s_sound.mp4 -itsoffset 5 -i clip_30s_sound.mp4 \
        -map 1:v -map 0:a -c copy -movflags +faststart clip_30s_sound_late.mp4
+
+# The Matroska file copied into MP4, as people do to turn a film from
+# Matroska into MP4: its video has B-frames, so FFmpeg gives it an edit
+# list of two edits, an empty one of 46 ms, then the track (tst_player:
+# cut short, its length is still found, and it plays on as it grows)
+ffmpeg -i clip_30s_sound.mkv -c copy -movflags +faststart clip_30s_sound_remuxed.mp4
 
 # 25 s MPEG-TS, 160x90, 10 fps, a keyframe every 10 s (tst_player: exact
 # seeks land although the demuxer finds only the keyframe after the target)
@@ -282,6 +289,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_30s_sound_cues_first.mkv | clip_30s_sound.mkv with its index (Cues) first: cut, mpv's reader says nothing of the cut |
 | clip_30s_sound_apart.mp4 | clip_30s_sound.mp4 with its video stored whole before its sound (`make_mp4_apart.py`) |
 | clip_30s_sound_late.mp4 | clip_30s_sound.mp4 with its video 5 s late, after an empty edit: 35 s |
+| clip_30s_sound_remuxed.mp4 | clip_30s_sound.mkv copied into MP4 by FFmpeg: its video's edit list is an empty edit (46 ms), then the track; 30.046 s |
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
