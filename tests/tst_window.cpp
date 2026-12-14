@@ -1369,9 +1369,10 @@ private slots:
         const QString before = QStringLiteral("Left out ");
         const QString after = QStringLiteral(": not a video or audio file · added 1 file");
         QTRY_COMPARE_WITH_TIMEOUT(bar->message(), before + QFileInfo(longNotes).fileName() + after, 10000);
-        QTRY_VERIFY2(bar->shownMessage().startsWith(before) && bar->shownMessage().endsWith(after),
-                     qPrintable(QStringLiteral("cut off: \"%1\"").arg(bar->shownMessage())));
-        const QString shownName = bar->shownMessage().mid(before.size()).chopped(after.size());
+        QString shown;   // the last one looked at, for the failure's words (the message may be gone by then)
+        QTRY_VERIFY2((shown = bar->shownMessage()).startsWith(before) && shown.endsWith(after),
+                     qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
+        const QString shownName = shown.mid(before.size()).chopped(after.size());
         QVERIFY2(shownName.contains(QChar(0x2026)) && shownName.startsWith(QLatin1String("Holiday"))
                      && shownName.endsWith(QLatin1String(".txt")),
                  qPrintable(shownName));

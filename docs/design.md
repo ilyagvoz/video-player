@@ -262,6 +262,17 @@ middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
 to add after it (an empty folder, say), it says nothing.
 
+Dropped or opened files that can't play by their names (a photo, a text
+file) are left out of the list, and the message line says so, again what
+was left out first: "Left out photo.jpg: not a video or audio file ·
+added 1 file" (a long name shortened in its middle; several go by their
+number). Dot files a Mac leaves beside what is dragged (".DS_Store") are
+not named. A folder whose name ends like such a file ("Trip.bak") is a
+folder all the same: it is read, and never called left out. The window
+judges by names alone, as a look at the disk could hold it up on a slow
+network drive; for what is read in the background, the reading thread
+looks (`FolderScan::namedNotMedia()`).
+
 Files can go away under a playing list: deleted, renamed, a folder moved,
 a USB stick or network share gone. A file that is gone is skipped with a
 note ("Can't play 2.mp4: the file is no longer there") and marked in the
