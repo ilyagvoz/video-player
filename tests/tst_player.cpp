@@ -4184,6 +4184,112 @@ private slots:
         }
     }
 
+    // On a network drive (cache=yes) mpv has read a download still being
+    // written to where it stood, and holds that as the file's end. A jump
+    // past that end, into what has come since, lands there and plays on:
+    // not at the old end, where mpv's cache said the file ended, and with
+    // no word that it is cut short. Once whole it plays to its own end.
+    // Paused, and playing (the jump made a second into the film). An MP4
+    // is read by FFmpeg, which keeps the end it met too; a Matroska file
+    // by mpv. (Side by side, as above.)
+    void seekIntoWhatCameSinceMpvReadPlaysOn()
+    {
+        struct Case {
+            const char *file;
+            double stated;
+            bool playing;
+            QString path;
+            QByteArray all;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
+            double furthest = 0;
+            double target = 0;
+        };
+        Case cases[] = {{"clip_30s_sound.mp4", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0},
+                        {"clip_30s_sound.mp4", 30.0, true, {}, {}, {}, {}, {}, {}, 0, 0},
+                        {"clip_30s_sound.mkv", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0}};
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [](Case &c, qsizetype from, qsizetype to) {
+            QFile out(c.path);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(c.all.mid(from, to - from)) == to - from;
+        };
+        const auto cacheState = [](Case &c) {
+            return c.player->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+        };
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            QVERIFY(write(c, 0, c.all.size() / 2));
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.incomplete = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileIncomplete);
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(),
+                    [&c](double at) { c.furthest = std::max(c.furthest, at); });
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < c.stated * 0.6,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            // mpv has read all there is: about half.
+            QTRY_VERIFY_WITH_TIMEOUT(cacheState(c).value(QStringLiteral("eof")).toBool(), kTimeoutMs);
+        }
+        // Three quarters there. Playback is far from the old end, so mpv
+        // doesn't read on (readOnIfMpvHeldAnOldEnd()).
+        for (Case &c : cases) {
+            if (c.playing)
+                c.player->play();
+            QVERIFY(write(c, c.all.size() / 2, c.all.size() * 3 / 4));
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > c.stated * 0.65,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            const QVariantMap state = cacheState(c);
+            const double oldEnd = state.value(QStringLiteral("cache-end")).toDouble();
+            QVERIFY2(state.value(QStringLiteral("eof")).toBool() && oldEnd < c.stated * 0.55,
+                     qPrintable(QString::number(oldEnd)));
+            // Into what has come since: past the old end, short of the new.
+            QVERIFY2(c.player->position() < oldEnd - 8, qPrintable(QString::number(c.player->position())));
+            c.target = std::ceil(oldEnd) + 3;
+            QVERIFY2(c.target > oldEnd + 2 && c.target < c.player->duration() - 2,
+                     qPrintable(QStringLiteral("%1 to %2").arg(oldEnd).arg(c.player->duration())));
+            c.player->seek(c.target);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(c.player->position() - c.target) < 0.5,
+                     qPrintable(QStringLiteral("%1: %2").arg(c.path).arg(c.player->position())));
+            c.player->play();
+        }
+        // It plays on from there, the rest not come yet (at its own speed:
+        // seconds before it reaches what is there).
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(c.furthest > c.target + 1 || !c.ended->isEmpty(),
+                                      qPrintable(QString::number(c.furthest)), kTimeoutMs);
+            QVERIFY2(c.ended->isEmpty() && c.incomplete->isEmpty(),
+                     qPrintable(QStringLiteral("%1 ended at %2").arg(c.path).arg(c.furthest)));
+            QVERIFY(write(c, c.all.size() * 3 / 4, c.all.size()));
+            c.player->setMpvProperty(QStringLiteral("speed"), 4.0);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(), qPrintable(c.path), kTimeoutMs);
+            QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY2(c.furthest > c.stated - 0.5,
+                     qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
+            QVERIFY2(c.incomplete->isEmpty(), qPrintable(c.path));
+        }
+    }
+
     // A Matroska download looked at again as it grows goes on from the
     // clusters it counted last (scanCutShort()'s hint). Something else
     // between two clusters (padding here; a SeekHead, Cues or Tags that a

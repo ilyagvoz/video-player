@@ -1435,6 +1435,15 @@ void MpvPlayer::sendSeek(double target, bool exact)
     m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
+    // Past the end mpv read a growing file to: it reads on first, and the
+    // seek goes once that has landed (endSeek()), once. A newer seek
+    // replaces it.
+    m_seekAfterReadOn = -1;
+    if (const double first = std::exchange(m_seekReadOnMade, false) ? -1 : readOnIfASeekPassesMpvsOldEnd(target);
+        first >= 0) {
+        m_seekAfterReadOn = target;
+        target = first;
+    }
     if (exact)
         m_seekWatchdog->stop();
     else
@@ -1516,6 +1525,18 @@ void MpvPlayer::checkSeekIgnored()
 
 void MpvPlayer::endSeek(bool landed)
 {
+    // mpv has read on from where it played (sendSeek()): now the seek
+    // asked for, unless another one waits to replace it.
+    if (m_seekAfterReadOn >= 0) {
+        const double target = std::exchange(m_seekAfterReadOn, -1);
+        qCDebug(lcSeek, "[%05lld] #%llu read on (%s): the seek to %.3f s goes", seekLogClock(), m_seekSerial,
+                landed ? "landed" : "not made", target);
+        if (!m_seekPending) {
+            m_seekReadOnMade = true;
+            sendSeek(target, m_seekExact);
+            return;
+        }
+    }
     // time-pos changes that came during the seek were not passed on; this
     // is where the picture is now (it may not change again while paused).
     double pos = 0.0;
@@ -2048,6 +2069,34 @@ void MpvPlayer::readOnFromHere()
     seekTo(seekBase(), true);
 }
 
+double MpvPlayer::readOnIfASeekPassesMpvsOldEnd(double target)
+{
+    // Only in a file still being written (found cut short, and looked at as
+    // it grows): in a whole one mpv's end is the file's.
+    if (m_cutShortStated < 0 && m_soundCutStated < 0)
+        return -1;
+    // mpv's cache, once its reader has met the end of a file (eof), takes a
+    // seek anywhere past what it holds as one in what it holds: it lands at
+    // that end, and the file ends there, called cut short. Let go, the seek
+    // is one in the file; but FFmpeg's reader (MP4, AVI, MP3; not
+    // Matroska, which mpv reads itself) keeps the end it met until it seeks
+    // back, and a seek a little way past it (into its next 64 KB or so)
+    // ends the file all the same. So mpv reads on from where it plays first
+    // (as readOnFromHere()), back from that end, and then seeks on.
+    const QVariantMap state = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+    const QVariant end = state.value(QStringLiteral("cache-end"));
+    if (!state.value(QStringLiteral("eof")).toBool() || !end.isValid() || target <= end.toDouble())
+        return -1;
+    const double from = std::clamp(m_position, 0.0, end.toDouble());
+    qInfo("mpv: a seek to %.1f s goes past where mpv read the file to (%.1f s): it reads on from %.1f s first", target,
+          end.toDouble(), from);
+    mpvCommand({QStringLiteral("drop-buffers")});
+    // What is there now is read from here on: the next look reads on only
+    // for what comes after it (readOnIfMpvHeldAnOldEnd()).
+    m_readOnBytes = std::max(m_readOnBytes, m_cutLookBytes);
+    return from;
+}
+
 void MpvPlayer::startLengthEstimate(double claimed)
 {
     qInfo("mpv: the file says it lasts %.0f hours: estimating its length from its bitrate", claimed / 3600);
@@ -2176,6 +2225,8 @@ void MpvPlayer::resetSeeking()
     m_firstPictureWait->stop();
     m_seeking = false;
     m_seekPending = false;
+    m_seekAfterReadOn = -1;
+    m_seekReadOnMade = false;
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;

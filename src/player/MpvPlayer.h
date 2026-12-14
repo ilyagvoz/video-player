@@ -437,6 +437,12 @@ private:
     /// opens), and would end the file there.
     void readOnIfMpvHeldAnOldEnd(qint64 bytes);
     void readOnFromHere();
+    /// Before a seek to `target` in such a file: if mpv holds an end it
+    /// read to, and the target lies past it (in what has come since), what
+    /// mpv read ahead is let go and mpv reads on from where it plays; the
+    /// seek follows once that has landed (endSeek()). Returns where to seek
+    /// first, or a negative number: straight to the target.
+    double readOnIfASeekPassesMpvsOldEnd(double target);
     /// The length the file playing has, as the bar showed it: the last
     /// file's, kept, once another is asked for (forgetLastFilesTime()).
     double lengthOfThisFile() const { return m_endLookKept ? m_endLookLength : m_duration; }
@@ -566,6 +572,8 @@ private:
     bool m_seekExact = false;        // ... and it is an exact one
     double m_seekTarget = 0.0;       // where the newest seek asked for goes
     bool m_seekPending = false;      // a seek waits for the running one
+    double m_seekAfterReadOn = -1;   // where the seek running goes once it lands (< 0: nowhere)
+    bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
     quint64 m_seekSerial = 0;        // numbers each seek command sent
