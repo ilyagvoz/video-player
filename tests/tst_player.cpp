@@ -3410,6 +3410,68 @@ private slots:
         }
     }
 
+    // A keyframe seek sent the moment a film opens, right after a seek in
+    // the file before (dragging the bar just after Next), ends with its own
+    // picture, at a keyframe, not with the film's first picture. mpv holds
+    // a seek that comes within 0.3 s of its last one until the new film's
+    // first picture shows; with no sound to wait for, it reports that
+    // picture after it took the seek, and runs the seek only then. Taken as
+    // the seek's, it told 0:25, the place asked for, with the picture at
+    // the keyframe at 0:20; a drag step then was judged from 0:25.
+    // seek_longgop.mp4 has no sound and a keyframe every 20 s. How often mpv
+    // takes the seek before that picture depends on the computer: on a
+    // quiet one, most runs of six rounds met it before the mend.
+    void keyframeSeekAsAFilmOpensAfterASeekEndsOnItsPicture()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.pause();
+        bool armed = false, sent = false, ended = false;
+        int restarts = 0, restartsAtTheEnd = 0;
+        double endedAt = -1;
+        connect(&player, &MpvPlayer::fileLoaded, this, [&] {
+            if (!std::exchange(armed, false))
+                return;
+            player.seekTo(25, false);
+            sent = true;
+        });
+        // The seek's end tells the place (endSeek()), and only then the
+        // restart that ended it is passed on.
+        connect(&player, &MpvPlayer::positionChanged, this, [&] {
+            if (sent && !ended && !player.isSeeking()) {
+                ended = true;
+                restartsAtTheEnd = restarts;
+                endedAt = player.position();
+            }
+        });
+        connect(&player, &MpvPlayer::playbackRestarted, this, [&] {
+            if (sent)
+                ++restarts;
+        });
+        for (int i = 0; i < 6; ++i) {
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            player.load(media("tone.opus"));
+            QVERIFY(loaded.wait(kTimeoutMs));
+            player.seekTo(1, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            sent = ended = false;
+            restarts = restartsAtTheEnd = 0;
+            armed = true;
+            player.load(media("seek_longgop.mp4"));
+            QTRY_VERIFY_WITH_TIMEOUT(ended, kTimeoutMs);
+            // mpv's last picture shown, and its report of it read: no
+            // restart may come after the one that ended the seek.
+            QVERIFY(holdmpv::untilSeeking(player, false));
+            QTest::qWait(30);
+            QVERIFY2(std::abs(endedAt - 25) > 2 && std::abs(endedAt - 25) < 20,
+                     qPrintable(QStringLiteral("round %1: a keyframe seek to 0:25 ended at %2").arg(i).arg(endedAt)));
+            QVERIFY2(restarts - restartsAtTheEnd <= 1,
+                     qPrintable(QStringLiteral("round %1: the seek ended before its own picture (%2 restarts after it)")
+                                    .arg(i).arg(restarts - restartsAtTheEnd - 1)));
+        }
+    }
+
     // A seek just after switching from a short file to a long one (the
     // previous item, then a key at once) goes where it was asked, not to
     // the short file's end. mpv reports the new file's length only after
