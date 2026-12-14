@@ -327,7 +327,8 @@ written (`MpvPlayer::readOnIfMpvHeldAnOldEnd()`, tst_player
 `grownAfterItsOldEndWasReadPlaysToItsEnd`). Once the file is seen to grow,
 mpv reads it only 2 s ahead of playback, and as far as any file once it is
 whole (`MpvPlayer::limitReadAhead()`; a file cut short for good is read as
-any other): read to the end of what was there, mpv's reader waited at the
+any other), and the next file as far as any, also where the limit went
+out as it started (tst_player `nextFileReadsAheadAsAnyAfterADownloadsLimit`): read to the end of what was there, mpv's reader waited at the
 part still being written, and after 2 s with nothing new took it for all
 there was, so a download that comes in bursts skipped seconds of a Matroska
 film (mpv took the rest of that part for damage) and had an MP4 read on at

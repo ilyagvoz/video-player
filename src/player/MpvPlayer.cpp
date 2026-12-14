@@ -2761,7 +2761,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileCutShort = false;
         m_soundCutStated = -1;
         m_cutShortStated = -1;
-        m_readAheadLimited = false;   // mpv has set it back (limitReadAhead())
+        // mpv sets a limit of the last file's back as that file ends
+        // (limitReadAhead()). But one sent after load() and before mpv
+        // started this file (a look at the last file answered in between)
+        // reached this one: set back here too, after it in mpv's queue.
+        limitReadAhead(false);
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
