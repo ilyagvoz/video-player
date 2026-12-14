@@ -114,6 +114,24 @@ QStringList localPaths(const QMimeData *mime)
 // own (FolderScan::look()), and the window waits this long for it at most:
 // then it goes on, and the files join the list when the answer comes
 // (MainWindow::classify()).
+// Of what was opened or dropped, the files certainly not video or audio by
+// their names (a photo, a text file): the list leaves them out, and says so
+// (MainWindow::notMediaMessage()). Files of a folder are not counted: a
+// folder holds such files as a matter of course.
+QStringList namedNotMedia(const QStringList &paths)
+{
+    QStringList names;
+    for (const QString &raw : paths) {
+        const QUrl url(raw);
+        if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
+            continue;   // a stream
+        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
+        if (media::isKnownNonMedia(info.fileName()) && !info.isDir())
+            names.append(info.fileName());
+    }
+    return names;
+}
+
 constexpr qsizetype kQuickItems = 64;
 constexpr int kLookWaitMs = 100;
 
@@ -1334,8 +1352,12 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // end of the list otherwise).
     const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
-    const int first = addFound(files, request.replace, row, playNow, true, &started,
+    const QStringList notMedia = namedNotMedia(request.paths);
+    const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty(), &started,
                                !earlierFirst && !playThere.isValid(), start, sortsIn(request));
+    if (!notMedia.isEmpty())
+        m_controls->showMessage(notMediaMessage(notMedia, started ? QStringList() : files),
+                                2 * ControlBar::kMessageMs);
     if (playThere.isValid() && request.playNow) {
         playRow(playThere.row());
         started = true;
@@ -1546,10 +1568,15 @@ void MainWindow::onScanFinished()
     if (job.added > 0)
         sortAfter(job.request);
 
+    const QStringList notMedia = job.request.skip == 0 ? namedNotMedia(job.request.paths) : QStringList();
     if (job.scan->leftOut().any())
         reportLeftOut(job.request.paths, job.scan->leftOut(), job.added, job.scan->askedOneFolder());
     else if (job.added == 0)
         reportNothingToPlay(job.request.paths, job.scan->askedOneFolder());
+    else if (!notMedia.isEmpty())
+        m_controls->showMessage(notMediaMessage(notMedia, job.playing ? QStringList() : QStringList{QString()},
+                                                job.added),
+                                2 * ControlBar::kMessageMs);
     else if (!job.playing)
         m_controls->showMessage(job.added == 1 ? tr("Added 1 file to the playlist")
                                                : tr("Added %1 files to the playlist").arg(job.added));
@@ -1641,6 +1668,24 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
     const QString text = leftOutMessage(name, leftOut, added);
     // Longer than other messages: it says something is missing.
     m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
+}
+
+QString MainWindow::notMediaMessage(const QStringList &notMedia, const QStringList &added, int addedCount)
+{
+    const QLocale locale;
+    const QString left = notMedia.size() == 1
+                             ? tr("left out %1: not a video or audio file").arg(notMedia.first())
+                             : tr("left out %1 files: not video or audio").arg(locale.toString(notMedia.size()));
+    if (added.isEmpty()) {
+        // What was dropped plays: only what was left out needs saying.
+        return left.left(1).toUpper() + left.mid(1);
+    }
+    const int count = addedCount >= 0 ? addedCount : int(added.size());
+    const QString one = count == 1 && !added.first().isEmpty() ? QFileInfo(added.first()).fileName() : QString();
+    const QString joined = !one.isEmpty() ? tr("Added %1").arg(one)
+                           : count == 1   ? tr("Added 1 file")
+                                          : tr("Added %1 files").arg(locale.toString(count));
+    return joined + QStringLiteral(" · ") + left;
 }
 
 QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added)

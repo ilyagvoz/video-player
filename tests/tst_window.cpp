@@ -1178,6 +1178,41 @@ private slots:
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
     }
 
+    // A pile dropped with a photo and a text file in it: those are left
+    // out, as they can't play, and the message says so, both when the
+    // rest joins the list and when it starts playing. A folder's own
+    // non-media files (a cover picture) are no news, and not counted.
+    void dropSaysWhichFilesAreNotMedia()
+    {
+        QTemporaryDir dir;
+        const QString photo = dir.filePath(QStringLiteral("photo.jpg"));
+        const QString notes = dir.filePath(QStringLiteral("notes.txt"));
+        for (const QString &path : {photo, notes}) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+        }
+        // Nothing playing: the video plays, and the two are told of.
+        drop(m_window.get(), {data("clip_30s.mp4"), photo, notes});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4"}), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Left out 2 files: not video or audio"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+
+        // While it plays, onto "Add to playlist": one added, one left out.
+        drop(m_window.get(), {photo, data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Added clip_160x90.mp4 · left out photo.jpg: not a video or audio file"),
+                                  10000);
+
+        // A folder with a picture in it: nothing to tell beyond what joined.
+        QVERIFY(QFile::copy(data("tone.flac"), dir.filePath(QStringLiteral("tone.flac"))));
+        drop(m_window.get(), {dir.path()});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(), QStringLiteral("Added 1 file to the playlist"), 10000);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+    }
+
     void dropZoneShowsOverAVideo()
     {
         DropZone *zone = m_window->dropZone();

@@ -133,6 +133,12 @@ public:
     /// can't show it all still shows that; `name` (the folder opened, may be
     /// empty) last, where the bar shortens it. `added`: the files added.
     static QString leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added);
+    /// The words for files that were opened or dropped but are not video
+    /// or audio (`notMedia`, their names), beside what was added (`added`,
+    /// its paths; none when it plays now, so only what was left out is
+    /// told). `addedCount`: how many were added, if not all of `added`
+    /// are known (a folder being read).
+    static QString notMediaMessage(const QStringList &notMedia, const QStringList &added, int addedCount = -1);
 
     /// For automated tests (--test-hooks): a test client connected to mpv's
     /// IPC can send `script-message vp-test-grab <file.png>`, and the app
