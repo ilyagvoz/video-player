@@ -1247,6 +1247,50 @@ private slots:
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("clip_30s.mp4"));
     }
 
+    // A pile dropped with a photo and a text file in it: those are left
+    // out, as they can't play, and the message says so, both when the
+    // rest joins the list and when it starts playing. A folder's own
+    // non-media files (a cover picture) are no news, and not counted.
+    void dropSaysWhichFilesAreNotMedia()
+    {
+        QTemporaryDir dir;
+        const QString photo = dir.filePath(QStringLiteral("photo.jpg"));
+        const QString notes = dir.filePath(QStringLiteral("notes.txt"));
+        for (const QString &path : {photo, notes}) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+        }
+        // Nothing playing: the video plays, and the two are told of.
+        drop(m_window.get(), {data("clip_30s.mp4"), photo, notes});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4"}), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Left out 2 files: not video or audio"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+
+        // While it plays, onto "Add to playlist": one added, one left out.
+        drop(m_window.get(), {photo, data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Added clip_160x90.mp4 · left out photo.jpg: not a video or audio file"),
+                                  10000);
+
+        // A folder with a picture in it: nothing to tell beyond what joined.
+        QVERIFY(QFile::copy(data("tone.flac"), dir.filePath(QStringLiteral("tone.flac"))));
+        drop(m_window.get(), {dir.path()});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(), QStringLiteral("Added 1 file to the playlist"), 10000);
+
+        // A folder and a text file together, read in the background: the
+        // folder's file joins, the text file is told of.
+        QTemporaryDir more;
+        QVERIFY(QFile::copy(data("chirp_30s.mp4"), more.filePath(QStringLiteral("chirp_30s.mp4"))));
+        drop(m_window.get(), {more.path(), notes});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Added 1 file · left out notes.txt: not a video or audio file"), 10000);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+    }
+
     void dropZoneShowsOverAVideo()
     {
         DropZone *zone = m_window->dropZone();
@@ -1282,6 +1326,53 @@ private slots:
         QApplication::sendEvent(m_window.get(), &leave);
         QVERIFY(!zone->isVisible());
         QCOMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4"}));   // nothing dropped
+    }
+
+    // "Add to playlist" says where dropped files go. In size order (the
+    // app's own), a file bigger than the one playing goes in above it, so
+    // the half must not promise "Plays after the rest"; with the list in
+    // the order things were added, that is what happens, and it says so.
+    void addToPlaylistSaysWhereFilesGo()
+    {
+        MpvPlayer *player = m_window->player();
+        DropZone *zone = m_window->dropZone();
+        const QPointF right(m_window->width() * 3 / 4.0, m_window->height() / 2.0);
+        const auto hintOverRight = [&](const QString &file) {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(file)});
+            QDragEnterEvent enter(dragPoint(right), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(m_window.get(), &enter);
+            const bool shown = zone->isVisible() && zone->highlighted() == DropZone::Choice::AddToPlaylist;
+            const QString hint = zone->hint(DropZone::Choice::AddToPlaylist);
+            QDragLeaveEvent leave;
+            QApplication::sendEvent(m_window.get(), &leave);
+            return shown ? hint : QString();
+        };
+
+        // In size order: the smaller of two plays, a bigger one is dropped.
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}), 10000);
+        m_window->playRow(1);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        const QString sorted = hintOverRight(data("seek_longgop.mp4"));
+        QVERIFY2(!sorted.isEmpty(), "the two halves show over the video");
+        QVERIFY2(!sorted.contains(QLatin1String("after the rest"), Qt::CaseInsensitive), qPrintable(sorted));
+        QVERIFY2(sorted.contains(QLatin1String("size"), Qt::CaseInsensitive), qPrintable(sorted));
+        drop(m_window.get(), {data("seek_longgop.mp4")}, Qt::NoModifier, right);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);   // it went in above the one playing
+
+        // In the order things were added: after the rest, as it says.
+        m_window->setBiggestFirst(false);
+        const QString after = hintOverRight(data("noindex.avi"));
+        QCOMPARE(after, QStringLiteral("Plays after the rest"));
+        drop(m_window.get(), {data("noindex.avi")}, Qt::NoModifier, right);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4", "noindex.avi"}),
+                                  10000);
+        player->stop();
     }
 
     void dropOnPlayNowPlaysAtOnce()

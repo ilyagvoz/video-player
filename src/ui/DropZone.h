@@ -21,6 +21,13 @@ public:
     /// One panel ("Play") instead of the two halves.
     void setSingle(bool single);
     bool isSingle() const { return m_single; }
+    /// The list keeps itself in size order (MainWindow::sortsBySize()):
+    /// what is added goes in by its size, not after the rest, and "Add to
+    /// playlist" says so.
+    void setSortsBySize(bool on);
+
+    /// The words under a choice's title, as drawn.
+    QString hint(Choice choice) const;
 
     /// The half at `pos` (this widget's coordinates); Play when single.
     Choice choiceAt(const QPoint &pos) const;
@@ -38,4 +45,5 @@ protected:
 private:
     Choice m_choice = Choice::AddToPlaylist;
     bool m_single = false;
+    bool m_sortsBySize = false;
 };
