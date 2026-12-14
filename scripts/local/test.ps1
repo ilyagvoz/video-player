@@ -35,9 +35,11 @@ $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $Build) { $Build = "$root\build" }
 $started = Get-Date
 
-$liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop', 'tst_matroska_start', 'tst_single_instance', 'tst_startup_trace', 'tst_no_opengl'
-# No window: Qt's offscreen platform, as in tests\CMakeLists.txt.
-$noWindow   = $liteTests + 'tst_player', 'tst_keep_awake'
+$liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop', 'tst_matroska_start', 'tst_single_instance', 'tst_startup_trace', 'tst_no_opengl', 'tst_media_keys'
+# No window: Qt's offscreen platform, as in tests\CMakeLists.txt. Not
+# tst_media_keys: Windows ties its media controls to a real window (one that
+# is never shown).
+$noWindow   = @($liteTests | Where-Object { $_ -ne 'tst_media_keys' }) + 'tst_player', 'tst_keep_awake'
 # These press keys or look at what is on screen, so nothing may cover them;
 # tst_seek times pictures, so nothing may run beside it.
 $needsFocus = 'tst_seek', 'tst_access', 'tst_window', 'tst_window_size'

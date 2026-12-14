@@ -53,9 +53,12 @@ in the dialog's file-type list.
   on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
   Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it ·
   F1 (Cmd+? on a Mac), or right-click > **Keyboard Shortcuts**, lists every key. Tab walks every control (Space or Return presses it), and
-  screen readers name each one. The volume is remembered. On Windows the keyboard's own
-  play/pause, next and previous keys work too, while the player's window
-  is in front (a Mac keeps those keys for its own media controls).
+  screen readers name each one. The volume is remembered.
+- **Media keys**: the keyboard's own play/pause, next and previous keys, a
+  Mac's Touch Bar and headphone buttons work too, also with another app in
+  front, once something has played. The system's media panel (Windows'
+  media pop-up, a Mac's Now Playing) shows the file and has the same
+  buttons (docs/media-keys.md).
 - **At the end of the list** the player pauses on the last frame; Play
   starts that file again, Previous plays the one before it.
 - **Dropping files on a playing video** shows two halves: "Play now" and

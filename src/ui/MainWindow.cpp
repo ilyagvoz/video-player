@@ -13,6 +13,7 @@
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
+#include "ui/MediaKeys.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/UiTiming.h"
@@ -213,6 +214,16 @@ MainWindow::MainWindow(QWidget *parent)
 {
     // The screen stays on while a video plays, and sleeps as usual else.
     m_keepAwake = new KeepAwake(m_player, {}, this);
+    // The keyboard's and headsets' media keys from anywhere, and the
+    // system's panel of what plays (ui/MediaKeys.h). What plays is told
+    // once per burst of changes, after the call that made them.
+    m_mediaKeys = new MediaKeys(this, this);
+    m_mediaKeysTimer = new QTimer(this);
+    m_mediaKeysTimer->setSingleShot(true);
+    m_mediaKeysTimer->setInterval(0);
+    connect(m_mediaKeysTimer, &QTimer::timeout, this, &MainWindow::updateMediaKeys);
+    connect(m_mediaKeys, &MediaKeys::commandRequested, this, &MainWindow::onMediaCommand);
+    connect(m_keepAwake, &KeepAwake::heldChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
     setAcceptDrops(true);
     // The window carries the app's icon itself, so its dialogs show it (the
     // About box's picture is its window's icon). On Windows and Linux this
@@ -389,6 +400,15 @@ MainWindow::MainWindow(QWidget *parent)
         m_controls->setPaused(paused || m_player->isIdle());
         showControls();
     });
+    // What the system's media panel shows: the file, playing or paused,
+    // its length, and a seek's jump.
+    for (const auto signal : {&MpvPlayer::pausedChanged, &MpvPlayer::idleChanged})
+        connect(m_player, signal, m_mediaKeysTimer, qOverload<>(&QTimer::start));
+    connect(m_player, &MpvPlayer::durationChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
+    connect(m_player, &MpvPlayer::seekingChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
+    // Each tick of the clock too: MediaKeys passes on only a jump (a seek),
+    // as the panel runs its own clock.
+    connect(m_player, &MpvPlayer::positionChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
     connect(m_player, &MpvPlayer::idleChanged, this, [this](bool idle) {
         if (idle) {
             // Between two files of the playlist mpv may go idle for a
@@ -548,18 +568,19 @@ void MainWindow::createActions()
     // them for its own Now Playing, so there they never arrive.
     QAction *playPause = make(tr("Play/Pause"), &MainWindow::togglePlayPause,
                               {Qt::Key_Space, Qt::Key_MediaTogglePlayPause});
+    m_actPlayPause = playPause;
     // Some keyboards and headsets send Play and Pause apart: each does only
     // what it says. They set the state rather than switch it: the paused
     // flag comes back from mpv a moment later, so a second press before
     // then (a double tap, a busy PC) would switch it back.
-    make(tr("Play"), [this] {
+    m_actPlay = make(tr("Play"), [this] {
         if (nothingLoaded() || heldAtEnd())
             togglePlayPause();   // start the list, or the last file again
         else
             m_player->play();
     }, {Qt::Key_MediaPlay});
-    make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
-         {Qt::Key_MediaPause});
+    m_actPause = make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
+                      {Qt::Key_MediaPause});
     m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
     m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
     QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
@@ -587,6 +608,11 @@ void MainWindow::createActions()
     m_actUndo->setEnabled(false);
     m_playbackActions = {playPause, m_actPrevious, m_actNext, nullptr, back, forward, backLong,
                          forwardLong, nullptr, volUp, volDown, m_actMute};
+    // A media key of the window's own is seen before it acts
+    // (eventFilter(), QEvent::Shortcut): the system may pass the same press
+    // on to MediaKeys too, and it counts once.
+    for (QAction *action : {m_actPlayPause, m_actPlay, m_actPause, m_actPrevious, m_actNext})
+        action->installEventFilter(this);
 
     // F is full screen, as in most players; Fit has W ("window"), which no
     // common player or system uses. F11 and Alt+Enter are Windows' usual
@@ -2454,6 +2480,7 @@ void MainWindow::onReachedEnd()
 
 void MainWindow::updateNowPlaying()
 {
+    m_mediaKeysTimer->start();
     if (nothingLoaded() || m_playlist->currentIndex() < 0) {
         m_controls->setNowPlaying(QString());
         return;
@@ -2464,6 +2491,44 @@ void MainWindow::updateNowPlaying()
                                   ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
                                   : name,
                               name);
+}
+
+void MainWindow::updateMediaKeys()
+{
+    mediakeys::NowPlaying now;
+    now.loaded = !nothingLoaded() && m_playlist->currentIndex() >= 0;
+    if (now.loaded) {
+        const QString path = m_playlist->current();
+        const QString name = QFileInfo(path).fileName();
+        now.title = name.isEmpty() ? path : name;
+        now.playing = !m_player->isPaused();
+        now.video = m_keepAwake->state().movingPicture;
+        now.duration = m_player->duration();
+        now.position = m_player->position();
+    }
+    now.canPlay = now.loaded || !m_playlist->isEmpty();
+    now.hasNext = m_actNext->isEnabled();
+    now.hasPrevious = m_actPrevious->isEnabled();
+    m_mediaKeys->setNowPlaying(now);
+}
+
+void MainWindow::onMediaCommand(mediakeys::Command command)
+{
+    using mediakeys::Command;
+    // With nothing to play, the window's Space asks for files; a key
+    // pressed in another app must not put up a file dialog.
+    if (nothingLoaded() && m_playlist->isEmpty())
+        return;
+    // The same as the window's own key for it: the same rules, and a
+    // disabled Next (the last file) does nothing here either. Nothing
+    // here changes the window's size.
+    switch (command) {
+    case Command::Play: m_actPlay->trigger(); break;
+    case Command::Pause: m_actPause->trigger(); break;
+    case Command::PlayPause: m_actPlayPause->trigger(); break;
+    case Command::Next: m_actNext->trigger(); break;
+    case Command::Previous: m_actPrevious->trigger(); break;
+    }
 }
 
 void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
@@ -2654,6 +2719,7 @@ void MainWindow::updateNavigation()
     // back to the start screen, so the ending can be seen again. Scripted
     // runs (--exit-on-end) let mpv finish it as before.
     m_player->setHoldAtEnd(!m_exitOnEnd && !m_playlist->hasNext());
+    m_mediaKeysTimer->start();
 }
 
 bool MainWindow::nothingLoaded() const
@@ -2852,6 +2918,24 @@ void MainWindow::onMouseMoved(const QPoint &globalPos)
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     switch (event->type()) {
+    case QEvent::Shortcut:
+        // A media key of the window's (a key, not Space or N): dropped if it
+        // is the twin of the same press the system passed on just before.
+        if (qobject_cast<QAction *>(watched)) {
+            using mediakeys::Command;
+            std::optional<Command> command;
+            switch (static_cast<QShortcutEvent *>(event)->key()[0].key()) {
+            case Qt::Key_MediaTogglePlayPause: command = Command::PlayPause; break;
+            case Qt::Key_MediaPlay: command = Command::Play; break;
+            case Qt::Key_MediaPause: command = Command::Pause; break;
+            case Qt::Key_MediaNext: command = Command::Next; break;
+            case Qt::Key_MediaPrevious: command = Command::Previous; break;
+            default: break;
+            }
+            if (command && !m_mediaKeys->windowKey(*command))
+                return true;
+        }
+        break;
     case QEvent::MouseMove:
     case QEvent::HoverMove:
         if (auto *w = qobject_cast<QWidget *>(watched); w && w->window() == this)
