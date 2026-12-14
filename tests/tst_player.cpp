@@ -4194,9 +4194,20 @@ private slots:
     // no word that it is cut short. Once whole it plays to its own end.
     // Paused, and playing (the jump made a second into the film). An MP4
     // is read by FFmpeg, which keeps the end it met too; a Matroska file
-    // by mpv. (Side by side, as above.)
+    // by mpv. (Side by side, as above.) Also with the window's thread
+    // held for half a second right after mpv's read-ahead is dropped, as
+    // on a busy computer: mpv must not end the playing film in that time.
+    void seekIntoWhatCameSinceMpvReadPlaysOn_data()
+    {
+        QTest::addColumn<int>("pauseAfterDrop");
+        QTest::newRow("at once") << 0;
+        QTest::newRow("a pause after the drop") << 500;
+    }
     void seekIntoWhatCameSinceMpvReadPlaysOn()
     {
+        QFETCH(int, pauseAfterDrop);
+        MpvPlayer::setPauseAfterDropForTests(pauseAfterDrop);
+        const auto noPause = qScopeGuard([] { MpvPlayer::setPauseAfterDropForTests(0); });
         struct Case {
             const char *file;
             double stated;

@@ -327,9 +327,12 @@ written (`MpvPlayer::readOnIfMpvHeldAnOldEnd()`, tst_player
 `grownAfterItsOldEndWasReadPlaysToItsEnd`). A jump past that end, into
 what has come since, would land at it and end the file there (mpv's cache
 takes the jump as one in what it holds, and FFmpeg's reader fails a short
-jump forward once it has met an end): mpv reads on from where it plays
-first, and the jump follows (`MpvPlayer::readOnIfASeekPassesMpvsOldEnd()`,
-tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`). An
+jump forward once it has met an end): what mpv read ahead is dropped with
+the jump, in one command list, so a playing file can't end between the two,
+and for FFmpeg's reader mpv reads on from where it plays first, and the jump
+follows (`MpvPlayer::readOnForASeek()` decides, `sendSeekAfterADrop()`
+sends; tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`, also with a pause
+right after the drop). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

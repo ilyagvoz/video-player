@@ -223,10 +223,15 @@ public:
     /// answer, so a test can tell whether the window waits for that look.
     /// 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
+    /// Tests: right after what mpv read ahead is dropped for a seek into
+    /// what a growing file got since (sendSeekAfterADrop()), the window's
+    /// thread waits `ms`, as on a busy computer, while mpv's core runs on.
+    /// 0 (the default) waits for nothing.
+    static void setPauseAfterDropForTests(int ms);
     /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
     /// the next look is due or runs.
     bool watchesCutGrowthForTests() const;
-    /// Test builds only: the six functions above (holdReadAnswersForTests()
+    /// Test builds only: the seven functions above (holdReadAnswersForTests()
     /// to watchesCutGrowthForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
@@ -439,10 +444,20 @@ private:
     void readOnFromHere();
     /// Before a seek to `target` in such a file: if mpv holds an end it
     /// read to, and the target lies past it (in what has come since), what
-    /// mpv read ahead is let go and mpv reads on from where it plays; the
-    /// seek follows once that has landed (endSeek()). Returns where to seek
-    /// first, or a negative number: straight to the target.
-    double readOnIfASeekPassesMpvsOldEnd(double target);
+    /// mpv read ahead is let go with the seek (drop), and for FFmpeg's
+    /// reader mpv reads on from where it plays first (first); the seek
+    /// follows once that has landed (endSeek()). Decides only: it reads
+    /// mpv, and sends nothing.
+    struct SeekReadOn {
+        bool drop = false;   // what mpv read ahead is let go with the seek
+        double first = -1;   // where to seek first (< 0: straight to the target)
+    };
+    SeekReadOn readOnForASeek(double target);
+    /// Sends the seek with a drop of what mpv read ahead before it, in one
+    /// go (nothing of mpv's comes between): mpv's error, or 0.
+    int sendSeekAfterADrop(double target, const QString &flags);
+    /// mpv has taken seek number `serial` (`error` < 0: refused it).
+    void onSeekTaken(quint64 serial, int error);
     /// The length the file playing has, as the bar showed it: the last
     /// file's, kept, once another is asked for (forgetLastFilesTime()).
     double lengthOfThisFile() const { return m_endLookKept ? m_endLookLength : m_duration; }
