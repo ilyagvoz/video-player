@@ -35,8 +35,8 @@ Phases (in this order; --phases picks some):
              open command, run as
              Explorer runs it, does the same for a file with an odd name
              (accents, Japanese, emoji, # & %); then an emoji-named file plays
-             in 40 fresh starts, with the machine's colour emoji font in place
-             (scripts/wine/qt-patches); and five copies started at once, one
+             in 40 fresh starts, with a colour emoji font in place
+             (build-and-test.sh, emoji_font); and five copies started at once, one
              file each, as Explorer starts them for a selection, all keep
              their lines in the one start-up timing log they share
              (VP_STARTUP_LOG): five "Qt started" lines, every line whole
@@ -1463,21 +1463,24 @@ def check_copies_share_log(a, exe, outdir, copies=5):
 
 
 def check_emoji_starts(a, exe, outdir, starts=40):
-    """Qt 6.4.2's GDI font code read outline metrics that GDI never gave for
-    a colour bitmap emoji font such as Noto Color Emoji, which Wine offers
-    from the machine's fonts, and crashed in about half of the starts that
-    drew an emoji (scripts/wine/qt-patches). The crash needs a fresh start,
-    a straight one (no console), and such a font: so many starts, each
-    playing one emoji-named file to its end. Unpatched, it crashed at start 8
-    and 11 of 20; at a 5 % crash rate 20 starts miss it about a third of the
-    time, 40 about one time in eight. Each start takes about 3.5 s."""
+    """Drawing an emoji has crashed the app under Wine in some starts only:
+    Qt 6.4.2's GDI font code with Noto Color Emoji (about half the starts;
+    at start 8 and 11 of 20), and Qt 6.10.1's text drawing with that font,
+    whose glyphs Wine's DirectWrite measures as nonsense (build-and-test.sh,
+    emoji_font, which therefore offers Twemoji, a colour font with outlines
+    like Windows' Segoe UI Emoji, in its place). Such a crash needs a fresh
+    start, a straight one (no console), and a colour emoji font: so many
+    starts, each playing one emoji-named file to its end. At a 5 % crash
+    rate 20 starts miss it about a third of the time, 40 about one time in
+    eight. Each start takes about 3.5 s."""
     colour = sh("fc-list", ":color=true", "--format", "%{family[0]}\n")
     if not colour:
-        # Without such a font the crash can't happen, so passing would prove
-        # nothing: a failure, not a skip (build-and-test.sh installs
-        # fonts-noto-color-emoji).
+        # Without such a font nothing is drawn in colour, so passing would
+        # prove little: a failure, not a skip (build-and-test.sh sets one up
+        # and exports FONTCONFIG_FILE).
         log(False, f"an emoji-named file plays in {starts} fresh starts, with a colour emoji font in place",
-            "no colour emoji font visible (fc-list :color=true is empty): install fonts-noto-color-emoji")
+            "no colour emoji font visible (fc-list :color=true is empty): run through build-and-test.sh, "
+            "which sets FONTCONFIG_FILE")
         return
     name = "Ünïcødé ✨ 🎬.mp4"
     f = os.path.join(outdir, "emoji-starts", name)
