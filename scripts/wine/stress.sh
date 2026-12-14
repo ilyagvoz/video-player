@@ -42,12 +42,16 @@ loop() {   # loop <n>: `runs` runs, one after another; prints a line per failure
     local n=$1 i fails=0
     for ((i = 1; i <= runs; i++)); do
         local log="$out/loop$n-run$i.txt"
-        if timeout 300 wine "$exe" -o "$(winpath "$log"),txt" "${functions[@]}" >/dev/null 2>&1 \
-           && grep -q '^Totals: .* 0 failed' "$log"; then
+        local rc=0
+        timeout 300 wine "$exe" -o "$(winpath "$log"),txt" "${functions[@]}" >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ] && grep -q '^Totals: .* 0 failed' "$log"; then
             rm -f "$log"
         else
             fails=$((fails + 1))
-            echo "FAIL loop $n run $i: $(grep -m1 -A1 '^FAIL!' "$log" 2>/dev/null | tr '\n' ' ' || echo 'no log')"
+            # a run whose every function passed can still end badly, as Wine
+            # 9.0's thread pool crashed QProcess's waits (exit 5)
+            local why; why=$(grep -m1 -A1 '^FAIL!' "$log" 2>/dev/null | tr '\n' ' ') || true
+            echo "FAIL loop $n run $i: exit $rc; ${why:-$(grep -m1 '^Totals' "$log" 2>/dev/null || echo 'no log')}"
         fi
     done
     echo "loop $n: $fails of $runs failed" > "$out/loop$n.result"
