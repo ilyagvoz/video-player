@@ -223,10 +223,15 @@ public:
     /// answer, so a test can tell whether the window waits for that look.
     /// 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
+    /// Tests: right after what mpv read ahead is dropped for a seek into
+    /// what a growing file got since (sendSeekAfterADrop()), the window's
+    /// thread waits `ms`, as on a busy computer, while mpv's core runs on.
+    /// 0 (the default) waits for nothing.
+    static void setPauseAfterDropForTests(int ms);
     /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
     /// the next look is due or runs.
     bool watchesCutGrowthForTests() const;
-    /// Test builds only: the six functions above (holdReadAnswersForTests()
+    /// Test builds only: the seven functions above (holdReadAnswersForTests()
     /// to watchesCutGrowthForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
@@ -456,6 +461,43 @@ private:
     /// opens), and would end the file there.
     void readOnIfMpvHeldAnOldEnd(qint64 bytes);
     void readOnFromHere();
+    /// Before a seek to `target` in such a file: if mpv holds an end it
+    /// read to, and the target lies past it (in what has come since), what
+    /// mpv read ahead is let go with the seek (drop), and for FFmpeg's
+    /// reader mpv reads on from where it plays first (first); the seek
+    /// follows once that has landed (endSeek()). Decides only: it reads
+    /// mpv, and sends nothing.
+    struct SeekReadOn {
+        bool drop = false;   // what mpv read ahead is let go with the seek
+        double first = -1;   // where to seek first (< 0: straight to the target)
+    };
+    SeekReadOn readOnForASeek(double target);
+    /// Sends the seek with a drop of what mpv read ahead before it, in one
+    /// go (nothing of mpv's comes between): mpv's error, or 0.
+    int sendSeekAfterADrop(double target, const QString &flags);
+    /// mpv holds the file playing open at its end, not paused there, while
+    /// `hold` (counted: holds within a hold are kept): a file there can't
+    /// end on its own meanwhile (dropReadAhead()).
+    void holdOpenForADrop(bool hold);
+    /// Drops what mpv read ahead (mpv's drop-buffers, then the commands in
+    /// `then`, "; ..." in one list), only if a file is there, and nothing
+    /// this window queued for mpv can still end it: within a hold
+    /// (holdOpenForADrop()). mpv's error; one < 0 if no file was there, or
+    /// it may yet end, and nothing was sent.
+    int dropReadAhead(const QString &then = {});
+    /// mpv's keep-open and keep-open-pause, as setHoldAtEnd() and
+    /// holdOpenForADrop() want them: queued, or at once (`now`, for a
+    /// hold).
+    void applyKeepOpen(bool now);
+    /// mpv stops (and clears its list): queued, counted until it is run
+    /// (dropReadAhead()).
+    void sendStop();
+    /// Counts what mpv answered or reported of the stops and keep-open
+    /// changes queued for it (sendStop(), applyKeepOpen()): any event, read
+    /// before anything else looks at it.
+    void noteQueuedEnds(const mpv_event &event);
+    /// mpv has taken seek number `serial` (`error` < 0: refused it).
+    void onSeekTaken(quint64 serial, int error);
     /// The length the file playing has, as the bar showed it: the last
     /// file's, kept, once another is asked for (forgetLastFilesTime()).
     double lengthOfThisFile() const { return m_endLookKept ? m_endLookLength : m_duration; }
@@ -568,6 +610,19 @@ private:
     bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
+    int m_dropHolds = 0;   // holdOpenForADrop()
+    // Stops and keep-open changes queued for mpv that it hasn't run yet;
+    // and whether, a stop run, the file it ends may still be there (until
+    // mpv says that a file ended, or started): no drop meanwhile
+    // (dropReadAhead(), noteQueuedEnds()).
+    int m_stopsQueued = 0;
+    int m_keepOpenChangesQueued = 0;
+    bool m_stoppedFileMayBeThere = false;
+    // What mpv read ahead was dropped for the seek running, and mpv may have
+    // said, just before, that the file had reached its end (held open for
+    // the drop): an end mpv says counts only if it still holds it (it moved
+    // on with the seek). Until the seek ends.
+    bool m_endMayBeStale = false;
     double m_duration = 0.0;
     double m_position = 0.0;   // mpv's time-pos
     // mpv said the time is gone before it said the file ended (handlePropertyChange()).
@@ -585,6 +640,9 @@ private:
     bool m_seekExact = false;        // ... and it is an exact one
     double m_seekTarget = 0.0;       // where the newest seek asked for goes
     bool m_seekPending = false;      // a seek waits for the running one
+    double m_seekAfterReadOn = -1;   // where the seek running goes once it lands (< 0: nowhere)
+    bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
+    bool m_seekNotRunYet = false;    // one sent after a drop: taken, not run yet (MPV_EVENT_SEEK)
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
     quint64 m_seekSerial = 0;        // numbers each seek command sent
