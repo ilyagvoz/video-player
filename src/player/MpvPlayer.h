@@ -449,12 +449,24 @@ private:
     /// opens), and would end the file there.
     void readOnIfMpvHeldAnOldEnd(qint64 bytes);
     void readOnFromHere();
+    /// While the file playing is still being written (found cut short, and
+    /// seen to grow since: one cut short for good is read as any other),
+    /// mpv reads it only a little ahead of playback (`limit`): its cache
+    /// would read on to the end of what is there, and wait there, at the
+    /// part being written, which mpv takes as all there is once it has
+    /// waited 2 s (a download that comes in bursts). It ended reading
+    /// there: a Matroska film skipped on past that part (mpv took the rest
+    /// of it for damage), and each MP4 read on had a gap in its sound
+    /// (readOnFromHere()). Only as far as the cache reads for any file once
+    /// it is whole (not `limit`).
+    void limitReadAhead(bool limit);
     /// Before a seek to `target` in such a file: if mpv holds an end it
-    /// read to, and the target lies past it (in what has come since), what
-    /// mpv read ahead is let go with the seek (drop), and for FFmpeg's
-    /// reader mpv reads on from where it plays first (first); the seek
-    /// follows once that has landed (endSeek()). Decides only: it reads
-    /// mpv, and sends nothing.
+    /// read to, what mpv read ahead is let go with the seek (drop), so that
+    /// the seek is one in the file, and mpv reads on from where it lands.
+    /// If the target lies past that end (in what has come since), for
+    /// FFmpeg's reader mpv reads on from where it plays first (first); the
+    /// seek follows once that has landed (endSeek()). Decides only: it
+    /// reads mpv, and sends nothing.
     struct SeekReadOn {
         bool drop = false;   // what mpv read ahead is let go with the seek
         double first = -1;   // where to seek first (< 0: straight to the target)
@@ -596,6 +608,7 @@ private:
     bool m_seekPending = false;      // a seek waits for the running one
     double m_seekAfterReadOn = -1;   // where the seek running goes once it lands (< 0: nowhere)
     bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
+    bool m_dropWithNextSeek = false; // readOnFromHere(): the next seek goes with a drop
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
     quint64 m_seekSerial = 0;        // numbers each seek command sent
@@ -658,6 +671,8 @@ private:
     qint64 m_cutLookHint = -1;            // where its clusters last counted start (scanCutShort())
     quint64 m_cutLookRunningFor = 0;      // the file generation whose look runs; 0: none
     qint64 m_readOnBytes = 0;             // its size when mpv last read on (readOnIfMpvHeldAnOldEnd())
+    bool m_readAheadLimited = false;      // limitReadAhead(), for the file playing
+    double m_cacheSeconds = 3600000;      // mpv's cache-secs, as for any file
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
     bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet

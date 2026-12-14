@@ -324,12 +324,23 @@ has mpv read on (it drops what it read ahead and seeks to where it
 plays), once the file is whole, or earlier as playback comes within 8 s
 of what was read, for this and for a Matroska or MP4 file still being
 written (`MpvPlayer::readOnIfMpvHeldAnOldEnd()`, tst_player
-`grownAfterItsOldEndWasReadPlaysToItsEnd`). A jump past that end, into
-what has come since, would land at it and end the file there (mpv's cache
-takes the jump as one in what it holds, and FFmpeg's reader fails a short
-jump forward once it has met an end): what mpv read ahead is dropped with
-the jump, in one command list, so a playing file can't end between the two,
-and for FFmpeg's reader mpv reads on from where it plays first, and the jump
+`grownAfterItsOldEndWasReadPlaysToItsEnd`). Once the file is seen to grow,
+mpv reads it only 2 s ahead of playback, and as far as any file once it is
+whole (`MpvPlayer::limitReadAhead()`; a file cut short for good is read as
+any other): read to the end of what was there, mpv's reader waited at the
+part still being written, and after 2 s with nothing new took it for all
+there was, so a download that comes in bursts skipped seconds of a Matroska
+film (mpv took the rest of that part for damage) and had an MP4 read on at
+each burst, a gap in its sound each time (tst_player
+`downloadInBurstsPlaysWholeAndReadsOnOnce`). A jump while mpv holds that
+end drops what mpv read ahead with the jump, also a jump in what mpv holds
+once the file is seen to grow: that had its reader go on from the old end,
+where it stopped part way into a piece, and skip the rest of it. A jump past that end, into what has come
+since, would land at it and end the file there (mpv's cache takes the jump
+as one in what it holds, and FFmpeg's reader fails a short jump forward
+once it has met an end). The drop goes with the jump, and with each read
+on, in one command list, so a playing file can't end between the two, and
+for FFmpeg's reader mpv reads on from where it plays first, and the jump
 follows (`MpvPlayer::readOnForASeek()` decides, `sendSeekAfterADrop()`
 sends; tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`, also with a pause
 right after the drop). An

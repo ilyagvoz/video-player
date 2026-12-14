@@ -4322,6 +4322,173 @@ private slots:
         }
     }
 
+    // A download to a network drive (mpv's cache on) that comes in bursts,
+    // seconds apart, a few seconds ahead of playback, plays whole, with
+    // nothing skipped, and mpv reads on once at most. Once it is seen to
+    // grow, mpv reads it only a little ahead of where it plays
+    // (limitReadAhead()), and a jump while its reader holds the end it met
+    // drops what mpv read ahead with it, also a jump in what mpv holds
+    // (readOnForASeek()). Before, mpv's cache read on to the end of each
+    // burst, where the part still being written was, waited there 2 s and
+    // took that part for all there was: a Matroska film then skipped the
+    // rest of that part (mpv took it for damage, "Corrupt file detected"),
+    // and an MP4 was read on again at each burst, each time with a gap in
+    // its sound. And a jump in what mpv held had its reader go on from the
+    // end it met, part way into a cluster, and skip the rest of it. A skip
+    // shows as a jump in its time past the time that passed, or as such a
+    // resync while no seek runs (one while a seek runs is dropped with what
+    // was read ahead: the seek reads from where it lands). (Side by side,
+    // as above.)
+    void downloadInBurstsPlaysWholeAndReadsOnOnce()
+    {
+        struct Case {
+            const char *file = nullptr;
+            QString path;
+            QByteArray all;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
+            int readOns = 0;        // seeks that landed since the jump near the end of what was there
+            int resyncs = 0;        // mpv's Matroska reader skipped on to the next cluster, no seek running
+            double counted = 0;     // the length of what was there as it opened
+            double furthest = 0;
+            double speed = 1;
+            double lastAt = -1;     // playing: where it was last said to be, and when
+            qint64 lastWall = 0;
+            double skipped = 0;     // the most its time moved on at once past the time that passed
+            double skippedAt = 0;
+        };
+        Case cases[2];
+        cases[0].file = "clip_30s_sound.mkv";
+        cases[1].file = "clip_30s_sound.mp4";
+        constexpr double kStated = 30.0;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [](Case &c, qsizetype from, qsizetype to) {
+            QFile out(c.path);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(c.all.mid(from, to - from)) == to - from;
+        };
+        const auto cacheState = [](Case &c) {
+            return c.player->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+        };
+        const auto setSpeed = [](Case &c, double speed) {
+            c.speed = speed;   // before mpv's first time at that speed
+            c.lastAt = -1;
+            c.player->setMpvProperty(QStringLiteral("speed"), speed);
+        };
+        QElapsedTimer clock;
+        clock.start();
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            QVERIFY(write(c, 0, c.all.size() * 3 / 5));
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            // What it skipped, it took for damage. (It may play on through
+            // such a gap, picture and sound held, so the time doesn't
+            // always jump.)
+            connect(c.player.get(), &MpvPlayer::logMessage, c.player.get(), [&c](const QString &, const QString &text) {
+                if (text.contains(QLatin1String("Corrupt file detected")) && !c.player->isSeeking())
+                    ++c.resyncs;
+            });
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.incomplete = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileIncomplete);
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            // Counted: what is there, about three fifths (the Matroska
+            // file's cut just past the start of a 2 s cluster).
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < kStated * 0.7,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            c.counted = c.player->duration();
+            // mpv's cache has read all there is, as the file opened.
+            QTRY_VERIFY_WITH_TIMEOUT(cacheState(c).value(QStringLiteral("eof")).toBool(), kTimeoutMs);
+        }
+        // A first burst, to two thirds, seen at the next look at the file.
+        // Playback is far from the end mpv met (at the start): mpv still
+        // holds it.
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() * 3 / 5, c.all.size() * 2 / 3));
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > c.counted + 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            // A jump in what mpv holds, near its end: what comes next is a
+            // few seconds ahead.
+            c.player->seek(std::floor(c.counted) - 5);
+            QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
+            connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(), [&c] { ++c.readOns; });
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c, &clock](double at) {
+                c.furthest = std::max(c.furthest, at);
+                const qint64 now = clock.elapsed();
+                if (c.player->isPaused() || c.player->isSeeking()) {
+                    c.lastAt = -1;
+                    return;
+                }
+                if (c.lastAt >= 0 && at - c.lastAt - (now - c.lastWall) / 1000.0 * c.speed > c.skipped) {
+                    c.skipped = at - c.lastAt - (now - c.lastWall) / 1000.0 * c.speed;
+                    c.skippedAt = c.lastAt;
+                }
+                c.lastAt = at;
+                c.lastWall = now;
+            });
+        }
+        // It plays, and the next burst comes seconds later (longer than
+        // mpv's reader waits at the end of a file that grows): all but its
+        // last second or two.
+        for (Case &c : cases)
+            c.player->play();
+        QTest::qWait(2500);
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() * 2 / 3, c.all.size() * 14 / 15));
+        // Nothing more for longer than mpv's reader waits at the end of a
+        // file that grows (2 s), also where the next look at the file had
+        // it read on (a second later at most); then the rest.
+        QTest::qWait(4000);
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() * 14 / 15, c.all.size()));
+        // Whole, mpv reads it as far ahead as any file: on to its end, long
+        // before playback gets there.
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - kStated) < 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            double at = 0;
+            const auto readToItsEnd = [&] {
+                return cacheState(c).value(QStringLiteral("cache-end")).toDouble() > kStated - 0.5;
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty() || (readToItsEnd() && (at = c.player->position(), true)),
+                                      qPrintable(QStringLiteral("%1 at %2, read on %3 times, %4 resyncs")
+                                                     .arg(c.path)
+                                                     .arg(c.player->position())
+                                                     .arg(c.readOns)
+                                                     .arg(c.resyncs)),
+                                      kTimeoutMs);
+            QVERIFY2(c.ended->isEmpty(), qPrintable(QStringLiteral("%1 ended at %2").arg(c.path).arg(c.furthest)));
+            QVERIFY2(at < kStated - 5, qPrintable(QStringLiteral("%1: read to its end at %2").arg(c.path).arg(at)));
+            setSpeed(c, 4.0);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(), qPrintable(c.path), kTimeoutMs);
+            qInfo("%s: read on %d times; %d resyncs; played to %.2f; skipped %.2f s at most, at %.2f",
+                  qPrintable(c.path), c.readOns, c.resyncs, c.furthest, c.skipped, c.skippedAt);
+            QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY2(c.furthest > kStated - 0.5,
+                     qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
+            QVERIFY2(c.incomplete->isEmpty(), qPrintable(c.path));
+            QVERIFY2(c.resyncs == 0, qPrintable(QStringLiteral("%1: %2 resyncs").arg(c.path).arg(c.resyncs)));
+            QVERIFY2(c.skipped < 0.5,
+                     qPrintable(QStringLiteral("%1 skipped %2 s at %3").arg(c.path).arg(c.skipped).arg(c.skippedAt)));
+            QVERIFY2(c.readOns <= 1, qPrintable(QStringLiteral("%1 read on %2 times").arg(c.path).arg(c.readOns)));
+        }
+    }
+
     // A Matroska download looked at again as it grows goes on from the
     // clusters it counted last (scanCutShort()'s hint). Something else
     // between two clusters (padding here; a SeekHead, Cues or Tags that a
