@@ -7,7 +7,7 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 171
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 194
    sample files, 1–3 seconds each (about 80 MB in all), plus on CI one of
    every other type the app offers (82 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
@@ -313,6 +313,36 @@ about 15 s of the run):
 | Dolby Vision profile 5 (MP4) and 8.1 (MKV, E-AC-3 5.1), ready-made | DSD: DSF and DFF (written byte by byte) |
 | HEVC with alpha (Apple), MV-HEVC spatial video (iPhone), both ready-made | LC3 (Bluetooth LE Audio, ready-made): refused, as no shipped FFmpeg decodes it, and the app doesn't offer .lc3 |
 | HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
+
+A fourth round of what disks hold (added 14 December 2026; video 1 s,
+sound 3 s, each made by an encoder or writer inside FFmpeg itself; about
+10 s of the run). Each was checked the way the ones above were: with the
+app's video switched off (`vid=no`) every new video clip fails, with its
+sound off (`aid=no`) every new clip with sound fails, the five whose shape
+comes from narrow or wide pixels fail when the player ignores them, and the
+trimmed MP4 fails when the player ignores its edit list:
+
+| Video | Audio-only |
+|---|---|
+| Sony XAVC S camera MP4 (H.264 with uncompressed 'twos' PCM, brand XAVC); Blu-ray .m2ts with Blu-ray LPCM; music DVD .VOB with DVD LPCM | Internet radio recordings: chained Ogg Vorbis and chained Ogg Opus (two songs, each a stream of its own, one after the other) |
+| Sony IMX (D-10 MXF: MPEG-2 4:2:2 intra, 720x608, 50 Mbit/s, 4 channels 24-bit); Avid OP-Atom MXF (DNxHD 36, its sound in files of its own) | Vorbis in WebM audio (.weba) |
+| HDV camcorder .m2t (MPEG-2 1440x1080 interlaced, shown 1920x1080); Super Video CD (MPEG-2 480x480, shown 4:3) | Recorded VoIP call: G.722 in WAV |
+| Phone video trimmed by an edit list (the first 0.6 s hidden); MP4 with a text subtitle track (iTunes, HandBrake) | Sound alone in a QuickTime .mov |
+| Browser recording (WebM written as it streams: no length, no index, a segment of unknown size); anime with two sound tracks, the second the default | Raw Dolby Digital Plus under its usual name, .ec3 (now offered) |
+| XviD with quarter-pixel motion and B-frames; XviD rip with VBR MP3 in AVI; Flash webcam recording with Speex sound | |
+| DVB-S TV recording with two sound tracks (MPEG-2, MPEG Layer II and AC-3); a TV recording that starts mid-packet and mid-picture (its first 3% gone); an AVI cut off halfway (plays to the cut, says "ended early") | |
+
+Two of them failed before the app was changed:
+- Chained Ogg (Vorbis and Opus) played only the first song: FFmpeg plays
+  such a file through, but once it has seeked in it (mpv seeks to the start
+  as it turns the sound on), it can't read past the first stream. The app
+  now reads such a file straight through, never seeked in by FFmpeg, and
+  mpv holds all of it and seeks among what it holds (src/player/LocalStreams.h,
+  `isChainedOgg()`).
+- The AVI cut off halfway played to the cut but ended with no word: the
+  app now reads the header's frame count and the RIFF size against what is
+  there, as it does for MP3, Matroska and MP4 files (src/player/MediaLength.h,
+  `countAvi()`).
 
 Every other file type the app offers (`offered_clips.py`, made only with
 `--offered`, as the Linux CI check does; 1–3 s each, 82 files, about 40 s of

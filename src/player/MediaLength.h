@@ -61,6 +61,22 @@ Mp4Index mp4Index(const QString &path);
 /// isn't an AVI with a video stream.
 std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn = {});
 
+/// scanAvi()'s count, and what the header states, if the file was cut
+/// short: an AVI download or copy that stopped part-way keeps its header,
+/// which states every frame, but loses the rest of its frames and its
+/// index (at the end). FFmpeg, and so mpv, takes the header's length, and
+/// the film ends early with no word of it.
+struct AviCount
+{
+    double seconds = 0;          ///< the frames there are, as scanAvi()
+    /// The length the header's frame count states, if the file also ends
+    /// before its RIFF header says it does: -1 if not (a whole file; one
+    /// whose header was never filled in, which states no size and 2^30
+    /// frames; damage inside a file that holds all its bytes).
+    double claimedSeconds = -1;
+};
+std::optional<AviCount> countAvi(const QString &path, const std::function<bool()> &goOn = {});
+
 /// The length of the part of a Matroska / WebM or MP4 / MOV file that is
 /// there, in seconds, if the file was cut short: an interrupted download or
 /// copy keeps the header, which states the whole length, but not the frames

@@ -1714,7 +1714,7 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
         // the player is closed or the next file starts.
         const auto goOn = [&] { return live->load() == generation; };
         std::optional<double> seconds;
-        double claimed = -1;   // MPEG audio: the length its own header states
+        double claimed = -1;   // MPEG audio and AVI: the length its own header states, if cut short
         if (ra144) {
             seconds = ra144fix::soundSecondsFile(path, goOn);
         } else if (mpegAudio) {
@@ -1722,8 +1722,9 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                 seconds = count->seconds;
                 claimed = count->claimedSeconds;
             }
-        } else {
-            seconds = medialength::scanAvi(path, goOn);
+        } else if (const std::optional<medialength::AviCount> count = medialength::countAvi(path, goOn)) {
+            seconds = count->seconds;
+            claimed = count->claimedSeconds;
         }
         if (!seconds) {
             sayIfStopped(path, live->load(), generation);
@@ -1733,12 +1734,12 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
             if (!self || self->m_fileGeneration != generation)
                 return;
             // Its header states more frames than it holds: a download or
-            // copy that stopped part-way, whose sound ends early. (mpv
-            // takes the header's length, and says nothing at the end.) Told
-            // when it ends there (fileIncomplete()), as for a cut-short
-            // video.
+            // copy that stopped part-way, whose sound (or AVI film) ends
+            // early. (mpv takes the header's length, and says nothing at
+            // the end.) Told when it ends there (fileIncomplete()), as for
+            // a cut-short Matroska or MP4 file.
             if (claimed > 0 && claimed - s > kCutShortSeconds) {
-                qInfo("mpv: the file's header states %.1f s of sound; it holds %.1f s: it is cut short", claimed, s);
+                qInfo("mpv: the file's header states %.1f s; it holds %.1f s: it is cut short", claimed, s);
                 self->m_soundCutShort = true;
             }
             // Only where the header's length is off (or only estimated): a

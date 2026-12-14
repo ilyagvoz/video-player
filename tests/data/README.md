@@ -66,6 +66,19 @@ ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=22050" -t 
 ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
        -c:a libopus -b:a 16k -ac 1 tone.opus
 
+# 4 s AVI as FFmpeg writes it to a file: its header filled in, with an
+# index (tst_player cuts a copy in half: a download that stopped)
+ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=22050" -t 4 \
+       -c:v mpeg4 -q:v 10 -g 20 -c:a libmp3lame -b:a 32k -ac 1 clip_4s.avi
+
+# Chained Ogg: two Opus streams, one after the other (an internet radio
+# recording, each song a stream of its own)
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5" \
+       -c:a libopus -b:a 16k -ac 1 -metadata title=First -f ogg a.opus
+ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=1.5" \
+       -c:a libopus -b:a 16k -ac 1 -metadata title=Second -f ogg b.opus
+cat a.opus b.opus > chained.opus
+
 # 30 s film whose sound is a rising tone: 300 Hz at 0:00, 40 Hz higher each
 # second, so the pitch heard on an output says where in the film it is
 # (tests/sound/sound_follows_output_test.py). About 43 KB
@@ -252,6 +265,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
+| clip_4s.avi | AVI with its header filled in and an index: MPEG-4 160x90 + MP3 mono, 4 s (about 74 KB) |
+| chained.opus | chained Ogg: two Opus mono streams of 1.5 s, one after the other (3 s, about 7 KB) |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |
 | h264_640x360.mp4 | H.264 High 640x360, no audio, 1 s (about 17 KB) |

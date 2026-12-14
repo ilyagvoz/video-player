@@ -22,7 +22,8 @@ struct mpv_handle;
 /// Matroska files whose first frames come before their first cluster's time
 /// start at 0 (Route::mkvStartAtZero, MatroskaStart.h). And raw Dirac
 /// video plays frame by frame at the rate its header states, its times
-/// ignored (Route::ignoreTimes, rawDiracFrameRate()).
+/// ignored (Route::ignoreTimes, rawDiracFrameRate()). And chained Ogg
+/// files are read straight through, held whole (isChainedOgg()).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -65,6 +66,24 @@ struct Route {
 /// Windows build's, play IAMF only with its tracks shown: MpvPlayer.cpp,
 /// show-dependent-tracks.)
 bool isIamfFileName(const QString &path);
+
+/// Whether `path` is named as Ogg sound: .ogg, .oga, .opus or .spx.
+bool isOggSoundFileName(const QString &path);
+
+/// Whether the file at `path` is a chained Ogg file: streams one after
+/// another, each starting when the last ends, as internet radio recordings
+/// are (each song a Vorbis or Opus stream of its own, with its own title),
+/// and as files joined end to end are. FFmpeg plays such a file through,
+/// but once it has seeked in it (mpv seeks to the start as it turns the
+/// sound on), it can't read past the first stream: the file ended after
+/// its first song, on mpv 0.41 with FFmpeg 8.0 ("ogg: Codec not found").
+/// So such a file is read straight through, by the stream that can't seek
+/// (RealAudio1.h, linearStreamUrl()), and held whole by mpv (readWhole),
+/// which plays every stream and seeks among what it holds: up to mpv's
+/// demuxer-max-bytes, 150 MB, about 2.5 hours of Vorbis at 128 kbit/s.
+/// Told by its last page: a stream other than those the file starts with.
+/// Reads its first 64 KB and its last 66 KB.
+bool isChainedOgg(const QString &path);
 
 /// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,
 /// IP cameras and old digital cameras save it.

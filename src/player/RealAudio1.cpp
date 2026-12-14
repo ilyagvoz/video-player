@@ -17,6 +17,9 @@ namespace realaudio1 {
 namespace {
 
 constexpr char kProtocol[] = "vpra1";
+// The same stream under another name, for files mpv may still seek in
+// among what it has read (linearStreamUrl()).
+constexpr char kLinearProtocol[] = "vpline";
 
 int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
 {
@@ -37,8 +40,10 @@ void streamClose(void *cookie)
 
 int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
 {
-    const QByteArray prefix = QByteArray(kProtocol) + "://";
     const QByteArray url(uri);
+    QByteArray prefix = QByteArray(kProtocol) + "://";
+    if (!url.startsWith(prefix))
+        prefix = QByteArray(kLinearProtocol) + "://";
     if (!url.startsWith(prefix))
         return MPV_ERROR_LOADING_FAILED;
     auto *file = new QFile;
@@ -75,12 +80,19 @@ bool isOldFormatFile(const QString &path)
 
 bool registerProtocol(mpv_handle *mpv)
 {
-    return mpv_stream_cb_add_ro(mpv, kProtocol, nullptr, streamOpen) >= 0;
+    return mpv_stream_cb_add_ro(mpv, kProtocol, nullptr, streamOpen) >= 0
+           && mpv_stream_cb_add_ro(mpv, kLinearProtocol, nullptr, streamOpen) >= 0;
 }
 
 QString streamUrl(const QString &path)
 {
     return QLatin1String(kProtocol) + QLatin1String("://")
+           + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+QString linearStreamUrl(const QString &path)
+{
+    return QLatin1String(kLinearProtocol) + QLatin1String("://")
            + QString::fromLatin1(QUrl::toPercentEncoding(path));
 }
 

@@ -728,6 +728,57 @@ private slots:
         }
     }
 
+    // An AVI cut off part-way (an interrupted download): it keeps its
+    // header, which states every frame and the whole file's size, and loses
+    // its index (at the end). FFmpeg plays the half that is there and ends
+    // with no word of it; the player says the file ended early. A whole
+    // AVI, and one whose header was never filled in (written to a pipe: no
+    // size, 2^30 frames), are not cut short.
+    void saysWhenAnAviIsCutShort()
+    {
+        const std::optional<medialength::AviCount> whole = medialength::countAvi(media("clip_4s.avi"));
+        QVERIFY(whole);
+        QVERIFY2(std::abs(whole->seconds - 4.0) < 0.15, qPrintable(QString::number(whole->seconds)));
+        QCOMPARE(whole->claimedSeconds, -1.0);
+        const std::optional<medialength::AviCount> pipe = medialength::countAvi(media("noindex.avi"));
+        QVERIFY(pipe);
+        QCOMPARE(pipe->claimedSeconds, -1.0);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("half.avi"));
+        QVERIFY(QFile::copy(media("clip_4s.avi"), path));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.resize(file.size() / 2));
+        }
+        const std::optional<medialength::AviCount> half = medialength::countAvi(path);
+        QVERIFY(half);
+        // The header's length, which the whole file has; about half of it there.
+        QVERIFY2(std::abs(half->claimedSeconds - whole->seconds) < 0.15, qPrintable(QString::number(half->claimedSeconds)));
+        QVERIFY2(half->seconds < whole->seconds * 0.65, qPrintable(QString::number(half->seconds)));
+
+        for (const QString &film : {path, media("clip_4s.avi")}) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            // The cut one at its own speed: its chunks are counted on a
+            // thread of the pool, which on a busy machine can come late.
+            player.setMpvProperty(QStringLiteral("speed"), film == path ? 1.0 : 4.0);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+            QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+            player.load(film);
+            player.play();
+            QVERIFY2(ended.wait(kTimeoutMs), qPrintable(film));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY(failed.isEmpty());
+            QCOMPARE(incomplete.count(), film == path ? 1 : 0);
+        }
+    }
+
     // An MP4 whose index comes last (as cameras and phones write them), cut
     // off before it, or a recording that was never finished: nothing in it
     // can play, and the reason says why in plain words, not "not a video
@@ -5136,6 +5187,90 @@ private slots:
         QVERIFY(QFile::copy(media("tone.mp3"), other));
         QVERIFY(!localstreams::isSoundOnlyRoq(other));
         QVERIFY(localstreams::routeFor(other).url.isEmpty());
+    }
+
+    // A chained Ogg file (an internet radio recording: each song an Opus
+    // or Vorbis stream of its own, one after another) plays every song, and
+    // can be seeked in. FFmpeg plays such a file through, but once it has
+    // seeked in it (mpv seeks to the start as it turns the sound on), it
+    // reads no further than the first stream: the file ended after its
+    // first song. Read straight through, held whole by mpv
+    // (LocalStreams.h, isChainedOgg()), it plays to its end, and a seek
+    // lands among what mpv holds. The sound goes to a file as fast as mpv
+    // decodes it.
+    void chainedOggPlaysEverySong()
+    {
+        const QString chained = media("chained.opus");
+        QVERIFY(localstreams::isChainedOgg(chained));
+        QVERIFY(!localstreams::isChainedOgg(media("tone.opus")));
+        QVERIFY(!localstreams::isChainedOgg(media("tone.mp3")));
+        QVERIFY(localstreams::routeFor(media("tone.opus")).url.isEmpty());
+        const localstreams::Route route = localstreams::routeFor(chained);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(chained));
+        QVERIFY(route.readWhole);
+        QVERIFY(!realaudio1::isStreamUrl(route.url));   // the seek bar works
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Under another Ogg name, the same. A file joined from one stream
+        // twice has one serial number throughout, no stream other than the
+        // one it starts with: it is read as it is.
+        const QString renamed = dir.filePath(QStringLiteral("radio.ogg"));
+        QVERIFY(QFile::copy(chained, renamed));
+        QVERIFY(localstreams::isChainedOgg(renamed));
+        const QString twice = dir.filePath(QStringLiteral("twice.opus"));
+        {
+            QFile in(media("tone.opus"));
+            QFile out(twice);
+            QVERIFY(in.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly));
+            const QByteArray one = in.readAll();
+            QVERIFY(out.write(one + one) == 2 * one.size());
+        }
+        QVERIFY(!localstreams::isChainedOgg(twice));
+
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                          {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                          {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+        }
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(chained);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), chained);   // by its own name
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // Both songs: 3 s. (Headless, with its sound to a file, mpv makes no
+        // seek as it starts, and plays both either way; in the app's window
+        // it does, and the format check's chained clips ended after the
+        // first song. The length and the seek below tell the difference
+        // here: read as it is, mpv says 1.5 s, and the seek fails.)
+        const auto heardSeconds = [&] { return QFileInfo(out).size() / 2 / 8000.0; };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(heardSeconds() - 3.0) < 0.1,
+                                  qPrintable(QStringLiteral("heard %1 s of 3").arg(heardSeconds())), 3000);
+
+        // Seeked into the second song, it plays from there.
+        MpvPlayer seeker(MpvPlayer::Mode::Headless);
+        showLog(seeker);
+        seeker.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy seekLoaded(&seeker, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&seeker, &MpvPlayer::playbackRestarted);
+        seeker.pause();
+        seeker.load(chained);
+        QVERIFY(seekLoaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seeker.duration() - 3.0) < 0.1,
+                                  qPrintable(QString::number(seeker.duration())), kTimeoutMs);
+        QVERIFY(seeker.canSeek());
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        restarted.clear();
+        seeker.seekTo(2.2, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seeker.position() - 2.2) < 0.15,
+                                  qPrintable(QString::number(seeker.position())), kTimeoutMs);
     }
 
     /// An HDR10 file that lost its colour tags gets its colours back for
