@@ -303,7 +303,14 @@ app() {
     # odd-names and HDR colour tests;
     # VP_TEST_DATA_DRIVE=Z: gives the tests their data path with Wine's drive
     # letter, as a real Windows path has one (tests/CMakeLists.txt).
-    cmake -G Ninja -S "$REPO" -B "$BUILD" \
+    # A build folder configured against another Qt (an earlier run's Qt
+    # 6.4.2, say) keeps that Qt's package folders in CMake's cache, and a new
+    # CMAKE_PREFIX_PATH doesn't replace them: such a folder is configured
+    # afresh, and the run stops unless every Qt package of the build is this
+    # Qt's.
+    local qt_mark="$BUILD/.vp-qt-for-windows" fresh=()
+    [ "$(cat "$qt_mark" 2>/dev/null)" = "$QT_WIN $QT_GIT_COMMIT" ] || fresh=(--fresh)
+    cmake ${fresh[@]+"${fresh[@]}"} -G Ninja -S "$REPO" -B "$BUILD" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
         "-DVP_FIND_ROOTS=$QT_WIN;$MPV_DIR" -DCMAKE_PREFIX_PATH="$QT_WIN" \
         -DQT_HOST_PATH="$QT_HOST" -DQT_HOST_PATH_CMAKE_DIR="$QT_HOST/lib/cmake" \
@@ -311,6 +318,11 @@ app() {
         -DVP_UI_TESTS=ON -DVP_TEST_DATA_DRIVE=Z: \
         -DCMAKE_AUTORCC_OPTIONS=--no-zstd >"$WORK/app-configure.log" 2>&1 \
         || { tail -30 "$WORK/app-configure.log"; exit 1; }
+    # (its build tools' packages come from the Linux build of the same Qt)
+    local other; other=$(sed -n 's/^Qt6[A-Za-z]*_DIR:PATH=//p' "$BUILD/CMakeCache.txt" | grep -v -e "^$QT_WIN/" -e "^$QT_HOST/" || true)
+    [ -z "$other" ] || { echo "the app's build finds Qt outside $QT_WIN and $QT_HOST: $other" >&2; exit 1; }
+    echo "$QT_WIN $QT_GIT_COMMIT" > "$qt_mark"
+    echo "Qt for the app: $(sed -n 's/^Qt6_DIR:PATH=//p' "$BUILD/CMakeCache.txt")${fresh[@]+ (configured afresh)}"
     cmake --build "$BUILD" --parallel "$JOBS" 2>&1 | tail -3
     ls "$BUILD/bin"
 }
