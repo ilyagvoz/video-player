@@ -29,7 +29,43 @@
 #include <memory>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 namespace {
+
+// Running as a Windows program under Wine (scripts/wine), not on Windows.
+bool underWine()
+{
+#ifdef Q_OS_WIN
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll && GetProcAddress(ntdll, "wine_get_version");
+#else
+    return false;
+#endif
+}
+
+// Waits up to `ms` for a copy to end; true if it did. Under Wine it waits
+// in the event loop, not with waitForFinished(). On Windows, QProcess
+// watches the copy's process handle in the thread pool (QWinEventNotifier).
+// waitForFinished() sees the copy end on this thread first and deletes that
+// notifier, which first calls SetThreadpoolWait(NULL) and then
+// WaitForThreadpoolWaitCallbacks(): after those, Windows starts no more
+// callbacks. Wine 9.0's thread pool still can, when the handle was signalled
+// just before (its wait thread doesn't check that the wait was cancelled;
+// Wine 12 does). The late callback posts an event to the deleted notifier,
+// and QCoreApplication's destructor crashes on it, after every test passed
+// (about 1 run in 100 under Wine). In the event loop, the notifier's own
+// callback ends the process, so none is left behind. On Windows, Linux and
+// macOS the wait is waitForFinished(), as it was.
+bool waitEnded(QProcess &p, int ms)
+{
+    if (!underWine())
+        return p.waitForFinished(ms);
+    return p.state() == QProcess::NotRunning
+           || QTest::qWaitFor([&p] { return p.state() == QProcess::NotRunning; }, ms);
+}
 
 // childMain(): opens the log, says so with a file of its own, waits for the
 // "go" file (VP_TEST_GO names it), then (after `delay` ms) writes `count`
@@ -102,7 +138,7 @@ class TestStartupTrace : public QObject
                 qWarning("copy %d didn't open the log within 60 s", first + k);
                 for (auto &p : procs) {
                     p->kill();
-                    p->waitForFinished();
+                    waitEnded(*p, 30000);
                 }
                 return {};
             }
@@ -112,9 +148,9 @@ class TestStartupTrace : public QObject
             return {};
         go.close();
         for (auto &p : procs) {
-            if (!p->waitForFinished(60000)) {
+            if (!waitEnded(*p, 60000)) {
                 p->kill();
-                p->waitForFinished();
+                waitEnded(*p, 30000);
             }
             if (p->exitStatus() != QProcess::NormalExit || p->exitCode() != 0)
                 qWarning("a copy ended with %d", p->exitCode());
