@@ -1325,6 +1325,26 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip.txt", "film.mp4.part"}), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
                                   QStringLiteral("Left out notes.txt: not a video or audio file · added 1 file"), 10000);
+
+        // A camera card: 300 raw photos and their edit files beside two
+        // clips. Their names say what they are: the clips join, and the
+        // message says only that, with no word of files not looked inside.
+        QTemporaryDir card;
+        const QString dcim = card.filePath(QStringLiteral("DCIM"));
+        QVERIFY(QDir().mkpath(dcim));
+        for (int i = 0; i < 300; ++i) {
+            QFile f(dcim + QStringLiteral("/IMG_%1.CR3").arg(i, 4, 10, QLatin1Char('0')));
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(QByteArray("\0\0\0\x18" "ftypcrx \0\0\0\x01crx isom", 24)) == 24);
+        }
+        for (const char *name : {"IMG_0001.AAE", "DSC0001.ARW"}) {
+            QFile f(dcim + QLatin1Char('/') + QLatin1String(name));
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("raw") > 0);
+        }
+        QVERIFY(QFile::copy(data("clip_160x90.mp4"), dcim + QStringLiteral("/MVI_0001.MP4")));
+        QVERIFY(QFile::copy(data("tone.flac"), dcim + QStringLiteral("/MVI_0002.MP4")));
+        drop(m_window.get(), {dcim});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(), QStringLiteral("Added 2 files to the playlist"), 10000);
         m_window->player()->stop();   // lets go of the files, so the folder can be deleted
     }
 

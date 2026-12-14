@@ -282,9 +282,11 @@ answer carries what was left out), and what is read in the background is
 looked at by the reading thread (`FolderScan::namedNotMedia()`).
 
 A folder's files are judged by their names, at no cost beyond the
-listing, but for files whose names don't say what they are: no extension
-("clip", from a chat app or a phone backup), one the app doesn't know
-("Show.S01E02", "AVSEQ01.DAT"), or ".txt". Those are looked inside too,
+listing, but for files whose names plainly don't say what they are: no
+extension ("clip", from a chat app or a phone backup), ".txt", a Video
+CD's ".DAT", or a last dot that starts no extension at all: an episode
+("Show.S01E02"), a short number ("Episode.1") or words ("Mr. Robot S01").
+Those are looked inside too,
 on the reading thread, and play if they hold a video or a song; up to
 256 of them in one open or drop (`media::kMaxLooksInside`), so a home
 folder dropped by mistake costs a bounded number of reads (under a second
@@ -292,10 +294,14 @@ on a network drive, before that folder's files play); past it the rest
 are left out, and the message line says some files weren't looked
 inside. A file whose first 64 bytes are all text is no video or song,
 whatever word it starts with ("caffeine", "MAC address", "Get free").
-Pictures, subtitles, documents, archives, programs, downloads still in
-progress (".part", ".crdownload", ".!qB") and dot files in a folder are
-never read, whatever they hold: a folder of videos holds them as a matter
-of course, and they are no news.
+Any other extension the app doesn't know is taken at its word, and so
+are pictures (cameras' raw photos too: ".CR3", ".ARW", ".RAF"), photo
+apps' edit files (".AAE"), subtitles (".mks" too), documents, archives,
+programs, downloads still in progress (".part", ".crdownload", ".!qB"),
+backups ("film.mp4_original", "film.mp4~") and dot files: never read,
+whatever they hold. A folder of videos holds them as a matter of course;
+reading them would cost a look each on a network drive, list a backup
+beside its film, and tell of a camera card's photos as not looked inside.
 
 A file cut off part-way (an unfinished download or copy) plays up to the
 cut, and the message line says it ended early. For an MP3 that is told

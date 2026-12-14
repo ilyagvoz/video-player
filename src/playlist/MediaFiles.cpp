@@ -90,6 +90,12 @@ const QSet<QString> &nonMediaExtensions()
         // a camera's or drone's small copy of each clip (GoPro, DJI): an MP4
         // beside the clip itself, which would play twice
         "lrv", "lrf",
+        // cameras' raw photos, and photo apps' edit and sidecar files
+        "cr3", "crw", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "rwl", "pef",
+        "srw", "x3f", "3fr", "erf", "kdc", "mef", "mos", "mrw", "iiq", "gpr", "aae",
+        "dop", "pp3", "jfif", "jpe",
+        // Matroska subtitles alone (".mks"): nothing to play
+        "mks",
         // a WavPack correction file: read with the .wv beside it, never alone
         "wvc",
     };
@@ -125,22 +131,46 @@ bool isCueSheet(const QString &fileName)
     return lowerSuffix(fileName) == QLatin1String("cue");
 }
 
-// A file in a folder whose name doesn't say what it is: no extension
-// ("clip", saved from a chat app or a phone backup), one the app doesn't
-// know ("Show.S01E02", "AVSEQ01.DAT"), or a text file's (a video saved as
-// "clip.txt"). A folder's files are judged by their names, at no cost
-// beyond the listing; these are looked inside (looksLikeMedia()). Not dot
-// files, pictures, subtitles, documents, archives or programs, which a
-// folder of videos holds as a matter of course, nor playlists and CUE
-// sheets, which a folder scan doesn't read.
+// A file in a folder whose name plainly doesn't say what it is: no
+// extension ("clip", saved from a chat app or a phone backup), a text
+// file's (a video saved as "clip.txt"), a Video CD's ".DAT", or a name
+// whose last dot starts no extension at all: an episode's "Show.S01E02",
+// a number ("Episode.1"), or words ("Mr. Robot S01"). These are looked inside (looksLikeMedia()).
+// Any other extension the app doesn't know is taken at its word, as a
+// folder holds many of them as a matter of course: a camera's raw photos
+// (".CR3", ".ARW") and edit files (".AAE"), a tool's backups
+// ("film.mp4_original", "film.mp4~"). Reading them would cost a look each
+// on a network drive and could list a backup beside its film. Not dot
+// files, nor playlists and CUE sheets, which a folder scan doesn't read.
 bool mayBeMediaInside(const QString &fileName)
 {
     if (baseName(fileName).startsWith(QLatin1Char('.')) || hasMediaExtension(fileName))
         return false;
     const QString suffix = lowerSuffix(fileName);
-    if (suffix.isEmpty() || suffix == QLatin1String("txt"))
+    if (suffix.isEmpty() || suffix == QLatin1String("txt") || suffix == QLatin1String("dat"))
         return true;
-    return !nonMediaExtensions().contains(suffix) && !isPlaylistFile(fileName) && !isCueSheet(fileName);
+    if (nonMediaExtensions().contains(suffix) || isPlaylistFile(fileName) || isCueSheet(fileName))
+        return false;
+    if (suffix.contains(QLatin1Char(' ')))
+        return true;
+    // "s01e02": s, 1-2 digits, e, 1-3 digits
+    const auto digits = [&](qsizetype from, qsizetype most) {
+        qsizetype n = 0;
+        while (from + n < suffix.size() && suffix.at(from + n).isDigit())
+            ++n;
+        return n >= 1 && n <= most ? n : -1;
+    };
+    // "Episode.1", "Part.12": a number, as names have (not ".001", the
+    // first piece of a split archive)
+    if (digits(0, 2) == suffix.size())
+        return true;
+    if (!suffix.startsWith(QLatin1Char('s')))
+        return false;
+    const qsizetype season = digits(1, 2);
+    if (season < 0 || 1 + season >= suffix.size() || suffix.at(1 + season) != QLatin1Char('e'))
+        return false;
+    const qsizetype episode = digits(2 + season, 3);
+    return episode > 0 && 2 + season + episode == suffix.size();
 }
 
 // A file opened or dropped by name that its name says is no video or song

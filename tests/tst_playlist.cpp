@@ -1557,9 +1557,47 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         for (const char *name : {"clip.mp4", "film.mkv.!qB", "film2.mkv.!ut", "film3.mp4.partial", "DJI_0001.LRF",
-                                 "GH010001.LRV", "film4.mp4.part", "film5.mp4.crdownload"})
+                                 "GH010001.LRV", "film4.mp4.part", "film5.mp4.crdownload",
+                                 // backups a tool leaves beside a film (ExifTool, an editor), and
+                                 // Matroska subtitles alone: the film plays once, and they don't
+                                 "clip.mp4_original", "clip.mp4~", "clip.mks"})
             QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"), dir.filePath(QLatin1String(name))));
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), QStringList({"clip.mp4"}));
+    }
+
+    // A camera card: hundreds of raw photos and their edit files beside a
+    // couple of clips. Their extensions say what they are: none is read
+    // (even one holding a video's first bytes would stay out), and nothing
+    // is left out unread, so the window says only what was added.
+    void cameraCardGivesItsClipsAlone()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("DCIM/100CANON")));
+        const QString card = dir.filePath(QStringLiteral("DCIM/100CANON"));
+        const QByteArray video = QByteArray("\0\0\0\x18" "ftypisom\0\0\0\0isomavc1", 24);
+        for (int i = 0; i < 300; ++i) {
+            QFile file(card + QStringLiteral("/IMG_%1.CR3").arg(i, 4, 10, QLatin1Char('0')));
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(video) == video.size());
+        }
+        for (const char *name : {"DSC0001.ARW", "DSCF0001.RAF", "P0001.ORF", "P1000001.RW2", "IMG_0001.AAE",
+                                 "IMG_0001.CR2", "DSC_0001.NEF", "IMG_0001.DNG"}) {
+            QFile file(card + QLatin1Char('/') + QLatin1String(name));
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(video) == video.size());
+        }
+        for (const char *name : {"MVI_0001.MP4", "MVI_0002.MP4"})
+            QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"), card + QLatin1Char('/') + QLatin1String(name)));
+        QStringList scanned;
+        const media::LeftOut leftOut =
+            media::scanPaths({dir.filePath(QStringLiteral("DCIM"))}, [&](const QStringList &files) { scanned += files; },
+                             [] { return true; });
+        QCOMPARE(relative(card, scanned), QStringList({"MVI_0001.MP4", "MVI_0002.MP4"}));
+        QVERIFY(!leftOut.any());
+        // Named by themselves, a raw photo and its edit file are left out,
+        // and told of, as a JPEG is.
+        QCOMPARE(media::namedNotMedia({card + QStringLiteral("/IMG_0001.CR3"), card + QStringLiteral("/IMG_0001.AAE")},
+                                      {}, media::looksLikeMedia),
+                 QStringList({"IMG_0001.CR3", "IMG_0001.AAE"}));
     }
 
     // --- playlists (M3U, M3U8, PLS) and CUE sheets --------------------------

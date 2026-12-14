@@ -248,7 +248,7 @@ tst_window macWindowItemsGreyWithNoWindowInFront 0.40
 tst_window volumeMessageGoesAway 0.38
 tst_window openFolderPlaysMediaInNaturalOrder 0.37
 tst_window volumeBarClickJumps 0.37
-tst_window dropPlaysAVideoNamedAsText 0.36
+tst_window dropPlaysAVideoNamedAsText 1.47
 tst_window leftOutFileShowsWholeInTheFirstWindow 0.36
 tst_window fileDroppedOnARowStaysThere 0.35
 tst_window seekBarClickJumps 0.35
