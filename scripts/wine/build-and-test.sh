@@ -180,32 +180,54 @@ downloads() {
 # metrics): Qt then reads past its glyph cache and crashes as it draws an
 # emoji, as tst_odd_names and the emoji-named starts of check-wine.py did.
 # So the checks run with a fontconfig setup of their own (FONTCONFIG_FILE,
-# exported for every later step): the machine's fonts without Noto Color
-# Emoji, plus Mozilla's Twemoji, a COLR font with outlines like Segoe UI
-# Emoji, which Wine measures properly. The emoji-named starts need a colour
-# emoji font to mean anything, so the run stops here unless Twemoji is the
-# one colour font in view.
+# exported for every later step): the machine's fonts without its colour
+# fonts, plus Mozilla's Twemoji, a COLR font with outlines like Segoe UI
+# Emoji, which Wine measures properly. Hiding a font with fontconfig's
+# rejectfont is not enough: Wine reads each font folder's fontconfig cache
+# itself, rejected fonts included, and then offered Noto Color Emoji to
+# every other program start. So the machine's fonts are offered as links in
+# a folder of their own, the colour ones left out, and Wine sees no other
+# font folder. The emoji-named starts need a colour emoji font to mean
+# anything, so the run stops here unless Twemoji is the one colour font in
+# view.
 emoji_font() {
-    local font="$DL/twemoji/Twemoji.Mozilla-$TWEMOJI_TAG.ttf" conf="$WORK/fontconfig/fonts.conf"
+    local font="$DL/twemoji/Twemoji.Mozilla-$TWEMOJI_TAG.ttf" fc="$WORK/fontconfig"
+    local conf="$fc/fonts.conf" sys="$fc/system"
     fetch "https://github.com/mozilla/twemoji-colr/releases/download/$TWEMOJI_TAG/Twemoji.Mozilla.ttf" \
           "$font" "$TWEMOJI_SHA256"
-    mkdir -p "$WORK/fontconfig/fonts"
-    cp "$font" "$WORK/fontconfig/fonts/Twemoji.Mozilla.ttf"
+    mkdir -p "$fc/fonts"
+    cp "$font" "$fc/fonts/Twemoji.Mozilla.ttf"
+    # The machine's own fonts, as its own fontconfig lists them.
+    local all colour keep
+    all=$(env -u FONTCONFIG_FILE fc-list --format '%{file}\n' | grep -v "^$fc/" | sort -u)
+    colour=$(env -u FONTCONFIG_FILE fc-list --format '%{file}\n' :color=true | sort -u)
+    keep=$(comm -23 <(printf '%s\n' "$all") <(printf '%s\n' "$colour") | grep -v '^$' || true)
+    [ -n "$keep" ] || { echo "fontconfig lists no fonts on this machine" >&2; exit 1; }
+    printf '%s\n' "$colour" | grep -v '^$' > "$fc/left-out.txt" || true
+    if [ "$(cat "$fc/system.list" 2>/dev/null)" != "$keep" ]; then
+        rm -rf "$sys"; mkdir -p "$sys"
+        local i=0 f
+        while IFS= read -r f; do i=$((i + 1)); ln -s "$f" "$sys/$i-${f##*/}"; done <<< "$keep"
+        printf '%s\n' "$keep" > "$fc/system.list"
+    fi
     cat > "$conf" <<EOF
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <!-- Written by scripts/wine/build-and-test.sh (emoji_font): the machine's
-     fonts without Noto Color Emoji, plus Twemoji. -->
+     fonts, as links, without its colour fonts, plus Twemoji. The machine's
+     conf.d still sets the families and rendering. -->
 <fontconfig>
-  <selectfont><rejectfont><pattern><patelt name="family"><string>Noto Color Emoji</string></patelt></pattern></rejectfont></selectfont>
-  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
-  <dir>$WORK/fontconfig/fonts</dir>
+  <dir>$sys</dir>
+  <dir>$fc/fonts</dir>
+  <cachedir>$fc/cache</cachedir>
+  <include ignore_missing="yes">/etc/fonts/conf.d</include>
 </fontconfig>
 EOF
     export FONTCONFIG_FILE="$conf"
-    local colour; colour=$(fc-list :color=true family | sort -u)
-    [ "$colour" = "Twemoji Mozilla" ] || { echo "colour emoji fonts in view: ${colour:-none}; want Twemoji Mozilla alone ($conf)" >&2; exit 1; }
-    echo "colour emoji font: $colour (FONTCONFIG_FILE=$conf)"
+    fc-cache "$sys" "$fc/fonts" >/dev/null
+    local seen; seen=$(fc-list :color=true family | sort -u)
+    [ "$seen" = "Twemoji Mozilla" ] || { echo "colour fonts in view: ${seen:-none}; want Twemoji Mozilla alone ($conf)" >&2; exit 1; }
+    echo "colour emoji font: $seen; $(wc -l < "$fc/system.list") of the machine's font files in view, $(grep -c . "$fc/left-out.txt" || true) colour ones left out (FONTCONFIG_FILE=$conf)"
 }
 
 # ---- 3. Qt 6.10.1, from Qt's own source: for Linux (tools), then Windows ----
@@ -401,6 +423,19 @@ xstop() {
 }
 wine_prefix() {
     if [ ! -f "$WINEPREFIX/system.reg" ]; then wineboot -i >/dev/null 2>&1; wineserver -w; fi
+    # Wine keeps the fonts it found in the registry, and a prefix that an
+    # earlier run used without emoji_font's setup still lists Noto Color
+    # Emoji there. Two program starts with this run's fonts, then the
+    # registry must name none of the fonts emoji_font left out.
+    local i f fonts
+    for i in 1 2; do wine cmd /c exit >/dev/null 2>&1 || true; wineserver -w; done
+    fonts=$(wine reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null; wine reg query 'HKCU\Software\Wine\Fonts\External Fonts' 2>/dev/null)
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if grep -qiF "${f##*/}" <<< "$fonts"; then
+            echo "Wine still lists ${f##*/}, which emoji_font left out (FONTCONFIG_FILE=${FONTCONFIG_FILE:-unset})" >&2; exit 1
+        fi
+    done < "$WORK/fontconfig/left-out.txt"
     local iscc="$WINEPREFIX/drive_c/InnoSetup/ISCC.exe"
     if [ ! -f "$iscc" ]; then
         wine "$DL/inno/innosetup-$INNO_VERSION.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS '/DIR=C:\InnoSetup'
