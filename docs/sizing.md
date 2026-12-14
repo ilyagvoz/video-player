@@ -576,6 +576,16 @@ After Fit is applied, `placementAfterFit()` gives the placement to save, so
 the fitted size survives a restart; keep-size then keeps it for every file
 opened afterwards. Fit that did nothing (audio) changes nothing.
 
+A Fit by the button (or **W**) can be taken back: `WindowSizer::undoFit()`
+puts back the normal geometry and maximised state from before the press,
+and saves that as the remembered placement, so keep-size goes back to the
+person's own size. It is offered (the bar's **Undo**, **Ctrl+Z**, **Undo
+Fit** in the menus) only while the window still has the fitted geometry,
+is normal and has no Fit on its way (`canUndoFit()`); moving or resizing
+the window ends it. Fits pressed one after another go back to the size
+from before the first. The automatic Fit can't be undone (its setting is
+the way back), and nothing of this is kept across a restart.
+
 ## In the app
 
 `src/ui/WindowSizer` applies these rules to the player window; `MainWindow`

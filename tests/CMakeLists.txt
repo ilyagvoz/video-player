@@ -780,14 +780,16 @@ if(VP_UI_TESTS)
     # check after the Fit fits once more with it, also for a frame
     # remembered narrower than openbox's, and by the Fit button
     # (fitUsesTheFrameItGetsBackWhenItComes). About 3 s, 9 s, 4 s, 3 s and
-    # 9 s, beside the others. Only on a display of its own, whose size it
-    # sets.
+    # 9 s, beside the others. And Undo after a Fit from maximised, which
+    # needs a window manager to maximise at all (undoFitByKeyAndFromMaximised,
+    # about 2 s; it skips on the bare display). Only on a display of its
+    # own, whose size it sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
                  COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
                          automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame
                          automaticFitWaitsForTheFrameItGetsBack aFrameThatStaysCountsOnceTheWindowIsPlaced
-                         fitUsesTheFrameItGetsBackWhenItComes)
+                         fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised)
         set_tests_properties(tst_window_size_openbox PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
             TIMEOUT 120 COST 50)

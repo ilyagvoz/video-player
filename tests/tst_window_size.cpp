@@ -3268,6 +3268,139 @@ private slots:
         QCOMPARE(m_window->geometry(), restored);
     }
 
+    // The first-use walk of 14 December: Fit on a phone video made the
+    // window tall and narrow, and every film after it (and the next start)
+    // came small in that window, with no way back to the half screen it had
+    // been set to but dragging its edges. A Fit by the button can be undone:
+    // the bar offers Undo, Ctrl+Z (Cmd+Z) and the menu's Undo Fit put the
+    // window back where the person had it, and that is remembered again.
+    void fitCanBeUndone()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        WindowSizer *sizer = m_window->sizer();
+        QVERIFY(!sizer->canUndoFit());   // nothing fitted yet
+        auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
+        QVERIFY(undo);
+        QVERIFY(!undo->isVisible());
+
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        const sizing::FitResult fit = sizer->lastFit();
+        QVERIFY(fit.valid);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        QVERIFY2(m_window->geometry() != own, "the Fit changed nothing to undo");
+        // The bar says what happened, with Undo beside it.
+        QTRY_VERIFY(undo->isVisible());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Window fitted to the video"));
+        QTRY_VERIFY(sizer->canUndoFit());
+        // The fitted size is remembered for now (rule 4)...
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, fit.geometry);
+
+        // ...until Undo: the window is back where the person had it, and
+        // that is the one remembered.
+        undo->click();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QVERIFY(!undo->isVisible());
+        QVERIFY(!sizer->canUndoFit());
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, own);
+        // It stays: nothing fits it again (the check after a Fit).
+        QTest::qWait(WindowSizer::kVerifyDelayMs + 200);
+        QCOMPARE(m_window->geometry(), own);
+
+        // Fitted for two films in a row (the window keeps the first one's
+        // size for the second, as any new file): the way back is to the
+        // person's own window, not to the first Fit's.
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 2, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        QTRY_VERIFY(sizer->canUndoFit());   // still the first Fit's window
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 3, fitwait::kButtonMs);
+        const QRect wide = sizer->lastFit().geometry;
+        QVERIFY2(wide.size() != fit.geometry.size(), qPrintable(describe(wide)));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), wide, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        // The menu's Undo Fit, once the bar's offer has gone.
+        QAction *menuUndo = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Undo Fit") && a->shortcuts().isEmpty())
+                menuUndo = a;
+        }
+        QVERIFY(menuUndo);
+        m_window->controls()->hideUndo();
+        QTRY_VERIFY(menuUndo->isEnabled());
+        menuUndo->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QVERIFY(!menuUndo->isEnabled());
+
+        // Fitted, then resized by the person: that size is theirs, and
+        // there is nothing to undo; Undo and Ctrl+Z leave it be.
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 4, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(undo->isVisible());
+        const QSize resized = sizing::steppedMinimum(QSize(700, 450), m_window->devicePixelRatioF(), sizeStep());
+        m_window->resize(resized);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), resized, 5000);
+        QTRY_VERIFY(!sizer->canUndoFit());
+        QTRY_VERIFY(!undo->isVisible());   // the offer goes with it
+        QVERIFY(!menuUndo->isEnabled());
+        const QRect theirs = m_window->geometry();
+        m_window->undoLast();
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), theirs);
+    }
+
+    // Ctrl+Z (Cmd+Z on a Mac) undoes a Fit, and a Fit from a maximised
+    // window goes back to maximised.
+    void undoFitByKeyAndFromMaximised()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        if (keysactive::activate(m_window.get()) != keysactive::How::None) {
+            m_window->fitWindowToVideo();
+            VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+            QTRY_VERIFY(sizer->canUndoFit());
+            QTest::keySequence(m_window.get(), QKeySequence::Undo);
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+            QVERIFY(!sizer->canUndoFit());
+        } else {
+            qInfo("The window can't be made active here: Ctrl+Z not tried");
+        }
+
+        if (!hasWindowManager())
+            VP_SKIP("No window manager: a window can't be maximised here");
+        STEP(enterState(false));
+        QVERIFY(m_window->isMaximized());
+        const int before = fitted.count();
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, before + 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QVERIFY(!m_window->isMaximized());
+        QTRY_VERIFY(sizer->canUndoFit());
+        m_window->undoFit();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
+        // Its normal size, for when it leaves maximised, is the person's.
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->normalGeometry().size(), own.size(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const sizing::WindowPlacement saved = sizing::loadPlacement(QSettings());
+        QVERIFY(saved.maximized);
+        QCOMPARE(saved.geometry.size(), own.size());
+    }
+
     // A Fit at the window's minimum size (a very wide strip: its height is
     // the minimum) comes back as it was after a restart. On X11 at 150 % and
     // 175 % that height, 150, is an odd number of physical pixels, which the
