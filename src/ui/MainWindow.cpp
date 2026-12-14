@@ -1202,6 +1202,7 @@ void MainWindow::classify(AddRequest &request)
         request.kind = AddRequest::Kind::Quick;
         request.files = answer->files;
         request.start = answer->start;
+        request.notMedia = answer->notMedia;
     }
 }
 
@@ -1215,6 +1216,7 @@ void MainWindow::onLookAnswered(quint64 look, const FolderScan::Look &answer)
     it->kind = answer.read ? AddRequest::Kind::Read : AddRequest::Kind::Quick;
     it->files = answer.files;
     it->start = answer.start;
+    it->notMedia = answer.notMedia;
     // Files join the list now, where they would have at once: before files
     // opened after them at the same place, after what was opened before
     // them and is still to come. Not into a list about to be replaced by
@@ -1335,14 +1337,15 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
     // Of what was opened or dropped, the files certainly not video or audio
-    // by their names (a photo, a text file): the list leaves them out, and
-    // says so (notMediaMessage()). Files of a folder are not counted: a
-    // folder holds such files as a matter of course. By the names alone: a
-    // look at the disk here would hold up the window on a slow network
-    // drive. None of these is a folder: the look found none (a folder named
+    // (a photo, a text file): the list leaves them out, and says so
+    // (notMediaMessage()). Files of a folder are not counted: a folder
+    // holds such files as a matter of course. Told by the look at the disk,
+    // on its own thread (a look here would hold up the window on a slow
+    // network drive): a video saved as "clip.txt" plays, and isn't told
+    // of. None of these is a folder: the look found none (a folder named
     // like such a file, "Trip.bak", is read in the background, and the
     // reading tells, FolderScan::namedNotMedia()).
-    const QStringList notMedia = media::namedNotMedia(request.paths);
+    const QStringList &notMedia = request.notMedia;
     const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty(), &started,
                                !earlierFirst && !playThere.isValid(), start, sortsIn(request));
     if (!notMedia.isEmpty())
@@ -1692,6 +1695,10 @@ QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &le
         const QString n = locale.toString(media::scanFolderLimit());
         return name.isEmpty() ? tr("Some folders were left out: read the first %1").arg(n)
                               : tr("Some folders were left out: read the first %1 of %2").arg(n, name);
+    }
+    if (leftOut.unread && !leftOut.deep) {
+        return name.isEmpty() ? tr("Some files whose names don't say what they are were not looked inside")
+                              : tr("Some files in %1 whose names don't say what they are were not looked inside").arg(name);
     }
     const QString n = locale.toString(media::kMaxFolderDepth);
     return name.isEmpty() ? tr("Some folders were left out: more than %1 levels deep").arg(n)

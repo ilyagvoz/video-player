@@ -450,6 +450,23 @@ CLIPS = [
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k", "-f", "matroska"]),
     dict(name="wrongext_mp3_named_wav", dur=SOUND_SECONDS, file="wrongext_mp3_named_wav.wav", container="MP3, named .wav", ac="MP3", kind="audio",
          args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+    # Saved under another type's name, a text file's, or none: what people
+    # get from chat apps, phone backups and old downloads. mpv tells the
+    # format by what is inside; the app plays such a file opened by itself
+    # (a "clip.txt" too: it looks inside, MediaSniff.cpp), and a folder's
+    # files with names that don't say what they are (tst_playlist,
+    # folderPlaysFilesNamedOtherwise).
+    dict(name="wrongext_mp4_named_avi", dur=1.0, file="wrongext_mp4_named_avi.avi", container="MP4, named .avi", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-f", "mp4"]),
+    dict(name="wrongext_mp4_named_txt", dur=1.0, file="wrongext_mp4_named_txt.txt", container="MP4, saved as .txt", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-f", "mp4"]),
+    dict(name="wrongext_mpeg_named_dat", dur=1.0, file="wrongext_mpeg_named_dat.dat", container="MPEG-1 (Video CD), named .dat",
+         vc="MPEG-1, 352x240", ac="MPEG Layer II",
+         size=(352, 240), args=vsrc(352, 240, rate=30, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-c:v", "mpeg1video", "-q:v", "6", "-c:a", "mp2", "-b:a", "128k", "-f", "mpeg"]),
+    dict(name="noext_mkv", dur=1.0, file="noext_mkv", container="Matroska, no extension", vc="H.264", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-c:a", "libopus", "-b:a", "48k", "-f", "matroska"]),
+    dict(name="noext_mp3", dur=SOUND_SECONDS, file="noext_mp3", container="MP3, no extension", ac="MP3", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
     # Cut off halfway (an interrupted download): plays the part that is
     # there, then ends normally.
     dict(name="truncated_mkv", file="truncated_mkv.mkv", container="Matroska MKV, cut off halfway", vc="H.264", ac="AAC",
@@ -458,9 +475,30 @@ CLIPS = [
     dict(name="truncated_mp4", file="truncated_mp4.mp4", container="MP4 (index first), cut off halfway", vc="H.264", ac="AAC",
          size=(320, 180), post="truncate", min_played=0.3, cut_short=True,
          args=vsrc(320, 180) + asrc() + X264 + AAC + ["-movflags", "+faststart"]),
+    # Screen and stream recorders (OBS, browsers' recordings) write MP4 in
+    # pieces, each with an index of its own, a piece a keyframe (OBS: 2 s
+    # and more). Cut off inside a piece, as here (one 2 s piece), it plays
+    # to the cut and says it ended early. (Cut off within the last moment
+    # of the pieces it holds, it would play to their end and say nothing,
+    # as a film lacking its last few bytes does: tst_window,
+    # wholeFilmThatWarnsIsNotCutShortAfterNext.)
+    # No sound: in one piece the sound's bytes come after all the
+    # pictures', and the cut takes them.
+    dict(name="truncated_mp4_fragmented", file="truncated_mp4_fragmented.mp4",
+         container="fragmented MP4 (screen recording, no sound), cut off halfway",
+         vc="H.264", size=(320, 180), post="truncate", min_played=0.3, cut_short=True,
+         args=vsrc(320, 180) + X264 + ["-g", "50", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"]),
+    # A song cut off halfway: its first frame (LAME's and FFmpeg's Info
+    # header) states the whole song's length, which mpv takes and says
+    # nothing of at the end; the app counts the frames there are, and says
+    # the song ended early.
+    dict(name="truncated_mp3", dur=SOUND_SECONDS, file="truncated_mp3.mp3", container="MP3, cut off halfway", ac="MP3", kind="audio",
+         post="truncate", min_played=0.3, cut_short=True,
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k"]),
     # Damaged beyond use: the app must refuse it quickly with a message.
     dict(name="truncated_mp4_no_index", dur=2.0, file="truncated_mp4_no_index.mp4", container="MP4 cut off before its index", vc="H.264", ac="AAC",
-         size=(320, 180), post="truncate", expect="refused", args=vsrc(320, 180) + asrc() + X264 + AAC),
+         size=(320, 180), post="truncate", expect="refused", message_has="cut off before its index",
+         args=vsrc(320, 180) + asrc() + X264 + AAC),
     dict(name="broken_header_mp4", dur=2.0, file="broken_header_mp4.mp4", container="MP4, first 4 KB overwritten", vc="H.264", ac="AAC",
          size=(320, 180), post="zero_head", expect="refused", args=vsrc(320, 180) + asrc() + X264 + AAC + ["-movflags", "+faststart"]),
     dict(name="empty_file", file="empty_file.mkv", container="empty file (0 bytes)", vc="—", ac="—",
@@ -1187,7 +1225,8 @@ def app_offers():
 def check_offered(clips, mod):
     """Every type the app offers has a sample (or is named in NO_SAMPLE).
     Returns the lines to print and whether it holds."""
-    have = {c["file"].rsplit(".", 1)[1].lower() for c in clips if c.get("expect") != "refused"}
+    # (A clip with no extension, as people's files have, offers no type.)
+    have = {os.path.splitext(c["file"])[1][1:].lower() for c in clips if c.get("expect") != "refused"} - {""}
     try:
         offered = app_offers()
     except ValueError as e:

@@ -5,6 +5,7 @@
 
 #include "HoldMpv.h"
 #include "Skip.h"
+#include "player/CloudFiles.h"
 #include "player/LocalStreams.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
@@ -642,6 +643,163 @@ private slots:
         QCOMPARE(incomplete.count(), 1);
         QCOMPARE(incomplete.first().at(0).toString(), path);
         QVERIFY(failed.isEmpty());
+    }
+
+    // A song cut off part-way (an interrupted download) whose first frame
+    // states how many follow, as LAME's and FFmpeg's MP3s do: FFmpeg takes
+    // that length and says nothing at the end. The half that is there
+    // plays, then the player says the file ended early. A whole song, and
+    // a VBR song with no such header, are not cut short.
+    void saysWhenASongIsCutShort()
+    {
+        const std::optional<medialength::MpegAudioCount> whole = medialength::countMpegAudio(media("tone.mp3"));
+        QVERIFY(whole);
+        // Whole: it holds all the bytes its header states, so no length is
+        // claimed against the count.
+        QCOMPARE(whole->claimedSeconds, -1.0);
+        const std::optional<medialength::MpegAudioCount> noHeader = medialength::countMpegAudio(media("vbr_noxing.mp3"));
+        QVERIFY(noHeader);
+        QCOMPARE(noHeader->claimedSeconds, -1.0);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("half.mp3"));
+        QVERIFY(QFile::copy(media("tone.mp3"), path));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.resize(file.size() / 2));
+        }
+        const std::optional<medialength::MpegAudioCount> half = medialength::countMpegAudio(path);
+        QVERIFY(half);
+        // Half of it: the header's length, which the whole file has.
+        QVERIFY2(std::abs(half->claimedSeconds - whole->seconds) < 0.1, qPrintable(QString::number(half->claimedSeconds)));
+        QVERIFY2(half->seconds < whole->seconds * 0.6, qPrintable(QString::number(half->seconds)));
+
+        // Whole, with a stretch of damage inside (a bad sector, a copy that
+        // went wrong): fewer frames count than the header states, but the
+        // file holds all the bytes it states, and played to its end it is
+        // not cut short.
+        const QString damagedPath = dir.filePath(QStringLiteral("damaged.mp3"));
+        QVERIFY(QFile::copy(media("tone.mp3"), damagedPath));
+        {
+            QFile file(damagedPath);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            const qint64 size = file.size();
+            QVERIFY(file.seek(size / 4));
+            QVERIFY(file.write(QByteArray(int(size / 3), '\0')) == size / 3);
+        }
+        const std::optional<medialength::MpegAudioCount> damaged = medialength::countMpegAudio(damagedPath);
+        QVERIFY(damaged);
+        QVERIFY2(damaged->seconds < whole->seconds - 0.5, qPrintable(QString::number(damaged->seconds)));
+        QCOMPARE(damaged->claimedSeconds, -1.0);
+
+        for (const QString &song : {path, damagedPath, media("tone.mp3"), media("vbr_noxing.mp3")}) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            // The cut one at its own speed: its frames are counted on a
+            // thread of the pool, which on a busy machine (tests side by
+            // side) can come after a second of sound at 4x has ended.
+            player.setMpvProperty(QStringLiteral("speed"), song == path ? 1.0 : 4.0);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+            QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+            player.load(song);
+            player.play();
+            QVERIFY2(ended.wait(kTimeoutMs), qPrintable(song));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY(failed.isEmpty());
+            QCOMPARE(incomplete.count(), song == path ? 1 : 0);
+        }
+    }
+
+    // An MP4 whose index comes last (as cameras and phones write them), cut
+    // off before it, or a recording that was never finished: nothing in it
+    // can play, and the reason says why in plain words, not "not a video
+    // or audio file".
+    void saysWhenAnMp4HasNoIndex()
+    {
+        using medialength::Mp4Index;
+        QCOMPARE(medialength::mp4Index(media("clip_160x90.mp4")), Mp4Index::Present);
+        QCOMPARE(medialength::mp4Index(media("tone.mp3")), Mp4Index::NotMp4);
+        QCOMPARE(medialength::mp4Index(media("not_media.txt")), Mp4Index::NotMp4);
+        QCOMPARE(medialength::mp4Index(media("color_640x360.mkv")), Mp4Index::NotMp4);
+
+        const auto box = [](const char *type, quint32 size, const QByteArray &body) {
+            QByteArray out(4, '\0');
+            out[0] = char(size >> 24);
+            out[1] = char(size >> 16);
+            out[2] = char(size >> 8);
+            out[3] = char(size);
+            return out + type + body;
+        };
+        const QByteArray ftyp = box("ftyp", 24, QByteArray("isom\0\0\x02\0isomavc1", 16));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile file(dir.filePath(QLatin1String(name)));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        // Its pictures' box says 100,000 bytes; 5,000 arrived.
+        QVERIFY(write("cut.mp4", ftyp + box("free", 8, {}) + box("mdat", 100000, QByteArray(4992, '\x11'))));
+        // Its pictures are whole; no index follows.
+        QVERIFY(write("unfinished.mov", ftyp + box("mdat", 5008, QByteArray(5000, '\x11'))));
+        // A 64-bit size, as files over 4 GB have, cut off too.
+        QVERIFY(write("big.mp4", ftyp + box("mdat", 1, QByteArray::fromHex("0000000140000000") + QByteArray(4000, '\x11'))));
+        // With its index first, cut off: plays to the cut (saysWhenAFileIsCutShort()).
+        QVERIFY(write("indexfirst.mp4", ftyp + box("moov", 16, QByteArray(8, '\0')) + box("mdat", 100000, QByteArray(100, '\x11'))));
+        QCOMPARE(medialength::mp4Index(dir.filePath("cut.mp4")), Mp4Index::CutOffBefore);
+        QCOMPARE(medialength::mp4Index(dir.filePath("unfinished.mov")), Mp4Index::Missing);
+        QCOMPARE(medialength::mp4Index(dir.filePath("big.mp4")), Mp4Index::CutOffBefore);
+        QCOMPARE(medialength::mp4Index(dir.filePath("indexfirst.mp4")), Mp4Index::Present);
+        // An iPhone photo (HEIC) or an AVIF picture is built the same way,
+        // with no index: no recording, so no word of one.
+        QVERIFY(write("photo", box("ftyp", 24, QByteArray("heic\0\0\0\0mif1heic", 16)) + box("meta", 108, QByteArray(100, '\0'))
+                                   + box("mdat", 5008, QByteArray(5000, '\x11'))));
+        QVERIFY(write("picture", box("ftyp", 24, QByteArray("avif\0\0\0\0avifmif1", 16)) + box("meta", 108, QByteArray(100, '\0'))
+                                     + box("mdat", 5008, QByteArray(5000, '\x11'))));
+        QCOMPARE(medialength::mp4Index(dir.filePath("photo")), Mp4Index::NotMp4);
+        QCOMPARE(medialength::mp4Index(dir.filePath("picture")), Mp4Index::NotMp4);
+        // Only in the cloud: not read, as a read would download all of it.
+        {
+            cloudfiles::setForTest([](const QString &path) { return path.endsWith(QLatin1String("unfinished.mov")); });
+            const auto cloudBack = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+            QCOMPARE(medialength::mp4Index(dir.filePath("unfinished.mov")), Mp4Index::NotMp4);
+        }
+
+        // A real camera file, cut in half: its index was at the end.
+        QFile clip(media("clip_160x90.mp4"));
+        QVERIFY(clip.open(QIODevice::ReadOnly));
+        const QByteArray bytes = clip.readAll();
+        // Moved to the end, as a camera writes it: ftyp, free, mdat, moov.
+        const QByteArray moov = bytes.mid(32, 3019);
+        const QByteArray mdat = bytes.mid(32 + 3019 + 8);
+        QVERIFY(write("camera.mp4", (bytes.left(32) + mdat + moov).left((32 + mdat.size() + moov.size()) / 2)));
+        QCOMPARE(medialength::mp4Index(dir.filePath("camera.mp4")), Mp4Index::CutOffBefore);
+
+        const struct { const char *name; const char *says; } cases[] = {
+            {"cut.mp4", "cut off before its index"},
+            {"camera.mp4", "cut off before its index"},
+            {"unfinished.mov", "its index is missing"},
+        };
+        for (const auto &c : cases) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+            player.load(dir.filePath(QLatin1String(c.name)));
+            player.play();
+            QVERIFY2(failed.wait(kTimeoutMs), c.name);
+            const QString reason = failed.first().at(1).toString();
+            QVERIFY2(reason.contains(QLatin1String(c.says)), qPrintable(reason));
+        }
+        // Not said of a file that is no MP4.
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        player.load(media("not_media.txt"));
+        player.play();
+        QVERIFY(failed.wait(kTimeoutMs));
+        QVERIFY2(!failed.first().at(1).toString().contains(QLatin1String("index")), qPrintable(failed.first().at(1).toString()));
     }
 
     // A file's own header look (crop, the streams that fix a file's times)

@@ -1,6 +1,7 @@
 #include "FolderScan.h"
 
 #include "MediaFiles.h"
+#include "MediaSniff.h"
 
 #include <QDeadlineTimer>
 #include <QFileInfo>
@@ -92,6 +93,10 @@ std::optional<FolderScan::Look> FolderScan::look(const QStringList &paths, Order
                 look.files = media::biggestFirst(look.files);
             if (!one.isEmpty())
                 look.start = int(look.files.indexOf(one));
+            // None of them is a folder (look.read): what is left out is
+            // what can't play by its name, bar a video or song saved under
+            // such a name, which expandPaths() kept.
+            look.notMedia = media::namedNotMedia(paths, {}, media::looksLikeMedia);
         }
         bool post = false;
         {
@@ -206,9 +211,10 @@ void FolderScan::start()
         // ends the looks (what is left is not sent then).
         QStringList notMedia;
         if (skip == 0 && !leftOut.any() && !shared->stopping.load()) {
-            notMedia = media::namedNotMedia(paths, [&shared](const QString &path) {
-                return shared->stopping.load() || QFileInfo(path).isDir();
-            });
+            notMedia = media::namedNotMedia(
+                paths,
+                [&shared](const QString &path) { return shared->stopping.load() || QFileInfo(path).isDir(); },
+                [&shared](const QString &path) { return shared->stopping.load() || media::looksLikeMedia(path); });
         }
 
         post([this, shared, leftOut, oneFolder, notMedia] {

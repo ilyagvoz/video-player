@@ -12,6 +12,10 @@
 // Fit on a song (nothing to fit: does nothing) and on cover art (fits the
 // cover's shape, as for a video) is proven in tst_window_size.
 //
+// A folder of files under the wrong name or none (a video saved as
+// "clip.txt", a song with no extension) plays too, and a song cut off
+// part-way says it ended early.
+//
 // The folder is made at test time from the sample files in tests/data, a
 // few KB each, so no ffmpeg is needed where the tests run.
 //
@@ -282,6 +286,74 @@ private slots:
         QCOMPARE(m_window->playlist()->currentIndex(), 7);
         QVERIFY(!player->isIdle());
         QCOMPARE(player->volume(), 70.0);   // the volume set stays for the files after
+    }
+
+    // A folder of files saved under the wrong name or none, and a song cut
+    // off part-way, as real download and backup folders hold them: each
+    // plays, in the folder's order, and the cut song says it ended early.
+    // Its real text file, a photo and a dot file are left out of the list.
+    void misnamedFilesInAFolderPlay()
+    {
+        const QString folder = m_dir.path() + QStringLiteral("/Misnamed");
+        QVERIFY(QDir().mkpath(folder));
+        const auto add = [&](const char *name, const QString &from) {
+            return QFile::copy(data(from), folder + QLatin1Char('/') + QLatin1String(name));
+        };
+        const auto make = [&](const char *name, const QByteArray &bytes) {
+            return writeFile(folder + QLatin1Char('/') + QLatin1String(name), bytes);
+        };
+        QVERIFY(add("1 clip", QStringLiteral("clip_160x90.mp4")));               // no extension
+        QVERIFY(add("2 Show.S01E02", QStringLiteral("rotated_90.mp4")));         // an extension the app doesn't know
+        QVERIFY(add("3 clip.txt", QStringLiteral("clip_160x90.mp4")));           // saved as text
+        QVERIFY(add("4 song", QStringLiteral("tone.mp3")));                      // a song, no extension
+        QFile mp3(data(QStringLiteral("tone.mp3")));
+        QVERIFY(mp3.open(QIODevice::ReadOnly));
+        QVERIFY(make("5 cut song.mp3", mp3.read(mp3.size() / 2)));              // half a song
+        QVERIFY(add("6 clip.avi", QStringLiteral("clip_160x90.mp4")));           // an MP4 named .avi
+        QVERIFY(add("notes.txt", QStringLiteral("not_media.txt")));
+        QVERIFY(add("readme", QStringLiteral("not_media.txt")));
+        QVERIFY(add("photo.jpg", QStringLiteral("clip_160x90.mp4")));            // a photo's name is what it is
+        QVERIFY(add(".DS_Store", QStringLiteral("clip_160x90.mp4")));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        // At their own speed: the cut song is told of once its frames are
+        // counted, a moment after it starts, and at four times the speed
+        // its second of sound ended before that, on a busy machine.
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        QObject scope;
+        QStringList ranToEnd;
+        connect(player, &MpvPlayer::endOfFile, &scope, [&](MpvPlayer::EndReason reason, const QString &path) {
+            if (reason == MpvPlayer::EndReason::Eof)
+                ranToEnd.append(QFileInfo(path).fileName());
+        });
+        Watch watch(m_window.get());
+        m_window->openFiles({folder});
+
+        const QStringList all{"1 clip", "2 Show.S01E02", "3 clip.txt", "4 song", "5 cut song.mp3", "6 clip.avi"};
+        // On to the last, which stays on its last frame; each before it ran
+        // to its own end.
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && QFileInfo(loaded.last().first().toString()).fileName()
+                                     == all.last(), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(500);
+        watch.look();
+        QCOMPARE(names(loaded), all);
+        QCOMPARE(ranToEnd, all.mid(0, all.size() - 1));
+        QVERIFY2(failed.isEmpty(), qPrintable(names(failed).join(QStringLiteral(", "))));
+        QCOMPARE(m_window->playlist()->count(), all.size());
+        QVERIFY2(watch.sawNoteAbout(QStringLiteral("5 cut song.mp3 ended early")),
+                 qPrintable(watch.notes.join(QStringLiteral(" | "))));
+        // The others are whole: none is said to have ended early, and a
+        // folder's text files and photos are no news.
+        for (const QString &note : watch.notes) {
+            QVERIFY2(note.contains(QLatin1String("5 cut song.mp3")) || !note.contains(QLatin1String("ended early")),
+                     qPrintable(note));
+            QVERIFY2(!note.contains(QLatin1String("Left out")), qPrintable(note));
+        }
+        QVERIFY2(watch.dialogs.isEmpty(), qPrintable(watch.dialogs.join(QStringLiteral(", "))));
+        QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(watch.otherSizes.join(QStringLiteral(", "))));
     }
 
     // Nothing in the folder can be played: each file is tried once, the

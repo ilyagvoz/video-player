@@ -5,6 +5,7 @@
 #include "player/WindowsPaths.h"
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
+#include "playlist/MediaSniff.h"
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 
@@ -1351,6 +1352,214 @@ private slots:
         // A WavPack correction file goes with the .wv beside it, never alone.
         QVERIFY(media::isKnownNonMedia("song.wvc"));
         QVERIFY(!media::hasMediaExtension("song.wvc"));
+    }
+
+    // --- files whose names don't say what they are ---------------------------
+
+    // What a video or song starts with, whatever it is named: each sample
+    // of tests/data that plays, and files that look like media at a glance
+    // but are not (a HEIC photo is built as an MP4 is; a WebP picture as a
+    // WAV is).
+    void contentTellsMediaFromOtherFiles()
+    {
+        const auto head = [](const QString &name) {
+            QFile file(QStringLiteral(VP_TEST_DATA_DIR "/") + name);
+            return file.open(QIODevice::ReadOnly) ? file.read(media::kSniffBytes) : QByteArray();
+        };
+        for (const char *name : {"clip_160x90.mp4", "color_640x360.mkv", "color_640x360.webm", "tone.mp3",
+                                 "vbr_noxing.mp3", "tone.flac", "tone.m4a", "tone.opus", "seek_gop10s.ts",
+                                 "raw_160x90.h264", "noindex.avi", "prores_1s.mov", "hevc10_160x90.mkv",
+                                 "rv10_ac3_piped.rm"}) {
+            const QByteArray bytes = head(QLatin1String(name));
+            QVERIFY2(bytes.size() >= 12, name);
+            QVERIFY2(media::looksLikeMediaHead(bytes), name);
+        }
+        // An MP3 with no tag before its frames, cut where a tag would be.
+        const QByteArray mp3 = head(QStringLiteral("tone.mp3"));
+        QVERIFY(media::looksLikeMediaHead(mp3.mid(45)));
+        // AAC frames with no container (ADTS), three of 20 bytes.
+        const QByteArray adts = QByteArray::fromHex("fff15080029ffc") + QByteArray(13, '\0');
+        QVERIFY(media::looksLikeMediaHead(adts + adts + adts));
+        QVERIFY(!media::looksLikeMediaHead(adts + QByteArray(40, 'x')));   // one frame, then other bytes
+        // Two big frames, the third starting too near the end of what is
+        // read for its header: two whole frames are enough.
+        const QByteArray big = QByteArray::fromHex("fff15080ffdffc") + QByteArray(2046 - 7, '\0');
+        QVERIFY(media::looksLikeMediaHead((big + big + big).left(media::kSniffBytes)));
+        QVERIFY(!media::looksLikeMediaHead(mp3.mid(45, 4) + QByteArray(800, 'x')));
+
+        const auto box = [](const char *type, const QByteArray &body) {
+            QByteArray out(4, '\0');
+            const quint32 size = quint32(body.size() + 8);
+            out[0] = char(size >> 24);
+            out[1] = char(size >> 16);
+            out[2] = char(size >> 8);
+            out[3] = char(size);
+            return out + type + body;
+        };
+        QVERIFY(media::looksLikeMediaHead(box("ftyp", "M4V \0\0\0\0isom") + box("free", {})));
+        QVERIFY(media::looksLikeMediaHead(box("ftyp", "qt  \0\0\0\0qt  ") + box("free", {})));
+        QVERIFY(media::looksLikeMediaHead(box("wide", {}) + box("mdat", QByteArray(40, '\0'))));   // QuickTime before ftyp
+        const QList<QByteArray> notMedia = {
+            box("ftyp", QByteArray("heic\0\0\0\0mif1heic", 16)),   // an iPhone photo
+            box("ftyp", QByteArray("avif\0\0\0\0avifmif1", 16)),
+            box("ftyp", QByteArray("mif1\0\0\0\0mif1heic", 16)),
+            QByteArray("RIFF\x10\0\0\0WEBPVP8 ", 16) + QByteArray(40, '\0'),
+            QByteArray::fromHex("ffd8ffe000104a46494600010100000100010000"),          // JPEG
+            QByteArray::fromHex("89504e470d0a1a0a0000000d4948445200000010"),          // PNG
+            QByteArray("GIF89a\x10\0\x10\0\0\0\0\0", 14),
+            QByteArray("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj"),
+            QByteArray("PK\x03\x04\x14\0\0\0\x08\0\0\0\0\0", 14),                     // ZIP, DOCX
+            QByteArray("\0\0\0\x01" "Bud1\0\0\x10\0\0\0\x08\0", 16),                   // .DS_Store
+            QByteArray("MThd\0\0\0\x06\0\x01\0\x02\0\x60", 14),                       // MIDI: by its name
+            QByteArray("This is not a video file.\n"),
+            // Text that starts as a format does: a file's first 64 bytes
+            // all text are none.
+            QByteArray("caffeine intake, week by week: Monday 2 cups\n"),
+            QByteArray("MAC address list for the office network, 2026\n"),
+            QByteArray("Get free tickets to the show at the town hall\n"),
+            QByteArray("The wide road to the coast, by car and by train\n"),
+            QByteArray("DSD files: a note on what plays them on a Mac\n"),
+            QByteArray("ID3 tags explained: a text about MP3 files\n"),
+            QByteArray("RIFF....AVI"),   // 11 bytes: too short to be anything
+            QByteArray(),
+        };
+        for (const QByteArray &bytes : notMedia)
+            QVERIFY2(!media::looksLikeMediaHead(bytes), bytes.left(12).toHex().constData());
+        QVERIFY(!media::looksLikeMediaHead(head(QStringLiteral("not_media.txt"))));
+        QVERIFY(!media::looksLikeMediaHead(head(QStringLiteral("jpeg_64x36.mjpeg"))));   // pictures one after another
+        QVERIFY(!media::looksLikeMedia(QStringLiteral(VP_TEST_DATA_DIR "/no such file")));
+    }
+
+    // A folder as people keep them: a video saved with no extension, one
+    // named "Show.S01E02" (the app knows no ".S01E02"), a Video CD's
+    // AVSEQ01.DAT, a video saved as .txt, a song with no extension. Each
+    // plays, in the folder's order. Its real text files, a photo, and dot
+    // files are left out, even one that holds a video's bytes: a photo's or
+    // a dot file's name is what it is, and those are never read.
+    void folderPlaysFilesNamedOtherwise()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto copy = [&](const char *from, const char *to) {
+            return QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(from), dir.filePath(QLatin1String(to)));
+        };
+        QVERIFY(copy("clip_160x90.mp4", "a.mp4"));
+        QVERIFY(copy("seek_gop10s.ts", "AVSEQ01.DAT"));
+        QVERIFY(copy("clip_160x90.mp4", "clip"));
+        QVERIFY(copy("clip_160x90.mp4", "Show.S01E02"));
+        QVERIFY(copy("tone.mp3", "song"));
+        QVERIFY(copy("clip_160x90.mp4", "video.txt"));
+        QVERIFY(copy("not_media.txt", "notes.txt"));
+        QVERIFY(copy("not_media.txt", "readme"));
+        QVERIFY(copy("not_media.txt", "Notes.v2"));
+        QVERIFY(copy("clip_160x90.mp4", "cover.jpg"));
+        QVERIFY(copy("clip_160x90.mp4", ".DS_Store"));
+        QVERIFY(copy("clip_160x90.mp4", "._clip"));
+        QVERIFY(copy("clip_160x90.mp4", "album.m3u"));   // a playlist: a folder scan reads none
+        QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("Season.1")));   // a folder with a dot in its name
+        QVERIFY(copy("clip_160x90.mp4", "Season.1/Episode.1"));
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})),
+                 QStringList({"a.mp4", "AVSEQ01.DAT", "clip", "Show.S01E02", "song", "video.txt", "Season.1/Episode.1"}));
+        // So too read in the background, as a dropped folder is.
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        QCOMPARE(relative(dir.path(), scanned),
+                 QStringList({"a.mp4", "AVSEQ01.DAT", "clip", "Show.S01E02", "song", "video.txt", "Season.1/Episode.1"}));
+    }
+
+    // A tree of thousands of files with names that don't tell (a home
+    // folder dropped by mistake) costs a bounded number of reads: past
+    // kMaxLooksInside such files, the rest are left out unread.
+    void looksInsideAFolderAreBounded()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray video = QByteArray("\0\0\0\x18" "ftypisom\0\0\0\0isomavc1", 24);
+        const int made = media::kMaxLooksInside + 5;
+        for (int i = 0; i < made; ++i) {
+            QFile file(dir.filePath(QStringLiteral("clip%1").arg(i)));
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(video) == video.size());
+        }
+        QCOMPARE(media::expandPaths({dir.path()}).size(), media::kMaxLooksInside);
+        // The window says some weren't looked inside.
+        int scanned = 0;
+        const media::LeftOut leftOut =
+            media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += int(files.size()); }, [] { return true; });
+        QCOMPARE(scanned, media::kMaxLooksInside);
+        QVERIFY(leftOut.unread);
+        QVERIFY(!leftOut.files && !leftOut.folders && !leftOut.deep);
+        for (int i = 0; i < 5; ++i)
+            QVERIFY(QFile::remove(dir.filePath(QStringLiteral("clip%1").arg(i))));
+        QVERIFY(!media::scanPaths({dir.path()}, [](const QStringList &) {}, [] { return true; }).any());
+        // Files named as media cost no read, and aren't bounded by it.
+        QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"), dir.filePath(QStringLiteral("real.mp4"))));
+        QCOMPARE(media::expandPaths({dir.path()}).size(), media::kMaxLooksInside + 1);
+    }
+
+    // Named by themselves (opened, dropped, or given on the command line),
+    // files whose names say they can't play are looked inside: a video
+    // saved as .txt, a download still named ".part" play; a real text file
+    // is left out, and is the one the window tells of.
+    void namedFilesAreLookedInside()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto copy = [&](const char *from, const char *to) {
+            return QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(from), dir.filePath(QLatin1String(to)));
+        };
+        QVERIFY(copy("clip_160x90.mp4", "video.txt"));
+        QVERIFY(copy("not_media.txt", "notes.txt"));
+        QVERIFY(copy("clip_30s.mp4", "film.mp4.part"));
+        QVERIFY(copy("clip_160x90.mp4", ".hidden"));
+        QVERIFY(copy("tone.mp3", "song.dat"));
+        // Built as a video is, but what their names say: a GoPro's small
+        // copy of a clip, and a DVD's subtitles. Picked with the rest of a
+        // folder, neither plays as a film of its own.
+        QVERIFY(copy("clip_160x90.mp4", "GH010001.LRV"));
+        QVERIFY(copy("seek_gop10s.ts", "film.sub"));
+        const QStringList picked = {dir.filePath("video.txt"), dir.filePath("notes.txt"), dir.filePath("film.mp4.part"),
+                                    dir.filePath(".hidden"), dir.filePath("song.dat"), dir.filePath("GH010001.LRV"),
+                                    dir.filePath("film.sub")};
+        QCOMPARE(relative(dir.path(), media::expandPaths(picked)), QStringList({"video.txt", "film.mp4.part", "song.dat"}));
+        // The window tells of the text file and those two; by names alone
+        // (on the window's thread, no look at the disk) it can't tell the
+        // text files apart.
+        QCOMPARE(media::namedNotMedia(picked, {}, media::looksLikeMedia),
+                 QStringList({"notes.txt", "GH010001.LRV", "film.sub"}));
+        QCOMPARE(media::namedNotMedia(picked),
+                 QStringList({"video.txt", "notes.txt", "film.mp4.part", "GH010001.LRV", "film.sub"}));
+        // The look that a few files named like media or not get, on its own
+        // thread, says the same. (A name that tells nothing, "song.dat",
+        // is read in the background, as a folder is.)
+        QObject context;
+        const QStringList named = picked.mid(0, 4);
+        const std::optional<FolderScan::Look> look =
+            FolderScan::look(named, FolderScan::Order::AsGiven, {}, 10000, &context, [](const FolderScan::Look &) {});
+        QVERIFY(look);
+        QVERIFY(!look->read);
+        QCOMPARE(relative(dir.path(), look->files), QStringList({"video.txt", "film.mp4.part"}));
+        QCOMPARE(look->notMedia, QStringList({"notes.txt"}));
+
+        // A file only in the cloud (iCloud Drive, OneDrive) is not read: its
+        // first bytes would download all of it, and the look would wait.
+        // It goes by its name, as before.
+        cloudfiles::setForTest([](const QString &path) { return path.endsWith(QLatin1String("video.txt")); });
+        const auto cloudBack = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+        QVERIFY(!media::looksLikeMedia(dir.filePath("video.txt")));
+        QCOMPARE(relative(dir.path(), media::expandPaths(picked)), QStringList({"film.mp4.part", "song.dat"}));
+    }
+
+    // Downloads still in progress, as other apps name them, and a drone's
+    // small copy of each clip, aren't read in a folder: they would play
+    // twice, or stop where the download is.
+    void folderLeavesOutDownloadsAndProxies()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const char *name : {"clip.mp4", "film.mkv.!qB", "film2.mkv.!ut", "film3.mp4.partial", "DJI_0001.LRF",
+                                 "GH010001.LRV", "film4.mp4.part", "film5.mp4.crdownload"})
+            QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"), dir.filePath(QLatin1String(name))));
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), QStringList({"clip.mp4"}));
     }
 
     // --- playlists (M3U, M3U8, PLS) and CUE sheets --------------------------

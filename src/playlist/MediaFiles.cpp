@@ -1,5 +1,6 @@
 #include "MediaFiles.h"
 
+#include "MediaSniff.h"
 #include "player/CloudFiles.h"
 
 #include <QDir>
@@ -84,8 +85,11 @@ const QSet<QString> &nonMediaExtensions()
         "exe", "dll", "so", "dylib", "app", "msi", "bat", "cmd", "sh", "ps1",
         "lnk", "url", "webloc", "desktop", "jar", "apk",
         // other apps' bookkeeping and downloads in progress
-        "db", "ds_store", "localized", "torrent", "part", "crdownload", "tmp",
-        "bak", "thm", "lrv", "xmp",
+        "db", "ds_store", "localized", "torrent", "part", "crdownload", "partial",
+        "opdownload", "!qb", "!ut", "tmp", "bak", "thm", "xmp",
+        // a camera's or drone's small copy of each clip (GoPro, DJI): an MP4
+        // beside the clip itself, which would play twice
+        "lrv", "lrf",
         // a WavPack correction file: read with the .wv beside it, never alone
         "wvc",
     };
@@ -93,6 +97,7 @@ const QSet<QString> &nonMediaExtensions()
 }
 
 QString lowerSuffix(const QString &fileName);
+QString baseName(const QString &path);
 
 // Playlists that name the files to play: opened or dropped, the files they
 // name take their place in the list (readPlaylist()). mpv could read them
@@ -118,6 +123,47 @@ bool isPlaylistFile(const QString &fileName)
 bool isCueSheet(const QString &fileName)
 {
     return lowerSuffix(fileName) == QLatin1String("cue");
+}
+
+// A file in a folder whose name doesn't say what it is: no extension
+// ("clip", saved from a chat app or a phone backup), one the app doesn't
+// know ("Show.S01E02", "AVSEQ01.DAT"), or a text file's (a video saved as
+// "clip.txt"). A folder's files are judged by their names, at no cost
+// beyond the listing; these are looked inside (looksLikeMedia()). Not dot
+// files, pictures, subtitles, documents, archives or programs, which a
+// folder of videos holds as a matter of course, nor playlists and CUE
+// sheets, which a folder scan doesn't read.
+bool mayBeMediaInside(const QString &fileName)
+{
+    if (baseName(fileName).startsWith(QLatin1Char('.')) || hasMediaExtension(fileName))
+        return false;
+    const QString suffix = lowerSuffix(fileName);
+    if (suffix.isEmpty() || suffix == QLatin1String("txt"))
+        return true;
+    return !nonMediaExtensions().contains(suffix) && !isPlaylistFile(fileName) && !isCueSheet(fileName);
+}
+
+// A file opened or dropped by name that its name says is no video or song
+// (isKnownNonMedia()), but whose first bytes are a video's or a song's: a
+// video saved as "clip.txt", a download still named "film.mp4.part" (it
+// plays as far as it has come). Only names that may hide one
+// (mayBeMediaInside()) and downloads in progress are looked inside: a
+// camera's small copy (.lrv), a DVD's subtitles (.sub, built as a film
+// is) or a WavPack correction file is what its name says, even dropped
+// with the rest. Dot files are what they say (".DS_Store", "._clip.mp4"
+// shadows). One read, on the reading thread.
+bool mayHideMedia(const QString &name)
+{
+    const QString suffix = lowerSuffix(name);
+    const bool downloading = suffix == QLatin1String("part") || suffix == QLatin1String("crdownload")
+                             || suffix == QLatin1String("partial") || suffix == QLatin1String("!qb")
+                             || suffix == QLatin1String("!ut") || suffix == QLatin1String("opdownload");
+    return !name.startsWith(QLatin1Char('.')) && (mayBeMediaInside(name) || downloading);
+}
+
+bool isMediaNamedOtherwise(const QFileInfo &info)
+{
+    return mayHideMedia(info.fileName()) && looksLikeMedia(info.absoluteFilePath());
 }
 
 QString lowerSuffix(const QString &fileName)
@@ -454,6 +500,11 @@ struct Scan
     // (on a network drive each look is a round trip).
     QHash<QString, QString> realFolders;
     LeftOut leftOut;   // what a bound left out, for the person to be told
+    // Files in folders whose names don't tell (mayBeMediaInside()) still to
+    // be looked inside: each look is a read, a round trip on a network
+    // drive, so a tree of thousands of such files (a dropped home folder)
+    // costs a bounded time. Past it they are left out, as before.
+    int looksInsideLeft = kMaxLooksInside;
 
     QString realFolder(const QString &folder)
     {
@@ -750,7 +801,8 @@ struct Scan
                 playlist(info, playlistDepth, quiet);
             else if (isCueSheet(info.fileName()))
                 cue(info, playlistDepth);
-            else if (isKnownNonMedia(info.fileName()) || (playlistDepth > 0 && !notPicked && isPicked(info)))
+            else if ((isKnownNonMedia(info.fileName()) && !isMediaNamedOtherwise(info))
+                     || (playlistDepth > 0 && !notPicked && isPicked(info)))
                 return;
             else
                 giveNamed(info.absoluteFilePath(), playlistDepth > 0 ? ByList : ByPick, &info);
@@ -894,6 +946,18 @@ struct Scan
             if (hasMediaExtension(name) && entry.isFile()) {
                 if (!isHidden(entry) && !isPicked(entry))
                     files.emplace_back(name, entry.absoluteFilePath());
+            } else if (mayBeMediaInside(name) && entry.isFile()) {
+                // No extension, one the app doesn't know, or a text file's:
+                // a video or song saved under such a name plays all the same.
+                // Past the bound, the rest aren't looked inside, and the
+                // window says so.
+                if (looksInsideLeft <= 0)
+                    leftOut.unread = true;
+                else if (!isHidden(entry) && !isPicked(entry)) {
+                    --looksInsideLeft;
+                    if (looksLikeMedia(entry.absoluteFilePath()))
+                        files.emplace_back(name, entry.absoluteFilePath());
+                }
             } else if (entry.isDir() && !isHidden(entry)
                        // An iMovie or Final Cut library is a folder full of
                        // render files, not the user's.
@@ -1012,7 +1076,8 @@ bool isKnownNonMedia(const QString &fileName)
     return nonMediaExtensions().contains(lowerSuffix(fileName));
 }
 
-QStringList namedNotMedia(const QStringList &paths, const std::function<bool(const QString &path)> &isFolder)
+QStringList namedNotMedia(const QStringList &paths, const std::function<bool(const QString &path)> &isFolder,
+                          const std::function<bool(const QString &path)> &isMedia)
 {
     QStringList names;
     for (const QString &raw : paths) {
@@ -1025,6 +1090,8 @@ QStringList namedNotMedia(const QStringList &paths, const std::function<bool(con
             continue;
         if (isFolder && isFolder(path))
             continue;   // read as a folder is: its files joined the list
+        if (isMedia && mayHideMedia(name) && isMedia(path))
+            continue;   // a video or song under such a name: it joined the list
         names.append(name);
     }
     return names;

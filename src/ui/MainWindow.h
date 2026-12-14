@@ -320,6 +320,7 @@ private:
         Kind kind = Kind::Read;
         QStringList files;   // Quick: what joins the list
         int start = 0;       // Quick: which of them starts
+        QStringList notMedia;   // Quick: what can't play, left out (FolderScan::Look::notMedia)
         quint64 look = 0;    // Looking: the look it waits for
         // When it was made: each open or drop counts up (m_lastOpen). Late
         // looks at the disk answer in any order, and files dropped higher
