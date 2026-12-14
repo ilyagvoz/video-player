@@ -33,6 +33,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -66,6 +67,114 @@ void showLog(MpvPlayer &player)
     QObject::connect(&player, &MpvPlayer::logMessage, [](const QString &level, const QString &text) {
         qInfo("mpv %s: %s", qPrintable(level), qPrintable(text));
     });
+}
+
+// Ogg pages (RFC 3533 6), to make long chained Ogg files at run time from a
+// short one in tests/data: a page's bytes, which oggPage() writes again
+// with another stream, page number, granule position and flags.
+QList<QByteArray> oggPages(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray bytes = file.readAll();
+    QList<QByteArray> pages;
+    for (qsizetype at = 0; at + 27 <= bytes.size() && bytes.mid(at, 4) == "OggS";) {
+        const int segments = quint8(bytes[at + 26]);
+        qsizetype length = 27 + segments;
+        for (int i = 0; i < segments; ++i)
+            length += quint8(bytes[at + 27 + i]);
+        pages.append(bytes.mid(at, length));
+        at += length;
+    }
+    return pages;
+}
+
+qint64 oggGranule(const QByteArray &page)
+{
+    quint64 v = 0;
+    for (int i = 7; i >= 0; --i)
+        v = v << 8 | quint8(page[6 + i]);
+    return qint64(v);
+}
+
+QByteArray oggPage(QByteArray page, quint32 serial, quint32 number, qint64 granule, quint8 flags)
+{
+    const auto put = [&](int at, quint64 v, int bytes) {
+        for (int i = 0; i < bytes; ++i)
+            page[at + i] = char(v >> (8 * i) & 0xFF);
+    };
+    page[5] = char(flags);
+    put(6, quint64(granule), 8);
+    put(14, serial, 4);
+    put(18, number, 4);
+    put(22, 0, 4);
+    // Its CRC: polynomial 0x04C11DB7, not reflected, from 0, over the whole
+    // page with the CRC's own bytes 0.
+    static const std::array<quint32, 256> table = [] {
+        std::array<quint32, 256> t{};
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 r = i << 24;
+            for (int k = 0; k < 8; ++k)
+                r = r & 0x80000000u ? r << 1 ^ 0x04C11DB7u : r << 1;
+            t[i] = r;
+        }
+        return t;
+    }();
+    quint32 crc = 0;
+    for (const char c : std::as_const(page))
+        crc = crc << 8 ^ table[(crc >> 24 ^ quint8(c)) & 0xFF];
+    put(22, crc, 4);
+    return page;
+}
+
+// Writes to `out` a chained Ogg file of `links` streams, one after another,
+// each `seconds` long: the single stream of the Ogg Opus file `source`
+// (tests/data/tone.opus) under a serial number of its own, its sound
+// pages repeated, their granule positions going on. (The sound jumps where
+// a repeat starts; its packets are whole.) `film`: the first link starts
+// with two streams, as a film's picture and sound do, the second only its
+// header pages. False if `source` can't be read or `out` written.
+bool writeChainedOgg(const QString &source, const QString &out, int links, double seconds, bool film = false)
+{
+    const QList<QByteArray> pages = oggPages(source);
+    // OpusHead, OpusTags, then the sound, the last page of which (end of
+    // stream) may hold fewer samples than its granule position says.
+    if (pages.size() < 4 || oggGranule(pages[pages.size() - 2]) <= 0)
+        return false;
+    const QList<QByteArray> headers = pages.mid(0, 2);
+    const QList<QByteArray> sound = pages.mid(2, pages.size() - 3);
+    const qint64 unit = oggGranule(sound.last());   // 48 kHz samples
+    const int repeats = std::max(1, int(std::ceil(seconds * 48000 / unit)));
+    QFile file(out);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    QByteArray buffer;
+    for (int link = 0; link < links; ++link) {
+        const quint32 serial = 0x5EED0000u + quint32(link);
+        quint32 number = 0;
+        buffer += oggPage(headers[0], serial, number++, 0, 0x02);
+        if (film && link == 0)
+            buffer += oggPage(headers[0], serial + 0x100, 0, 0, 0x02);
+        buffer += oggPage(headers[1], serial, number++, 0, 0);
+        if (film && link == 0) {
+            buffer += oggPage(headers[1], serial + 0x100, 1, 0, 0);
+            buffer += oggPage(pages.last(), serial + 0x100, 2, oggGranule(pages.last()), 0x04);
+        }
+        for (int r = 0; r < repeats; ++r) {
+            for (int i = 0; i < sound.size(); ++i) {
+                const bool last = r == repeats - 1 && i == sound.size() - 1;
+                buffer += oggPage(sound[i], serial, number++, oggGranule(sound[i]) + qint64(r) * unit,
+                                  last ? 0x04 : 0);
+            }
+            if (buffer.size() > (1 << 20)) {
+                if (file.write(buffer) != buffer.size())
+                    return false;
+                buffer.clear();
+            }
+        }
+    }
+    return file.write(buffer) == buffer.size();
 }
 
 // While it lives, writes `more` to the end of the file at `path` as soon as
@@ -5672,6 +5781,65 @@ private slots:
     // (LocalStreams.h, isChainedOgg()), it plays to its end, and a seek
     // lands among what mpv holds. The sound goes to a file as fast as mpv
     // decodes it.
+    // A long chained Ogg file (a 2.5-hour internet radio recording: five
+    // songs of 30 minutes, each an Opus stream of its own) has its whole
+    // length within moments, and a seek from late in it back to near its
+    // start lands. Read through the stream that can't seek, it is held in
+    // mpv's cache alone. With mpv's usual cache, 150 MB ahead and 50 MB
+    // behind, mpv held about an hour and a half of it (it keeps about 500
+    // bytes of its own with each 20 ms packet): the length stopped there,
+    // and once a seek to 1:23:20 had let it read on, the start was let go,
+    // and a seek back to 0:10 did nothing (LocalStreams.h, Route::holdAll).
+    // A chained film is read as it is, keeping its seek: FFmpeg plays only
+    // its first part either way.
+    void longChainedOggSeeksBackToItsStart()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString film = dir.filePath(QStringLiteral("film.ogg"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), film, 2, 2, /*film=*/true));
+        QVERIFY(!localstreams::isChainedOgg(film));
+        QVERIFY(localstreams::routeFor(film).url.isEmpty());
+        QVERIFY(!localstreams::routeFor(film).holdAll);
+
+        const QString radio = dir.filePath(QStringLiteral("radio.opus"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 5, 30 * 60));
+        QVERIFY(localstreams::isChainedOgg(radio));
+        QVERIFY(localstreams::routeFor(radio).holdAll);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(radio);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        // mpv reads on until it holds all it may (as it does while the sound
+        // plays), letting go of what it may not keep; then each seek lands.
+        const auto readingDone = [&] {
+            return player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                .toMap()
+                .value(QStringLiteral("idle"))
+                .toBool();
+        };
+        // 1:23:20: about as far as mpv's usual cache reads. The length is
+        // the whole file's once it has read all of it.
+        for (const double target : {5000.0, 10.0, 8800.0, 10.0}) {
+            QTRY_VERIFY_WITH_TIMEOUT(readingDone(), 2 * kTimeoutMs);
+            if (target == 8800.0)
+                QVERIFY2(std::abs(player.duration() - 9000) < 1, qPrintable(QString::number(player.duration())));
+            restarted.clear();
+            player.seekTo(target, /*exact=*/true);
+            QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0, qPrintable(QString::number(target)), kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(
+                std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - target) < 0.15,
+                qPrintable(QStringLiteral("%1: at %2").arg(target).arg(player.position())), kTimeoutMs);
+        }
+    }
+
     void chainedOggPlaysEverySong()
     {
         const QString chained = media("chained.opus");
