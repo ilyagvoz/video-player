@@ -40,6 +40,7 @@
 #include <QEnterEvent>
 #include <QFile>
 #include <QFileDialog>
+#include <QGraphicsOpacityEffect>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -86,6 +87,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -5082,6 +5084,105 @@ private slots:
         moveByHand(m_window.get(), QPoint(m_window->width() / 2 + 40, 80));
         QTRY_VERIFY_WITH_TIMEOUT(m_window->controlsShown(), 2000);
         QVERIFY(m_window->controls()->isVisible());
+    }
+
+    // While the pointer moves over a playing picture the controls stay up,
+    // and once it rests they stay the whole 2 s (here half) before they
+    // start to fade: each move starts the wait again. A wait cut short, or
+    // a move that leaves it running, would fade the controls under a moving
+    // hand (a flicker), or soon after it stops.
+    //
+    // The check holds however late this machine runs: no fixed wait decides
+    // it. It times each fade's start (the controls' opacity first going
+    // down, which a move that follows soon can't undo, as it can a hide)
+    // from the last move before it, timed from before the test moved the
+    // pointer: the move restarts the wait no sooner than that, and the wait
+    // ends at most a twentieth early (Qt's coarse timers), so on a slow
+    // machine that time only grows. A fade that begins within three
+    // quarters of the wait after a move fails: a wait cut to 0.3 s, or a
+    // move that doesn't restart it, failed every run here.
+    void controlsStayTheWholeWaitAfterEachMove()
+    {
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: the controls rightly stay up without a picture");
+        const double scale = 0.5;
+        uitiming::setScaleForTests(scale);
+        const auto restoreScale = qScopeGuard([] { uitiming::setScaleForTests(1.0); });
+        const qint64 wait = uitiming::ms(2000);   // MainWindow.cpp, kHideDelayMs
+        const qint64 tooSoon = wait * 3 / 4;
+        auto *effect = qobject_cast<QGraphicsOpacityEffect *>(m_window->controls()->graphicsEffect());
+        QVERIFY(effect);
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
+
+        QElapsedTimer clock;
+        clock.start();
+        qint64 lastMove = -1;   // when the test began the last move the window had
+        int fades = 0;
+        qint64 shortest = std::numeric_limits<qint64>::max();
+        QStringList story;
+        double opacity = effect->opacity();
+        bool fading = false;
+        QObject context;
+        connect(effect, &QGraphicsOpacityEffect::opacityChanged, &context, [&](qreal value) {
+            const bool down = value < opacity;
+            opacity = value;
+            if (down && !fading && lastMove >= 0) {
+                ++fades;
+                const qint64 after = clock.elapsed() - lastMove;
+                shortest = std::min(shortest, after);
+                story << QStringLiteral("a fade began %1 ms after a move").arg(after);
+            }
+            fading = down;
+        });
+
+        // The pointer moves over the picture, well clear of the controls,
+        // for one and a half waits. Each move counts once the window has a
+        // move to where it went: a late one from before can't stand in.
+        struct LastMove : QObject {
+            QPoint at;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::MouseMove)
+                    at = static_cast<QMouseEvent *>(e)->globalPosition().toPoint();
+                return false;
+            }
+        } seen;
+        m_window->windowHandle()->installEventFilter(&seen);
+        const auto removeFilter = qScopeGuard([&] { m_window->windowHandle()->removeEventFilter(&seen); });
+        auto move = [&](QPoint to, bool byHand) {
+            const QPoint target = m_window->mapToGlobal(to);
+            const qint64 began = clock.elapsed();
+            if (byHand)
+                moveByHand(m_window.get(), to);
+            else
+                QTest::mouseMove(m_window.get(), to);
+            if (!QTest::qWaitFor([&] { return (seen.at - target).manhattanLength() <= 2; }, 5000))
+                return false;
+            lastMove = began;
+            return true;
+        };
+        // The first by hand: QTest::mouseMove() makes none to where the
+        // pointer already is.
+        QVERIFY(move(QPoint(m_window->width() / 2 - 30, 70), true));
+        const qint64 start = clock.elapsed();
+        int count = 0;
+        while (clock.elapsed() - start < wait * 3 / 2 || count < 8) {
+            QVERIFY(move(QPoint(m_window->width() / 2 + (count % 2) * 30, 60), false));
+            ++count;
+            QTest::qWait(40);
+        }
+        // At rest, the controls fade.
+        const int fadesWhileMoving = fades;
+        QTRY_VERIFY2_WITH_TIMEOUT(fades > fadesWhileMoving,
+                                  "The controls never began to fade once the pointer rested", 10000);
+        qInfo("%d moves; %s (the wait %lld ms)", count, qPrintable(story.join(QStringLiteral(", "))), wait);
+        QVERIFY2(shortest >= tooSoon,
+                 qPrintable(QStringLiteral("The controls began to fade %1 ms after the pointer moved, "
+                                           "%2 ms or more expected (the wait %3 ms; %4 moves; %5 fades while "
+                                           "it moved): %6")
+                                .arg(shortest).arg(tooSoon).arg(wait).arg(count).arg(fadesWhileMoving)
+                                .arg(story.join(QStringLiteral(", ")))));
     }
 
     void pictureDrawnDirectlyWithTheControlsOverIt()
