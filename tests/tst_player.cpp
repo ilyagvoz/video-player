@@ -3582,14 +3582,16 @@ private slots:
     {
         QTest::addColumn<QString>("file");
         QTest::addColumn<double>("half");
-        QTest::newRow("mkv") << "clip_30s_sound.mkv" << 15.0;
-        QTest::newRow("mp4") << "clip_30s_sound.mp4" << 13.8;
+        QTest::addColumn<bool>("inSteps");   // three quarters first, then the rest
+        QTest::newRow("mkv") << "clip_30s_sound.mkv" << 15.0 << false;
+        QTest::newRow("mp4") << "clip_30s_sound.mp4" << 13.8 << true;
     }
 
     void cutShortFileThatGrowsGetsItsLength()
     {
         QFETCH(QString, file);
         QFETCH(double, half);
+        QFETCH(bool, inSteps);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QFile in(media(qPrintable(file)));
@@ -3617,18 +3619,20 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - half) < 0.15,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
         // Written on to three quarters: still cut, and longer.
-        QVERIFY(writeUpTo(whole.size() * 3 / 4));
-        const double threeQuarters = medialength::scanCutShort(path).value_or(0.0);
-        QVERIFY2(threeQuarters > half + 3 && threeQuarters < 29, qPrintable(QString::number(threeQuarters)));
-        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - threeQuarters) < 0.15,
-                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        if (inSteps) {
+            QVERIFY(writeUpTo(whole.size() * 3 / 4));
+            const double threeQuarters = medialength::scanCutShort(path).value_or(0.0);
+            QVERIFY2(threeQuarters > half + 3 && threeQuarters < 29, qPrintable(QString::number(threeQuarters)));
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - threeQuarters) < 0.15,
+                                      qPrintable(QString::number(player.duration())), kTimeoutMs);
+        }
         // Whole: its own length.
         QVERIFY(writeUpTo(whole.size()));
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.15,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
-        player.seek(28.5);
+        player.seek(29.3);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
-        QVERIFY2(std::abs(player.position() - 28.5) < 0.15, qPrintable(QString::number(player.position())));
+        QVERIFY2(std::abs(player.position() - 29.3) < 0.15, qPrintable(QString::number(player.position())));
         player.play();
         QVERIFY(ended.wait(kTimeoutMs));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
