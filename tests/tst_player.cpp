@@ -41,6 +41,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -6633,9 +6634,14 @@ private slots:
             return player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
         };
         // Loads `path` paused, and as it loads calls `seeks`, as Undo's way
-        // back seeks; how far mpv had read then.
-        const auto loadAndSeek = [&](MpvPlayer &player, const QString &path, const std::function<void()> &seeks) {
-            double readThen = -1;
+        // back seeks; how far mpv had read then, none if it didn't load.
+        // (Not -1 for none: the recording's first packet starts at
+        // -0.0065 s, so how far mpv has read can be below 0 as it loads.
+        // The wait ran out so, after the file had loaded and its seek had
+        // gone, in 1 run of 68 on a busy computer.)
+        const auto loadAndSeek = [&](MpvPlayer &player, const QString &path,
+                                     const std::function<void()> &seeks) -> std::optional<double> {
+            std::optional<double> readThen;
             QMetaObject::Connection once;
             once = connect(&player, &MpvPlayer::fileLoaded, &player, [&] {
                 disconnect(once);
@@ -6644,7 +6650,7 @@ private slots:
             });
             player.pause();
             player.load(path);
-            QTest::qWaitFor([&] { return readThen >= 0; }, kTimeoutMs);
+            QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs);
             return readThen;
         };
 
@@ -6652,8 +6658,9 @@ private slots:
             MpvPlayer player(MpvPlayer::Mode::Headless);
             showLog(player);
             player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-            const double readThen = loadAndSeek(player, radio, [&] { player.seek(8800); });
-            QVERIFY2(readThen >= 0 && readThen < 8800 - 60, qPrintable(QString::number(readThen)));
+            const std::optional<double> readThen = loadAndSeek(player, radio, [&] { player.seek(8800); });
+            QVERIFY(readThen);
+            QVERIFY2(*readThen < 8800 - 60, qPrintable(QString::number(*readThen)));
             QVERIFY(player.isSeeking());
             QCOMPARE(player.position(), 8800.0);
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
@@ -6675,8 +6682,7 @@ private slots:
             QVERIFY(loadAndSeek(player, radio, [&] {
                         player.seekTo(5, /*exact=*/false);
                         player.seek(8800);
-                    })
-                    >= 0);
+                    }));
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
             QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - 8800) < 0.15,
                                       qPrintable(QString::number(timePos(player))), kTimeoutMs);
@@ -6691,8 +6697,7 @@ private slots:
             QVERIFY(loadAndSeek(player, hour, [&] {
                         player.seekTo(3400, /*exact=*/false);
                         player.seek(5);
-                    })
-                    >= 0);
+                    }));
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() && std::abs(timePos(player) - 5) < 0.15, kTimeoutMs);
             QTRY_VERIFY_WITH_TIMEOUT(cache(player).value(QStringLiteral("eof")).toBool(), 2 * kTimeoutMs);
             QTest::qWait(3 * 50);   // looks for mpv's reading, if one went on
@@ -6739,7 +6744,7 @@ private slots:
                         readBefore = readBeforeLook;
                     }
                 });
-                QVERIFY(loadAndSeek(player, radio, [&] { player.seek(8800); }) >= 0);
+                QVERIFY(loadAndSeek(player, radio, [&] { player.seek(8800); }));
                 QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
                 QTRY_VERIFY_WITH_TIMEOUT(timePos(player) > 0, kTimeoutMs);
                 const double at = timePos(player);
