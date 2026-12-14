@@ -1704,6 +1704,8 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                     const double s = pictures / medialength::kMotionJpegRate;
                     qInfo("mpv: raw Motion JPEG, %s %.0f pictures: %.1f s", exact ? "counted" : "estimated",
                           pictures, s);
+                    if (self->m_endLookKept)
+                        return;   // another file is asked for: the bar is that file's (forgetLastFilesTime())
                     self->m_durationEstimated = !exact;
                     self->setDurationOverride(exact ? s : std::max(s, self->m_position));
                 }, Qt::QueuedConnection);
@@ -1729,33 +1731,46 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
         const auto goOn = [&] { return live->load() == generation; };
         std::optional<double> seconds;
         double claimed = -1;   // MPEG audio and AVI: the length its own header states, if cut short
+        qint64 wholeBytes = -1;   // and the size it has once whole, if stated
+        const qint64 bytes = QFileInfo(path).size();   // as counted: one that grows since is counted again
         if (ra144) {
             seconds = ra144fix::soundSecondsFile(path, goOn);
         } else if (mpegAudio) {
             if (const std::optional<medialength::MpegAudioCount> count = medialength::countMpegAudio(path, goOn)) {
                 seconds = count->seconds;
                 claimed = count->claimedSeconds;
+                wholeBytes = count->wholeBytes;
             }
         } else if (const std::optional<medialength::AviCount> count = medialength::countAvi(path, goOn)) {
             seconds = count->seconds;
             claimed = count->claimedSeconds;
+            wholeBytes = count->wholeBytes;
         }
         if (!seconds) {
             sayIfStopped(path, live->load(), generation);
             return;
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, claimed] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, claimed, wholeBytes,
+                                                                 avi = !mpegAudio && !ra144, bytes] {
             if (!self || self->m_fileGeneration != generation)
                 return;
             // Its header states more frames than it holds: a download or
             // copy that stopped part-way, whose sound (or AVI film) ends
             // early. (mpv takes the header's length, and says nothing at
-            // the end.) Told when it ends there (fileIncomplete()), as for
-            // a cut-short Matroska or MP4 file.
+            // the end.) Told if it ends there (fileIncomplete()), as for a
+            // cut-short Matroska or MP4 file. Or one still being written
+            // (a download, a copy), which mpv plays on as it grows: its end
+            // is told against the length stated, not this count.
             if (claimed > 0 && claimed - s > kCutShortSeconds) {
                 qInfo("mpv: the file's header states %.1f s; it holds %.1f s: it is cut short", claimed, s);
-                self->m_soundCutShort = true;
+                self->m_soundCutStated = claimed;
+                self->m_soundWholeBytes = wholeBytes;
+                self->m_soundCutIsAvi = avi;
             }
+            // Another file is asked for (forgetLastFilesTime()): the bar is
+            // that file's, and this length no one's.
+            if (self->m_endLookKept)
+                return;
             // Only where the header's length is off (or only estimated): a
             // file with a Xing header or an index already says it.
             if (self->m_durationEstimated
@@ -1764,6 +1779,12 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                 self->m_bitrateTimer->stop();
                 // An estimated length stays one: a file still being written grows.
                 self->setDurationOverride(std::max(s, self->m_position));
+            }
+            // Looked at again as it grows, where its header states how big
+            // it is once whole.
+            if (self->m_soundCutStated >= 0 && wholeBytes > 0) {
+                self->m_cutLookBytes = bytes;
+                self->m_cutGrowthTimer->start();
             }
         }, Qt::QueuedConnection);
     });
@@ -1794,15 +1815,21 @@ void MpvPlayer::countCutShortLength()
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, bytes, hint] {
             if (!self || self->m_fileGeneration != generation)
                 return;
+            // Its length as the bar showed it: the one kept, if another file
+            // is asked for already (forgetLastFilesTime()).
+            const double length = self->lengthOfThisFile();
             // A Matroska file written live has no length but its frames'
             // (as here): a whole one isn't changed.
-            if (self->m_duration > 0 && std::abs(s - self->m_duration) <= std::max(0.5, self->m_duration * 0.01))
+            if (length > 0 && std::abs(s - length) <= std::max(0.5, length * 0.01))
                 return;
-            qInfo("mpv: the file says it lasts %.1f s; it was cut short, and what is there lasts %.1f s",
-                  self->m_duration, s);
+            qInfo("mpv: the file says it lasts %.1f s; it was cut short, and what is there lasts %.1f s", length, s);
             // Its end still comes early, against what it says: the note
             // that it is cut short shows as before (fileIncomplete()).
-            self->m_cutShortStated = std::max(0.0, self->m_duration);
+            self->m_cutShortStated = std::max(0.0, length);
+            // Another file is asked for: the bar is that file's, and this
+            // length no one's. Its end is still told against what it said.
+            if (self->m_endLookKept)
+                return;
             // The bar spans what can be played, so a click on it lands in
             // the film, not past its end (which ended it, or played the
             // next file). Playback that passes it grows it (applyTimePos()),
@@ -1817,6 +1844,10 @@ void MpvPlayer::countCutShortLength()
 
 void MpvPlayer::lookForCutGrowth()
 {
+    if (m_soundCutStated >= 0) {
+        lookForSoundGrowth();
+        return;
+    }
     // Only while the file playing is one found cut, and one look at a time:
     // on a share whose server went silent the look waits with it, and no
     // more pile up behind it.
@@ -1883,6 +1914,84 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
     if (*seconds > m_duration) {
         qInfo("mpv: the file has grown: what is there lasts %.1f s", *seconds);
         setDurationOverride(*seconds);
+    }
+}
+
+void MpvPlayer::lookForSoundGrowth()
+{
+    // One look at a time, as above. Its size only, until it reaches the
+    // size the header states: then it is counted again (about the whole
+    // file read, so not at every second of a download).
+    if (m_soundCutStated < 0 || m_soundWholeBytes <= 0 || m_cutLookRunningFor == m_fileGeneration)
+        return;
+    m_cutLookRunningFor = m_fileGeneration;
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    disklooks::start(disklooks::kCutGrowthName, [self, box, path = m_currentFile, generation = m_fileGeneration,
+                                                 before = m_cutLookBytes, whole = m_soundWholeBytes,
+                                                 avi = m_soundCutIsAvi, live = m_liveGeneration] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;
+        const auto goOn = [&] { return live->load() == generation; };
+        // Counted: its length, what its header states if still short of it
+        // (-1: whole now), and the size it has once whole. Not counted
+        // (seconds < 0): looked at again a second later.
+        double seconds = -1, claimed = -1;
+        qint64 wholeBytes = whole;
+        if (bytes > before && bytes >= whole) {
+            if (avi) {
+                if (const std::optional<medialength::AviCount> count = medialength::countAvi(path, goOn)) {
+                    seconds = count->seconds;
+                    claimed = count->claimedSeconds;
+                    wholeBytes = count->wholeBytes;
+                }
+            } else if (const std::optional<medialength::MpegAudioCount> count = medialength::countMpegAudio(path, goOn)) {
+                seconds = count->seconds;
+                claimed = count->claimedSeconds;
+                wholeBytes = count->wholeBytes;
+            }
+        }
+        const bool stopped = live->load() != generation;
+        QMetaObject::invokeMethod(box, [self, generation, bytes, seconds, claimed, wholeBytes, stopped] {
+            if (!self)
+                return;
+            if (self->m_cutLookRunningFor == generation)
+                self->m_cutLookRunningFor = 0;
+            if (self->m_fileGeneration != generation || stopped || self->m_soundCutStated < 0
+                || self->m_endLookKept)
+                return;
+            if (seconds >= 0)
+                self->applySoundGrowth(bytes, seconds, claimed, wholeBytes);
+            if (self->m_soundCutStated >= 0)
+                self->m_cutGrowthTimer->start();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, qint64 wholeBytes)
+{
+    m_cutLookBytes = bytes;
+    if (claimed < 0 || claimed - seconds <= kCutShortSeconds) {
+        // Whole now (a download or copy that was still being written as it
+        // opened): the length its frames last, and its end is told as any
+        // file's.
+        qInfo("mpv: the file has grown and is whole now: its frames last %.1f s", seconds);
+        m_soundCutStated = -1;
+        m_cutGrowthTimer->stop();
+        setDurationOverride(std::max(seconds, m_position));
+        return;
+    }
+    // Still short of what it states (an OpenDML AVI's next part says how
+    // much more is to come).
+    m_soundCutStated = claimed;
+    m_soundWholeBytes = wholeBytes;
+    if (seconds > m_duration) {
+        qInfo("mpv: the file has grown: its frames last %.1f s", seconds);
+        setDurationOverride(seconds);
     }
 }
 
@@ -2030,7 +2139,7 @@ void MpvPlayer::applyTimePos(double v)
     // An estimated length that playback passes was too short; so was the
     // length of a file found cut short, which has grown since (a download
     // still being written; lookForCutGrowth() says how far).
-    if ((m_durationEstimated || m_cutShortStated >= 0) && v > m_duration && m_duration > 0)
+    if ((m_durationEstimated || m_cutShortStated >= 0 || m_soundCutStated >= 0) && v > m_duration && m_duration > 0)
         setDurationOverride(v);
     // Played on from a held seek: mpv's time is the place once it
     // reaches the target, or turns out to be elsewhere.
@@ -2392,7 +2501,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
-        m_soundCutShort = false;
+        m_soundCutStated = -1;
         m_cutShortStated = -1;
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
@@ -2446,8 +2555,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // then ends like any other. mpv's demuxer says so in its log
         // ("partial file", "incomplete file?"); only if playback also
         // stopped short of the stated length is the user told, so a
-        // warning about a file that played in full says nothing. An MP3 whose first frame states more frames than it
-        // holds is told of without a word from mpv (m_soundCutShort). Where
+        // warning about a file that played in full says nothing. An MP3 or
+        // AVI whose header states more frames than it holds is told of
+        // without a word from mpv (m_soundCutStated), if it ended short of
+        // what the header states: one still being written as it opened (a
+        // download, a copy) plays on as it grows, and may end whole. Where
         // another file was asked for before this word was read, the place
         // and length are those it had then, or any of its own read since
         // (forgetLastFilesTime()): the new file's none would call a film
@@ -2466,19 +2578,20 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         const std::optional<double> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
         const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position, mpvEnd.value_or(0.0));
         // A file found cut short (countCutShortLength()) has the length of
-        // what is there; its end is early against the length it states. An
-        // MP3 whose header states more than it holds is told by its count.
+        // what is there; its end is early against the length it states. So
+        // is an MP3's or AVI's whose count found less than its header states.
         const bool foundCut = m_cutShortStated >= 0;
         const double length = foundCut ? std::max(m_cutShortStated, m_duration)
                               : kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
         const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded
                               && (((m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - kCutShortSeconds))
-                                  || m_soundCutShort);
+                                  || (m_soundCutStated > 0 && endedAt < m_soundCutStated - kCutShortSeconds));
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_fileCutShort = false;
         m_cutShortStated = -1;
-        m_soundCutShort = false;
+        m_soundCutStated = -1;
+        m_cutGrowthTimer->stop();
         if (cutShort)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {

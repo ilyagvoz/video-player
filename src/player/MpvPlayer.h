@@ -425,6 +425,13 @@ private:
     /// grows with it, and once it is whole, it has the length it states.
     void lookForCutGrowth();
     void applyCutGrowth(qint64 bytes, std::optional<double> seconds);
+    /// The same for an MP3 or AVI found cut short (countFramesIfNeeded()):
+    /// counted again once its size reaches the bytes its header states.
+    void lookForSoundGrowth();
+    void applySoundGrowth(qint64 bytes, double seconds, double claimed, qint64 wholeBytes);
+    /// The length the file playing has, as the bar showed it: the last
+    /// file's, kept, once another is asked for (forgetLastFilesTime()).
+    double lengthOfThisFile() const { return m_endLookKept ? m_endLookLength : m_duration; }
     /// FFmpeg's codec of the sound playing, in mpv's `track-list`, if no
     /// track is a moving picture (a cover is none); else empty.
     static QString audioOnlyCodec(const QVariantList &tracks);
@@ -510,7 +517,13 @@ private:
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
     bool m_fileCutShort = false;              // mpv's demuxer said "partial/incomplete file"
-    bool m_soundCutShort = false;             // MPEG audio or AVI whose header states more than it holds (countFramesIfNeeded())
+    // MPEG audio or AVI whose header states more than it holds
+    // (countFramesIfNeeded()): the length the header states, which its end
+    // is told against (fileIncomplete()); < 0: none. And the size it has
+    // once whole (-1: not stated), and whether it is an AVI.
+    double m_soundCutStated = -1;
+    qint64 m_soundWholeBytes = -1;
+    bool m_soundCutIsAvi = false;
     /// A file that ends this much or more before the length it states ended
     /// early: it is cut short.
     static constexpr double kCutShortSeconds = 0.5;
