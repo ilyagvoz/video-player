@@ -33,6 +33,8 @@ class QPropertyAnimation;
 class QTimer;
 class WindowSizer;
 class KeepAwake;
+class MediaKeys;
+namespace mediakeys { enum class Command; }
 
 /// The player window (docs/design.md, 3).
 ///
@@ -69,6 +71,8 @@ public:
     WindowSizer *sizer() const { return m_sizer; }
     /// Keeps the screen on while a video plays (power/KeepAwake.h).
     KeepAwake *keepAwake() const { return m_keepAwake; }
+    /// The system's media keys and its panel of what plays (ui/MediaKeys.h).
+    MediaKeys *mediaKeys() const { return m_mediaKeys; }
     DropZone *dropZone() const { return m_dropZone; }
 
     /// Shows the window at its remembered size and place, maximised if it
@@ -446,6 +450,11 @@ private:
     void onFileLoaded(const QString &path);
     void onReachedEnd();
     void updateNowPlaying();
+    /// Tells the system's media controls what plays (MediaKeys).
+    void updateMediaKeys();
+    /// A press of the system's media controls: what the window's own key
+    /// for it does.
+    void onMediaCommand(mediakeys::Command command);
     void showDropZone(bool show);
     void onEndOfFile(MpvPlayer::EndReason reason, const QString &path);
     void onLoadFailed(const QString &path, const QString &message);
@@ -506,6 +515,8 @@ private:
     DropZone *m_dropZone;
     WindowSizer *m_sizer = nullptr;
     KeepAwake *m_keepAwake = nullptr;
+    MediaKeys *m_mediaKeys = nullptr;
+    QTimer *m_mediaKeysTimer = nullptr;   // once per burst of changes: what plays, to the system
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click
@@ -531,6 +542,9 @@ private:
     QAction *m_actFullscreen = nullptr;
     QAction *m_actPlaylist = nullptr;
     QAction *m_actNext = nullptr;
+    QAction *m_actPlayPause = nullptr;
+    QAction *m_actPlay = nullptr;    // the media keyboard's Play alone
+    QAction *m_actPause = nullptr;   // and its Pause alone
     QAction *m_actPrevious = nullptr;
     QAction *m_actMute = nullptr;
     QAction *m_actUndo = nullptr;
