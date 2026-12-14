@@ -500,6 +500,7 @@ class Run:
     def start_app(self):
         app_env = dict(self.env)
         app_env["VP_SETTINGS_DIR"] = os.path.join(self.tmp, "settings")
+        app_env["VP_NO_SYSTEM_MEDIA_KEYS"] = "1"   # the system's media keys stay the person's
         argv = [self.args.app, "--new-instance", "--mpv-option", "gpu-dumb-mode=yes",
                 *self.args.extra_mpv_option, self.args.clip]
         self.app_log = open(os.path.join(self.tmp, "app.log"), "wb")

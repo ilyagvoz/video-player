@@ -233,7 +233,7 @@ def main():
         log_path = os.path.join(work, "startup.log")
         err_path = os.path.join(work, "stderr.log")
         app_env = dict(env, VP_STARTUP_LOG=log_path, VP_SETTINGS_DIR=os.path.join(work, "settings"),
-                       VP_INSTANCE_KEY="vp-walk-" + uuid.uuid4().hex[:10])
+                       VP_INSTANCE_KEY="vp-walk-" + uuid.uuid4().hex[:10], VP_NO_SYSTEM_MEDIA_KEYS="1")
         if args.sound == "alsa-null":
             app_env["HOME"] = work   # for the .asoundrc
         cmd = [os.path.abspath(args.app)]

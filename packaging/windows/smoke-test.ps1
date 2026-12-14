@@ -98,6 +98,9 @@ New-Item -ItemType Directory -Force $work | Out-Null
 # Settings of its own, so this run never changes the window size, place or
 # volume that the person's own copy keeps in the registry.
 $env:VP_SETTINGS_DIR = Join-Path $work 'settings'
+# And Windows' media keys and media pop-up stay with the app you listen
+# with: the installed app leaves them alone in this run (src/main.cpp).
+$env:VP_NO_SYSTEM_MEDIA_KEYS = '1'
 
 function Wait-Exit($proc, $seconds, $what) {
     if (-not $proc.WaitForExit($seconds * 1000)) {
