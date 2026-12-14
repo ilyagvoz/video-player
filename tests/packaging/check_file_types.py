@@ -124,7 +124,9 @@ PLAYED_ON_BOTH = set("""
 
 # Offered types no free tool can make a sample of: untested, but both
 # engines' FFmpeg has the decoder, found by name in the Windows build's
-# libmpv-2.dll and in the Mac pins' libavcodec and libavformat.
+# libmpv-2.dll and in the Mac pins' libavcodec and libavformat. Shorten has
+# had a sample in the Linux format check since 14 December 2026 (written
+# bit by bit: tests/formats/offered_clips.py), not yet played on both.
 DECODER_BY_NAME = {
     "ape": "Monkey's Audio",
     "bik": "Bink video",

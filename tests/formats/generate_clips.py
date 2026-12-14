@@ -226,6 +226,30 @@ def dff_file(seconds=1.0, channels=2):
                  + chunk(b"PROP", prop) + chunk(b"DSD ", data))
 
 
+def dts_14bit_wav(out, tmp):
+    """A WAV ripped from a DTS music CD as most were mastered: the DTS frames
+    (FFmpeg's, in {tmp}: 16-bit big-endian words, 1792-byte frames at
+    1234.8 kbit/s) cut into 14-bit pieces, each sign-extended to a 16-bit
+    little-endian CD sample, so 1792 bytes fill 1024 words, 512 stereo
+    samples, a frame's length. The DTS sync 7FFE8001 becomes 1FFF E800 07Fx,
+    and the sound looks like quiet CD audio: a player that takes it for PCM
+    plays noise."""
+    with open(tmp, "rb") as f:
+        dts = f.read()
+    if not dts or len(dts) % 1792:
+        raise ValueError(f"{len(dts)} bytes of DTS: not whole 1792-byte frames (bit rate 1234.8 kbit/s at 44.1 kHz)")
+    words = bytearray()
+    for i in range(0, len(dts), 7):              # 56 bits: four 14-bit words
+        group = int.from_bytes(dts[i:i + 7], "big")
+        for shift in (42, 28, 14, 0):
+            w = (group >> shift) & 0x3FFF
+            words += (w | 0xC000 if w & 0x2000 else w).to_bytes(2, "little")
+    fmt = struct.pack("<HHIIHH", 1, 2, 44100, 44100 * 4, 4, 16)   # PCM, 2 ch, 44.1 kHz, 16-bit
+    with open(out, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 36 + len(words)) + b"WAVE"
+                + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(words)) + words)
+
+
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
@@ -719,10 +743,14 @@ CLIPS = [
     dict(name="audio_wav_51_24bit", dur=SOUND_SECONDS, file="audio_wav_51_24bit.wav", container="WAV (extensible, surround mix)",
          ac="PCM 24-bit 5.1", kind="audio",
          args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "pcm_s24le", "-f", "wav"]),
-    # DTS music CDs ripped to WAV: DTS frames inside what looks like CD audio
-    # (IEC 61937), which a player that takes it for PCM plays as loud noise
+    # DTS music CDs ripped to WAV: DTS frames inside what looks like CD audio,
+    # which a player that takes it for PCM plays as loud noise. Here the
+    # frames fill the CD's 16-bit words whole, as on the rarer 16-bit discs:
+    # FFmpeg's spdif muxer writes no IEC 61937 burst preamble when a frame
+    # fills its burst exactly (2048 bytes), so this is plain DTS, no wrapper.
+    # Most DTS CDs pack 14 bits to a word: audio_wav_dts_cd_14bit below.
     dict(name="audio_wav_dts_cd", dur=SOUND_SECONDS, file="audio_wav_dts_cd.wav", container="WAV ripped from a DTS music CD",
-         ac="DTS 5.1 inside 16-bit 44.1 kHz PCM (IEC 61937)", kind="audio", audio_decoder="dts",
+         ac="DTS 5.1 in 16-bit words of 44.1 kHz CD audio (no IEC 61937 wrapper)", kind="audio", audio_decoder="dts",
          steps=[["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS, layout="5.1")
                 + ["-c:a", "dca", "-strict", "-2", "-f", "spdif", "{tmp}"],
                 ["ffmpeg", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "{tmp}",
@@ -739,6 +767,107 @@ CLIPS = [
     dict(name="audio_mp4_eac3", dur=SOUND_SECONDS, file="audio_mp4_eac3.mp4", container="MP4 audio",
          ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
          args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "eac3", "-b:a", "384k", "-f", "mp4"]),
+]] + [dict(c, rare=True, disks=True) for c in [
+    # ---- still more of what disks hold (added 14 December 2026, later) -----
+    # Editing, broadcast and camera files, old computers' animations, and
+    # sound from phones, Macs and CDs; each made by an encoder inside FFmpeg
+    # itself, so the owner's PC and Mac runs make them too.
+    # Avid's DNxHD (not the DNxHR of mxf_dnxhr_pcm): fixed 1080p rates
+    dict(name="mov_dnxhd_pcm", dur=1.0, file="mov_dnxhd_pcm.mov", container="QuickTime MOV (Avid and Resolve export)",
+         vc="Avid DNxHD 36, 1920x1080", ac="PCM 16-bit",
+         size=(1920, 1080), args=vsrc(1920, 1080, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "dnxhd", "-b:v", "36M", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le", "-f", "mov"]),
+    # Sony XDCAM HD422 (broadcast cameras and news): MPEG-2 4:2:2 at
+    # 50 Mbit/s, long GOP, in MXF with 24-bit sound
+    dict(name="mxf_mpeg2_xdcam", dur=1.0, file="mxf_mpeg2_xdcam.mxf", container="MXF (Sony XDCAM HD422, broadcast)",
+         vc="MPEG-2 4:2:2 Profile, 1280x720 50 fps, 50 Mbit/s", ac="PCM 24-bit",
+         size=(1280, 720), args=vsrc(1280, 720, rate=50, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-profile:v", "0", "-level:v", "2",
+             "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M", "-bufsize", "17825792", "-g", "12", "-bf", "2",
+             "-c:a", "pcm_s24le", "-f", "mxf"]),
+    # A MiniDV tape captured on Windows (Movie Maker, WinDV): NTSC DV in AVI,
+    # 4:1:1 colour, 4:3 with narrow pixels
+    dict(name="avi_dv_ntsc", dur=1.0, file="avi_dv_ntsc.avi", container="AVI (MiniDV tape capture)",
+         vc="DV, 720x480 NTSC 4:3 (4:1:1)", ac="PCM 16-bit",
+         size=(640, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "dvvideo", "-pix_fmt", "yuv411p", "-aspect", "4:3", "-c:a", "pcm_s16le", "-f", "avi"]),
+    # Panasonic's DVCPRO HD (P2 cameras, edited in Final Cut): 1280x1080
+    # stored, shown 1920x1080
+    dict(name="mov_dvcpro_hd", dur=1.0, file="mov_dvcpro_hd.mov", container="QuickTime MOV (Panasonic DVCPRO HD)",
+         vc="DVCPRO HD, 1280x1080 stored, 16:9", ac="PCM 16-bit",
+         size=(1920, 1080), args=vsrc(1280, 1080, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "dvvideo", "-pix_fmt", "yuv422p", "-aspect", "16:9", "-c:a", "pcm_s16le", "-f", "mov"]),
+    # Phones, photo cameras and PSPs of the 2000s: MPEG-4 Part 2 in MP4
+    dict(name="mp4_mpeg4_aac", dur=1.0, file="mp4_mpeg4_aac.mp4", container="MP4 (2000s phone and camera)",
+         vc="MPEG-4 Part 2 Simple Profile, 320x240 15 fps", ac="AAC mono",
+         size=(320, 240), args=vsrc(320, 240, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", "-b:a", "48k"]),
+    # SD television recorded from DVB: H.264 720x576 whose 16:9 shape is in
+    # the picture stream alone (MPEG-TS has no field for it)
+    dict(name="ts_h264_anamorphic", dur=1.0, file="ts_h264_anamorphic.ts", container="MPEG-TS (SD TV recording)",
+         vc="H.264, 720x576 anamorphic 16:9 (in the stream alone)", ac="MPEG Layer II",
+         size=(1024, 576), args=vsrc(720, 576, dur=1.0) + asrc(dur=1.0) + [
+             "-vf", "setsar=64/45"] + X264 + ["-c:a", "mp2", "-b:a", "128k", "-f", "mpegts"]),
+    # MKV whose 16:9 shape is only in Matroska's display size (as mkvmerge's
+    # --aspect-ratio writes it), the picture stream itself square-pixelled
+    dict(name="mkv_h264_display_aspect", dur=1.0, file="mkv_h264_display_aspect.mkv", container="Matroska MKV (display size set by the muxer)",
+         vc="H.264, 720x576 square pixels, shown 16:9", ac="AAC",
+         size=(1024, 576), steps=[
+             ["ffmpeg"] + vsrc(720, 576, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-shortest", "-f", "matroska", "{tmp}"],
+             ["ffmpeg", "-i", "{tmp}", "-c", "copy", "-aspect", "16:9", "-f", "matroska", "{out}"]]),
+    # German DVB-T2 HD recordings: HEVC with Dolby Digital Plus in MPEG-TS
+    dict(name="ts_hevc_eac3", dur=1.0, file="ts_hevc_eac3.ts", container="MPEG-TS (DVB-T2 HD recording)",
+         vc="HEVC", ac="E-AC-3 (Dolby Digital Plus)",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265 + [
+             "-c:a", "eac3", "-b:a", "192k", "-f", "mpegts"]),
+    # HandBrake's MP4 with the disc's Dolby Digital passed through
+    dict(name="mp4_h264_ac3", dur=1.0, file="mp4_h264_ac3.mp4", container="MP4 (HandBrake, AC-3 passthrough)",
+         vc="H.264", ac="AC-3 5.1",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0, layout="5.1") + X264 + [
+             "-c:a", "ac3", "-b:a", "384k", "-f", "mp4"]),
+    # 1990s Mac CD-ROMs: QuickTime's Apple Video (road pizza) and Graphics
+    dict(name="mov_rpza_ima4", dur=1.0, file="mov_rpza_ima4.mov", container="QuickTime MOV (1990s Mac CD-ROM)",
+         vc="Apple Video (rpza), 16-bit colour", ac="IMA ADPCM 22 kHz mono",
+         size=(160, 120), args=vsrc(160, 120, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-c:v", "rpza", "-c:a", "adpcm_ima_qt", "-f", "mov"]),
+    dict(name="mov_smc_pcm8", dur=1.0, file="mov_smc_pcm8.mov", container="QuickTime MOV (1990s Mac animation)",
+         vc="Apple Graphics (smc), 256 colours", ac="PCM 8-bit 22 kHz mono",
+         size=(160, 120), args=vsrc(160, 120, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-vf", "format=pal8", "-c:v", "smc", "-c:a", "pcm_u8", "-f", "mov"]),
+    # Windows 3.1 and 95 animations and screen recordings: Microsoft RLE
+    dict(name="avi_msrle_pcm8", dur=1.0, file="avi_msrle_pcm8.avi", container="AVI (Windows 95 animation)",
+         vc="Microsoft RLE, 256 colours", ac="PCM 8-bit 22 kHz mono",
+         size=(320, 200), args=vsrc(320, 200, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-vf", "format=pal8", "-c:v", "msrle", "-c:a", "pcm_u8", "-f", "avi"]),
+    # ---- sound ----
+    # Most DTS music CDs: 14 bits to each 16-bit CD word (dts_14bit_wav). It
+    # must be decoded as DTS, as the 16-bit one above
+    dict(name="audio_wav_dts_cd_14bit", dur=SOUND_SECONDS, file="audio_wav_dts_cd_14bit.wav", container="WAV ripped from a DTS music CD (14-bit, as most were)",
+         ac="DTS 5.1 in 14-bit words of 44.1 kHz CD audio", kind="audio", audio_decoder="dts",
+         steps=[["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS, layout="5.1")
+                + ["-c:a", "dca", "-strict", "-2", "-b:a", "1234800", "-f", "dts", "{tmp}"],
+                dts_14bit_wav]),
+    # Telephone systems and voice recorders: G.726 ADPCM in WAV
+    dict(name="audio_wav_g726", dur=SOUND_SECONDS, file="audio_wav_g726.wav", container="WAV (telephone system, voice recorder)",
+         ac="G.726 ADPCM 32 kbit/s, 8 kHz mono", kind="audio",
+         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "g726", "-b:a", "32k", "-f", "wav"]),
+    # Old Mac sounds and game effects: IMA4 ADPCM in AIFF-C, and in Apple's
+    # CAF (iPhone games' sound effects)
+    dict(name="audio_aifc_ima4", dur=SOUND_SECONDS, file="audio_aifc_ima4.aifc", container="AIFF-C (Mac sound)",
+         ac="IMA4 ADPCM 22 kHz mono", kind="audio",
+         args=asrc(rate=22050, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "adpcm_ima_qt", "-f", "aiff"]),
+    dict(name="audio_caf_ima4", dur=SOUND_SECONDS, file="audio_caf_ima4.caf", container="Apple CAF (iPhone game sound)",
+         ac="IMA4 ADPCM 22 kHz mono", kind="audio",
+         args=asrc(rate=22050, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "adpcm_ima_qt", "-f", "caf"]),
+    # Studio masters from Logic and Pro Tools on a Mac: 24-bit 96 kHz AIFF
+    dict(name="audio_aiff_24bit_96k", dur=SOUND_SECONDS, file="audio_aiff_24bit_96k.aiff", container="AIFF (studio master)",
+         ac="PCM 24-bit big-endian, 96 kHz", kind="audio",
+         args=asrc(rate=96000, dur=SOUND_SECONDS) + ["-c:a", "pcm_s24be", "-f", "aiff"]),
+    # Most MP3 rips since LAME 3.9x: variable bit rate, with the length and
+    # seek table in a Xing header (audio_mp3 is constant bit rate)
+    dict(name="audio_mp3_vbr", dur=SOUND_SECONDS, file="audio_mp3_vbr.mp3", container="MP3 (variable bit rate, Xing header)",
+         ac="MP3 VBR (LAME -V 2)", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-q:a", "2"]),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can

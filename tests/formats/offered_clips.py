@@ -38,7 +38,6 @@ import struct
 NO_SAMPLE = {
     "ape": "Monkey's Audio",
     "bik": "Bink video",
-    "shn": "Shorten",
     "tak": "TAK",
 }
 
@@ -301,6 +300,86 @@ def rmi_file(smf):
     return b"RIFF" + struct.pack("<I", 4 + len(data)) + b"RMID" + data
 
 
+# ---- Shorten (.shn), written bit by bit -----------------------------------
+# Live-concert trading's lossless format of the 1990s and 2000s. No encoder
+# for it ships in Ubuntu or FFmpeg, so this writes one as shorten 3.x does:
+# version 2, 16-bit little-endian samples, the WAV header kept verbatim at
+# the start (FFmpeg's decoder needs it), then for each block of 256 samples
+# and each channel the second-order difference of the samples, Rice-coded
+# (FN_DIFF2), and FN_QUIT at the end. Lossless: FFmpeg decodes it back to
+# exactly the samples written.
+class _Bits:
+    def __init__(self):
+        self.out, self.acc, self.n = bytearray(), 0, 0
+
+    def put(self, val, bits):
+        for i in range(bits - 1, -1, -1):
+            self.acc = (self.acc << 1) | ((val >> i) & 1)
+            self.n += 1
+            if self.n == 8:
+                self.out.append(self.acc)
+                self.acc, self.n = 0, 0
+
+    def uvar(self, v, k):
+        """Rice code: v >> k zero bits, a one, then the low k bits of v."""
+        self.put(0, v >> k)
+        self.put(1, 1)
+        self.put(v & ((1 << k) - 1), k)
+
+    def svar(self, v, k):
+        """Signed: zigzag (0, -1, 1, -2 ... as 0, 1, 2, 3 ...), k + 1 low bits."""
+        self.uvar(v << 1 if v >= 0 else (-v << 1) - 1, k + 1)
+
+    def uint(self, v):
+        """A header number (version 1 on): first its width, then itself."""
+        self.uvar(v.bit_length(), 2)
+        self.uvar(v, v.bit_length())
+
+    def done(self):
+        if self.n:
+            self.put(0, 8 - self.n)
+        return bytes(self.out)
+
+
+def shn_file(seconds=3.0, rate=44100, block=256):
+    """Stereo 16-bit Shorten: a 440 Hz tone on the left, 660 Hz on the right."""
+    n = int(rate * seconds)
+    chans = [[int(12000 * math.sin(2 * math.pi * f * i / rate)) for i in range(n)] for f in (440, 660)]
+    wav = (b"RIFF" + struct.pack("<I", 36 + n * 4) + b"WAVE"
+           + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 2, rate, rate * 4, 4, 16)
+           + b"data" + struct.pack("<I", n * 4))
+    b = _Bits()
+    # type 5 (signed 16-bit, low byte first), 2 channels, block size, no LPC,
+    # no running mean, no bytes to skip
+    for x in (5, 2, block, 0, 0, 0):
+        b.uint(x)
+    b.uvar(9, 2)                          # FN_VERBATIM: the WAV header, byte by byte
+    b.uvar(len(wav), 5)
+    for x in wav:
+        b.uvar(x, 8)
+    hist = [[0, 0], [0, 0]]
+    for start in range(0, n, block):
+        if n - start < block:
+            block = n - start
+            b.uvar(5, 2)                  # FN_BLOCKSIZE: a shorter last block
+            b.uint(block)
+        for ch in (0, 1):
+            p1, p2 = hist[ch]
+            res = []
+            for x in chans[ch][start:start + block]:
+                res.append(x - (2 * p1 - p2))
+                p1, p2 = x, p1
+            hist[ch] = [p1, p2]
+            mean = sum(abs(r) for r in res) / block
+            k = int(math.log2(mean)) if mean >= 1 else 0
+            b.uvar(2, 2)                  # FN_DIFF2, then its Rice width
+            b.uvar(k, 3)
+            for r in res:
+                b.svar(r, k)
+    b.uvar(4, 2)                          # FN_QUIT
+    return b"ajkg" + bytes([2]) + b.done()
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -483,6 +562,10 @@ def offered(g):
              args=sound(11025, "mono") + ["-c:a", "pcm_u8", "-f", "voc"]),
         dict(name="off_gsm", file="off_gsm.gsm", container="raw GSM 06.10", ac="GSM full rate",
              args=sound(8000, "mono") + ["-c:a", "libgsm", "-f", "gsm"]),
+        # GSM 06.10 in WAV: Asterisk's voicemail (WAV49) and Windows' Sound
+        # Recorder (libgsm, which the PC and Mac runs may lack)
+        dict(name="off_wav_gsm", file="off_wav_gsm.wav", container="WAV (voicemail, Windows Sound Recorder)",
+             ac="GSM 06.10 (Microsoft framing)", args=sound(8000, "mono") + ["-c:a", "libgsm_ms", "-f", "wav"]),
         dict(name="off_ra", file="off_ra.ra", container="RealMedia file named .ra (as RealPlayer 5 on wrote them)", ac="RealAudio 14.4",
              args=sound(8000, "mono") + ["-c:a", "real_144", "-f", "rm"]),
         dict(name="off_mlp", file="off_mlp.mlp", container="raw MLP (DVD-Audio)", ac="MLP lossless",
@@ -494,6 +577,8 @@ def offered(g):
         dict(name="off_amr", file="off_amr.amr", container="AMR-NB (phone voice memo)", ac="AMR narrowband (sox)",
              steps=[wav_step(8000, "mono"), ["sox", "-q", "{tmp}", "-r", "8000", "-c", "1", "-t", "amr-nb", "{out}"]],
              note="AMR-NB only: no free encoder makes AMR-WB here"),
+        dict(name="off_shn", file="off_shn.shn", container="Shorten (.shn, live-concert trading)",
+             ac="Shorten lossless, 16-bit stereo (written bit by bit)", data=shn_file),
         mpc("off_mpc", "mpc", ""),
         mpc("off_mpp", "mpp", ""),
         mpc("off_mp_plus", "mp+", "SV8 under SV7's old name: Ubuntu's Musepack tools no longer write SV7"),
