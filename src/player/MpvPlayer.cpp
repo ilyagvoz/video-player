@@ -1975,7 +1975,13 @@ void MpvPlayer::lookForSoundGrowth()
 void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, qint64 wholeBytes)
 {
     m_cutLookBytes = bytes;
-    if (claimed < 0 || claimed - seconds <= kCutShortSeconds) {
+    // What it states. An OpenDML AVI whose copy stands right at the end of
+    // one of its parts, the next part's header not written yet, states no
+    // cut (no part runs past the file's end), but holds no more than that
+    // part: what it stated before stands. (An MP3 that holds all the bytes
+    // it states is whole: frames that don't count are damage inside.)
+    const double stated = m_soundCutIsAvi ? std::max(m_soundCutStated, claimed) : claimed;
+    if (stated - seconds <= kCutShortSeconds) {
         // Whole now (a download or copy that was still being written as it
         // opened): the length its frames last, and its end is told as any
         // file's.
@@ -1986,9 +1992,10 @@ void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, q
         return;
     }
     // Still short of what it states (an OpenDML AVI's next part says how
-    // much more is to come).
-    m_soundCutStated = claimed;
-    m_soundWholeBytes = wholeBytes;
+    // much more is to come). With no size stated now (at the end of a
+    // part), counted again as soon as it grows.
+    m_soundCutStated = stated;
+    m_soundWholeBytes = wholeBytes > 0 ? wholeBytes : bytes + 1;
     if (seconds > m_duration) {
         qInfo("mpv: the file has grown: its frames last %.1f s", seconds);
         setDurationOverride(seconds);
