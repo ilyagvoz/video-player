@@ -569,6 +569,10 @@ constexpr int kHeldLookMs = 2000;
 // Each look 0.12 s, over the window's 0.1 s wait: a look at one file
 // answers well before a look at six.
 constexpr int kOutOfOrderLookMs = 120;
+// Each look 50 ms, for the tests that count where the looks are made, not
+// how long the window waits: slow enough to be a network drive, quick
+// enough to cost little.
+constexpr int kNotMediaLookMs = 50;
 
 /// In a test function: the slow drive works where the tests run on CI
 /// (Linux), and there a test that needs it fails without it, rather than
@@ -2463,6 +2467,128 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), e1, 10000);
         QCOMPARE(onWindow, 0);
         checkNetworkStall(stall);
+    }
+
+    void aFolderNamedLikeANonMediaFileOnASlowNetworkDriveIsToldApartByTheReading()
+    {
+        // "Trip.bak" on a slow drive is a folder (a backup that kept its
+        // name), dropped with notes.txt: the folder's episodes play, and
+        // only notes.txt is said to be left out. Telling the folder from a
+        // file named so takes a look at the drive: the reading makes it,
+        // never the window (a look there would hold the window for as long
+        // as the drive takes to answer). Counted, not timed: the window
+        // makes no look at the drive at all.
+        REQUIRE_SLOW_DRIVE();
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString folder = share.path() + QStringLiteral("/Trip.bak");
+        const QString e1 = folder + QStringLiteral("/Episode 1.mp4");
+        const QString e2 = folder + QStringLiteral("/Episode 2.mp4");
+        QVERIFY(makeFile(e2, kData + QStringLiteral("/clip_160x90.mp4")));
+        QVERIFY(makeFile(e1, kData + QStringLiteral("/clip_30s.mp4")));
+        const QString notes = share.path() + QStringLiteral("/notes.txt");
+        {
+            QFile f(notes);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+        }
+        slowdrive::Scope drive;
+        slowdrive::slowDown(share.path(), kNotMediaLookMs);
+        m_window->openFiles({folder, notes});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 20000);
+        const int onWindow = slowdrive::looksOnMainThread();
+        slowdrive::reset();
+        QCOMPARE(m_window->playlist()->files(), QStringList({e1, e2}));
+        QVERIFY2(m_window->controls()->message().startsWith(QLatin1String("Left out notes.txt: not a video or audio file")),
+                 qPrintable(m_window->controls()->message()));
+        QCOMPARE(onWindow, 0);
+    }
+
+    void aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay()
+    {
+        // Eight files that can't play (notes, a backup...) on a slow drive,
+        // dropped with a folder of films: once the folder is read, the
+        // reading looks at each of the eight again (a folder named like
+        // such a file is read, not left out). The list is cleared during
+        // the first of those looks: the reading stops there, and asks the
+        // drive nothing more, as each look can take long on a network
+        // drive. The folder is held (DriveGate) until the drive is held,
+        // so only those last looks are counted.
+        REQUIRE_SLOW_DRIVE();
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        QStringList paths;
+        for (int i = 1; i <= 8; ++i) {
+            const QString path = share.path() + QStringLiteral("/Notes %1.txt").arg(i);
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+            paths.append(path);
+        }
+        QTemporaryDir films;
+        QVERIFY(films.isValid());
+        const QString film = films.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(makeFile(film, kData + QStringLiteral("/clip_160x90.mp4")));
+        paths.append(films.path());
+
+        DriveGate gate;
+        gate.hold(films.path());
+        m_window->openFiles(paths);
+        QVERIFY(gate.waitUntilHeldAt(films.path()));
+        slowdrive::Scope drive;
+        slowdrive::hold(share.path(), kHeldLookMs);
+        gate.releaseAll();
+        QVERIFY(slowdrive::waitUntilHeld());
+        QCOMPARE(slowdrive::looks(), 1);
+        QVERIFY(m_window->isReadingFolders());
+        m_window->clearPlaylist();
+        slowdrive::letGo();
+        QVERIFY(FolderScan::waitForAllThreads(10000));
+        QCOMPARE(slowdrive::looks(), 1);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+        QVERIFY(!m_window->isReadingFolders());
+    }
+
+    void undoAfterClearWhileReadingDoesNotTellOfFilesLeftOutAgain()
+    {
+        // A folder of films and notes.txt are opened; the list is cleared
+        // while the folder is still read, and Undo reads the rest of it.
+        // That reading skips the files already back, and with them the
+        // look at what can't play: it says nothing of notes.txt, whose
+        // message belonged to the reading that the Clear stopped.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.path() + QStringLiteral("/Films");
+        const QString first = folder + QStringLiteral("/A.mp4");
+        const QString extras = folder + QStringLiteral("/Extras");
+        const QString later = extras + QStringLiteral("/B.mp4");
+        QVERIFY(makeFile(first, kData + QStringLiteral("/clip_160x90.mp4")));
+        QVERIFY(makeFile(later, kData + QStringLiteral("/clip_160x90.mp4")));
+        const QString notes = dir.path() + QStringLiteral("/notes.txt");
+        {
+            QFile f(notes);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+        }
+        DriveGate gate;
+        gate.hold(extras);
+        m_window->openFiles({folder, notes});
+        QVERIFY(gate.waitUntilHeldAt(extras));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->files(), QStringList({first}), 10000);
+        QVERIFY(m_window->isReadingFolders());
+        m_window->clearPlaylist();
+        m_window->undoClear();
+        QCOMPARE(m_window->playlist()->files(), QStringList({first}));
+        QVERIFY(m_window->isReadingFolders());
+        // Every message shown from here on, not only the last one.
+        QStringList messages;
+        const QMetaObject::Connection shown = connect(m_window->controls(), &ControlBar::attentionNeeded, this,
+                [&messages, this] { messages.append(m_window->controls()->message()); });
+        const auto stopListening = qScopeGuard([shown] { QObject::disconnect(shown); });
+        gate.releaseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->files(), QStringList({first, later}));
+        const QString now = m_window->controls()->message();
+        QVERIFY2(!now.contains(QLatin1String("Left out")), qPrintable(now));
+        for (const QString &message : std::as_const(messages))
+            QVERIFY2(!message.contains(QLatin1String("Left out")), qPrintable(message));
     }
 
     void undoAfterClearWhileASlowNetworkDriveIsAskedBringsTheFilmBack()
