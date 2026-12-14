@@ -18,6 +18,7 @@
 
 #include "KeysActive.h"
 #include "OwnSettings.h"
+#include "ShortWindow.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -282,7 +283,8 @@ private:
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
         for (const QString &kv : qEnvironmentVariable("VP_SEEK_MPV").split(QLatin1Char(' '), Qt::SkipEmptyParts))
             m_window->player()->setMpvProperty(kv.section(QLatin1Char('='), 0, 0), kv.section(QLatin1Char('='), 1));
-        m_window->resize(960, 600);
+        // Shorter on Linux CI, at the same width (ShortWindow.h).
+        shortwindow::resize(m_window.get(), {960, 600});
         keysactive::prepare(m_window.get());
         m_window->show();
         if (!QTest::qWaitForWindowExposed(m_window.get()))

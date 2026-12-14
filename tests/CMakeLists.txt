@@ -47,6 +47,9 @@ endif()
 # tests/shard-seconds.txt), so together they still run every function.
 # 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
+# The height of the window of tst_window, tst_seek and tst_access on displays
+# of their own (VP_TEST_OWN_DISPLAY), at its usual width: ShortWindow.h.
+set(VP_TEST_WINDOW_HEIGHT 300 CACHE STRING "Test window height on own displays (0: usual size)")
 
 # A stand-in for a network share whose server went silent: from a given
 # byte on, reads of one file wait (tools/silent_drive.cpp). Loaded with
@@ -573,6 +576,15 @@ if(VP_UI_TESTS)
         # with its tests of taps during a slow seek (about 35 s alone), two
         # shares took 16 and 21 s there and three 12-15 s (4 cores, ctest
         # -j 16), and the timing tests beside them still passed.
+        set(env "QTEST_FUNCTION_TIMEOUT=240000")
+        # On displays of their own (Linux CI, scripts/local/linux.sh), the
+        # window of the tests that aren't about its size starts shorter, at
+        # its usual width: half the pixels for Mesa's software OpenGL to
+        # draw, for every frame and every change to the controls
+        # (ShortWindow.h). The window-size tests keep their sizes.
+        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access)$")
+            string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
+        endif()
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
             foreach(i RANGE 1 ${VP_TEST_SHARDS})
                 set(test "${name}_${i}of${VP_TEST_SHARDS}")
@@ -581,13 +593,13 @@ if(VP_UI_TESTS)
                                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
                                  ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
                 set_tests_properties(${test} PROPERTIES
-                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
+                    ENVIRONMENT "${env}"
                     TIMEOUT 300 COST 100)
             endforeach()
         else()
             add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
             set_tests_properties(${name} PROPERTIES
-                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000"
+                ENVIRONMENT "${env}"
                 TIMEOUT 300 COST 100)
         endif()
         vp_copy_mpv_runtime(${name})
