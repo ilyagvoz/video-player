@@ -346,7 +346,21 @@ follows (`MpvPlayer::readOnForASeek()` decides, `sendSeekAfterADrop()`
 sends; mpv may say the drop's own restart before it runs the jump, so the
 jump ends at the first restart after mpv says it runs it, `MPV_EVENT_SEEK`;
 tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`, also with a pause right
-after the drop, and right after another jump). An
+after the drop, and right after another jump). Playback that catches
+up with a download waits at the end of what has come, and doesn't end
+there: mpv held such an end only 2 s, and not at all before it had seen
+the file grow, and then ended the file, cut short. While a file found cut
+short may still be written (written to within the last 30 s as it opens,
+or seen to grow since), mpv holds it at that end (its keep-open, not
+paused there), the message line says "Waiting for more of film.mkv to
+download" once the file has been seen to grow, and mpv reads on once 4 s
+more have come (by the length counted for a Matroska or MP4 film, by the
+bytes a second its header states for an MP3 or AVI), or the file is whole
+(`MpvPlayer::onDownloadEdge()`, `afterGrowthLook()`). One that hasn't
+grown for 30 s ends there, told as cut short, or, the last of a list, is
+held there as at any end; one never seen to grow ends at the next look,
+within a second; one cut short long before it opened ends at once, as
+mpv ends it (tst_player `downloadThatFallsBehindWaitsAtItsEdge`). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

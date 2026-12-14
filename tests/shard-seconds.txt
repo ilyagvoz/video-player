@@ -204,6 +204,7 @@ tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
+tst_window waitingForADownloadIsSaid 3.63
 tst_window heldVolumeStaysWhereTheHandLeftIt 3.84
 tst_window seekBarToTheEndFinishesTheList 3.81
 tst_window seekingPastTheEndHolds 3.69
