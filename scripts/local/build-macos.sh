@@ -662,7 +662,9 @@ run_app() {
     py="$(cat "$STATE/python")"
     t0=$("$py" -c 'import time; print(time.time())')
     # VP_SETTINGS_DIR: settings of its own, never those of your own copy.
-    QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v VP_SETTINGS_DIR="$BUILD/decoding-settings" \
+    # VP_NO_SYSTEM_MEDIA_KEYS: the Mac's media keys and Now Playing stay with
+    # the app you listen with (src/main.cpp).
+    QT_FORCE_STDERR_LOGGING=1 VP_MPV_LOG=v VP_SETTINGS_DIR="$BUILD/decoding-settings" VP_NO_SYSTEM_MEDIA_KEYS=1 \
         "$(app_bin)" --exit-on-end --mpv-option ao=null "$@" >"$log" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do

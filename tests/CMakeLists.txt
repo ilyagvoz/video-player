@@ -409,11 +409,12 @@ if(VP_APP_QUIT_TEST)
              COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:VideoPlayer> --exit-on-end
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
-    # Settings of its own (VP_SETTINGS_DIR), never the person's.
+    # Settings of its own (VP_SETTINGS_DIR), never the person's, and the
+    # system's media keys left alone (VP_NO_SYSTEM_MEDIA_KEYS).
     # Nothing waits on a drive here, so its quit is the usual one, never the
     # quick exit (src/main.cpp: finish()), which says so.
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
-        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings"
+        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings;VP_NO_SYSTEM_MEDIA_KEYS=1"
         FAIL_REGULAR_EXPRESSION "Quitting without waiting")
 
     # The whole app on a session bus of its own (Linux): unset, as shipped,

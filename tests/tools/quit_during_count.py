@@ -112,6 +112,9 @@ def main():
         "VP_TEST_COUNT_PAUSE_US": str(a.pause_us),
         "VP_SETTINGS_DIR": arg_path(os.path.join(a.work, "settings")),
         "QT_FORCE_STDERR_LOGGING": "1",
+        # The system's media keys and panel stay with the person's own
+        # player (src/main.cpp).
+        "VP_NO_SYSTEM_MEDIA_KEYS": "1",
     })
     if a.windows_paths:
         env["WINEDEBUG"] = env.get("WINEDEBUG", "-all")
