@@ -3816,6 +3816,44 @@ private slots:
         QVERIFY2(*found > 29.0 && *found <= 30.0, qPrintable(QString::number(*found)));
     }
 
+    // A Matroska file made to look cut, its clusters' IDs and times hidden
+    // in padding: each found looks forward through the rest (up to the
+    // file's end), so the look took about the square of their number,
+    // hours for a few MB, and the next file didn't stop it. It now gives up
+    // (left to mpv) after a set number of elements in all, and asks to go
+    // on as it walks.
+    void cutShortMatroskaOfFakeClustersGivesUp()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QByteArray mkv = QByteArray::fromHex("1A45DFA380"                  // EBML header, empty
+                                             "185380670100000010000000"    // Segment: 256 MB, more than there is
+                                             "1F43B675FFE78100");          // Cluster, of unknown size, time 0
+        // Padding (Void), each holding a cluster's ID, unknown size and time:
+        // one looked at from there goes on through the padding after it.
+        const QByteArray unit = QByteArray::fromHex("EC881F43B675FFE78100");
+        constexpr int kUnits = 20000;
+        mkv.reserve(mkv.size() + unit.size() * kUnits);
+        for (int i = 0; i < kUnits; ++i)
+            mkv += unit;
+        const QString path = dir.filePath(QStringLiteral("fake.mkv"));
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(mkv), mkv.size());
+        }
+        QElapsedTimer took;
+        took.start();
+        QVERIFY(!medialength::scanCutShort(path));
+        QVERIFY2(took.elapsed() < 2000, qPrintable(QString::number(took.elapsed())));
+        // Told to stop at its second ask: it asks again soon, and stops.
+        int asked = 0;
+        took.restart();
+        QVERIFY(!medialength::scanCutShort(path, [&] { return ++asked < 2; }));
+        QCOMPARE(asked, 2);
+        QVERIFY2(took.elapsed() < 2000, qPrintable(QString::number(took.elapsed())));
+    }
+
     // The same file with an index: FFmpeg then believes the header's 2^30
     // frames, years. The size that tells it can't be true comes from a
     // look at the disk, which on a network drive is slow; until it comes,

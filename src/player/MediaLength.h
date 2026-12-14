@@ -43,9 +43,10 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
 /// Segment, of a size it states, or each top-level box ends within the
 /// file; in MP4, a frame of a track that plays is missing), isn't one of
 /// these, nothing whole is found, or an MP4 track has an edit list of more
-/// than one edit. Asks `goOn` at each
-/// MB looked back through and each 64K frames counted, and stops (nothing)
-/// when it says no. Call it off the GUI thread.
+/// than one edit, or a Matroska file's clusters tried hold more elements
+/// than any real file's (a crafted one). Asks `goOn` at each MB looked
+/// back through, each 4096 Matroska elements and each 64K MP4 frames
+/// counted, and stops (nothing) when it says no. Call it off the GUI thread.
 std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {});
 
 /// scanCutShort() looks back from the end of a Matroska file this far for

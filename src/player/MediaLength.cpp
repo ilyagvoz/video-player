@@ -439,11 +439,26 @@ std::optional<qint64> blockTicks(FileBytes &bytes, qint64 at, quint64 clusterTic
     return qint64(clusterTicks) + qint16(quint16((t[0] << 8) | t[1]));
 }
 
+// The elements that cutMatroska() looks at, over all the clusters it
+// tries: a real file's last two clusters hold a few thousand blocks, and an
+// ID found inside a frame is no cluster at its first element. A file made
+// of clusters' IDs and times hidden in padding, each looked at from there
+// through the rest of the file, would take hours; it gives up instead
+// (left to mpv), and asks to go on every kWalkAsk elements.
+constexpr int kWalkBudget = 1 << 18;
+constexpr int kWalkAsk = 4096;
+
+struct Walk {
+    const std::function<bool()> &goOn;
+    int elements = 0;
+    bool stop = false;   // over budget, or told to stop
+};
+
 // The time of the latest whole block in the cluster at `at` (in ticks):
 // the blocks that end within the file (`size`), up to the first that
 // doesn't. Nothing if there is no cluster there (a search can find its ID
-// inside a frame), or no whole block in it.
-std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size)
+// inside a frame), or no whole block in it, or the walk has to stop.
+std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size, Walk &walk)
 {
     const auto cluster = ebmlAt(bytes, at);
     if (!cluster || cluster->id != kCluster)
@@ -457,6 +472,11 @@ std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size)
     std::optional<qint64> last;
     int elements = 0;
     while (p < clusterEnd && ++elements < 1 << 20) {
+        if (++walk.elements > kWalkBudget
+            || (walk.elements % kWalkAsk == 0 && walk.goOn && !walk.goOn())) {
+            walk.stop = true;
+            return std::nullopt;
+        }
         const auto e = ebmlAt(bytes, p);
         if (!e)
             break;
@@ -564,6 +584,7 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
     std::vector<uchar> part;
     std::optional<qint64> latest;
     int clusters = 0;
+    Walk walk{goOn};
     for (qint64 end = size; end - stop >= 4 && clusters < 2;) {
         if (goOn && !goOn())
             return std::nullopt;
@@ -576,11 +597,11 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
             if (part[size_t(i)] != 0x1F || part[size_t(i) + 1] != 0x43 || part[size_t(i) + 2] != 0xB6
                 || part[size_t(i) + 3] != 0x75)
                 continue;
-            if (const auto ticks = lastWholeBlock(bytes, from + i, size)) {
+            if (const auto ticks = lastWholeBlock(bytes, from + i, size, walk)) {
                 latest = std::max(latest.value_or(*ticks), *ticks);
                 ++clusters;
             }
-            if (bytes.cut())
+            if (walk.stop || bytes.cut())
                 return std::nullopt;
         }
         if (from == stop)
