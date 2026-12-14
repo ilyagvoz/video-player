@@ -39,8 +39,21 @@ std::mutex g_fileLock;
 // copies wrote at the same moment still mixed (tests/tst_startup_trace.cpp),
 // so a mutex named after the log, shared by every copy, also lets one line
 // go at a time.
+//
+// A copy waits at most a second for that turn, so a stuck copy never holds
+// up another's start. It used to write anyway then, beside the copy that
+// had the turn: under Wine an append is "find the end, then write there"
+// (NtWriteFile: fstat, then pwrite), so two such writes at once landed at
+// the same place: lines cut or lost (1 run in 500 of tst_startup_trace,
+// four at once on four busy cores; nearly every run when another copy
+// holds the turn for seconds). Now the line waits in
+// g_pending and goes with this copy's next line that gets the turn, or at
+// the end (end()): late, with its own times, but whole and kept. On
+// Windows itself a write to an append-only handle goes whole at the end
+// even without the turn (NTFS extends the file under the file's own lock).
 HANDLE g_handle = INVALID_HANDLE_VALUE;
 HANDLE g_writeTurn = nullptr;   // the named mutex; null if it couldn't be made
+QByteArray g_pending;           // lines this copy hasn't had the turn for yet
 #else
 std::unique_ptr<QFile> g_file;   // VP_STARTUP_LOG, if set (O_APPEND)
 #endif
@@ -51,6 +64,36 @@ bool enabled()
 {
     return g_toFile || lcStartup().isInfoEnabled();
 }
+
+#ifdef Q_OS_WIN
+constexpr DWORD kTurnWaitMs = 1000;      // in mark(): a start is never held up longer
+constexpr DWORD kLastTurnWaitMs = 5000;  // in end(): then the lines go without it
+
+// Writes g_pending, in one WriteFile, once this copy has the turn: if it
+// doesn't come within `waitMs`, the lines stay for the next try, or, with
+// `anyway`, go without it. With no turn to wait for (the mutex couldn't be
+// made), they go at once. Under g_fileLock.
+void writePending(DWORD waitMs, bool anyway)
+{
+    if (g_pending.isEmpty() || g_handle == INVALID_HANDLE_VALUE)
+        return;
+    const DWORD waited = g_writeTurn ? WaitForSingleObject(g_writeTurn, waitMs) : WAIT_FAILED;
+    // WAIT_ABANDONED: a copy that died holding the turn hands it on.
+    const bool turn = waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED;
+    if (!turn && waited != WAIT_FAILED && !anyway)
+        return;
+    DWORD written = 0;
+    WriteFile(g_handle, g_pending.constData(), DWORD(g_pending.size()), &written, nullptr);
+    g_pending.clear();
+    if (turn)
+        ReleaseMutex(g_writeTurn);
+}
+
+// A program that returns from main() or calls exit() writes what is left.
+struct EndAtExit {
+    ~EndAtExit() { end(); }
+} g_endAtExit;
+#endif
 
 } // namespace
 
@@ -68,6 +111,14 @@ QString extendedLengthPath(const QString &fullPath)
 // GetFullPathNameW resolves a relative path, "/", "." and "..", which an
 // extended-length path must not hold; it drops a trailing space, which Qt
 // puts back, so such a name stays the invalid one it was.
+QString writeTurnName(const QString &path)
+{
+    // The same log, however its path is written: the same name.
+    const QByteArray id = QCryptographicHash::hash(
+        QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath()).toLower().toUtf8(), QCryptographicHash::Sha1).toHex();
+    return QStringLiteral("Local\\vp-startup-log-") + QString::fromLatin1(id);
+}
+
 QString windowsOpenPath(const QString &path)
 {
     const QString native = QDir::toNativeSeparators(path);
@@ -105,10 +156,7 @@ void begin()
                                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return;
-    // The same log, however its path is written: the same name.
-    const QByteArray id = QCryptographicHash::hash(
-        QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath()).toLower().toUtf8(), QCryptographicHash::Sha1).toHex();
-    const QString name = QStringLiteral("Local\\vp-startup-log-") + QString::fromLatin1(id);
+    const QString name = writeTurnName(path);
     const HANDLE turn = CreateMutexW(nullptr, FALSE, reinterpret_cast<const wchar_t *>(name.utf16()));
     const std::lock_guard<std::mutex> lock(g_fileLock);
     if (g_handle != INVALID_HANDLE_VALUE)
@@ -148,15 +196,8 @@ void mark(const char *step, const QString &detail)
 #ifdef Q_OS_WIN
         if (g_handle != INVALID_HANDLE_VALUE) {
             // Windows line ends, as QFile's Text mode wrote them before.
-            const QByteArray out = "vp.startup: " + line + "\r\n";
-            // Wait a little for the turn at most: a copy that died holding
-            // it (WAIT_ABANDONED hands it on) or a stuck one never stops
-            // this one's start.
-            const DWORD waited = g_writeTurn ? WaitForSingleObject(g_writeTurn, 1000) : WAIT_FAILED;
-            DWORD written = 0;
-            WriteFile(g_handle, out.constData(), DWORD(out.size()), &written, nullptr);
-            if (waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED)
-                ReleaseMutex(g_writeTurn);
+            g_pending += "vp.startup: " + line + "\r\n";
+            writePending(kTurnWaitMs, false);
         }
 #else
         if (g_file) {
@@ -165,6 +206,14 @@ void mark(const char *step, const QString &detail)
         }
 #endif
     }
+}
+
+void end()
+{
+#ifdef Q_OS_WIN
+    const std::lock_guard<std::mutex> lock(g_fileLock);
+    writePending(kLastTurnWaitMs, true);
+#endif
 }
 
 void awaitPicture()

@@ -11,6 +11,11 @@
 // counts copies by their lines), and on Windows the log is opened by its
 // extended-length path ("\\?\C:\..."), as QFile opened it, so a log path
 // over 260 characters opens too.
+//
+// A copy that waits too long for its turn at the log (Windows: a mutex
+// that lets one copy write at a time, as Wine's appends from several
+// copies at once cut lines) writes its line later, whole, not beside the
+// copy that has the turn.
 
 #include "player/StartupTrace.h"
 
@@ -27,6 +32,7 @@
 #include <QThread>
 
 #include <memory>
+#include <thread>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -280,6 +286,73 @@ private slots:
         const QString log = deep + QStringLiteral("/timing.log");
         QVERIFY2(log.size() > 300, qPrintable(QString::number(log.size())));
         checkAll(run(dir.path(), 3, 100, 2, 1, log), linesOf(1, 3, 2));
+    }
+
+    // Windows: another copy holds the turn at the log for `holdMs` after the
+    // copies start writing, far over the second each waits for it. Their
+    // lines wait and go later, whole: with the next line that gets the
+    // turn ("carried"), or as the copy ends ("at the end"). Before, each
+    // went without the turn after that second, all five at once, which
+    // under Wine cut lines.
+    void aCopyThatWaitsTooLongKeepsItsLines_data()
+    {
+        QTest::addColumn<int>("count");
+        QTest::addColumn<int>("holdMs");
+        // marks at about 0, 1 and 2 s (each waits 1 s): the first two wait
+        // and go with the third, once the turn comes at 2.5 s
+        QTest::newRow("carried") << 3 << 2500;
+        // marks at about 0 and 1 s: both still wait when the copy ends,
+        // which waits up to 5 s more, and gets the turn at 3.5 s
+        QTest::newRow("at the end") << 2 << 3500;
+    }
+
+    void aCopyThatWaitsTooLongKeepsItsLines()
+    {
+#ifdef Q_OS_WIN
+        QFETCH(int, count);
+        QFETCH(int, holdMs);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString log = dir.path() + QStringLiteral("/timing.log");
+        const QString name = startuptrace::writeTurnName(QDir::toNativeSeparators(log));
+        const QString go = dir.path() + QStringLiteral("/go-1");
+        HANDLE taken = nullptr;
+        bool held = false;   // this test made the mutex, and holds it
+        std::thread holder;
+        {
+            // The mutex belongs to the thread that took it, so one thread
+            // takes it, holds it until `holdMs` after "go", and lets it go.
+            HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            QVERIFY(ready);
+            holder = std::thread([&] {
+                taken = CreateMutexW(nullptr, TRUE, reinterpret_cast<const wchar_t *>(name.utf16()));
+                held = taken && GetLastError() != ERROR_ALREADY_EXISTS;
+                SetEvent(ready);
+                if (!held)
+                    return;
+                QElapsedTimer waited;
+                waited.start();
+                while (!QFile::exists(go) && waited.elapsed() < 120000)
+                    QThread::msleep(5);
+                QThread::msleep(holdMs);
+                ReleaseMutex(taken);
+            });
+            WaitForSingleObject(ready, INFINITE);
+            CloseHandle(ready);
+        }
+        const QStringList lines = held ? run(dir.path(), 5, 0, count, 1, log) : QStringList();
+        holder.join();
+        if (taken)
+            CloseHandle(taken);
+        QVERIFY2(held, "couldn't take the log's turn first");
+        checkAll(lines, linesOf(1, 5, count));
+#else
+        QFETCH(int, count);
+        QFETCH(int, holdMs);
+        Q_UNUSED(count);
+        Q_UNUSED(holdMs);
+        QSKIP("Windows only: elsewhere each line goes whole without a turn (O_APPEND)");
+#endif
     }
 };
 
