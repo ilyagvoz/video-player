@@ -514,6 +514,7 @@ private:
     // for (forgetLastFilesTime()), for the look, as it ends, at whether it
     // stopped short (MPV_EVENT_END_FILE). Until it ends, or another starts.
     bool m_endLookKept = false;
+    bool m_endLookEnded = false;   // mpv had stopped it on its own by then (its time was gone)
     double m_endLookPlace = 0.0;
     double m_endLookLength = 0.0;
 
