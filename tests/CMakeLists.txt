@@ -96,14 +96,19 @@ function(vp_add_test name)
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
     # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
-    # tst_player (about 85 s one function after another, mostly real-time
-    # waits for playback) runs as several processes, as the long window
-    # tests do below: three at least, since in two the functions fell 55 s
-    # and 30 s (the Motion JPEG seek alone takes 13 s), and the 55 s one was
-    # the longest test of CI's run; in three the longest share is about 35 s.
+    # tst_player (about 140 s one function after another here, 145-185 s
+    # on CI beside the other tests, mostly real-time waits for playback)
+    # runs as several processes, as the long window tests do below. Five
+    # at least: Qt 6.4.2's watchdog caps each process at
+    # QTEST_FUNCTION_TIMEOUT (60 s) in all, not per function (see the
+    # window tests below). In three, CI's shares took 52-64 s on 14
+    # December 2026 and one was stopped at 60 s; four would be 46-50 s
+    # beside a full run here. In five they take 37-40 s there (27-29 s
+    # alone), room for the tests still to come. A new function counts as
+    # the program's average until tests/shard-seconds.txt has its time.
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        set(shards 3)
-        if(VP_TEST_SHARDS GREATER 3)
+        set(shards 5)
+        if(VP_TEST_SHARDS GREATER 5)
             set(shards ${VP_TEST_SHARDS})
         endif()
         foreach(i RANGE 1 ${shards})
@@ -1012,9 +1017,10 @@ endif()
 # took 58-85 s, not 38; pc_kit_explorer_open 66, not 56; and
 # tst_window_size_small_1.75x 1 s, not 7. tst_mixed_folder: 11 s, and about
 # 10 s more since its folder of misnamed files plays at its own speed (20 s
-# here, 14 December 2026).
+# here, 14 December 2026). tst_player: its shares added up to 144-184 s on
+# 7 CI runs that day, about 160 s typically, not 108.
 set(vp_test_seconds
-    tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 108
+    tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 68 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
