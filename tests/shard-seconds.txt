@@ -76,6 +76,7 @@ tst_player rawMotionJpegEstimateIsPutRight 2.57
 tst_player untaggedHdrColoursLeftToAnMpvThatRefusesThem 2.50
 tst_player oldRealAudioOtherSoundCantSeek 2.40
 tst_player aFailedFileIsReportedOnceTheDiskSaysWhy 2.40
+tst_player cutShortFileThatGrowsKeepsItsLengthWhenALookFails 2.30
 tst_player heldJumpEndsWithTheFile 2.29
 tst_player rawMotionJpegPlaysEveryPicture 2.16
 tst_player slowSeekIsNotCutShort 2.06

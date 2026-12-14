@@ -173,7 +173,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   at again each second (its size, on a disk look of its own; its frames
   only if it grew): its length grows with it, and once it is whole it has
   the length it states, so a seek past where it stood when it opened
-  lands. Playback that passes the length grows it at once.
+  lands. Only once its top level says so (`statesMoreThanIsThere`): a look
+  that finds nothing after a read failed keeps the length and tries again. Playback that passes the length grows it at once.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's
