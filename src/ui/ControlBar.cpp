@@ -424,6 +424,18 @@ void ControlBar::showMessage(const QString &text, int ms, const QString &name)
     emit attentionNeeded();
 }
 
+void ControlBar::endMessage(const QString &text)
+{
+    if (text.isEmpty())
+        return;
+    if (m_messageText == text) {
+        clearMessage();
+    } else if (m_heldText == text) {
+        m_heldText.clear();
+        m_heldName.clear();
+    }
+}
+
 void ControlBar::showUndo(const QString &text, int ms)
 {
     // The newest message: anything shown before makes way for it.

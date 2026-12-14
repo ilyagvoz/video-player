@@ -506,8 +506,9 @@ private:
     /// The file has grown within downloadStallMs().
     bool downloadStillComing() const;
     /// Waiting at that end no longer: mpv ends the file there, or holds it
-    /// there as at any end (setHoldAtEnd()).
-    void leaveDownloadEdge();
+    /// there as at any end (setHoldAtEnd()); or the file has ended or
+    /// another started (`fileGone`), and nothing is held.
+    void leaveDownloadEdge(bool fileGone = false);
     /// Sends the seek with a drop of what mpv read ahead before it, in one
     /// go (nothing of mpv's comes between): mpv's error, or 0.
     int sendSeekAfterADrop(double target, const QString &flags);

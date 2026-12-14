@@ -3220,6 +3220,42 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // Playback that has caught up with a file still being written waits
+    // there for more (MpvPlayer::isWaitingForDownload(): tst_player
+    // downloadThatFallsBehindWaitsAtItsEdge), its picture and time standing
+    // still: the bar says so for as long as it waits, also once a briefer
+    // message over it (the volume) has gone, and no more once it plays on,
+    // also where that briefer one still shows.
+    void waitingForADownloadIsSaid()
+    {
+        const QuickerMessages quicker;
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        const QString waiting = QStringLiteral("Waiting for more of clip_30s.mp4 to download");
+        emit player->waitingForDownloadChanged(true);
+        QCOMPARE(m_window->controls()->message(), waiting);
+        // Longer than any message shows (6 s, a quarter of it here).
+        QTest::qWait(2500);
+        QCOMPARE(m_window->controls()->message(), waiting);
+        m_window->changeVolume(-5);
+        QVERIFY(m_window->controls()->message().startsWith(QStringLiteral("Volume")));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(), waiting, 2500);
+        emit player->waitingForDownloadChanged(false);
+        QCOMPARE(m_window->controls()->message(), QString());
+        // Again, and it plays on while the volume shows: that goes as it
+        // would, and the note doesn't come back after it.
+        emit player->waitingForDownloadChanged(true);
+        QCOMPARE(m_window->controls()->message(), waiting);
+        m_window->changeVolume(5);
+        emit player->waitingForDownloadChanged(false);
+        QVERIFY(m_window->controls()->message().startsWith(QStringLiteral("Volume")));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->controls()->message().isEmpty(), 2500);
+        QTest::qWait(300);
+        QCOMPARE(m_window->controls()->message(), QString());
+    }
+
     void clearingThePlaylistCanBeUndone()
     {
         MpvPlayer *player = m_window->player();

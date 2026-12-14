@@ -56,6 +56,9 @@ public:
     /// keeps the rest whole. Shown over an Undo offer, it leaves the Undo
     /// button in place, and the offer's message returns after it.
     void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString());
+    /// Takes the message `text` away now, if it shows, or waits under a
+    /// briefer one to show again.
+    void endMessage(const QString &text);
     /// The whole message showing now (the short one, else the Undo offer's);
     /// empty with none.
     QString message() const;

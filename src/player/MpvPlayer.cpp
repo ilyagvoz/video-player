@@ -114,7 +114,6 @@ std::atomic<int> g_pauseAfterDropMs{0};
 std::atomic<int> g_downloadStallMs{0};
 #endif
 
-
 // Lives as long as the program, on the window's thread (made by the first
 // player): the answers of the threads that look at a file on disk are
 // handed to it, never to a player that may be deleted meanwhile.
@@ -179,10 +178,10 @@ constexpr double kGrowingReadAheadSeconds = 2;
 // Seconds without a byte are common on a slow or busy connection (a
 // torrent, a share on Wi-Fi); half a minute is a download that stopped.
 constexpr int kDownloadStallMs = 30000;
-// Waiting there, it plays on once this much more has come (by the bytes a
-// second of what played: a few seconds, not a second at a time, each a
-// read on with a gap in its sound), once the file is whole, or, once the
-// download stops, with what came.
+// Waiting there, it plays on once this much more has come (enoughCameAtEdge():
+// a few seconds, not a second at a time, each read on a seek with a gap in
+// its sound), once the file is whole, or, once the download stops, with
+// what came.
 constexpr double kDownloadResumeSeconds = 4;
 
 // kDownloadStallMs, or a test's (setDownloadStallForTests()).
@@ -2194,7 +2193,7 @@ void MpvPlayer::onDownloadEdge()
     emit waitingForDownloadChanged(true);
 }
 
-void MpvPlayer::leaveDownloadEdge()
+void MpvPlayer::leaveDownloadEdge(bool fileGone)
 {
     const bool waited = std::exchange(m_waitingAtEdge, false);
     holdAtDownloadEdge(false);
@@ -2203,7 +2202,7 @@ void MpvPlayer::leaveDownloadEdge()
     emit waitingForDownloadChanged(false);
     // Held as at any end (setHoldAtEnd()): mpv already says it is at its
     // end, and says so no more; it pauses there now.
-    if (m_holdAtEnd && !m_atEnd) {
+    if (m_holdAtEnd && !m_atEnd && !fileGone) {
         const bool wasAtEnd = isAtEnd();
         m_atEnd = true;
         if (!wasAtEnd)
@@ -2898,7 +2897,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_soundCutStated = -1;
         m_cutShortStated = -1;
         m_readAheadLimited = false;   // mpv has set it back (limitReadAhead())
-        leaveDownloadEdge();          // the last file's, if it still held
+        leaveDownloadEdge(true);      // the last file's, if it still held
         m_grownTo = 0;
         m_grewClock.invalidate();
         m_cutGrowthTimer->stop();
@@ -2990,7 +2989,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_cutShortStated = -1;
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
-        leaveDownloadEdge();
+        leaveDownloadEdge(true);
         if (cutShort)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {
