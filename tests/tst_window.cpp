@@ -77,6 +77,10 @@
 #include <cstdlib>
 #endif
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -747,6 +751,37 @@ protected:
         return false;
     }
 };
+
+/// Whether the native window `w` is a layered window (WS_EX_LAYERED). Only
+/// Windows has them: false elsewhere.
+bool isLayeredWindow(QWindow *w)
+{
+#ifdef Q_OS_WIN
+    return GetWindowLongPtrW(reinterpret_cast<HWND>(w->winId()), GWL_EXSTYLE) & WS_EX_LAYERED;
+#else
+    Q_UNUSED(w);
+    return false;
+#endif
+}
+
+/// Moves the system's pointer to `to` in `widget` as a hand on a mouse
+/// does: in a few steps, where QTest::mouseMove() jumps there at once, with
+/// a single move. When mpv's own window comes up under a resting pointer,
+/// the window under it is told the pointer left it (WM_MOUSELEAVE), and Qt
+/// on Windows takes the next move for the pointer's coming back: an Enter,
+/// with no move passed on (qwindowspointerhandler.cpp, translateMouseEvent(),
+/// discardEvent). Windows itself sends a move when a window comes up under
+/// the pointer, which is that one (Qt's comment there says so); Wine sends
+/// none, so there the single jump over the picture became an Enter alone,
+/// and the controls rightly stayed away. The moves after it come through.
+void moveByHand(QWidget *widget, QPoint to)
+{
+    const QPoint from = to - QPoint(12, 6);
+    for (int step = 1; step <= 3; ++step) {
+        QTest::mouseMove(widget, from + (to - from) * step / 3);
+        QTest::qWait(10);
+    }
+}
 
 /// How much of the image is covered (its mean alpha, 0 to 1).
 double coverage(const QImage &image)
@@ -4838,7 +4873,7 @@ private slots:
         QVERIFY(m_window->controlsShown());
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
         // ... and so does moving the mouse.
-        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 + 40, 80));
+        moveByHand(m_window.get(), QPoint(m_window->width() / 2 + 40, 80));
         QTRY_VERIFY_WITH_TIMEOUT(m_window->controlsShown(), 2000);
         QVERIFY(m_window->controls()->isVisible());
     }
@@ -4865,6 +4900,10 @@ private slots:
         QTRY_VERIFY(direct->isExposed());
         QCOMPARE(QRect(direct->mapToGlobal(QPoint(0, 0)), direct->size()),
                  QRect(video->mapToGlobal(QPoint(0, 0)), video->size()));
+        // A plain child window, as mpv's own, never a layered one (Windows:
+        // Qt 6.10 makes it one, MpvVideoWidget.cpp, before
+        // directWindowFormat()).
+        QVERIFY(!isLayeredWindow(direct));
 
         // On screen, the bar's dark shade over the picture, with the bar laid
         // over it there (paused, the bar stays). The screen of an X11 display
@@ -4911,10 +4950,11 @@ private slots:
         // The pointer moves over mpv's window: the move goes through it to
         // the window under it, and the controls come back over the picture,
         // with no switch from one way to the other.
-        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 + 40, 80));
+        moveByHand(m_window.get(), QPoint(m_window->width() / 2 + 40, 80));
         QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible(), 2000);
         QTRY_VERIFY(video->hasOverlay());
         QVERIFY(video->isDirect());
+        QVERIFY(!isLayeredWindow(direct));
         QCOMPARE(switches.count(), 0);
     }
 
@@ -5160,6 +5200,9 @@ private slots:
         QVERIFY(direct);
         QTRY_VERIFY(direct->isExposed());
         QCOMPARE(bool(direct->flags() & Qt::WindowTransparentForInput), !forwards);
+        // Either way a plain child window (Windows: MpvVideoWidget.cpp,
+        // before directWindowFormat()).
+        QVERIFY(!isLayeredWindow(direct));
         // The bar's going takes its copy off the picture soon after (a queued
         // update), not at once.
         QTRY_VERIFY(!video->hasOverlay());
@@ -5169,7 +5212,7 @@ private slots:
         // The pointer moves over the playing picture, as the system moves it.
         const MoveCount moves(direct);
         QSignalSpy switches(video, &MpvVideoWidget::directChanged);
-        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 + 40, 90));
+        moveByHand(m_window.get(), QPoint(m_window->width() / 2 + 40, 90));
         QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible(), 2000);
         QCOMPARE(video->cursor().shape(), Qt::ArrowCursor);
         if (forwards) {
@@ -5191,7 +5234,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(video->isDirect(), 2000);
         QCOMPARE(video->forwardsInput(), forwards);
         // Again: the second time round works as the first.
-        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 - 40, 70));
+        moveByHand(m_window.get(), QPoint(m_window->width() / 2 - 40, 70));
         QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible(), 2000);
         QCOMPARE(video->cursor().shape(), Qt::ArrowCursor);
     }

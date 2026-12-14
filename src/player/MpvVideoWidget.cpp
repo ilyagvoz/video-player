@@ -18,11 +18,16 @@
 #include <QOpenGLFunctions>
 #include <QOpenGLTextureBlitter>
 #include <QPainter>
+#include <QPlatformSurfaceEvent>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWindow>
 #include <QtMath>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 
@@ -81,6 +86,68 @@ bool askInputThroughNativeWindow()
     return false;
 #else
     return qgetenv("VP_VIDEO_DIRECT") != "forward";
+#endif
+}
+
+// On Windows the native window is a plain child window, as mpv's own window
+// is, never a layered one (WS_EX_LAYERED). Qt 6.10 makes a child window
+// layered when it lets the mouse through (Qt::WindowTransparentForInput) or
+// when its format has an alpha channel, and asks the desktop window manager
+// to blend it by that alpha (qwindowswindow.cpp: WindowCreationData::
+// initialize() calls setWindowOpacity() for every window, and
+// setWindowLayered() wants a layer for either); Qt 6.9 and earlier did that
+// for top-level windows alone. Windows has layered child windows only from
+// Windows 8, and only for an app whose manifest declares Windows 8 support
+// (Microsoft's "Window Features" and "Using Windows"; this app has no
+// manifest), and how OpenGL drawn into a layered child window reaches the
+// screen is up to the system and the graphics driver: through a slower
+// copy, or not at all, the sound playing over a still picture. The window
+// needs no layer: Qt itself hands the mouse of a child window that lets it
+// through to the window under it (qwindowscontext.cpp), and the picture is
+// opaque.
+// So the window asks for no alpha channel (directWindowFormat()), and any
+// layer Qt still puts on it is taken off (keepPlainChildWindow()).
+
+/// The format of the native window: the widget's context's, which it is
+/// drawn with. On Windows without an alpha channel: Qt's Windows OpenGL asks
+/// every pixel format for 8 bits of alpha when none is named
+/// (qwindowsglcontext.cpp), so the context's format always has them. The
+/// window's own format doesn't choose its pixel format there (the context's
+/// does, when it is first made current on the window): it only tells Qt
+/// whether the window is see-through.
+QSurfaceFormat directWindowFormat(QSurfaceFormat format)
+{
+#ifdef Q_OS_WIN
+    format.setAlphaBufferSize(0);
+#endif
+    return format;
+}
+
+enum class Layer {
+    None,       // a plain child window (and everywhere but Windows)
+    TakenOff,   // Qt had made it layered: it is a plain one again
+    Stays,      // still layered
+};
+
+/// Takes a layer that Qt put on the native window off it again (Windows),
+/// and says whether there was one, and whether it went. None where there is
+/// no native window yet.
+Layer keepPlainChildWindow(QWindow *window)
+{
+#ifdef Q_OS_WIN
+    if (!window || !window->handle())
+        return Layer::None;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(style & WS_EX_LAYERED))
+        return Layer::None;
+    // As Qt itself takes it off a window that no longer needs one
+    // (setWindowLayered()).
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~LONG_PTR(WS_EX_LAYERED));
+    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) ? Layer::Stays : Layer::TakenOff;
+#else
+    Q_UNUSED(window);
+    return Layer::None;
 #endif
 }
 
@@ -175,6 +242,24 @@ protected:
             forwardDrag(e);
             return true;
 #endif
+        case QEvent::PlatformSurface:
+            // Qt has just made the native window (Qt 6.10 on Windows: a
+            // layered one): a plain child window, before it is first shown.
+            if (static_cast<QPlatformSurfaceEvent *>(e)->surfaceEventType()
+                == QPlatformSurfaceEvent::SurfaceCreated) {
+                switch (keepPlainChildWindow(this)) {
+                case Layer::None:
+                    break;
+                case Layer::TakenOff:
+                    qInfo("Video: Qt made the video's own window a layered window; "
+                          "it is a plain child window again");
+                    break;
+                case Layer::Stays:
+                    // renderDirect() says so, and draws in the window instead.
+                    break;
+                }
+            }
+            break;
         default:
             break;
         }
@@ -480,6 +565,15 @@ void MpvVideoWidget::renderDirect()
 {
     if (!m_direct || !m_ctx || !m_directWindow || !m_directWindow->isExposed())
         return;
+    // Never into a layered window (Windows): its picture might not reach
+    // the screen, and nothing here would tell (the note before
+    // directWindowFormat()).
+    if (keepPlainChildWindow(m_directWindow) == Layer::Stays) {
+        qWarning("Video: the video's own window stays a layered window; drawing in the window as before");
+        m_directBroken = true;
+        leaveDirect(false);
+        return;
+    }
     QOpenGLContext *ctx = context();
     // The widget's own context, made current on the native window: mpv's
     // render context belongs to it, with its textures and shaders.
@@ -608,7 +702,7 @@ void MpvVideoWidget::enterDirect()
         return;
     if (!m_directContainer) {
         m_directWindow = new DirectWindow(this);
-        m_directWindow->setFormat(context()->format());
+        m_directWindow->setFormat(directWindowFormat(context()->format()));
         m_directContainer = QWidget::createWindowContainer(m_directWindow, parentWidget());
         m_directContainer->setObjectName(QStringLiteral("DirectVideo"));
         // Drags over the picture go to the widgets under it, as without it.

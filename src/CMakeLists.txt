@@ -212,8 +212,9 @@ else()
 endif()
 if(WIN32)
     # WindowSizer asks the desktop window manager which part of the window's
-    # frame shows (Fit keeps all of that on screen).
-    target_link_libraries(vp_ui PRIVATE dwmapi)
+    # frame shows (Fit keeps all of that on screen). MpvVideoWidget keeps the
+    # video's own window a plain child window (user32's window styles).
+    target_link_libraries(vp_ui PRIVATE dwmapi user32)
 endif()
 
 # ---------------------------------------------------------------------------
