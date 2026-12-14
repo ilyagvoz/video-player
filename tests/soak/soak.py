@@ -466,7 +466,11 @@ def main():
             if not ts:
                 return None, None, (None, None)
             tr, _ = ipc.wait("playback-restart", ts, timeout)
-            te, ee = ipc.wait("end-file", ts, timeout)   # a refused file ends with an error
+            # A refused file ends with an error before anything plays. A file
+            # that plays is measured now, while it plays: waiting for its end
+            # would let a short one end and the next start meanwhile.
+            ends = [(t, e) for t, e in ipc.since(ts, "end-file") if tr is None or t <= tr]
+            te, ee = ends[0] if ends else (None, None)
             return ts, tr, (te, ee)
 
         def measure(i, why, t0, t_play, path, extra=None):
