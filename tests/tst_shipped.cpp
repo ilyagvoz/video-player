@@ -22,7 +22,8 @@
 //
 // Nothing here sets VP_PLAIN_OPEN or --exit-on-end. What it does set, it
 // sets for the machine and the measuring only: its own settings folder
-// (VP_SETTINGS_DIR) and instance key, no sound device (ao=null), mpv's
+// (VP_SETTINGS_DIR) and instance key, no sound device (ao=null), the
+// system's media keys and panel left alone (VP_NO_SYSTEM_MEDIA_KEYS), mpv's
 // speed, loop-file and IPC socket (mpv properties, which the app doesn't
 // read), and openbox as the window manager.
 //
@@ -475,6 +476,8 @@ class TestShipped : public QObject
         e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_settings);
         e.insert(QStringLiteral("XDG_CONFIG_HOME"), m_settings + QStringLiteral("/home"));
         e.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
+        // The system's media keys and panel stay the person's (main.cpp).
+        e.insert(QStringLiteral("VP_NO_SYSTEM_MEDIA_KEYS"), QStringLiteral("1"));
         return e;
     }
 
