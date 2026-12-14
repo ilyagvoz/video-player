@@ -264,6 +264,12 @@ if(Python3_Interpreter_FOUND)
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_sync_checks_test.py")
         set_tests_properties(wine_checks_sync_give_up PROPERTIES TIMEOUT 90 COST 100)
     endif()
+    # The long-playlist soak's verdict (tests/soak/soak.py, run by hand: see
+    # tests/soak/README.md): a warm-up that levels off passes; memory, open
+    # files or threads that keep rising, or switches that keep slowing, fail.
+    add_test(NAME soak_growth_verdict
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/soak/soak_test.py")
+    set_tests_properties(soak_growth_verdict PROPERTIES TIMEOUT 60)
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict

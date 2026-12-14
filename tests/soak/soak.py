@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+"""An evening of use in one run of the real player (tests/soak/README.md).
+
+    python3 tests/soak/soak.py --app build-rel/bin/VideoPlayer \\
+        --clips CLIPS --drop-folder DROP --drag-source /tmp/drag_source \\
+        --switches 300 --out OUT
+
+CLIPS is a folder of tests/formats/generate_clips.py (its manifest.json says
+what each file is); DROP a second folder, dropped on the window once, half
+way (make one with --make-drop-folder DROP). The player starts on CLIPS, as
+a double-click on a folder does, with its own settings (so the shipped
+defaults: Keep my size), on its own X display (Xvfb, openbox) and a stand-in
+sound card (PulseAudio's null sink). Then it plays the list the way a person
+does over an evening: most files run to their end and the next starts on its
+own; along the way N (Next), B (Previous), seeks, pauses, volume moves, Fit
+(W) a few times, one resize of the window by hand, and one folder drop. When
+the list ends before --switches, the folder is opened again from outside, as
+a second double-click does.
+
+At each switch it writes one line to OUT/switches.jsonl: what started the
+switch (the file's end, a key, the drop), how long until the new file played
+(mpv's playback restart, read through mpv's IPC inside the app), the
+window's size, and the player's memory (RSS), open files and threads. It
+checks, and lists in OUT/faults.json:
+
+  * size:   with Keep my size, the window keeps the size the person last
+            gave it (their resize, or a Fit) across every switch;
+  * stuck:  the next file starts within --limit seconds of a file's end, a
+            key or the drop; a playing file's clock moves; keys still work;
+  * picture: every 10th video shows a picture (the app's own grab, not
+            black);
+  * growth: memory, open files or threads that keep rising (see summary);
+  * restart: after Ctrl+Q the player quits within 5 s, and a new start
+            comes back at the last size.
+
+Prints a summary and writes OUT/summary.json. Exit 1 if a fault was found.
+"""
+
+import argparse
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+
+# ---------------------------------------------------------------- helpers
+
+def now():
+    return time.monotonic()
+
+
+def proc_numbers(pid):
+    out = {}
+    try:
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                key = line.split(":")[0]
+                if key in ("VmRSS", "VmHWM", "RssAnon", "Threads"):
+                    out[key] = int(line.split()[1])
+        out["fds"] = len(os.listdir("/proc/%d/fd" % pid))
+    except OSError:
+        return None
+    return out
+
+
+def slope(xs, ys):
+    """Least-squares slope of ys over xs."""
+    n = len(xs)
+    if n < 3:
+        return 0.0
+    mx, my = sum(xs) / n, sum(ys) / n
+    den = sum((x - mx) ** 2 for x in xs)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else 0.0
+
+
+def line_within(stream, seconds):
+    """One line of a child's output, or "" if none comes in time."""
+    import select
+    ready, _, _ = select.select([stream], [], [], seconds)
+    return stream.readline() if ready else ""
+
+
+def growth_faults(rows):
+    """What keeps growing over a run (rows: one per switch, in order, with
+    VmRSS in kB, fds, Threads and switch_ms). Compared quarter by quarter,
+    so the warm-up of the first files (decoder pools sized for the biggest
+    picture met, the allocator's kept memory) doesn't count:
+
+      * open files or threads: the last quarter's highest is more than 4
+        above the first quarter's highest;
+      * memory: over the last half it still rises by more than 2 MB a
+        switch, and the last quarter's mean is above the third's by more
+        than 80 MB. The real player's memory climbs in steps for its first
+        few hundred switches (up to 1.6 MB a switch over 100 of them) and
+        then holds; a leak of 3 MB a file climbs 4 MB a switch. A smaller
+        leak shows only in a longer run, as a level that never settles;
+      * switch time: for files met in both halves, the median switch to
+        each (after its forerunner ended by itself) is above twice its
+        first time and 200 ms more. A run that meets fewer than 10 files
+        twice says nothing on it.
+    """
+    rows = [r for r in rows if r.get("VmRSS")]
+    if len(rows) < 100:
+        return []
+    q = len(rows) // 4
+    first, third, last = rows[:q], rows[2 * q:3 * q], rows[-q:]
+    found = []
+    for key, name in (("fds", "open files"), ("Threads", "threads")):
+        a, b = max(r[key] for r in first), max(r[key] for r in last)
+        if b > a + 4:
+            found.append(dict(kind="growth", msg="%s rose from at most %d to %d" % (name, a, b)))
+    m3 = sum(r["VmRSS"] for r in third) / len(third)
+    m4 = sum(r["VmRSS"] for r in last) / len(last)
+    half = rows[len(rows) // 2:]
+    per_switch = slope(range(len(half)), [r["VmRSS"] / 1024 for r in half])
+    if per_switch > 2 and m4 - m3 > 80 * 1024:
+        found.append(dict(kind="growth", msg="memory rose %.1f MB a switch over the last half, "
+                          "from %d MB to %d MB" % (per_switch, m3 / 1024, m4 / 1024)))
+
+    def median(xs):
+        xs = sorted(xs)
+        return xs[len(xs) // 2] if xs else None
+
+    # The same file, reached at its forerunner's end, early and late: the
+    # list's order mixes kinds unevenly (sound-only files, slower to switch
+    # to after a video, come last), so only a file compared with itself
+    # tells a player that slows down.
+    early, late = {}, {}
+    n = len(rows)
+    for k, r in enumerate(rows):
+        if r.get("why") != "end" or r.get("switch_ms") is None or not r.get("path"):
+            continue
+        if k < n // 2:
+            early.setdefault(r["path"], r["switch_ms"])
+        else:
+            late[r["path"]] = r["switch_ms"]
+    both = [p for p in early if p in late]
+    if len(both) >= 10:
+        s1, s4 = median([early[p] for p in both]), median([late[p] for p in both])
+        if s4 > 2 * s1 + 200:
+            found.append(dict(kind="slow", msg="a file's end to the next file took %d ms at first, %d ms "
+                              "later, for the same %d files" % (s1, s4, len(both))))
+    return found
+
+
+class X:
+    def __init__(self, env):
+        self.env = env
+
+    def run(self, *args, check=False):
+        r = subprocess.run(["xdotool"] + [str(a) for a in args], env=self.env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True)
+        if check and r.returncode:
+            raise RuntimeError("xdotool %s: %s" % (" ".join(map(str, args)), r.stderr.strip()))
+        return r.stdout.strip()
+
+    def window_of(self, pid, timeout=20):
+        """The player's real window (not Qt's 1x1 group leader)."""
+        end = now() + timeout
+        while now() < end:
+            for wid in self.run("search", "--onlyvisible", "--pid", pid).split():
+                size = self.size(wid)
+                if size and size[0] > 50 and size[1] > 50:
+                    return wid
+            time.sleep(0.1)
+        return None
+
+    def size(self, wid):
+        """The window's own (client) size, as X has it."""
+        r = subprocess.run(["xwininfo", "-id", str(wid)], env=self.env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True)
+        w = re.search(r"Width: (\d+)", r.stdout)
+        h = re.search(r"Height: (\d+)", r.stdout)
+        return (int(w.group(1)), int(h.group(1))) if w and h else None
+
+    def geometry(self, wid):
+        out = self.run("getwindowgeometry", "--shell", wid)
+        v = dict(line.split("=") for line in out.splitlines() if "=" in line)
+        return int(v.get("X", 0)), int(v.get("Y", 0)), int(v.get("WIDTH", 0)), int(v.get("HEIGHT", 0))
+
+    def focused(self):
+        return self.run("getwindowfocus")
+
+    def key(self, wid, keys):
+        """A key press as a person makes it: with the window in front."""
+        self.run("windowactivate", "--sync", wid)
+        focus = self.focused()
+        self.run("key", "--clearmodifiers", keys)
+        return focus
+
+
+class Ipc:
+    """mpv's JSON IPC inside the app: read-only watching (events and a few
+    properties), plus the app's own test hook for a picture grab."""
+
+    def __init__(self, path, timeout=20):
+        end = now() + timeout
+        while True:
+            try:
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.connect(path)
+                break
+            except OSError:
+                if now() > end:
+                    raise
+                time.sleep(0.1)
+        self.lock = threading.Lock()
+        self.events = []          # (t, event dict)
+        self.replies = {}
+        self.next_id = 1000
+        self.props = {}           # name -> (t, value) of the last change
+        self.closed = False
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+        for i, name in enumerate(("path", "pause", "volume", "eof-reached", "idle-active")):
+            self.send({"command": ["observe_property", i + 1, name]})
+
+    def _read(self):
+        buf = b""
+        while True:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                self.closed = True
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                t = now()
+                with self.lock:
+                    if "request_id" in msg and "event" not in msg:
+                        self.replies[msg["request_id"]] = msg
+                    elif msg.get("event") == "property-change":
+                        self.props[msg.get("name")] = (t, msg.get("data"))
+                        self.events.append((t, msg))
+                    elif "event" in msg:
+                        self.events.append((t, msg))
+
+    def send(self, obj):
+        try:
+            self.sock.sendall((json.dumps(obj) + "\n").encode())
+        except OSError:
+            self.closed = True
+
+    def get(self, name, timeout=2.0):
+        with self.lock:
+            rid = self.next_id
+            self.next_id += 1
+        self.send({"command": ["get_property", name], "request_id": rid})
+        end = now() + timeout
+        while now() < end:
+            with self.lock:
+                if rid in self.replies:
+                    r = self.replies.pop(rid)
+                    return r.get("data") if r.get("error") == "success" else None
+            time.sleep(0.01)
+        raise TimeoutError(name)
+
+    def since(self, t0, name=None):
+        with self.lock:
+            return [(t, e) for t, e in self.events if t >= t0 and (name is None or e.get("event") == name)]
+
+    def wait(self, name, t0, timeout, pred=None):
+        end = now() + timeout
+        while now() < end:
+            for t, e in self.since(t0, name):
+                if pred is None or pred(e):
+                    return t, e
+            time.sleep(0.01)
+        return None, None
+
+
+def picture_ok(path):
+    from PIL import Image, ImageStat
+    img = Image.open(path).convert("L")
+    st = ImageStat.Stat(img)
+    return st.mean[0] > 20 and st.stddev[0] > 8, round(st.mean[0], 1)
+
+
+# ------------------------------------------------------------ drop folder
+
+def make_drop_folder(folder, ffmpeg="ffmpeg"):
+    """A second folder for the drop: 24 clips of 3-6 s in other sizes and
+    shapes than the format clips (wide, tall, square, odd), a few formats."""
+    os.makedirs(folder, exist_ok=True)
+    sizes = [(1920, 1080), (1280, 720), (3840, 1600), (720, 1280), (1080, 1920), (800, 800),
+             (640, 480), (2560, 1080), (480, 640), (1440, 1080), (352, 288), (1000, 400)]
+    kinds = [("mp4", ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"]),
+             ("mkv", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus"]),
+             ("webm", ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libvorbis"]),
+             ("mov", ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac"])]
+    n = 0
+    for i, (w, h) in enumerate(sizes):
+        for j in range(2):
+            ext, codec = kinds[(i + j) % len(kinds)]
+            dur = 3 + (i + j) % 4
+            out = os.path.join(folder, "drop %02d %dx%d.%s" % (n + 1, w, h, ext))
+            n += 1
+            if os.path.exists(out):
+                continue
+            subprocess.run([ffmpeg, "-v", "error", "-y",
+                            "-f", "lavfi", "-i", "testsrc2=size=%dx%d:rate=25:duration=%d" % (w, h, dur),
+                            "-f", "lavfi", "-i", "sine=frequency=%d:duration=%d" % (300 + 40 * n, dur),
+                            "-shortest", "-pix_fmt", "yuv420p"] + codec + [out], check=True)
+    return n
+
+
+# ------------------------------------------------------------------ main
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--app")
+    ap.add_argument("--clips", help="a folder made by tests/formats/generate_clips.py")
+    ap.add_argument("--drop-folder")
+    ap.add_argument("--make-drop-folder", metavar="DIR", help="make the drop folder, then stop")
+    ap.add_argument("--drag-source", help="tests/tools/folder_walk/drag_source.cpp, built")
+    ap.add_argument("--switches", type=int, default=300)
+    ap.add_argument("--out", default="soak-out")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--limit", type=float, default=5.0, help="seconds a switch may take before it counts as stuck")
+    ap.add_argument("--display", default=":%d" % (60 + os.getpid() % 30))
+    ap.add_argument("--fit-at", default="40,130,230", help="switches where W (Fit) is pressed")
+    ap.add_argument("--resize-at", type=int, default=85, help="switch where the window is resized by hand")
+    ap.add_argument("--drop-at", type=int, default=0, help="switch of the folder drop (0: half way)")
+    ap.add_argument("--app-env", action="append", default=[], metavar="NAME=VALUE",
+                    help="an environment variable for the player (e.g. VP_MPV_LOG=v)")
+    ap.add_argument("--quick", action="store_true", help="a short run: fewer pauses between steps")
+    args = ap.parse_args()
+
+    if args.make_drop_folder:
+        print("made %d clips in %s" % (make_drop_folder(args.make_drop_folder), args.make_drop_folder))
+        return 0
+    for need in ("app", "clips", "drop_folder", "drag_source"):
+        if not getattr(args, need):
+            ap.error("--%s is needed" % need.replace("_", "-"))
+
+    rng = random.Random(args.seed)
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="vp-soak-")
+    clips = os.path.abspath(args.clips)
+    drop_folder = os.path.abspath(args.drop_folder)
+    fit_at = {int(s) for s in args.fit_at.split(",") if s}
+    drop_at = args.drop_at or args.switches // 2
+
+    # What each format clip is, to know video from sound and the files
+    # meant to be refused (damaged ones the player skips with a message).
+    manifest = json.load(open(os.path.join(clips, "manifest.json")))
+    kind_of = {}
+    for c in manifest["clips"]:
+        kind_of[os.path.join(clips, c["file"])] = "refused" if c.get("expect") == "refused" else c["kind"]
+    for c in manifest.get("controls", []):
+        kind_of[os.path.join(clips, c["file"])] = "refused"
+    for name in os.listdir(drop_folder):
+        kind_of[os.path.join(drop_folder, name)] = "video"
+
+    env = dict(os.environ, DISPLAY=args.display, LP_NUM_THREADS="0", XDG_RUNTIME_DIR=work)
+    env.pop("WAYLAND_DISPLAY", None)
+    procs = []
+
+    def spawn(cmd, **kw):
+        p = subprocess.Popen(cmd, env=kw.pop("env", env), **kw)
+        procs.append(p)
+        return p
+
+    faults = []
+    switches = []
+    log = open(os.path.join(out, "switches.jsonl"), "w")
+    notes = open(os.path.join(out, "steps.log"), "w")
+
+    def note(msg):
+        line = "%8.2f %s" % (now() - t_start, msg)
+        notes.write(line + "\n")
+        notes.flush()
+
+    def fault(kind, msg, **extra):
+        f = dict(kind=kind, msg=msg, switch=len(switches), t=round(now() - t_start, 2), **extra)
+        faults.append(f)
+        note("FAULT %s: %s" % (kind, msg))
+        print("FAULT", kind, msg, file=sys.stderr)
+
+    t_start = now()
+    x = X(env)
+    try:
+        spawn(["Xvfb", args.display, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"],
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if subprocess.run(["xdpyinfo"], env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0:
+                break
+            time.sleep(0.05)
+        spawn(["openbox"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        spawn(["pulseaudio", "--daemonize=no", "--exit-idle-time=-1", "-n", "--realtime=no",
+               "--high-priority=no", "-L", "module-null-sink", "-L", "module-native-protocol-unix"],
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = now() + 10
+        while subprocess.run(["pactl", "info"], env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL).returncode != 0:
+            if now() > end:
+                raise SystemExit("the stand-in PulseAudio server didn't start")
+            time.sleep(0.1)
+        time.sleep(0.5)
+
+        sock = os.path.join(work, "mpv.sock")
+        settings = os.path.join(work, "settings")
+        app_env = dict(env, VP_SETTINGS_DIR=settings, VP_INSTANCE_KEY="vp-soak-" + uuid.uuid4().hex[:10],
+                       VP_STARTUP_LOG=os.path.join(out, "startup.log"))
+        app_env.update(kv.split("=", 1) for kv in args.app_env)
+        app_cmd = [os.path.abspath(args.app), "--test-hooks", "--mpv-option", "input-ipc-server=" + sock]
+        err = open(os.path.join(out, "player-stderr.log"), "wb")
+        app = spawn(app_cmd + [clips], env=app_env, stdout=subprocess.DEVNULL, stderr=err)
+        pid = app.pid
+        wid = x.window_of(pid)
+        if not wid:
+            raise SystemExit("the player's window didn't show")
+        ipc = Ipc(sock)
+        t_first, _ = ipc.wait("playback-restart", t_start, 20)
+        if not t_first:
+            raise SystemExit("the first file never played")
+        time.sleep(1.0)
+        expected = x.size(wid)
+        first_size = expected
+        note("window %s, first size %s" % (wid, expected))
+        base = proc_numbers(pid)
+
+        # --- the evening -------------------------------------------------
+        t_trigger, trigger = t_first, "start"
+        last_restart = t_first
+        resized = dropped = False
+        reopened = 0
+        grabs = 0
+        stop_reason = None
+        current = ipc.props.get("path", (0, None))[1]
+        err_path = os.path.join(out, "player-stderr.log")
+
+        def at_list_end():
+            """Whether the file that ended was the list's last, by the
+            player's own "Playing N/M" line: a player that stops anywhere
+            else is stuck, not done."""
+            last = None
+            with open(err_path, "rb") as f:
+                for line in f.read().decode("utf-8", "replace").splitlines():
+                    m = re.match(r"Playing (\d+)/(\d+): ", line)
+                    if m:
+                        last = (int(m.group(1)), int(m.group(2)))
+            return last is not None and last[0] == last[1], last
+
+        def wait_switch(t0, timeout):
+            """The next file's start after t0, and its playback restart."""
+            ts, e = ipc.wait("start-file", t0, timeout)
+            if not ts:
+                return None, None, (None, None)
+            tr, _ = ipc.wait("playback-restart", ts, timeout)
+            te, ee = ipc.wait("end-file", ts, timeout)   # a refused file ends with an error
+            return ts, tr, (te, ee)
+
+        def measure(i, why, t0, t_play, path, extra=None):
+            nonlocal expected
+            size = x.size(wid)
+            nums = proc_numbers(pid) or {}
+            row = dict(i=i, why=why, t=round(now() - t_start, 2), path=os.path.relpath(path, "/") if path else None,
+                       kind=kind_of.get(path, "?"), switch_ms=round((t_play - t0) * 1000) if t_play else None,
+                       size=size, expected=expected, **nums)
+            if extra:
+                row.update(extra)
+            if size and expected and (abs(size[0] - expected[0]) > 1 or abs(size[1] - expected[1]) > 1):
+                fault("size", "window %dx%d, the person's size %dx%d" % (size + expected), path=row["path"])
+                row["drift"] = True
+                expected = size   # count each drift once
+            log.write(json.dumps(row) + "\n")
+            log.flush()
+            switches.append(row)
+            return row
+
+        i = 0
+        measure(0, "start", t_start, t_first, current)
+        while i < args.switches:
+            if app.poll() is not None:
+                fault("stuck", "the player ended (exit %s)" % app.returncode)
+                break
+            i += 1
+            try:
+                path = ipc.get("path")
+            except TimeoutError:
+                path = ipc.props.get("path", (0, None))[1]
+            kind = kind_of.get(path, "?")
+            # Pick what the person does with this file.
+            act = "end"
+            if i == drop_at and not dropped:
+                act = "drop"
+            elif i in fit_at:
+                act = "fit"
+            elif i == args.resize_at and not resized:
+                act = "resize"
+            elif i % 5 == 1:
+                act = "next"
+            elif i % 13 == 6:
+                act = "previous"
+            elif i % 7 == 3:
+                act = "seek-forward"
+            elif i % 11 == 5:
+                act = "pause"
+            elif i % 9 == 4:
+                act = "seek-back"
+            elif i % 6 == 2:
+                act = "volume"
+            extra = {}
+            t0 = now()
+            if act == "next":
+                time.sleep(rng.uniform(0.2, 0.9))
+                t0 = now()
+                extra["focus"] = x.key(wid, "n")
+                trigger = "N"
+            elif act == "previous":
+                time.sleep(rng.uniform(0.2, 0.6))
+                t0 = now()
+                x.key(wid, "b")
+                trigger = "B"
+            elif act == "fit":
+                time.sleep(0.4)
+                before = x.size(wid)
+                x.key(wid, "w")
+                time.sleep(2.0)
+                expected = x.size(wid)
+                note("Fit: %s -> %s" % (before, expected))
+                extra["fit"] = [before, expected]
+                trigger = "end after Fit"
+            elif act == "resize":
+                time.sleep(0.3)
+                want = (1100, 640) if expected[0] < 1100 else (820, 500)
+                x.run("windowsize", "--sync", wid, want[0], want[1])
+                time.sleep(1.5)
+                expected = x.size(wid)
+                resized = True
+                note("resize asked %s, got %s" % (want, expected))
+                extra["resize"] = [want, expected]
+                trigger = "end after resize"
+            elif act == "drop":
+                lst = os.path.join(work, "drop.txt")
+                with open(lst, "w") as f:
+                    f.write(drop_folder + "\n")
+                src = spawn([args.drag_source, lst], stdout=subprocess.PIPE, text=True)
+                if not line_within(src.stdout, 10).startswith("ready"):
+                    raise SystemExit("the drag source didn't start")
+                swid = x.window_of(src.pid)
+                # Beside the player, never under it: the press must land on
+                # the source (a file manager's window next to the player).
+                wx, wy, ww, wh = x.geometry(wid)
+                x.run("windowmove", "--sync", swid, min(wx + ww + 40, 1700), max(wy, 40))
+                x.run("windowactivate", "--sync", swid)
+                sx, sy, sw, sh = x.geometry(swid)
+                if sx < wx + ww and sy < wy + wh and sx + sw > wx and sy + sh > wy:
+                    x.run("windowmove", "--sync", swid, 1700, 900)
+                    sx, sy, sw, sh = x.geometry(swid)
+                wx, wy, ww, wh = x.geometry(wid)
+                sx, sy = sx + sw // 2, sy + sh // 2
+                tx, ty = wx + ww // 4, wy + wh // 2        # the left half: "Play now"
+                x.run("mousemove", "--sync", sx, sy)
+                x.run("mousedown", 1)
+                time.sleep(0.2)
+                for k in range(1, 11):
+                    x.run("mousemove", sx + (tx - sx) * k // 10, sy + (ty - sy) * k // 10)
+                    time.sleep(0.05)
+                time.sleep(0.4)
+                t0 = now()
+                x.run("mouseup", 1)
+                said = line_within(src.stdout, 15).strip()       # "drag started"
+                if said.startswith("drag started"):
+                    said = line_within(src.stdout, 15).strip()   # "drag ended <action>"
+                extra["drag_source"] = said
+                if not extra["drag_source"].startswith("drag ended"):
+                    fault("stuck", "the drop didn't finish (drag source: %r)" % extra["drag_source"])
+                x.run("mousemove", wx + ww // 2, wy + wh // 2)
+                dropped = True
+                trigger = "drop"
+            elif act in ("seek-forward", "seek-back", "pause", "volume"):
+                time.sleep(rng.uniform(0.2, 0.5))
+                if act == "seek-forward":
+                    x.key(wid, "Right")
+                elif act == "seek-back":
+                    x.key(wid, "Left")
+                elif act == "volume":
+                    v0 = ipc.props.get("volume", (0, None))[1]
+                    x.key(wid, "ctrl+Down")
+                    time.sleep(0.3)
+                    x.key(wid, "ctrl+Up")
+                    time.sleep(0.3)
+                    extra["volume"] = [v0, ipc.props.get("volume", (0, None))[1]]
+                elif ipc.props.get("idle-active", (0, None))[1]:
+                    extra["paused"] = None   # nothing plays: Space would start the list again
+                else:
+                    x.key(wid, "space")
+                    t_p, _ = ipc.wait("property-change", now() - 0.3, 3,
+                                      lambda e: e.get("name") == "pause" and e.get("data") is True)
+                    time.sleep(1.2)
+                    x.key(wid, "space")
+                    t_u, _ = ipc.wait("property-change", now() - 0.3, 3,
+                                      lambda e: e.get("name") == "pause" and e.get("data") is False)
+                    extra["paused"] = bool(t_p) and bool(t_u)
+                    if not (t_p and t_u):
+                        fault("stuck", "Space didn't pause and play again (%s, %s)" % (bool(t_p), bool(t_u)),
+                              path=path)
+                trigger = "end after " + act
+            else:
+                trigger = "end"
+
+            if act in ("end", "fit", "resize", "seek-forward", "seek-back", "pause", "volume"):
+                # The file plays to its end; the clock must move meanwhile.
+                t_wait = now()
+                duration = 0
+                try:
+                    duration = ipc.get("duration") or 0
+                    pos0 = ipc.get("time-pos")
+                except TimeoutError:
+                    fault("stuck", "mpv didn't answer", path=path)
+                    pos0 = None
+                te, ee = ipc.wait("end-file", last_restart, max(duration, 1) + args.limit + 5)
+                if not te:
+                    still = ipc.get("time-pos") if not ipc.closed else None
+                    paused = ipc.props.get("pause", (0, None))[1]
+                    at_end = ipc.props.get("eof-reached", (0, None))[1]
+                    stopped = at_end or ipc.props.get("idle-active", (0, None))[1]
+                    last_one, pos = at_list_end()
+                    if stopped and last_one:
+                        stop_reason = "list end"
+                    elif stopped:
+                        fault("stuck", "playback stopped after file %s of %s; no next file"
+                              % (pos or ("?", "?")), path=path)
+                        x.key(wid, "n")
+                        t0 = now()
+                        trigger = "N after stuck"
+                    else:
+                        fault("stuck", "no end of the file after %.1f s (clock %s -> %s, paused %s)"
+                              % (now() - t_wait, pos0, still, paused), path=path)
+                        x.key(wid, "n")
+                        t0 = now()
+                        trigger = "N after stuck"
+                else:
+                    t0 = te
+                    if ee.get("reason") not in ("eof", "error"):
+                        extra["end_reason"] = ee.get("reason")
+            if stop_reason == "list end":
+                # Open the folder again from outside, as a second
+                # double-click does: the running player plays it.
+                if reopened >= 50:
+                    note("list ended; stop")
+                    break
+                reopened += 1
+                note("list ended; the folder is opened again from outside (%d)" % reopened)
+                t0 = now()
+                subprocess.run(app_cmd[:1] + [clips], env=app_env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+                trigger = "opened again"
+                stop_reason = None
+
+            ts, tr, (te_err, ee_err) = wait_switch(t0 - 0.05, args.limit)
+            if not ts:
+                # The list's end: its last file held on its last frame, or,
+                # when that file couldn't play, nothing left to play.
+                at_end = ipc.props.get("eof-reached", (0, None))[1] or ipc.props.get("idle-active", (0, None))[1]
+                if at_end and act != "drop" and at_list_end()[0]:
+                    stop_reason = "list end"
+                    i -= 1
+                    continue
+                fault("stuck", "no next file within %.1f s of %s" % (args.limit, trigger), path=path)
+                # Do the controls still answer?
+                x.key(wid, "n")
+                ts, tr, _ = wait_switch(now() - 0.05, args.limit)
+                if not ts:
+                    fault("stuck", "N doesn't start a file either; giving up")
+                    break
+            # What plays now, asked of mpv (its change events can lag behind
+            # a quick run of short files).
+            try:
+                new_path = ipc.get("path") or ipc.props.get("path", (0, None))[1]
+            except TimeoutError:
+                new_path = ipc.props.get("path", (0, None))[1]
+            refused = kind_of.get(new_path) == "refused" or (
+                ee_err and ee_err.get("reason") == "error" and (not tr or te_err < tr))
+            if not tr and not refused:
+                fault("stuck", "%s started but never played" % new_path, path=new_path)
+            last_restart = tr or ts
+            # Let the size settle, as a person would look.
+            time.sleep(0.25 if args.quick else 0.5)
+            pic = None
+            if kind_of.get(new_path) == "video" and tr and (i % 5 == 0):
+                # The picture the person sees, by the app's own grab. Between
+                # two files mpv draws nothing for a moment (black), so a grab
+                # that a file change overlapped is taken again; only a black
+                # picture of a file still playing counts.
+                for attempt in range(3):
+                    if ipc.get("path") != new_path:
+                        extra["moved_on_before_grab"] = True   # a short file ended meanwhile
+                        break
+                    grab = os.path.join(work, "grab%d-%d.png" % (i, attempt))
+                    t_send = now()
+                    ipc.send({"command": ["script-message", "vp-test-grab", grab]})
+                    tg, eg = ipc.wait("client-message", t_send, 5,
+                                      lambda e: "vp-test-grab-done" in e.get("args", [])
+                                      and grab in e.get("args", []))
+                    if not (tg and "ok" in eg.get("args", []) and os.path.exists(grab)):
+                        fault("picture", "the app's picture grab didn't answer", path=new_path)
+                        break
+                    ok, pic = picture_ok(grab)
+                    changing = (ipc.since(t_send - 0.3, "start-file") or ipc.since(t_send - 0.3, "end-file")
+                                or ipc.get("path") != new_path)
+                    if ok:
+                        grabs += 1
+                        break
+                    if changing:
+                        extra.setdefault("black_between_files", 0)
+                        extra["black_between_files"] += 1
+                        break
+                    # What X shows of the window right now (what the person
+                    # sees), and what mpv says of its picture.
+                    wx, wy, ww, wh = x.geometry(wid)
+                    shot = os.path.join(out, "black-%d-%d-screen.png" % (i, attempt))
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "x11grab", "-video_size",
+                                    "%dx%d" % (ww, wh), "-i", "%s+%d,%d" % (args.display, wx, wy),
+                                    "-frames:v", "1", shot], env=env)
+                    seen = picture_ok(shot)[1] if os.path.exists(shot) else None
+                    state = {}
+                    for prop in ("time-pos", "eof-reached", "vo-configured", "core-idle", "pause",
+                                 "vid", "video-params", "estimated-frame-number"):
+                        try:
+                            state[prop] = ipc.get(prop)
+                        except TimeoutError:
+                            state[prop] = "no answer"
+                    extra.setdefault("black_grabs", []).append(dict(attempt=attempt, grab=pic, screen=seen,
+                                                                    t=round(now() - t_start, 2), mpv=state))
+                    if attempt == 2:
+                        fault("picture", "the picture is black or flat (mean %s, screen %s)" % (pic, seen),
+                              path=new_path)
+                        shutil.copy(grab, os.path.join(out, "black-%d.png" % i))
+                    time.sleep(0.3)
+            extra["picture_mean"] = pic
+            row = measure(i, trigger, t0, tr, new_path, extra)
+            if row["switch_ms"] is not None and row["switch_ms"] > args.limit * 1000:
+                fault("stuck", "switch took %d ms" % row["switch_ms"], path=row["path"])
+
+        # --- quit, and start again: the size is back ---------------------
+        sized_before_quit = x.size(wid)
+        t_q = now()
+        x.key(wid, "ctrl+q")
+        try:
+            app.wait(10)
+        except subprocess.TimeoutExpired:
+            fault("stuck", "Ctrl+Q didn't quit within 10 s")
+            app.kill()
+        quit_s = now() - t_q
+        if quit_s > 5:
+            fault("stuck", "quitting took %.1f s" % quit_s)
+        app2 = spawn(app_cmd[:1], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wid2 = x.window_of(app2.pid)
+        time.sleep(1.5)
+        size_after = x.size(wid2) if wid2 else None
+        if size_after != sized_before_quit:
+            fault("size", "after a restart the window is %s, it was %s" % (size_after, sized_before_quit))
+        x.key(wid2, "ctrl+q")
+        try:
+            app2.wait(10)
+        except subprocess.TimeoutExpired:
+            app2.kill()
+
+        # --- summary -----------------------------------------------------
+        rows = [r for r in switches if r["i"] > 0]
+        half = len(rows) // 2
+
+        def series(key):
+            return [r[key] for r in rows if r.get(key) is not None]
+
+        def trend(key, per=100):
+            pts = [(r["i"], r[key]) for r in rows[half:] if r.get(key) is not None]
+            return round(slope([p[0] for p in pts], [p[1] for p in pts]) * per, 2) if pts else None
+
+        by_why = {}
+        for r in rows:
+            if r["switch_ms"] is not None:
+                by_why.setdefault(r["why"], []).append(r["switch_ms"])
+        first_q = [r["switch_ms"] for r in rows[:len(rows) // 4] if r["why"] == "end" and r["switch_ms"]]
+        last_q = [r["switch_ms"] for r in rows[-len(rows) // 4:] if r["why"] == "end" and r["switch_ms"]]
+        for f in growth_faults(rows):
+            fault(f["kind"], f["msg"])
+        summary = dict(
+            switches=len(rows), faults=len(faults), fault_kinds=sorted({f["kind"] for f in faults}),
+            minutes=round((now() - t_start) / 60, 1), first_size=first_size, last_size=sized_before_quit,
+            size_after_restart=size_after, quit_s=round(quit_s, 2), reopened=reopened, grabs=grabs,
+            rss_mb=dict(start=round(base["VmRSS"] / 1024), min=round(min(series("VmRSS")) / 1024),
+                        max=round(max(series("VmRSS")) / 1024), end=round(rows[-1]["VmRSS"] / 1024),
+                        slope_mb_per_100_second_half=round(trend("VmRSS") / 1024, 2)),
+            fds=dict(start=base["fds"], min=min(series("fds")), max=max(series("fds")), end=rows[-1]["fds"],
+                     slope_per_100_second_half=trend("fds")),
+            threads=dict(start=base["Threads"], min=min(series("Threads")), max=max(series("Threads")),
+                         end=rows[-1]["Threads"], slope_per_100_second_half=trend("Threads")),
+            switch_ms={k: dict(n=len(v), median=round(statistics.median(v)), max=max(v)) for k, v in by_why.items()},
+            end_switch_ms_first_quarter=round(statistics.median(first_q)) if first_q else None,
+            end_switch_ms_last_quarter=round(statistics.median(last_q)) if last_q else None,
+            end_switch_slope_ms_per_100=trend("switch_ms"),
+        )
+        json.dump(summary, open(os.path.join(out, "summary.json"), "w"), indent=1)
+        json.dump(faults, open(os.path.join(out, "faults.json"), "w"), indent=1)
+        print(json.dumps(summary, indent=1))
+        return 1 if faults else 0
+    finally:
+        for p in reversed(procs):
+            if p.poll() is None:
+                p.terminate()
+        for p in procs:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
