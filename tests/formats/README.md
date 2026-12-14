@@ -7,9 +7,9 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 146
-   sample files, 1–3 seconds each (about 45 MB in all), plus on CI one of
-   every other type the app offers (80 more, below), and copies 10
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 164
+   sample files, 1–3 seconds each (about 80 MB in all), plus on CI one of
+   every other type the app offers (82 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
    `samples/README.md`): video in many containers and codecs, audio-only
    files, and the rarer and damaged files that commonly trip players up (see
@@ -279,9 +279,27 @@ Mac's runs make them too; about 10 s of the run):
 |---|---|
 | MakeMKV DVD rip (MPEG-2 16:9 and AC-3 in MKV); YouTube download (VP9 and Opus in MP4); HEVC tagged hev1 in MP4 (as FFmpeg and HandBrake write it) | Windows ADPCM WAV (1990s); MP3 inside WAV (radio playout); Broadcast Wave with MPEG Layer II |
 | MOV with a timecode track (camera and editing exports); 2000s photo camera MOV (Motion JPEG 4:2:2, 8-bit PCM) | 5.1 24-bit WAV (WAVE_FORMAT_EXTENSIBLE, surround mixes) |
-| GoPro CineForm 10-bit, PNG and uncompressed 10-bit 4:2:2 (v210) in MOV | WAV ripped from a DTS music CD (DTS inside what looks like CD audio): it must be decoded as DTS (the clip's `audio_decoder`), as a player that takes it for PCM plays loud noise |
+| GoPro CineForm 10-bit, PNG and uncompressed 10-bit 4:2:2 (v210) in MOV | WAV ripped from a DTS music CD (DTS inside what looks like CD audio; this one in whole 16-bit words, no IEC 61937 wrapper): it must be decoded as DTS (the clip's `audio_decoder`), as a player that takes it for PCM plays loud noise |
 | Game capture: MagicYUV AVI; DOSBox's ZMBV AVI (320x200, 70 fps, 256 colours); uncompressed RGB AVI | MP3 at 8 kHz (MPEG 2.5, voice recorders) |
 | JPEG 2000 in MXF (digital cinema, film archives); Flash webcam recording (FLV: Sorenson Spark and Nellymoser) | DVB radio recording (AAC in LATM, in MPEG-TS); E-AC-3 5.1 in MP4 |
+
+Still more of what disks hold (added 14 December 2026, later; video 1 s,
+sound 3 s, each made by an encoder inside FFmpeg itself, about 10 s of the
+run). Each was checked the way the ones above were: with the app's video
+decoding switched off every new video clip fails, with its sound decoding
+off every new clip with sound fails, and the four whose shape comes from
+narrow pixels fail when the player ignores them (`video-aspect-method=ignore`;
+the MKV whose shape is in Matroska's display size alone also fails when the
+player reads the shape from the picture stream only):
+
+| Video | Audio-only |
+|---|---|
+| Avid DNxHD 36 in MOV (editing exports); Sony XDCAM HD422 (MPEG-2 4:2:2, 50 Mbit/s) in MXF | WAV ripped from a DTS music CD packed 14 bits to a word, as most DTS CDs are (written here from FFmpeg's DTS: `dts_14bit_wav`): it must be decoded as DTS too |
+| MiniDV tape captured to AVI (NTSC, 4:1:1, 4:3); Panasonic DVCPRO HD in MOV (1280x1080 shown 1920x1080) | G.726 ADPCM WAV (telephone systems, voice recorders) |
+| MPEG-4 Part 2 in MP4 (2000s phones and cameras); HandBrake MP4 with AC-3 5.1 passed through | IMA4 ADPCM in AIFF-C (Mac sounds) and in CAF (iPhone game sounds) |
+| SD TV recording: H.264 720x576 in MPEG-TS, its 16:9 shape in the stream alone; MKV whose 16:9 shape is in Matroska's display size alone (mkvmerge's `--aspect-ratio`) | AIFF 24-bit 96 kHz (studio masters) |
+| German DVB-T2 HD recording: HEVC with E-AC-3 in MPEG-TS | MP3 with variable bit rate and its Xing header (most MP3 rips; `audio_mp3` is constant) |
+| 1990s Mac QuickTime: Apple Video (rpza) and Apple Graphics (smc); Windows 95 Microsoft RLE AVI | |
 
 Newest formats (what cameras, phones and streaming use today; 1 s each,
 about 15 s of the run):
@@ -296,7 +314,7 @@ about 15 s of the run):
 | HEVC 4:2:2 10-bit (camera MOV), XAVC-style H.264 4:2:2 10-bit intra in MXF, fragmented MP4 and MOV, H.264/Opus in MP4 | |
 
 Every other file type the app offers (`offered_clips.py`, made only with
-`--offered`, as the Linux CI check does; 1–3 s each, 80 files, about 40 s of
+`--offered`, as the Linux CI check does; 1–3 s each, 82 files, about 40 s of
 the run): the Open dialog and folder reading take every type in
 `mediaExtensions()` (src/playlist/MediaFiles.cpp), about 127, and the list
 above samples only some of them. So a type the app offers but no engine
@@ -316,10 +334,11 @@ fails if an offered type has no sample and isn't named in `NO_SAMPLE` there.
 | Security cameras and dashcams: Dahua DVR export (.dav: H.264 and A-law, written byte by byte), raw H.264 and HEVC as .264 and .265 | AMR-WB (.awb, Android's wideband voice recordings; ready-made, as no FFmpeg here encodes it) |
 | HDTV recorders' and capture cards' .tp (MPEG-TS), broadcast servers' GXF (.gxf) | Broadcast Wave (.bwf, with its bext chunk) |
 | Nullsoft video (.nsv, Winamp: written byte by byte, VP8 and MP3; real files hold VP3 or VP6, which FFmpeg can't make) | Game music: CRI ADX (.adx), Nintendo AST (.ast) |
-| Old phone video: 3GP with H.263 and AMR narrowband (sox) | |
+| Old phone video: 3GP with H.263 and AMR narrowband (sox) | Shorten (.shn, live-concert trading's lossless format: written bit by bit, as no encoder for it ships; FFmpeg decodes it back to exactly the samples written) |
+| | GSM 06.10 in WAV (voicemail, Windows Sound Recorder; libgsm) |
 
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
-(.ape), Bink (.bik), Shorten (.shn), TAK (.tak).
+(.ape), Bink (.bik), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check doesn't play them.
