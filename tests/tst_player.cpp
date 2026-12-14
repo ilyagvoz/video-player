@@ -784,13 +784,15 @@ private slots:
     // the rest is written, before mpv has read to where it stopped, it
     // plays to its end, which is no early one: nothing is said, and its
     // length is all of it. One whose writing stops part-way again is still
-    // cut short, and told. (Side by side: at the end of a file that grew,
-    // mpv waits a few seconds for more.)
+    // cut short, and told. A song whose header states no size isn't counted
+    // again: its end alone says it was whole. (Side by side: at the end of
+    // a file that grew, mpv waits a few seconds for more.)
     void grownWhilePlayingIsNotCutShort()
     {
         struct Case {
             const char *file;
             bool whole;   // written to its end, or to 70 % only
+            bool statesSize;   // its Info header's byte count left in
             double stated;
             QString path;
             QByteArray all;
@@ -798,9 +800,10 @@ private slots:
             std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
             double furthest = 0;
         };
-        Case cases[] = {{"song_6s_320k.mp3", true, 6.06, {}, {}, {}, {}, {}, {}},
-                        {"clip_6s.avi", true, 6.1, {}, {}, {}, {}, {}, {}},
-                        {"song_6s_320k.mp3", false, 6.06, {}, {}, {}, {}, {}, {}}};
+        Case cases[] = {{"song_6s_320k.mp3", true, true, 6.06, {}, {}, {}, {}, {}, {}},
+                        {"clip_6s.avi", true, true, 6.1, {}, {}, {}, {}, {}, {}},
+                        {"song_6s_320k.mp3", false, true, 6.06, {}, {}, {}, {}, {}, {}},
+                        {"song_6s_320k.mp3", true, false, 6.06, {}, {}, {}, {}, {}, {}}};
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto cutAt = [](const Case &c) { return c.all.size() / 2; };
@@ -808,6 +811,14 @@ private slots:
             QFile in(media(c.file));
             QVERIFY(in.open(QIODevice::ReadOnly));
             c.all = in.readAll();
+            if (!c.statesSize) {
+                // Its first frame's Info header: flags 0x0F (frames, bytes,
+                // seek table, quality); the bytes' flag taken out.
+                const qsizetype info = c.all.indexOf("Info");
+                QVERIFY(info > 0 && info < 100);
+                QCOMPARE(quint8(c.all[info + 7]), quint8(0x0F));
+                c.all[info + 7] = char(0x0D);
+            }
             c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
             QFile out(c.path);
             QVERIFY(out.open(QIODevice::WriteOnly));
@@ -840,10 +851,10 @@ private slots:
             QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Append));
             QCOMPARE(out.write(c.all.mid(cutAt(c), to - cutAt(c))), to - cutAt(c));
         }
-        // Whole: counted again, its length is all of it. Else the bar's end
-        // grows only as playback passes it.
+        // Whole, and of a size it states: counted again, its length is all
+        // of it. Else the bar's end grows only as playback passes it.
         for (Case &c : cases) {
-            if (c.whole)
+            if (c.whole && c.statesSize)
                 QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - c.stated) < 0.15,
                                           qPrintable(QString::number(c.player->duration())), kTimeoutMs);
         }
@@ -859,7 +870,7 @@ private slots:
                 QVERIFY2(c.furthest > c.stated - 0.5, qPrintable(QString::number(c.furthest)));
             else
                 QVERIFY2(c.furthest < c.stated - 0.5, qPrintable(QString::number(c.furthest)));
-            QVERIFY2(c.incomplete->count() == (c.whole ? 0 : 1), c.file);
+            QVERIFY2(c.incomplete->count() == (c.whole ? 0 : 1), qPrintable(c.path));
         }
     }
 
