@@ -34,6 +34,7 @@
 #include "ui/WindowSizer.h"
 
 #include <QApplication>
+#include <QCursor>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -56,6 +57,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -69,8 +71,13 @@
 
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
+#include <signal.h>
+#include <link.h>
+#include <poll.h>
 #include <sched.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -126,7 +133,14 @@ bool loadedFirst(QSignalSpy &loaded, const QString &path, int ms = 10000)
 /// threads, which on a busy machine wait for a CPU themselves.
 ///
 /// longestOwnWork() tells how much of longest() the thread ran on a CPU: a
-/// failure says whether the window worked or waited.
+/// failure says whether the window worked or waited. longestBlockedSaid()
+/// says what it waited on: the system call it sat in (a lock, a socket, a
+/// sync to disk: Call), and whose code made it wait, found by a scan of
+/// its stack (libxcb for the X server's answers, libmpv, the graphics
+/// driver, the app's own code). Locally, beside the whole suite, the
+/// big-folder cases' waits were the X server's answers, while the X server
+/// itself waited for a CPU; the slow-drive cases' were the app's designed
+/// 0.1 s wait for the drive.
 ///
 /// With leaveOutComposing(), the time the window spends putting its
 /// picture together with the tests' software OpenGL is left out too, like
@@ -274,6 +288,36 @@ public:
     /// as the kernel tells (Linux; else "", like any part it can't tell):
     /// for a failure to say. Nothing here is left out of longest().
     QString longestBlockedSaid() const { return m_longestBlocked.said(); }
+    /// What the window's thread waited in, when blocked: the system call it
+    /// sat in, as /proc/<tid>/syscall tells (Linux), by kind.
+    enum class Call {
+        Lock,       // futex: a lock or another thread of the app's (mpv, a helper)
+        Socket,     // poll or read on a socket: the X server's answers
+        Wakeup,     // poll or read on a pipe or an event of the app's own
+        Sync,       // fsync, fdatasync and the like: the disk writing what is pending
+        File,       // open, stat, read of a file: the disk or a drive
+        Sleep,      // nanosleep
+        Fault,      // blocked outside a call: a page read in for it (a major fault)
+        Other,      // any other call
+    };
+    static constexpr int kCalls = int(Call::Other) + 1;
+    /// How long the window's thread was blocked in `call` in the longest
+    /// stall, in ms, or -1 where that can't be told (not Linux).
+    qint64 longestBlockedIn(Call call) const { return m_longestBlocked.inCallMs[std::size_t(call)]; }
+    /// How long it was blocked for the library whose file name starts with
+    /// `library` (as "libxcb"), in the longest stall, in ms, or -1.
+    qint64 longestBlockedFor(const QByteArray &library) const
+    {
+        const Blocked &b = m_longestBlocked;
+        if (!b.modules || b.fromMs.size() != qsizetype(b.modules->size()) + 1)
+            return -1;
+        qint64 ms = 0;
+        for (std::size_t i = 0; i < b.modules->size(); ++i) {
+            if ((*b.modules)[i].startsWith(library))
+                ms += b.fromMs[qsizetype(i)];
+        }
+        return ms;
+    }
     /// The window's thread's longest single wait, in ms, or -1 where it
     /// can't be watched (not Linux). Read it after stop().
     qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
@@ -363,6 +407,223 @@ private:
         buf[n] = '\0';
         return std::sscanf(buf, "%lld", &seen.onCpuNs) == 1;
     }
+
+    /// What an open file descriptor of this process is: a socket, a pipe
+    /// or event of the app's own, or a file.
+    static Call fdKind(long long fd)
+    {
+        if (fd < 0)
+            return Call::Other;
+        char path[64];
+        char target[64];
+        std::snprintf(path, sizeof path, "/proc/self/fd/%lld", fd);
+        const ssize_t n = ::readlink(path, target, sizeof target - 1);
+        if (n <= 0)
+            return Call::Other;
+        target[n] = '\0';
+        if (std::strncmp(target, "socket:", 7) == 0)
+            return Call::Socket;
+        if (std::strncmp(target, "pipe:", 5) == 0 || std::strncmp(target, "anon_inode:", 11) == 0)
+            return Call::Wakeup;
+        return Call::File;
+    }
+
+    /// The call a blocked thread sits in (its /proc/<tid>/syscall), by
+    /// kind; `number` is the call's number, or -1 outside a call. A poll on
+    /// several descriptors counts as on a socket if any of them is one: the
+    /// window's thread polls the X server's socket with its own wakeup.
+    static Call callKind(int syscallFd, long long &number, quintptr &sp)
+    {
+        number = -1;
+        sp = 0;
+        char buf[256];
+        const ssize_t n = ::pread(syscallFd, buf, sizeof buf - 1, 0);
+        if (n <= 0)
+            return Call::Other;
+        buf[n] = '\0';
+        if (std::strncmp(buf, "running", 7) == 0)
+            return Call::Other;
+        unsigned long long a[6] = {};
+        unsigned long long stack = 0;
+        const int got = std::sscanf(buf, "%lld %llx %llx %llx %llx %llx %llx %llx", &number, &a[0], &a[1], &a[2],
+                                    &a[3], &a[4], &a[5], &stack);
+        if (got < 1)
+            return Call::Other;
+        if (number < 0) {
+            if (got >= 2)
+                sp = quintptr(a[0]);   // "-1 sp pc"
+            return Call::Fault;
+        }
+        if (got == 8)
+            sp = quintptr(stack);
+        switch (number) {
+        case SYS_futex:
+#ifdef SYS_futex_waitv
+        case SYS_futex_waitv:
+#endif
+            return Call::Lock;
+        case SYS_fsync:
+        case SYS_fdatasync:
+        case SYS_sync:
+        case SYS_syncfs:
+        case SYS_sync_file_range:
+        case SYS_msync:
+            return Call::Sync;
+        case SYS_nanosleep:
+        case SYS_clock_nanosleep:
+            return Call::Sleep;
+        case SYS_read:
+        case SYS_pread64:
+        case SYS_readv:
+        case SYS_write:
+        case SYS_writev:
+        case SYS_recvfrom:
+        case SYS_recvmsg:
+        case SYS_sendto:
+        case SYS_sendmsg:
+            return fdKind((long long)a[0]);
+        case SYS_openat:
+        case SYS_newfstatat:
+        case SYS_statx:
+        case SYS_getdents64:
+        case SYS_fstat:
+        case SYS_readlinkat:
+        case SYS_faccessat:
+#ifdef SYS_open
+        case SYS_open:
+        case SYS_stat:
+        case SYS_lstat:
+        case SYS_access:
+        case SYS_readlink:
+#endif
+            return Call::File;
+#ifdef SYS_poll
+        case SYS_poll:
+#endif
+        case SYS_ppoll: {
+            // The descriptors, read from this process's own memory: the
+            // call's array stays put while the thread sits in it, and if
+            // it has just returned, the read fails or finds others.
+            pollfd fds[16];
+            const std::size_t count = std::min<std::size_t>(a[1], std::size(fds));
+            iovec local{fds, count * sizeof(pollfd)};
+            iovec remote{reinterpret_cast<void *>(a[0]), count * sizeof(pollfd)};
+            if (count == 0 || ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) != ssize_t(local.iov_len))
+                return Call::Wakeup;
+            Call kind = Call::Wakeup;
+            for (std::size_t i = 0; i < count; ++i) {
+                const Call k = fdKind(fds[i].fd);
+                if (k == Call::Socket)
+                    return Call::Socket;
+                if (k == Call::File)
+                    kind = Call::File;
+            }
+            return kind;
+        }
+        default:
+            return Call::Other;
+        }
+    }
+
+    /// The code of the libraries loaded now (and the test program), by
+    /// address: who the window's thread was waiting for is the first
+    /// library on its stack, above its call, that isn't the C or C++
+    /// library's own (a lock's or a condition's code): libxcb waiting for
+    /// the X server's answer, libmpv for mpv, the graphics driver, Qt.
+    struct CodeRange
+    {
+        quintptr lo = 0;
+        quintptr hi = 0;
+        int module = -1;
+    };
+    void findCode()
+    {
+        m_code.clear();
+        m_modules.clear();
+        dl_iterate_phdr([](dl_phdr_info *info, size_t, void *data) {
+            auto *self = static_cast<StallMeter *>(data);
+            QByteArray name = info->dlpi_name && *info->dlpi_name ? QByteArray(info->dlpi_name)
+                                                                  : QCoreApplication::applicationFilePath().toLocal8Bit();
+            name = name.mid(name.lastIndexOf('/') + 1);
+            if (!info->dlpi_name || !*info->dlpi_name)
+                name += " (the app's code and the test's)";
+            const bool passOver = name.startsWith("libc.so") || name.startsWith("ld-linux")
+                                  || name.startsWith("libstdc++") || name.startsWith("libgcc_s")
+                                  || name.startsWith("libpthread") || name.startsWith("linux-vdso");
+            const int module = passOver ? -1 : int(self->m_modules.size());
+            if (!passOver)
+                self->m_modules.push_back(name);
+            for (int i = 0; i < info->dlpi_phnum; ++i) {
+                const ElfW(Phdr) &ph = info->dlpi_phdr[i];
+                if (ph.p_type == PT_LOAD && (ph.p_flags & PF_X))
+                    self->m_code.push_back({quintptr(info->dlpi_addr + ph.p_vaddr),
+                                            quintptr(info->dlpi_addr + ph.p_vaddr + ph.p_memsz), module});
+            }
+            return 0;
+        }, this);
+        std::sort(m_code.begin(), m_code.end(), [](const CodeRange &a, const CodeRange &b) { return a.lo < b.lo; });
+        m_moduleNs.reset(new std::atomic<qint64>[m_modules.size() + 1]);
+        for (std::size_t i = 0; i <= m_modules.size(); ++i)
+            m_moduleNs[i] = 0;
+    }
+    /// The library whose code a word of the stack points into: its index,
+    /// -1 for one passed over (the C library's), -2 for none.
+    int codeAt(quintptr address) const
+    {
+        auto it = std::upper_bound(m_code.begin(), m_code.end(), address,
+                                   [](quintptr a, const CodeRange &r) { return a < r.lo; });
+        if (it == m_code.begin())
+            return -2;
+        --it;
+        return address < it->hi ? it->module : -2;
+    }
+    /// The first library, above `sp`, that the blocked thread's stack
+    /// returns into, past the C library's own: a scan of the stack's words
+    /// for addresses of code (no frame pointers needed), read from this
+    /// process's own memory, which stays put while the thread is blocked.
+    /// m_modules.size() where none is found.
+    int whoWaits(quintptr sp) const
+    {
+        const int none = int(m_modules.size());
+        if (sp == 0)
+            return none;
+        quintptr words[512];
+        iovec local{words, sizeof words};
+        iovec remote{reinterpret_cast<void *>(sp), sizeof words};
+        const ssize_t got = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+        for (ssize_t i = 0; i < got / ssize_t(sizeof(quintptr)); ++i) {
+            const int module = codeAt(words[i]);
+            if (module >= 0 && followsACall(words[i]))
+                return module;
+        }
+        return none;
+    }
+    /// Whether the code just before `address` is a call, as before a return
+    /// address (x86-64: a direct call, or an indirect one through a
+    /// register or memory, ModRM's reg field 2). A word of the stack that
+    /// only happens to point into some library's code, a function's
+    /// address kept in a variable or left over, mostly isn't one.
+    static bool followsACall(quintptr address)
+    {
+#if defined(__x86_64__)
+        unsigned char code[7];
+        iovec local{code, sizeof code};
+        iovec remote{reinterpret_cast<void *>(address - sizeof code), sizeof code};
+        if (::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) != ssize_t(sizeof code))
+            return false;
+        const auto at = [&](int back) { return code[sizeof code - back]; };
+        if (at(5) == 0xE8)
+            return true;   // call rel32
+        for (int back : {2, 3, 6, 7}) {
+            if (at(back) == 0xFF && ((at(back - 1) >> 3) & 7) == 2)
+                return true;   // call r/m64
+        }
+        return false;
+#else
+        Q_UNUSED(address);
+        return true;
+#endif
+    }
 #endif
 
     /// A thread of the test's own reads the window's thread's state every
@@ -375,23 +636,32 @@ private:
         stopWatching();
         m_longestWaitNs = 0;
         m_onDiskNs = 0;
+        for (std::atomic<qint64> &ns : m_inCallNs)
+            ns = 0;
+        m_otherCall = -1;
         m_watched = false;
+        m_callsWatched = false;
 #ifdef Q_OS_LINUX
         const long tid = ::syscall(SYS_gettid);
         const QByteArray dir = "/proc/self/task/" + QByteArray::number(qlonglong(tid));
         const int statFd = ::open((dir + "/stat").constData(), O_RDONLY | O_CLOEXEC);
         const int schedFd = ::open((dir + "/schedstat").constData(), O_RDONLY | O_CLOEXEC);
+        const int syscallFd = ::open((dir + "/syscall").constData(), O_RDONLY | O_CLOEXEC);
         Seen first;
         if (statFd < 0 || schedFd < 0 || !readSeen(statFd, schedFd, first)) {
             if (statFd >= 0)
                 ::close(statFd);
             if (schedFd >= 0)
                 ::close(schedFd);
+            if (syscallFd >= 0)
+                ::close(syscallFd);
             return;
         }
         m_watched = true;
         m_watching = true;
-        m_watcher = std::thread([this, statFd, schedFd] {
+        m_callsWatched = syscallFd >= 0;
+        findCode();
+        m_watcher = std::thread([this, statFd, schedFd, syscallFd] {
             QElapsedTimer clock;
             clock.start();
             Seen last;
@@ -403,8 +673,23 @@ private:
                 if (!readSeen(statFd, schedFd, now))
                     break;
                 const qint64 t = clock.nsecsElapsed();
-                if (now.onDisk)
+                // Time between two readings counts as a wait only if both
+                // saw the thread blocked and it didn't run in between: the
+                // same wait all along. A reading late (this thread waiting
+                // for a CPU) then shortens a wait, never lends a wait the
+                // time the window worked or sat in another call.
+                const bool sameWait = now.blocked && last.blocked && now.onCpuNs == last.onCpuNs;
+                if (sameWait && now.onDisk && last.onDisk)
                     m_onDiskNs += t - lastT;
+                if (sameWait && syscallFd >= 0) {
+                    long long number = -1;
+                    quintptr sp = 0;
+                    const Call kind = callKind(syscallFd, number, sp);
+                    m_inCallNs[std::size_t(kind)] += t - lastT;
+                    m_moduleNs[whoWaits(sp)] += t - lastT;
+                    if (kind == Call::Other && number >= 0)
+                        m_otherCall = number;
+                }
                 lastT = t;
                 if (now.blocked && waiting && now.onCpuNs == last.onCpuNs) {
                     m_longestWaitNs = std::max(m_longestWaitNs.load(), t - since);
@@ -417,6 +702,8 @@ private:
             }
             ::close(statFd);
             ::close(schedFd);
+            if (syscallFd >= 0)
+                ::close(syscallFd);
         });
 #endif
     }
@@ -464,11 +751,31 @@ private:
         qint64 onDiskMs = -1;
         qint64 majorFaults = -1;
         qint64 xServerCpuWaitMs = -1;
+        qint64 xServerCpuMs = -1;   // the X server's own work: its time on a CPU
+        std::array<qint64, kCalls> inCallMs = filled(-1);   // by Call
+        long long otherCall = -1;   // the last call of kind Other seen, its number
+        QList<qint64> fromMs;   // by library, as StallMeter::m_modules, and one more for "not found"
+        const std::vector<QByteArray> *modules = nullptr;
+        static std::array<qint64, kCalls> filled(qint64 v)
+        {
+            std::array<qint64, kCalls> a;
+            a.fill(v);
+            return a;
+        }
         Blocked since(const Blocked &before) const
         {
             const auto less = [](qint64 a, qint64 b) { return a >= 0 && b >= 0 ? a - b : -1; };
-            return {less(onDiskMs, before.onDiskMs), less(majorFaults, before.majorFaults),
-                    less(xServerCpuWaitMs, before.xServerCpuWaitMs)};
+            Blocked d{less(onDiskMs, before.onDiskMs), less(majorFaults, before.majorFaults),
+                      less(xServerCpuWaitMs, before.xServerCpuWaitMs), less(xServerCpuMs, before.xServerCpuMs)};
+            for (int i = 0; i < kCalls; ++i)
+                d.inCallMs[i] = less(inCallMs[i], before.inCallMs[i]);
+            d.otherCall = otherCall;
+            d.modules = modules;
+            if (fromMs.size() == before.fromMs.size()) {
+                for (qsizetype i = 0; i < fromMs.size(); ++i)
+                    d.fromMs << fromMs[i] - before.fromMs[i];
+            }
+            return d;
         }
         QString said() const
         {
@@ -477,17 +784,83 @@ private:
                 parts << QStringLiteral("%1 ms of it waiting for the disk").arg(onDiskMs);
             if (majorFaults >= 0)
                 parts << QStringLiteral("%1 pages read from the disk").arg(majorFaults);
-            if (xServerCpuWaitMs >= 0)
+            if (xServerCpuWaitMs >= 0 && xServerCpuMs >= 0)
+                parts << QStringLiteral("the X server ran %1 ms and waited %2 ms for a CPU meanwhile")
+                             .arg(xServerCpuMs).arg(xServerCpuWaitMs);
+            else if (xServerCpuWaitMs >= 0)
                 parts << QStringLiteral("the X server waited %1 ms for a CPU meanwhile").arg(xServerCpuWaitMs);
-            return parts.join(QStringLiteral(", "));
+            QString said = parts.join(QStringLiteral(", "));
+            // The calls it waited in, the longest first; none under 1 ms.
+            std::array<int, kCalls> order;
+            for (int i = 0; i < kCalls; ++i)
+                order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [this](int a, int b) { return inCallMs[a] > inCallMs[b]; });
+            QStringList calls;
+            for (int i : order) {
+                if (inCallMs[i] < 1)
+                    continue;
+                calls << QStringLiteral("%1 ms %2").arg(inCallMs[i]).arg(callSaid(Call(i), otherCall));
+            }
+            if (inCallMs[0] >= 0)
+                said += QStringLiteral("; waited in: %1")
+                            .arg(calls.isEmpty() ? QStringLiteral("nothing") : calls.join(QStringLiteral(", ")));
+            // Whose code waited, the three longest; none under 1 ms.
+            if (modules && fromMs.size() == qsizetype(modules->size()) + 1) {
+                QList<qsizetype> byTime;
+                for (qsizetype i = 0; i < fromMs.size(); ++i) {
+                    if (fromMs[i] >= 1)
+                        byTime << i;
+                }
+                std::stable_sort(byTime.begin(), byTime.end(), [this](qsizetype a, qsizetype b) { return fromMs[a] > fromMs[b]; });
+                QStringList from;
+                for (qsizetype i : byTime.mid(0, 3)) {
+                    from << QStringLiteral("%1 ms %2").arg(fromMs[i]).arg(
+                        i < qsizetype(modules->size()) ? QString::fromLocal8Bit((*modules)[i])
+                                                        : QStringLiteral("(no library found)"));
+                }
+                if (!from.isEmpty())
+                    said += QStringLiteral("; for: ") + from.join(QStringLiteral(", "));
+            }
+            return said;
         }
     };
+    static QString callSaid(Call call, long long otherCall)
+    {
+        switch (call) {
+        case Call::Lock:
+            return QStringLiteral("on a lock or another thread (futex)");
+        case Call::Socket:
+            return QStringLiteral("on a socket, the X server's answers (poll, read)");
+        case Call::Wakeup:
+            return QStringLiteral("on a pipe or event of the app's (poll, read)");
+        case Call::Sync:
+            return QStringLiteral("syncing files to disk (fsync)");
+        case Call::File:
+            return QStringLiteral("on files (open, stat, read)");
+        case Call::Sleep:
+            return QStringLiteral("asleep (nanosleep)");
+        case Call::Fault:
+            return QStringLiteral("outside a call (a page read in)");
+        case Call::Other:
+            break;
+        }
+        return otherCall >= 0 ? QStringLiteral("in other calls (the last, number %1)").arg(otherCall)
+                              : QStringLiteral("in other calls");
+    }
     Blocked blockedSoFar() const
     {
         Blocked b;
 #ifdef Q_OS_LINUX
         if (m_watched)
             b.onDiskMs = m_onDiskNs.load() / 1000000;
+        if (m_watched && m_callsWatched) {
+            for (int i = 0; i < kCalls; ++i)
+                b.inCallMs[i] = m_inCallNs[i].load() / 1000000;
+            b.otherCall = m_otherCall.load();
+            b.modules = &m_modules;
+            for (std::size_t i = 0; i <= m_modules.size(); ++i)
+                b.fromMs << m_moduleNs[i].load() / 1000000;
+        }
         if (std::FILE *f = std::fopen("/proc/thread-self/stat", "r")) {
             char buf[1024];
             const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
@@ -506,8 +879,10 @@ private:
             if (std::FILE *f = std::fopen(("/proc/" + xServer + "/schedstat").constData(), "r")) {
                 long long onCpu = 0;
                 long long waiting = -1;
-                if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) == 2 && waiting >= 0)
+                if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) == 2 && waiting >= 0) {
                     b.xServerCpuWaitMs = waiting / 1000000;
+                    b.xServerCpuMs = onCpu / 1000000;
+                }
                 std::fclose(f);
             }
         }
@@ -515,6 +890,14 @@ private:
         return b;
     }
     std::atomic<qint64> m_onDiskNs{0};
+    std::array<std::atomic<qint64>, kCalls> m_inCallNs{};   // by Call, while blocked
+    std::atomic<long long> m_otherCall{-1};
+    bool m_callsWatched = false;
+#ifdef Q_OS_LINUX
+    std::vector<CodeRange> m_code;   // set before the watching thread starts
+#endif
+    std::vector<QByteArray> m_modules;
+    std::unique_ptr<std::atomic<qint64>[]> m_moduleNs;   // by m_modules, and one more for "not found"
     Blocked m_lastBlocked;
     Blocked m_longestBlocked;
 };
@@ -672,6 +1055,7 @@ constexpr int kNotMediaLookMs = 50;
             QSKIP("the stand-in for a slow network drive is for Linux"); \
     } while (false)
 #endif
+
 
 struct Times
 {
@@ -973,6 +1357,147 @@ private slots:
         QVERIFY2(firstFileOwn(t) >= kFirstFileMs,
                  qPrintable(QStringLiteral("a player whose own threads kept its reading thread waiting passed the "
                                            "bar: %1").arg(firstFileSaid(t))));
+#endif
+    }
+
+    void theStallReportNamesWhatTheWindowWaitedIn()
+    {
+        // A stall's report says which calls the window's thread sat in
+        // while it was blocked (StallMeter::Call), so a long one on CI
+        // names its wait: a lock (mpv, a helper thread), the X server's
+        // answers, a sync to disk. Here the window's thread waits 0.15 s
+        // in each kind of call that can be planted without a slow disk,
+        // and the report must put that time under the right kind.
+#ifndef Q_OS_LINUX
+        QSKIP("the calls a thread waits in are told on Linux only");
+#else
+        static constexpr int kPlantMs = 150;
+        // `go` is set once the meter watches, just before the plant: each
+        // helper starts its 0.15 s only then, so time the window's thread
+        // takes to get going on a busy machine doesn't eat into the wait.
+        std::atomic<bool> go{false};
+        const auto measureOne = [&go](const std::function<void()> &plant) {
+            auto meter = std::make_unique<StallMeter>();
+            go = false;
+            meter->start();
+            meter->tick();
+            go = true;
+            plant();
+            meter->tick();
+            meter->stop();
+            return meter;
+        };
+        const auto expect = [](const StallMeter &meter, StallMeter::Call call, const char *what) {
+            const QString said = meter.longestBlockedSaid();
+            QVERIFY2(meter.longestBlockedIn(call) >= kPlantMs * 2 / 3,
+                     qPrintable(QStringLiteral("%1: %2 ms of the stall told under it (%3)")
+                                    .arg(QLatin1String(what)).arg(meter.longestBlockedIn(call)).arg(said)));
+            for (int i = 0; i < StallMeter::kCalls; ++i) {
+                if (StallMeter::Call(i) != call)
+                    QVERIFY2(meter.longestBlockedIn(StallMeter::Call(i)) < kPlantMs / 3,
+                             qPrintable(QStringLiteral("%1: %2 ms told under another kind of call, %3 (%4)")
+                                            .arg(QLatin1String(what)).arg(meter.longestBlockedIn(StallMeter::Call(i)))
+                                            .arg(i).arg(said)));
+            }
+        };
+
+        // A lock another thread holds (futex).
+        {
+            std::mutex lock;
+            std::atomic<bool> held{false};
+            go = false;
+            std::thread holder([&] {
+                std::lock_guard<std::mutex> hold(lock);
+                held = true;
+                while (!go)
+                    std::this_thread::yield();
+                std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs));
+            });
+            while (!held)
+                std::this_thread::yield();
+            const auto meter = measureOne([&] { std::lock_guard<std::mutex> wait(lock); });
+            holder.join();
+            expect(*meter, StallMeter::Call::Lock, "waiting for a lock");
+            // Whose wait: the test program's own code (the app's is built
+            // into it), past the C library's lock.
+            const QByteArray program = QCoreApplication::applicationFilePath().section(QLatin1Char('/'), -1).toLocal8Bit();
+            QVERIFY2(meter->longestBlockedFor(program) >= kPlantMs * 2 / 3,
+                     qPrintable(QStringLiteral("a lock of the program's own: %1 ms told for %2 (%3)")
+                                    .arg(meter->longestBlockedFor(program)).arg(QString::fromLocal8Bit(program))
+                                    .arg(meter->longestBlockedSaid())));
+        }
+        // The X server slow to answer: stopped for a moment (the test's own
+        // display, tests/tools/with-xvfb.sh), while the window asks it where
+        // the pointer is. The window waits in libxcb for the answer: Qt's
+        // thread that reads the X server's socket hands it over, so the
+        // window's thread waits on a futex, not on the socket.
+        {
+            const int xServer = qEnvironmentVariableIntValue("VP_XVFB_PID");
+            if (xServer <= 0 || QGuiApplication::platformName() != QLatin1String("xcb")) {
+                qInfo("no X server of the test's own (VP_XVFB_PID): its part is left out");
+            } else {
+                QCursor::pos();   // anything Qt does the first time, before the X server stops
+                go = false;
+                std::atomic<bool> stopped{false};
+                std::thread waker([xServer, &go, &stopped] {
+                    while (!go)
+                        std::this_thread::yield();
+                    ::kill(pid_t(xServer), SIGSTOP);
+                    stopped = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs));
+                    ::kill(pid_t(xServer), SIGCONT);
+                });
+                const auto wake = qScopeGuard([&] {
+                    go = true;
+                    waker.join();
+                    ::kill(pid_t(xServer), SIGCONT);
+                });
+                const auto meter = measureOne([&stopped] {
+                    while (!stopped)
+                        std::this_thread::yield();
+                    QCursor::pos();
+                });
+                QVERIFY2(meter->longestBlockedFor("libxcb") >= kPlantMs * 2 / 3,
+                         qPrintable(QStringLiteral("the X server stopped: %1 ms told for libxcb (%2)")
+                                        .arg(meter->longestBlockedFor("libxcb")).arg(meter->longestBlockedSaid())));
+            }
+        }
+        // An answer on a socket that comes late (as from the X server).
+        {
+            int pair[2];
+            QCOMPARE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), 0);
+            const auto closeBoth = qScopeGuard([&] { ::close(pair[0]); ::close(pair[1]); });
+            const auto meter = measureOne([&] {
+                pollfd fds[1] = {{pair[0], POLLIN, 0}};
+                ::poll(fds, 1, kPlantMs);
+            });
+            expect(*meter, StallMeter::Call::Socket, "waiting on a socket");
+        }
+        // A pipe of the app's own, written late by another thread.
+        {
+            int pipeFds[2];
+            QCOMPARE(::pipe2(pipeFds, O_CLOEXEC), 0);
+            const auto closeBoth = qScopeGuard([&] { ::close(pipeFds[0]); ::close(pipeFds[1]); });
+            go = false;
+            std::thread writer([&] {
+                while (!go)
+                    std::this_thread::yield();
+                std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs));
+                const char c = 'x';
+                (void)::write(pipeFds[1], &c, 1);
+            });
+            const auto meter = measureOne([&] {
+                char c;
+                (void)::read(pipeFds[0], &c, 1);
+            });
+            writer.join();
+            expect(*meter, StallMeter::Call::Wakeup, "waiting on a pipe");
+        }
+        // A sleep.
+        {
+            const auto meter = measureOne([] { std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs)); });
+            expect(*meter, StallMeter::Call::Sleep, "asleep");
+        }
 #endif
     }
 
