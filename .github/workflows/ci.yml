@@ -243,6 +243,17 @@ jobs:
           fi
           exit "$rc"
 
+      # How close the big-folder and slow-drive cases came to their bars
+      # (the window's longest stop, what it was made of), passed or not:
+      # ctest keeps every test's output in LastTest.log. Under a second.
+      # Before the next step: any ctest run, its --show-only too, starts
+      # LastTest.log afresh, and this step then found nothing to show.
+      - name: Window stalls while folders are read (tst_big_folder)
+        if: always()
+        run: |
+          grep -ohE 'TestBigFolder::.*(slow drive|longest the window stopped answering).*' \
+            build/Testing/Temporary/LastTest.log | sed 's/^TestBigFolder:://' || true
+
       # A test of 5 s or more with no COST in tests/CMakeLists.txt: ctest
       # started it after every other, so the run waited for it (above).
       # Warns, never fails; under a second.
@@ -253,15 +264,6 @@ jobs:
           ctest --test-dir build --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
           python3 -I tests/tools/late_starts.py "$RUNNER_TEMP/tests.json" \
             build/Testing/Temporary/CTestCostData.txt || true
-
-      # How close the big-folder and slow-drive cases came to their bars
-      # (the window's longest stop, what it was made of), passed or not:
-      # ctest keeps every test's output in LastTest.log. Under a second.
-      - name: Window stalls while folders are read (tst_big_folder)
-        if: always()
-        run: |
-          grep -ohE 'TestBigFolder::.*(slow drive|longest the window stopped answering).*' \
-            build/Testing/Temporary/LastTest.log | sed 's/^TestBigFolder:://' || true
 
       # The compiler cache, whatever the tests did (above), once the build
       # ran: a build that failed part-way keeps what it compiled too. Not on

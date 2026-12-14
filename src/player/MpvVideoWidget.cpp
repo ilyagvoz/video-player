@@ -326,6 +326,18 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     Q_ASSERT(player && player->mode() == MpvPlayer::Mode::Render);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
+    // No cache on disk of the OpenGL programs Qt builds for this widget (the
+    // window's picture put together, the controls laid over a picture drawn
+    // directly). Qt would save each one it builds the first time on a
+    // computer (and after a new graphics driver), on the thread that built
+    // it, the window's, and sync the file to disk there: a sync waits until
+    // the disk has written everything else pending on it, a tenth of a
+    // second or more on a busy disk, while the window stops answering.
+    // Building them again on each start takes a moment (the graphics driver
+    // keeps its own cache, written on threads of its own). Qt reads this as
+    // it builds the first program of each window, after this.
+    QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
+
     // With the default (NoPartialUpdate) Qt 6.10 discards the old picture
     // before each paint with a GL call that fails (GL_INVALID_ENUM), and mpv's
     // gpu-next renderer logs that error as its own, once per frame. paintGL()
