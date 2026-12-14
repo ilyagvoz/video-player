@@ -1325,16 +1325,26 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     // seconds of it: it came back at the start, or minutes in, not hours.
     // The seek waits until mpv has read that far (checkReading()).
     const bool waitsForReading = !m_noReadingWait && seconds > m_duration && seekWaitsForReading(seconds);
+    bool afterWait = m_waitedSeekGoes;
     if (!waitsForReading && m_readingWait->isActive()) {
         // A seek that waited is replaced by this one, which goes now.
         m_readingWait->stop();
         m_seeking = false;
         m_seekPending = false;
+        afterWait = true;
     }
     double target = std::max(0.0, seconds);
     if (m_duration > 0 && !m_durationEstimated && !waitsForReading)
         target = std::min(target, m_duration);
-    const double from = seekBase();
+    // The way the seeks go (startSeek()) counts from the picture. While a
+    // seek waits (for mpv's reading, or a first picture, below), each new
+    // one counts from the waiting place, which mpv isn't at: the seek that
+    // goes once the wait ends, or takes its place, counts from where mpv
+    // is. A key held back through the wait made every keyframe seek after
+    // it "back" from 2:26:40 with the sound at the start, so none was made
+    // and the place shown dropped to 0:00 until the key was let go
+    // (tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack).
+    const double from = afterWait ? m_position : seekBase();
     // Any seek ends the hold, also a keyframe seek that startSeek() doesn't
     // make: the time is then mpv's reading, as after every keyframe seek
     // paused on sound, and finishSeek() lands exactly and holds again
@@ -1442,7 +1452,9 @@ void MpvPlayer::endFirstPictureWait(bool shown)
                 kFirstPictureWaitMaxMs);
     m_seekPending = false;
     m_seeking = false;
+    m_waitedSeekGoes = true;
     seekTo(m_pendingTarget, m_pendingExact);
+    m_waitedSeekGoes = false;
     if (!m_seeking)
         emit positionChanged(position());   // not made (the file can't be seeked in)
 }
@@ -2275,6 +2287,7 @@ void MpvPlayer::checkReading()
     m_readingWait->stop();
     m_seekPending = false;
     m_seeking = false;
+    m_waitedSeekGoes = true;
     if (reached) {
         qCDebug(lcSeek, "[%05lld] mpv has read to %.3f s%s in %lld ms: the waiting seek goes", seekLogClock(), readTo,
                 all ? ", the whole file," : "", m_readingWaitClock.elapsed());
@@ -2293,6 +2306,7 @@ void MpvPlayer::checkReading()
         seekTo(std::max(0.0, readTo - kReadPastSeek), m_pendingExact);
         m_noReadingWait = false;
     }
+    m_waitedSeekGoes = false;
     if (!m_seeking)
         emit positionChanged(position());   // not made
 }

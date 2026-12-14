@@ -632,6 +632,7 @@ private:
     QElapsedTimer m_readingGrewClock;   // since mpv's reading last grew, while a seek waits
     double m_readingLastEnd = 0.0;      // how far mpv had read then
     bool m_noReadingWait = false;       // the seek going now has waited its limit
+    bool m_waitedSeekGoes = false;      // the seek going now has waited (seekTo())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
     int m_lateRetries = 0;           // seeks again to this target after landing late

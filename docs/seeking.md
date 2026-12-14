@@ -91,6 +91,14 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   `longChainedOggSeekAsItLoadsWaitsForTheReading`). Only seeks past the
   length heard, in a file opened through the app's straight-through stream,
   look at mpv's reading. The sound plays on from where it is meanwhile.
+  Keys pressed during the wait count from the waiting place, but the way
+  the seeks go (**Never backwards**, above) counts from where mpv is once
+  the wait ends or a seek into what mpv has read takes its place: Left
+  held through the wait counted as going back past a picture at the start,
+  so no keyframe seek was made and the time showed 0:00 until the key was
+  let go. The same holds after a raw Motion JPEG file's wait for its first
+  picture (tst_player `aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack`,
+  `aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack`).
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the
