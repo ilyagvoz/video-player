@@ -101,3 +101,6 @@ set `VP_NO_SYSTEM_MEDIA_KEYS=1` (read in `src/main.cpp`): that run takes
 neither the system's media keys nor its panel, so a test run on the person's
 own computer leaves them with the app they listen with. Unset, as when
 anyone opens the app, nothing changes.
+`app_media_keys_switch` (Linux CI, `tests/tools/media_keys_switch.py`)
+proves both ways on the real app, on a session bus of its own: unset, the
+app takes its `org.mpris.MediaPlayer2` name; with the switch, it takes none.

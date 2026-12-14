@@ -646,6 +646,7 @@ private:
     double m_seekAfterReadOn = -1;   // where the seek running goes once it lands (< 0: nowhere)
     bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
     bool m_dropWithNextSeek = false; // readOnFromHere(): the next seek goes with a drop
+    bool m_seekNotRunYet = false;    // one sent after a drop: taken, not run yet (MPV_EVENT_SEEK)
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
     quint64 m_seekSerial = 0;        // numbers each seek command sent
