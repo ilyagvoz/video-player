@@ -110,6 +110,8 @@ std::atomic<int> g_readDelayMs{0};
 std::atomic<int> g_fileLookDelayMs{0};
 // setPauseAfterDropForTests().
 std::atomic<int> g_pauseAfterDropMs{0};
+// mpvtesthooks::setReadingWaitLimit().
+std::atomic<int> g_readingWaitMaxMs{0};
 #endif
 
 // Lives as long as the program, on the window's thread (made by the first
@@ -176,6 +178,21 @@ constexpr double kReadOnAheadSeconds = 8;
 // and demuxer-cache-wait, as tst_player sets them); so well over three
 // times the slowest seen.
 constexpr int kFirstPictureWaitMaxMs = 5000;
+
+// A seek past what mpv has read of a file it reads straight through (a
+// chained Ogg recording, LocalStreams.h) waits until mpv has read this far
+// past its target, or the whole file (seekTo()), looked at this often. It
+// waits kReadingWaitMaxMs at most, from the first seek that waits: a disk
+// or network drive that stalls must not keep the seek held. Then it goes
+// as far as mpv has read (a second short of it). Measured from a seek as the file
+// loads to mpv having read that far, on 4 cores: 1.8-2.0 s for 2:13:20 in
+// a 2.5-hour recording, 3.2-3.4 s for 3:43:20 in a 4-hour one (about
+// 100 MB); a slow disk or network drive takes longer.
+constexpr double kReadPastSeek = 1.0;
+constexpr int kReadingLookMs = 50;
+constexpr int kReadingWaitMaxMs = 20000;
+// ... or until mpv has read nothing more for this long (checkReading()).
+constexpr qint64 kReadingStillMs = 2000;
 
 // An exact seek that shows a picture more than this after its target landed
 // on a later keyframe: the demuxer (MPEG-TS, MPEG-PS) can't find the one
@@ -479,6 +496,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_firstPictureWait->setInterval(kFirstPictureWaitMaxMs);
     connect(m_firstPictureWait, &QTimer::timeout, this, [this] { endFirstPictureWait(false); });
 
+    m_readingWait = new QTimer(this);
+    m_readingWait->setInterval(kReadingLookMs);
+    connect(m_readingWait, &QTimer::timeout, this, &MpvPlayer::checkReading);
+
     m_seekCheck = new QTimer(this);
     m_seekCheck->setInterval(kSeekCheckMs);
     connect(m_seekCheck, &QTimer::timeout, this, &MpvPlayer::checkSeekIgnored);
@@ -681,6 +702,11 @@ bool mpvtesthooks::pauseBackHeld(const MpvPlayer &player)
 {
     const auto it = g_testHolds.find(&player);
     return it != g_testHolds.end() && it->second.pauseBack;
+}
+
+void mpvtesthooks::setReadingWaitLimit(int ms)
+{
+    g_readingWaitMaxMs = std::max(0, ms);
 }
 
 void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
@@ -1302,8 +1328,21 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
         return;
     }
+    // Past what mpv has read of a file it reads straight through: mpv can't
+    // seek there yet ("Cannot seek in this stream"), and cut to the length
+    // read so far, the seek would land there. Undo of a cleared list goes
+    // back into such a recording the moment it loads, when mpv has read
+    // seconds of it: it came back at the start, or minutes in, not hours.
+    // The seek waits until mpv has read that far (checkReading()).
+    const bool waitsForReading = !m_noReadingWait && seconds > m_duration && seekWaitsForReading(seconds);
+    if (!waitsForReading && m_readingWait->isActive()) {
+        // A seek that waited is replaced by this one, which goes now.
+        m_readingWait->stop();
+        m_seeking = false;
+        m_seekPending = false;
+    }
     double target = std::max(0.0, seconds);
-    if (m_duration > 0 && !m_durationEstimated)
+    if (m_duration > 0 && !m_durationEstimated && !waitsForReading)
         target = std::min(target, m_duration);
     const double from = seekBase();
     // Any seek ends the hold, also a keyframe seek that startSeek() doesn't
@@ -1347,6 +1386,39 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         if (!m_firstPictureWait->isActive())
             m_firstPictureWait->start();
         qCDebug(lcSeek, "[%05lld] waits for the file's first picture", seekLogClock());
+        emit positionChanged(position());
+        return;
+    }
+
+    // Waiting for mpv's reading, the same way: nothing is sent meanwhile.
+    // The place shown is the target; the sound plays on from where it is
+    // until the seek goes.
+    if (waitsForReading) {
+        // A keyframe seek still running ends here: its restart is no
+        // longer this seek's (m_seekTaken), and its watchdog would send
+        // this one before mpv has read that far.
+        m_seekWatchdog->stop();
+        m_seekCheck->stop();
+        m_seeking = true;
+        m_seekExact = exact;
+        m_seekPending = true;
+        m_pendingTarget = target;
+        m_pendingExact = exact;
+        ++m_seekSerial;
+        m_seekTaken = false;
+        // A seek into a growing file still under way (sendSeek()) is
+        // replaced too: no seek follows its read-on, and it no longer
+        // waits for mpv to run it.
+        m_seekAfterReadOn = -1;
+        m_seekNotRunYet = false;
+        if (!m_readingWait->isActive()) {
+            m_readingWaitClock.start();
+            m_readingGrewClock.start();
+            m_readingLastEnd = m_duration;
+            m_readingWait->start();
+        }
+        qCDebug(lcSeek, "[%05lld] waits for mpv to read that far (it has read to %.3f s)", seekLogClock(),
+                m_duration);
         emit positionChanged(position());
         return;
     }
@@ -2237,8 +2309,9 @@ void MpvPlayer::readLengthNow()
     // than one in the same pause, so right after a look that saw the cache
     // hold the whole file it could still be the last turn's, short of the
     // end (1 seek in 40 with the Windows and Mac builds' mpv). Before the
-    // end, a seek goes no further than the length heard, as before: mpv
-    // can't yet seek past what it has read. A plain read, made only for a
+    // end, mpv can't yet seek past what it has read: a seek goes no further
+    // than the length heard, or in a file read straight through, waits for
+    // the reading (seekWaitsForReading()). A plain read, made only for a
     // seek past the length: it waits for mpv's turn to end, as endSeek()'s
     // look at the picture does.
     const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
@@ -2252,6 +2325,94 @@ void MpvPlayer::readLengthNow()
     // way: the file is no shorter than this (applyDuration()).
     m_lengthReadNow = seconds;
     applyDuration(seconds);
+}
+
+bool MpvPlayer::seekWaitsForReading(double seconds)
+{
+    // As readLengthNow(): mpv's own length, of the file asked for, loaded.
+    if (!m_mpv || m_durationOverride >= 0 || m_durationEstimated || !m_fileWasLoaded || m_starting
+        || !readsStraightThrough())
+        return false;
+    const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+    const double readTo = cache.value(QStringLiteral("cache-end")).toDouble();
+    if (cache.value(QStringLiteral("eof")).toBool()) {
+        readLengthNow();   // all of it read: the length is all of it
+        return false;
+    }
+    // What mpv has read so far is there to seek to: the length, until it
+    // reads more (heard a moment late, as readLengthNow() says).
+    if (readTo > m_duration) {
+        m_lengthReadNow = readTo;
+        applyDuration(readTo);
+    }
+    return seconds + kReadPastSeek > readTo;
+}
+
+bool MpvPlayer::readsStraightThrough()
+{
+    // Only an Ogg sound file on this computer is read so (localstreams::
+    // routeFor()), told by its name alone: no other file's seek waits for
+    // the read below.
+    if (m_currentFile.contains(QLatin1String("://")) || !localstreams::isOggSoundFileName(m_currentFile))
+        return false;
+    // The name mpv opened it by, as asked when it loaded (checkLength());
+    // a seek as it loads comes before the answer.
+    if (m_readStraight < 0)
+        m_readStraight
+            = realaudio1::isLinearStreamUrl(getMpvProperty(QStringLiteral("stream-open-filename")).toString()) ? 1 : 0;
+    return m_readStraight > 0;
+}
+
+void MpvPlayer::checkReading()
+{
+    if (!m_seeking || !m_seekPending) {
+        m_readingWait->stop();
+        return;
+    }
+    const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+    const bool all = cache.value(QStringLiteral("eof")).toBool();
+    const double readTo = cache.value(QStringLiteral("cache-end")).toDouble();
+    int limitMs = kReadingWaitMaxMs;
+#ifdef VP_TEST_HOOKS
+    if (const int ms = g_readingWaitMaxMs.load())
+        limitMs = ms;
+#endif
+    const bool reached = all || m_pendingTarget + kReadPastSeek <= readTo;
+    // mpv reads no further once it holds all it may of the file
+    // (LocalStreams.h, kHoldAllBytes: about 4 hours of sound), or while a
+    // drive stalls: the seek goes as far as it has read once nothing more
+    // has come for kReadingStillMs. (Its cache says "idle" for a moment
+    // after a seek among what it holds, too: no sign.)
+    if (readTo > m_readingLastEnd) {
+        m_readingLastEnd = readTo;
+        m_readingGrewClock.start();
+    }
+    const bool readingOn = m_readingGrewClock.elapsed() < kReadingStillMs;
+    if (!reached && readingOn && m_readingWaitClock.elapsed() < limitMs)
+        return;
+    m_readingWait->stop();
+    m_seekPending = false;
+    m_seeking = false;
+    if (reached) {
+        qCDebug(lcSeek, "[%05lld] mpv has read to %.3f s%s in %lld ms: the waiting seek goes", seekLogClock(), readTo,
+                all ? ", the whole file," : "", m_readingWaitClock.elapsed());
+        seekTo(m_pendingTarget, m_pendingExact);
+    } else {
+        // As far as mpv has read now, not to the length heard last, which
+        // lags behind it (readLengthNow()); a second short of its end, as
+        // a seek that waited goes a second short of what mpv has read.
+        qCDebug(lcSeek, "[%05lld] mpv has read only to %.3f s in %lld ms%s: the waiting seek goes there",
+                seekLogClock(), readTo, m_readingWaitClock.elapsed(), readingOn ? "" : ", and reads no more");
+        if (readTo > m_duration && m_durationOverride < 0 && !m_durationEstimated) {
+            m_lengthReadNow = readTo;
+            applyDuration(readTo);
+        }
+        m_noReadingWait = true;
+        seekTo(std::max(0.0, readTo - kReadPastSeek), m_pendingExact);
+        m_noReadingWait = false;
+    }
+    if (!m_seeking)
+        emit positionChanged(position());   // not made
 }
 
 void MpvPlayer::setDurationOverride(double seconds)
@@ -2335,6 +2496,7 @@ void MpvPlayer::resetSeeking()
     m_seekWatchdog->stop();
     m_seekCheck->stop();
     m_firstPictureWait->stop();
+    m_readingWait->stop();
     m_seeking = false;
     m_seekPending = false;
     m_seekAfterReadOn = -1;
@@ -2569,6 +2731,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                          : QString();
             m_soundTimesFixed = ra144fix::isStreamUrl(openedAs);
             m_noSeekStream = realaudio1::isStreamUrl(openedAs);
+            m_readStraight = realaudio1::isLinearStreamUrl(openedAs) ? 1 : 0;
             updateSeeking();
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
@@ -2681,6 +2844,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_audioOnlyCodec.clear();
         m_soundTimesFixed = false;
         m_noSeekStream = false;
+        m_readStraight = -1;
         updateSeeking();
         if (m_demuxerOffset != 0.0) {
             m_demuxerOffset = 0.0;
@@ -2984,6 +3148,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 m_audioOnlyCodec.clear();
                 m_soundTimesFixed = false;
                 m_noSeekStream = false;
+                m_readStraight = -1;
                 updateSeeking();
             }
             emit idleChanged(v);

@@ -427,6 +427,18 @@ private:
     /// as a chained Ogg recording is, LocalStreams.h) a moment late, and
     /// the player hears it later still.
     void readLengthNow();
+    /// A seek to `seconds`, past the length the player knows, in a file
+    /// mpv reads straight through (readsStraightThrough()) and hasn't read
+    /// that far yet: true if it is to wait until mpv has (seekTo()). The
+    /// length is then how far mpv has read.
+    bool seekWaitsForReading(double seconds);
+    /// The file playing is read straight through, never seeked in by
+    /// FFmpeg (a chained Ogg recording, LocalStreams.h): mpv seeks only
+    /// among what it has read of it.
+    bool readsStraightThrough();
+    /// While a seek waits for mpv's reading: it goes once mpv has read to
+    /// its target, or the whole file, or after kReadingWaitMaxMs.
+    void checkReading();
     void countFramesIfNeeded(const QString &format);
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
@@ -639,6 +651,11 @@ private:
     QTimer *m_fallbackCheck = nullptr;  // checkDecoderAfterFallback()
     double m_fallbackAt = -1;           // the position as mpv left hardware decoding
     QTimer *m_firstPictureWait = nullptr;   // the limit on m_seekWaitsForFirstPicture
+    QTimer *m_readingWait = nullptr;    // checkReading(), while a seek waits for mpv's reading
+    QElapsedTimer m_readingWaitClock;   // since the first seek that waits for it
+    QElapsedTimer m_readingGrewClock;   // since mpv's reading last grew, while a seek waits
+    double m_readingLastEnd = 0.0;      // how far mpv had read then
+    bool m_noReadingWait = false;       // the seek going now has waited its limit
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
     int m_lateRetries = 0;           // seeks again to this target after landing late
@@ -668,6 +685,7 @@ private:
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
+    int m_readStraight = -1;         // readsStraightThrough(): 1 yes, 0 no, -1 not known yet
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;
