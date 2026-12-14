@@ -834,7 +834,13 @@ std::optional<double> cutMp4(FileBytes &bytes, const std::function<bool()> &goOn
 
 std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn)
 {
-    FileBytes bytes(path);
+    // Only the bytes looked at are read (a header is a few bytes), not a
+    // window of 64 KB after each: every MP4 and Matroska file gets this
+    // look as it opens, and on a share whose server stopped answering
+    // mid-film a read past what mpv has read would wait with it (tst_closing
+    // closeWhileTheShareIsSilent). A file found cut reads its frames' places
+    // a part at a time (cutMatroska(), boxBody()).
+    FileBytes bytes(path, 16);
     if (!bytes.open() || bytes.size() < 16)
         return std::nullopt;
     const uchar *head = bytes.at(0, 4);
