@@ -75,9 +75,22 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   tst_player `longChainedOggSeeksBackToItsStart`). mpv's own `duration`
   wasn't enough: mpv takes it from its reader only at the start of each of
   its turns, and answered a read with the last turn's in 1 seek of 40
-  with the Windows and Mac builds' mpv. Before the whole file is read, a
-  seek still stops at the length heard: mpv can't seek past what it has
-  read.
+  with the Windows and Mac builds' mpv.
+- **A seek past what mpv has read** of a file read straight through: mpv
+  can't seek there yet ("Cannot seek in this stream"), and cut to the
+  length read so far, the seek landed there. Undo of a cleared list goes
+  back into such a recording the moment it loads, when mpv has read
+  seconds of it, so it came back at the start or minutes in. Such a seek
+  now waits until mpv has read 1 s past its target, or the whole file,
+  looked at every 50 ms (about 2 s for 2:13:20 in a 2.5-hour recording,
+  3.5 s for 3:43:20 in a 4-hour one), the target shown meanwhile; a newer
+  seek replaces it, and a keyframe seek still running then no longer
+  sends it early. After 20 s at most (a drive that stalls) it goes as far
+  as mpv has read then, a second short of it (`MpvPlayer::seekWaitsForReading()`,
+  `checkReading()`; tst_player
+  `longChainedOggSeekAsItLoadsWaitsForTheReading`). Only seeks past the
+  length heard, in a file opened through the app's straight-through stream,
+  look at mpv's reading. The sound plays on from where it is meanwhile.
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the

@@ -101,4 +101,9 @@ bool isStreamUrl(const QString &url)
     return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
 }
 
+bool isLinearStreamUrl(const QString &url)
+{
+    return url.startsWith(QLatin1String(kLinearProtocol) + QLatin1String("://"));
+}
+
 } // namespace realaudio1
