@@ -4173,8 +4173,24 @@ private slots:
     // reads on only as playback nears what it has read (each read-on is a
     // seek to where it plays), not at each look at the file.
     // (Side by side: each waits for its own reads.)
+    //
+    // Under Wine it is left out, all of it, and says so (skipped): every
+    // case is held at its old end there, and only there. Wine's C runtime
+    // (9.0) answers every _read() of a file after one that read nothing
+    // with nothing again, until a seek, however much the file has grown
+    // since, and no seek of mpv's reaches the runtime once the file has
+    // grown. Microsoft's C runtime only does that after a Ctrl+Z in a file
+    // read as text: mpv reads it as binary, and reads on as on Linux and
+    // macOS. (Each case alone, under Wine 9.0: all five stop at their old
+    // end with Wine's runtime as it ships and as rebuilt from its source,
+    // and all five pass with that one line of it taken out; a trace of it
+    // shows mpv's reader meeting the old end, then only "already at EOF",
+    // with no seek between.)
     void grownAfterItsOldEndWasReadPlaysToItsEnd()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         struct Case {
             const char *file;
             double stated;
