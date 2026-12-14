@@ -117,7 +117,9 @@ QStringList localPaths(const QMimeData *mime)
 // Of what was opened or dropped, the files certainly not video or audio by
 // their names (a photo, a text file): the list leaves them out, and says so
 // (MainWindow::notMediaMessage()). Files of a folder are not counted: a
-// folder holds such files as a matter of course.
+// folder holds such files as a matter of course. By the names alone: a look
+// at the disk here would hold up the window on a slow network drive.
+// Dot-names (".DS_Store") are left out: a hidden folder is named so too.
 QStringList namedNotMedia(const QStringList &paths)
 {
     QStringList names;
@@ -125,9 +127,9 @@ QStringList namedNotMedia(const QStringList &paths)
         const QUrl url(raw);
         if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
             continue;   // a stream
-        const QFileInfo info(url.isLocalFile() ? url.toLocalFile() : raw);
-        if (media::isKnownNonMedia(info.fileName()) && !info.isDir())
-            names.append(info.fileName());
+        const QString name = QFileInfo(url.isLocalFile() ? url.toLocalFile() : raw).fileName();
+        if (!name.startsWith(QLatin1Char('.')) && media::isKnownNonMedia(name))
+            names.append(name);
     }
     return names;
 }
