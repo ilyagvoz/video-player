@@ -450,11 +450,20 @@ private:
     // --- scenarios ---------------------------------------------------------
 
     /// Single presses of `key`; each lands `step` seconds from where it was.
-    Result keyPresses(const QString &name, Qt::Key key, Qt::KeyboardModifiers mods, double step, double from, int tries)
+    Result keyPresses(const QString &name, Qt::Key key, Qt::KeyboardModifiers mods, double step, double from, int tries,
+                      bool paused = false)
     {
         Result r{QFileInfo(m_window->player()->currentFile()).fileName(), name};
         QList<double> times, errs;
         startAt(from);
+        if (paused) {
+            // Paused, the seek's picture is the only one that shows, and
+            // where it lands is exact (no playing on meanwhile).
+            m_window->player()->pause();
+            (void)QTest::qWaitFor([&] { return m_window->player()->isPaused(); }, 5000);
+            QTest::qWait(300);
+            m_watch->clear();
+        }
         for (int i = 0; i < tries; ++i) {
             const double before = m_watch->timePos();
             m_watch->clear();
@@ -721,8 +730,14 @@ private:
             report(keyPresses(QStringLiteral("Left (5 s)"), Qt::Key_Left, {}, -5, mid + 60, 5));
         if (want("Shift+Right (30 s)"))
             report(keyPresses(QStringLiteral("Shift+Right (30 s)"), Qt::Key_Right, Qt::ShiftModifier, 30, mid, 5));
+        if (want("Right paused (5 s)"))
+            report(keyPresses(QStringLiteral("Right paused (5 s)"), Qt::Key_Right, {}, 5, mid, 5, true));
+        if (want("Left paused (5 s)"))
+            report(keyPresses(QStringLiteral("Left paused (5 s)"), Qt::Key_Left, {}, -5, mid + 60, 5, true));
         if (want("Right held 3 s"))
             report(keyHeld(QStringLiteral("Right held 3 s"), Qt::Key_Right, 5, dur * 0.1, 3000));
+        if (want("Right held 3 s, paused"))
+            report(keyHeld(QStringLiteral("Right held 3 s, paused"), Qt::Key_Right, 5, dur * 0.1, 3000, true));
         if (want("Left held 3 s"))
             report(keyHeld(QStringLiteral("Left held 3 s"), Qt::Key_Left, -5, dur * 0.8, 3000));
         if (want("Right tapped 3/s"))

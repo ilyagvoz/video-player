@@ -412,6 +412,10 @@ private:
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
     void countFramesIfNeeded(const QString &format);
+    /// A Matroska or MP4 file cut short (an interrupted download): its
+    /// length is what is there (medialength::scanCutShort()), looked at in
+    /// the background.
+    void countCutShortLength();
     /// FFmpeg's codec of the sound playing, in mpv's `track-list`, if no
     /// track is a moving picture (a cover is none); else empty.
     static QString audioOnlyCodec(const QVariantList &tracks);
@@ -586,6 +590,9 @@ private:
     qint64 m_motionJpegQuickCountBytes = medialength::kMotionJpegQuickCountBytes;
     bool m_motionJpegCounted = true;
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
+    // A file cut short (countCutShortLength()): the length its header
+    // states, which its end is told against (fileIncomplete()); < 0: none.
+    double m_cutShortStated = -1;
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
     bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet
