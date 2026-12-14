@@ -4922,9 +4922,11 @@ private slots:
         QVERIFY(direct);
         QTRY_VERIFY(direct->isExposed());
         QCOMPARE(bool(direct->flags() & Qt::WindowTransparentForInput), !forwards);
-        QVERIFY(!video->hasOverlay());
-        QCOMPARE(video->cursor().shape(), Qt::BlankCursor);
-        QCOMPARE(direct->cursor().shape(), Qt::BlankCursor);
+        // The bar's going takes its copy off the picture soon after (a queued
+        // update), not at once.
+        QTRY_VERIFY(!video->hasOverlay());
+        QTRY_COMPARE(video->cursor().shape(), Qt::BlankCursor);
+        QTRY_COMPARE(direct->cursor().shape(), Qt::BlankCursor);
 
         // The pointer moves over the playing picture, as the system moves it.
         const MoveCount moves(direct);
