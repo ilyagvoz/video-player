@@ -686,8 +686,13 @@ void WindowSizer::fit()
 {
     // The window to go back to: as the person has it now, unless it still
     // has the size a Fit gave it (the next video, fitted too), whose own
-    // way back is the person's window from before.
-    if (canUndoFit()) {
+    // way back is the person's window from before. A press while the last
+    // one is still on its way (leaving maximised or full screen, or the
+    // look for bars) keeps the window noted then: the window has already
+    // left that state, and its size may be one on the way.
+    if (m_buttonFitOnItsWay) {
+        // as noted at the first press
+    } else if (canUndoFit()) {
         m_beforeButtonFit = m_undoFit;
     } else {
         m_beforeButtonFit.normal = m_window->normalGeometry();

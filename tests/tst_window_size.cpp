@@ -22,6 +22,7 @@
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "player/PictureTrim.h"
+#include "playlist/Playlist.h"
 #include "sizing/BlackBars.h"
 #include "sizing/WindowMemory.h"
 #include "ui/ControlBar.h"
@@ -3356,10 +3357,31 @@ private slots:
         m_window->undoLast();
         QTest::qWait(200);
         QCOMPARE(m_window->geometry(), theirs);
+
+        // Fitted, then the playlist cleared: the bar offers the list back.
+        // Undo Fit from the menu leaves that offer, and Ctrl+Z after it
+        // still brings the list back.
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 5, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        const int listed = m_window->playlist()->count();
+        QVERIFY(listed > 0);
+        m_window->clearPlaylist();
+        QTRY_VERIFY(m_window->playlist()->isEmpty());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
+        QTRY_VERIFY(menuUndo->isEnabled());
+        menuUndo->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), theirs, 5000);
+        QVERIFY(undo->isVisible());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
+        m_window->undoLast();
+        QTRY_COMPARE(m_window->playlist()->count(), listed);
     }
 
     // Ctrl+Z (Cmd+Z on a Mac) undoes a Fit, and a Fit from a maximised
-    // window goes back to maximised.
+    // window goes back to maximised, also when Fit was pressed again while
+    // the window was leaving maximised.
     void undoFitByKeyAndFromMaximised()
     {
         STEP(openWindow());
@@ -3385,8 +3407,14 @@ private slots:
         STEP(enterState(false));
         QVERIFY(m_window->isMaximized());
         const int before = fitted.count();
+        // Pressed twice, the second while the first waits for the window to
+        // leave maximised: Undo still goes back to maximised.
+        m_window->fitWindowToVideo();
+        QVERIFY(!sizer->canUndoFit());   // on its way
         m_window->fitWindowToVideo();
         VP_TRY_FITS(fitted, before + 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
+        QTest::qWait(WindowSizer::kVerifyDelayMs + 200);   // the check after a Fit from maximised
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
         QVERIFY(!m_window->isMaximized());
         QTRY_VERIFY(sizer->canUndoFit());

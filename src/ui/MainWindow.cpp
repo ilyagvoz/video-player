@@ -2182,8 +2182,12 @@ void MainWindow::clearPlaylist()
 
 void MainWindow::undoFit()
 {
-    m_fitUndoOffered = false;
-    m_controls->hideUndo();
+    // The bar's offer goes only if it is the Fit's: a cleared playlist's
+    // stays, with its own time and its undo.
+    if (m_fitUndoOffered) {
+        m_fitUndoOffered = false;
+        m_controls->hideUndo();
+    }
     m_sizer->undoFit();
     updateUndo();
 }
