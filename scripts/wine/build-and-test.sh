@@ -109,7 +109,7 @@ packages() {
                 qt6-base-dev qt6-base-dev-tools libgl1-mesa-dri ffmpeg dpkg-dev cmake ninja-build
                 python3 python3-pil curl ca-certificates fontconfig fonts-noto-color-emoji)
     if [ $DO_APT -eq 1 ]; then
-        dpkg --print-foreign-architectures | grep -qx i386 || $SUDO dpkg --add-architecture i386
+        grep -qx i386 <<<"$(dpkg --print-foreign-architectures)" || $SUDO dpkg --add-architecture i386
         # apt-get source needs the deb-src lines
         if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && ! grep -q '^Types:.*deb-src' /etc/apt/sources.list.d/ubuntu.sources; then
             $SUDO sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
@@ -123,7 +123,9 @@ packages() {
     /usr/bin/python3 -c 'import PIL' || { echo "missing: python3-pil"; exit 1; }
     # The emoji-named starts (check-wine.py, open phase) must run for real:
     # stop here, before the long build, if no colour emoji font is visible.
-    local colour; colour=$(fc-list :color=true family | head -1)
+    # sed reads the whole list: head would leave fc-list writing into a
+    # closed pipe, and pipefail would end the run here.
+    local colour; colour=$(fc-list :color=true family | sed -n 1p)
     [ -n "$colour" ] || { echo "missing: a colour emoji font (fonts-noto-color-emoji; run without --no-apt, or install it)"; exit 1; }
     echo "colour emoji font: $colour"
     # Ubuntu's Wine 9.0 crashes at start ("free(): invalid pointer" in
