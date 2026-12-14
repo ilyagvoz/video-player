@@ -117,6 +117,7 @@ tst_player lateSizeReportBeforeTheNextFileIsNotSettled 0.32
 tst_player sizeReplyAfterNextIsNotTheNextFilesSize 0.32
 tst_player exactSeekInTransportStreamLands 0.30
 tst_player realAudio1PlaysToItsEnd 0.28
+tst_player cutShortFileWithEditsIsLeftToMpv 0.28
 tst_player quickExactSeeksAreNotTakenForLate 0.27
 tst_player motionJpegEstimateAsksAcrossAStretchWithNoPictures 0.24
 tst_player seekRightAfterSwitchUsesTheNewLength 0.23

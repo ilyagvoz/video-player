@@ -150,7 +150,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   cut. Only then it finds the last whole frame: in Matroska, the last two
   clusters' blocks, found by looking back from the end (B-frames shown
   later can sit in the cluster before the last); in MP4, by the sample
-  tables, the first frame that ends past the cut. That time is the file's
+  tables, the first frame that ends past the cut, in each track: the film
+  lasts as long as its longest track, so a file that stores its video
+  whole before its sound (not beside it) keeps the video's length though
+  part of the sound is gone. Frames are timed as shown (B-frames' offsets)
+  and moved by the track's edit list; an edit list of more than one edit
+  (a track that starts late, after an empty edit) is left to mpv. That time is the file's
   length, so the bar spans what can be played and a click lands in the
   film. Milliseconds, in the background; a whole file reads a few headers.
   The end of such a file is still told as early ("ended early: the file is

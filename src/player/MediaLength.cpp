@@ -670,12 +670,26 @@ std::optional<std::vector<uchar>> boxBody(FileBytes &bytes, const Box &b)
     return std::vector<uchar>(data, data + n);
 }
 
-// How long the frames of one track that the file holds whole last: every
-// frame (sample) up to the first that ends past `fileSize`, in decode order,
-// as the sample tables say. Nothing if the tables can't be read; -1 if the
-// track has every frame.
-std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qint64 fileSize,
-                                          const std::function<bool()> &goOn)
+// Where one track's frames that the file holds whole end, in the film's
+// time. `whole`: every frame is there. `unknownEdits`: an edit list this
+// doesn't follow (more than one edit, an empty one, a changed speed): the
+// track's time can't be told from its frames, so the file is left to mpv.
+struct TrackEnd {
+    double seconds = 0;
+    bool whole = false;
+    bool unknownEdits = false;
+};
+
+// Every frame (sample) up to the first that ends past `fileSize`, in decode
+// order, as the sample tables say: the latest end of those frames when shown
+// (decode time, plus the composition offset of B-frames), moved by the
+// track's edit (an edit list of one edit that starts at media time `m`
+// shows the frame at media time `m` first, and lasts as long as the edit
+// says). `movieScale`: the movie's time scale (mvhd), in which edits last.
+// Nothing if the tables can't be read or the track is neither pictures nor
+// sound.
+std::optional<TrackEnd> trackEnd(FileBytes &bytes, const Box &trak, qint64 fileSize, quint32 movieScale,
+                                 const std::function<bool()> &goOn)
 {
     const auto mdia = childBox(bytes, trak.body, trak.end, fourcc("mdia"), fileSize);
     if (!mdia)
@@ -692,6 +706,36 @@ std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qin
     if (!ts || be32(ts) == 0)
         return std::nullopt;
     const double timescale = be32(ts);
+
+    // The edit list: none, or one edit at normal speed from a media time on.
+    qint64 editStart = 0;                                     // media ticks
+    double editSeconds = std::numeric_limits<double>::max();  // how long it lasts
+    if (const auto edts = childBox(bytes, trak.body, trak.end, fourcc("edts"), fileSize)) {
+        if (const auto elstBox = childBox(bytes, edts->body, edts->end, fourcc("elst"), fileSize)) {
+            const auto elst = boxBody(bytes, *elstBox);
+            if (!elst || elst->size() < 8)
+                return std::nullopt;
+            const bool wideEdit = (*elst)[0] == 1;
+            const quint32 edits = be32(elst->data() + 4);
+            if (edits > 1)
+                return TrackEnd{0, false, true};
+            if (edits == 1) {
+                const size_t entry = wideEdit ? 20 : 12;
+                if (elst->size() < 8 + entry)
+                    return std::nullopt;
+                const uchar *e = elst->data() + 8;
+                const quint64 lasts = wideEdit ? be64(e) : be32(e);
+                const qint64 from = wideEdit ? qint64(be64(e + 8)) : qint64(qint32(be32(e + 4)));
+                const quint32 rate = be32(e + (wideEdit ? 16 : 8));
+                if (from < 0 || rate != 0x00010000)
+                    return TrackEnd{0, false, true};
+                editStart = from;
+                if (lasts > 0 && movieScale > 0)
+                    editSeconds = double(lasts) / movieScale;
+            }
+        }
+    }
+
     const auto minf = childBox(bytes, mdia->body, mdia->end, fourcc("minf"), fileSize);
     const auto stbl = minf ? childBox(bytes, minf->body, minf->end, fourcc("stbl"), fileSize) : std::nullopt;
     if (!stbl)
@@ -713,6 +757,14 @@ std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qin
     if (!stts || !stsc || !stsz || !stco || stts->size() < 8 || stsc->size() < 8 || stsz->size() < 12
         || stco->size() < 8)
         return std::nullopt;
+    // Composition offsets (B-frames are shown later than decoded): optional.
+    const auto ctts = table("ctts");
+    quint32 offsetEntries = 0;
+    if (ctts && ctts->size() >= 8) {
+        offsetEntries = be32(ctts->data() + 4);
+        if (quint64(offsetEntries) * 8 > ctts->size() - 8)
+            return std::nullopt;
+    }
 
     // Each table: 4 bytes of version and flags, a count, the entries.
     const quint32 timeEntries = be32(stts->data() + 4);
@@ -747,9 +799,39 @@ std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qin
         return (i & 1) ? (f[i / 2] & 0x0F) : (f[i / 2] >> 4);
     };
 
+    // A run-length table (stts, ctts): `count` frames, each `value` ticks.
+    struct Runs {
+        const std::vector<uchar> *table = nullptr;
+        quint32 entries = 0;
+        quint32 entry = 0;
+        quint32 left = 0;
+        bool started = false;
+        qint64 next(bool isSigned)
+        {
+            if (!table || entries == 0)
+                return 0;
+            if (!started) {
+                started = true;
+                left = be32(table->data() + 8);
+            }
+            while (left == 0 && ++entry < entries)
+                left = be32(table->data() + 8 + 8 * size_t(entry));
+            if (left == 0)
+                return 0;
+            --left;
+            const quint32 value = be32(table->data() + 8 + 8 * size_t(entry) + 4);
+            return isSigned ? qint64(qint32(value)) : qint64(value);
+        }
+    };
+    Runs durations{&*stts, timeEntries};
+    Runs offsets{ctts ? &*ctts : nullptr, offsetEntries};
+
+    auto shown = [&](qint64 ticks) {
+        return std::clamp((double(ticks) - double(editStart)) / timescale, 0.0, editSeconds);
+    };
     quint32 sample = 0;
-    quint32 timeEntry = 0, leftInEntry = timeEntries ? be32(stts->data() + 8) : 0;
-    double ticks = 0;
+    qint64 decodedAt = 0;
+    std::optional<qint64> latestEnd;
     quint32 run = 0;
     for (quint32 chunk = 1; chunk <= chunks && sample < samples; ++chunk) {
         while (run + 1 < chunkRuns && be32(stsc->data() + 8 + 12 * size_t(run + 1)) <= chunk)
@@ -759,15 +841,12 @@ std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qin
                               : be32(stco->data() + 8 + 4 * size_t(chunk - 1));
         for (quint32 i = 0; i < perChunk && sample < samples; ++i, ++sample) {
             offset += sampleSize(sample);
-            if (offset > quint64(fileSize))
-                return ticks / timescale;   // this frame isn't whole: the track is played up to it
-            // Its time: the decode times' table, a run of equal steps at a time.
-            while (leftInEntry == 0 && ++timeEntry < timeEntries)
-                leftInEntry = be32(stts->data() + 8 + 8 * size_t(timeEntry));
-            if (leftInEntry > 0) {
-                ticks += be32(stts->data() + 8 + 8 * size_t(timeEntry) + 4);
-                --leftInEntry;
-            }
+            if (offset > quint64(fileSize))   // this frame isn't whole: the track is played up to it
+                return TrackEnd{latestEnd ? shown(*latestEnd) : 0.0, false, false};
+            const qint64 lasts = durations.next(false);
+            const qint64 end = decodedAt + offsets.next(true) + lasts;
+            latestEnd = std::max(latestEnd.value_or(end), end);
+            decodedAt += lasts;
             if ((sample & 0xFFFF) == 0xFFFF) {
                 if (goOn && !goOn())
                     return std::nullopt;
@@ -775,7 +854,7 @@ std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qin
             }
         }
     }
-    return -1.0;   // every frame is there
+    return TrackEnd{latestEnd ? shown(*latestEnd) : 0.0, true, false};   // every frame is there
 }
 
 std::optional<double> cutMp4(FileBytes &bytes, const std::function<bool()> &goOn)
@@ -812,21 +891,35 @@ std::optional<double> cutMp4(FileBytes &bytes, const std::function<bool()> &goOn
     // Fragments (`mvex`): the frames are described beside them, not here.
     if (childBox(bytes, moov->body, moov->end, fourcc("mvex"), size))
         return std::nullopt;
+    // The movie's time scale, in which edits last.
+    quint32 movieScale = 0;
+    if (const auto mvhd = childBox(bytes, moov->body, moov->end, fourcc("mvhd"), size)) {
+        const uchar *v = bytes.at(mvhd->body, 1);
+        const uchar *ts = v ? bytes.at(mvhd->body + (*v == 1 ? 20 : 12), 4) : nullptr;
+        movieScale = ts ? be32(ts) : 0;
+    }
+    // The film lasts as long as its longest track: one with every frame
+    // there (stored before the others, not beside them) counts whole.
     std::optional<double> seconds;
+    bool frameMissing = false;
     for (qint64 p = moov->body; p + 8 <= moov->end;) {
         const auto b = boxAt(bytes, p, size);
         if (!b || b->end > moov->end)
             break;
         if (b->type == fourcc("trak")) {
-            if (const auto s = wholeSecondsOfTrack(bytes, *b, size, goOn); s && *s >= 0)
-                seconds = std::max(seconds.value_or(*s), *s);
+            if (const auto t = trackEnd(bytes, *b, size, movieScale, goOn)) {
+                if (t->unknownEdits)
+                    return std::nullopt;
+                frameMissing = frameMissing || !t->whole;
+                seconds = std::max(seconds.value_or(t->seconds), t->seconds);
+            }
             if (goOn && !goOn())
                 return std::nullopt;
         }
         p = b->end;
     }
-    if (bytes.cutNow())
-        return std::nullopt;
+    if (!frameMissing || bytes.cutNow())
+        return std::nullopt;   // what is cut off holds no frame of a track that plays
     return seconds;
 }
 

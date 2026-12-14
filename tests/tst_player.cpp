@@ -3449,6 +3449,11 @@ private slots:
         QTest::newRow("mp4, a quarter") << "clip_30s_sound.mp4" << 0.25 << 5.4;
         QTest::newRow("mp4, half") << "clip_30s_sound.mp4" << 0.5 << 13.8;
         QTest::newRow("mp4, 90 %") << "clip_30s_sound.mp4" << 0.9 << 26.7;
+        // The video stored whole before the sound (not beside it): cut at
+        // three quarters, all of the video is there, and part of the sound.
+        // The film lasts as long as the video, not as the sound that is left.
+        QTest::newRow("mp4, tracks apart, half") << "clip_30s_sound_apart.mp4" << 0.5 << 26.1;
+        QTest::newRow("mp4, tracks apart, 3/4") << "clip_30s_sound_apart.mp4" << 0.75 << 30.0;
     }
 
     void cutShortFileLengthIsWhatIsThere()
@@ -3486,6 +3491,29 @@ private slots:
             before = s;
         }
         QVERIFY(before > 29.0);
+    }
+
+    // An MP4 whose edit list does more than skip the first frames (here the
+    // video starts 5 s into the film, after an empty edit) has frames whose
+    // time in the film isn't their time in the track: it is left to mpv,
+    // cut short or not, rather than given a length 5 s short.
+    void cutShortFileWithEditsIsLeftToMpv()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_30s_sound_late.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray whole = in.readAll();
+        const QString path = dir.filePath(QStringLiteral("late.mp4"));
+        for (const double part : {0.25, 0.5, 0.9}) {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const qsizetype bytes = qsizetype(whole.size() * part);
+            QCOMPARE(out.write(whole.left(bytes)), bytes);
+            out.close();
+            const std::optional<double> found = medialength::scanCutShort(path);
+            QVERIFY2(!found, qPrintable(QStringLiteral("%1: %2 s").arg(part).arg(found.value_or(0))));
+        }
     }
 
     // The player: such a file has the length of what is there, a seek near

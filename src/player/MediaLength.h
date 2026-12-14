@@ -37,9 +37,13 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
 /// the next file played). This is the time of the last whole frame the file
 /// holds: in Matroska, the last cluster's last block, found by looking back
 /// from the end (a few MB at most); in MP4, by the sample tables, which say
-/// where each frame is. Nothing if the file isn't shown to be cut short (its
+/// where each frame is: the latest that a track of pictures or sound shows,
+/// in the film's time (its edit list followed), a track with every frame
+/// counting whole. Nothing if the file isn't shown to be cut short (its
 /// Segment, of a size it states, or each top-level box ends within the
-/// file), isn't one of these, or nothing whole is found. Asks `goOn` at each
+/// file; in MP4, a frame of a track that plays is missing), isn't one of
+/// these, nothing whole is found, or an MP4 track has an edit list of more
+/// than one edit. Asks `goOn` at each
 /// MB looked back through and each 64K frames counted, and stops (nothing)
 /// when it says no. Call it off the GUI thread.
 std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {});
