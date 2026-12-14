@@ -106,12 +106,18 @@ function(vp_add_test name)
     # QTEST_FUNCTION_TIMEOUT (60 s) in all, not per function (see the
     # window tests below). In three, CI's shares took 52-64 s on 14
     # December 2026 and one was stopped at 60 s; four would be 46-50 s
-    # beside a full run here. In five they take 37-40 s there (27-29 s
-    # alone), room for the tests still to come. A new function counts as
-    # the program's average until tests/shard-seconds.txt has its time.
+    # beside a full run here. In five they took 37-40 s there (27-29 s
+    # alone), but with 121 functions (29-32 s alone) one of CI's shares
+    # took 60.7 s on 14 December 2026 (#392), the shares holding the
+    # real-time waits for growing files slowing most beside the other
+    # tests. Six at least now. A new function counts as the program's
+    # average until tests/shard-seconds.txt has its time. The shares start
+    # first (their COST, below vp_test_seconds), and three long-radio
+    # functions count by their time beside the other tests
+    # (tests/shard-seconds-busy.txt).
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        set(shards 5)
-        if(VP_TEST_SHARDS GREATER 5)
+        set(shards 6)
+        if(VP_TEST_SHARDS GREATER 6)
             set(shards ${VP_TEST_SHARDS})
         endif()
         foreach(i RANGE 1 ${shards})
@@ -192,6 +198,18 @@ elseif(NOT WIN32 AND TARGET Qt6::DBus)
     endif()
 endif()
 
+# The app's Windows manifest (resources/windows/VideoPlayer.manifest): the
+# built VideoPlayer.exe and this program carry it, and Windows takes it (its
+# real version, a layered child window). Windows only: the owner's PC and
+# the Wine build (scripts/wine/check-wine.py).
+if(WIN32)
+    add_executable(tst_manifest tst_manifest.cpp)
+    target_link_libraries(tst_manifest PRIVATE Qt6::Core Qt6::Test user32)
+    add_dependencies(tst_manifest VideoPlayer)
+    add_test(NAME tst_manifest COMMAND tst_manifest)
+    set_tests_properties(tst_manifest PROPERTIES TIMEOUT 60)
+endif()
+
 # What the Windows installer and the macOS Info.plist register for opening
 # files ("Open with", no takeover of defaults, uninstall cleanup), checked on
 # any machine: tests/packaging/check_file_types.py.
@@ -218,6 +236,13 @@ if(Python3_Interpreter_FOUND)
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/open_with_test_test.py")
         set_tests_properties(mac_open_with_list PROPERTIES TIMEOUT 60)
     endif()
+    # The Windows manifest's text, on any machine: XML that reads, the
+    # Windows versions, nothing that Qt or the linker sets. A manifest that
+    # Windows can't read stops the app from starting at all, so this fails
+    # on Linux CI before any Windows build.
+    add_test(NAME windows_manifest_text
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows_manifest_test.py")
+    set_tests_properties(windows_manifest_text PROPERTIES TIMEOUT 60)
     # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
     # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
     # merged Path starts with the copy Windows gives programs. Text only.
@@ -293,6 +318,12 @@ if(Python3_Interpreter_FOUND)
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_sync_checks_test.py")
         set_tests_properties(wine_checks_sync_give_up PROPERTIES TIMEOUT 90 COST 100)
     endif()
+    # The long-playlist soak's verdict (tests/soak/soak.py, run by hand: see
+    # tests/soak/README.md): a warm-up that levels off passes; memory, open
+    # files or threads that keep rising, or switches that keep slowing, fail.
+    add_test(NAME soak_growth_verdict
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/soak/soak_test.py")
+    set_tests_properties(soak_growth_verdict PROPERTIES TIMEOUT 60)
     # The 4K check's verdict (tests/formats/measure_decoding.py): a run that
     # could make no clip measured nothing and must not pass.
     add_test(NAME measure_decoding_verdict
@@ -390,11 +421,12 @@ if(VP_APP_QUIT_TEST)
              COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:VideoPlayer> --exit-on-end
                      --mpv-option ao=null --mpv-option gpu-dumb-mode=yes
                      "${VP_TEST_DATA_DIR}/clip_160x90.mp4")
-    # Settings of its own (VP_SETTINGS_DIR), never the person's.
+    # Settings of its own (VP_SETTINGS_DIR), never the person's, and the
+    # system's media keys left alone (VP_NO_SYSTEM_MEDIA_KEYS).
     # Nothing waits on a drive here, so its quit is the usual one, never the
     # quick exit (src/main.cpp: finish()), which says so.
     set_tests_properties(app_quit_clean PROPERTIES TIMEOUT 120
-        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings"
+        ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings;VP_NO_SYSTEM_MEDIA_KEYS=1"
         FAIL_REGULAR_EXPRESSION "Quitting without waiting")
 
     # The whole app on a session bus of its own (Linux): unset, as shipped,
@@ -579,7 +611,7 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run (on CI, ctest's --stop-time first, inside the job's
-        # 4-minute cap: docs/ci.md).
+        # cap: docs/ci.md).
         # tst_seek too (about 35 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
         # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
@@ -1080,6 +1112,21 @@ foreach(i RANGE 0 ${vp_test_seconds_last} 2)
         endif()
     endforeach()
 endforeach()
+# tst_player's shares start first, before the window tests' shares (COST
+# 63-76), though by their seconds they would start after them. Mostly
+# real-time waits, they took 28-31 s alone or beside the others, but
+# started 50-86 s into CI's tests (behind every longer test, 16 slots
+# taken): the two shares with the long-radio functions, which read a long
+# file with all the CPU they get, then ran in the busiest stretch and took
+# 47-50 s (cf36d50, 7fef87b), near Qt's 60 s stop for the whole process.
+# Started first, with those functions in shares of their own
+# (tests/shard-seconds-busy.txt), on 3 cores here (a slow GitHub runner)
+# they took 25-37 s, and the whole run 2-3 s less.
+foreach(test IN LISTS vp_tests_to_order)
+    if(test MATCHES "^tst_player_[0-9]+of[0-9]+$")
+        set_tests_properties(${test} PROPERTIES COST 90)
+    endif()
+endforeach()
 
 # The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must
 # not run beside the busy window tests, which keep every core of a CI machine
@@ -1164,6 +1211,19 @@ if(vp_quit_timing_tests)
     else()
         set_tests_properties(${vp_quit_timing_tests} PROPERTIES RUN_SERIAL TRUE)
     endif()
+endif()
+
+# Windows: every test program carries the app's manifest
+# (cmake/WindowsManifest.cmake), so the app's code runs in them as Windows
+# runs it in the app.
+if(WIN32)
+    get_property(vp_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS vp_test_targets)
+        get_target_property(type ${target} TYPE)
+        if(type STREQUAL "EXECUTABLE")
+            vp_add_windows_manifest(${target})
+        endif()
+    endforeach()
 endif()
 
 # A test whose program printed a crash report fails, whatever its exit code:

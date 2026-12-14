@@ -963,7 +963,7 @@ def live_run(app, spacing_ms, work, record=None, tag="", expect_line=""):
     env = dict(os.environ)
     env.pop("VP_PLAIN_OPEN", None)
     env.update(VP_STARTUP_LOG=trace, VP_INSTANCE_KEY="vp-explorer-test-" + uuid.uuid4().hex,
-               VP_SETTINGS_DIR=os.path.join(run, "settings"))
+               VP_SETTINGS_DIR=os.path.join(run, "settings"), VP_NO_SYSTEM_MEDIA_KEYS="1")
     procs = []
     created = []
     t0 = time.monotonic()
@@ -1020,7 +1020,7 @@ def check_script_text(text):
     expect("the script's name order is the one read here", names == NAMES, repr(names))
     expect("the script makes the copies out of name order and hands them over last to first",
            "'Part 3.mp4', 'Part 10.mp4', 'Part 1.mp4', 'Part 20.mp4', 'Part 2.mp4'" in text and "[array]::Reverse($paths)" in text)
-    for env in ("VP_STARTUP_LOG", "VP_INSTANCE_KEY", "VP_SETTINGS_DIR"):
+    for env in ("VP_STARTUP_LOG", "VP_INSTANCE_KEY", "VP_SETTINGS_DIR", "VP_NO_SYSTEM_MEDIA_KEYS"):
         expect("the script gives the copies %s" % env, ("$env:%s = " % env) in text)
     expect("the script never sets VP_PLAIN_OPEN (the copies open as Explorer's would)",
            "Remove-Item env:VP_PLAIN_OPEN" in text and "$env:VP_PLAIN_OPEN =" not in text)

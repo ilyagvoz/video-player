@@ -160,6 +160,7 @@ def run_once(args, work, look_kind=None):
         "LD_PRELOAD": os.path.abspath(args.shim),
         "VP_SILENT_MARKER": marker,
         "VP_SETTINGS_DIR": settings,
+        "VP_NO_SYSTEM_MEDIA_KEYS": "1",   # no MPRIS name of its own (src/main.cpp)
     })
     env.pop("VP_SILENT_RELEASE", None)   # the server never answers again
     for name in ("VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_LOOKS", "VP_SILENT_THREAD"):

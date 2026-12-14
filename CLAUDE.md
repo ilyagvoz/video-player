@@ -122,7 +122,9 @@ What to name for the area:
 # GitHub Actions
 
 The owner's minutes are limited. Linux runners only, never macOS or Windows;
-a workflow run stays within 4 minutes in all (`timeout-minutes` on every job).
+a workflow run stays within 5 minutes in all, every job together ("never more
+than 4-5 minutes total per workflow run across all jobs", the owner's rule;
+`timeout-minutes` on every job: 5 for CI's one job, 4 for the format check's).
 Before a push or PR, read which workflows it starts.
 
 # Installing on the owner's PC

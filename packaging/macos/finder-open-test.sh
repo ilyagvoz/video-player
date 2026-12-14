@@ -17,7 +17,9 @@
 #   -W         wait until that copy quits.
 #   --env      this run's own settings folder (VP_SETTINGS_DIR), so the
 #              window size, place and volume that the person's own player
-#              remembers stay as they are; and the log to stderr. (open's
+#              remembers stay as they are; the Mac's media keys and Now
+#              Playing left to the app you listen with
+#              (VP_NO_SYSTEM_MEDIA_KEYS); and the log to stderr. (open's
 #              manual also says the app inherits open's own environment, so
 #              they are set there too.)
 #   --stdout, --stderr
@@ -130,7 +132,8 @@ trap cleanup EXIT
 start_open() {
     local limit="$1" out="$2" err="$3"; shift 3
     : > "$out"; : > "$err"
-    VP_SETTINGS_DIR="$SETTINGS" QT_FORCE_STDERR_LOGGING=1 "$OPEN" "$@" > "$WORK/open-said.txt" 2>&1 &
+    VP_SETTINGS_DIR="$SETTINGS" QT_FORCE_STDERR_LOGGING=1 VP_NO_SYSTEM_MEDIA_KEYS=1 \
+        "$OPEN" "$@" > "$WORK/open-said.txt" 2>&1 &
     OPEN_PID=$!
     local ticks=0
     WAITED=0
@@ -179,6 +182,7 @@ LOG="$WORK/finder-open.log"
 start_open "$TIMEOUT" "$WORK/finder-open-stdout.txt" "$LOG" \
     -n -W -a "$APP" \
     --env "VP_SETTINGS_DIR=$SETTINGS" --env QT_FORCE_STDERR_LOGGING=1 --env VP_MPV_LOG=info \
+    --env VP_NO_SYSTEM_MEDIA_KEYS=1 \
     --stdout "$WORK/finder-open-stdout.txt" --stderr "$LOG" \
     "$SAMPLE" \
     --args --exit-on-end --mpv-option ao=null

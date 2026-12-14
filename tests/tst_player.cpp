@@ -10,6 +10,7 @@
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
 #include "player/MpvPlayer.h"
+#include "player/MpvPlayerTestHooks.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
@@ -44,6 +45,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #ifndef Q_OS_WIN
 #include <fcntl.h>
 #include <signal.h>
@@ -63,6 +68,17 @@ QString media(const char *name)
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
 constexpr int kTimeoutMs = 10000;
+
+// Running as a Windows program under Wine (scripts/wine), not on Windows.
+bool underWine()
+{
+#ifdef Q_OS_WIN
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll && GetProcAddress(ntdll, "wine_get_version");
+#else
+    return false;
+#endif
+}
 
 // Shows mpv's warnings and errors in the test output, for failures on CI.
 void showLog(MpvPlayer &player)
@@ -899,6 +915,16 @@ private slots:
     // cut short, and told. A song whose header states no size isn't counted
     // again: its end alone says it was whole. (Side by side: at the end of
     // a file that grew, mpv waits a few seconds for more.)
+    //
+    // Under Wine the AVI is left out, and the function says so (skipped):
+    // mpv's first read of it, as it opens, reaches where it then stops, and
+    // Wine's C runtime (9.0) answers every _read() of a file after one that
+    // read nothing with nothing again, until a seek, however much the file
+    // has grown since. Microsoft's C runtime only does that after a Ctrl+Z
+    // in a file read as text: mpv reads it as binary, and reads on as on
+    // Linux and macOS. (A trace of Wine's runtime shows mpv's first read of
+    // the AVI meeting that end as it opens, and every read after it grew
+    // answered "already at EOF"; the songs' reads meet only their real end.)
     void grownWhilePlayingIsNotCutShort()
     {
         struct Case {
@@ -912,10 +938,12 @@ private slots:
             std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
             double furthest = 0;
         };
-        Case cases[] = {{"song_6s_320k.mp3", true, true, 6.06, {}, {}, {}, {}, {}, {}},
-                        {"clip_6s.avi", true, true, 6.1, {}, {}, {}, {}, {}, {}},
-                        {"song_6s_320k.mp3", false, true, 6.06, {}, {}, {}, {}, {}, {}},
-                        {"song_6s_320k.mp3", true, false, 6.06, {}, {}, {}, {}, {}, {}}};
+        std::vector<Case> cases;
+        cases.push_back({"song_6s_320k.mp3", true, true, 6.06, {}, {}, {}, {}, {}, {}});
+        if (!underWine())
+            cases.push_back({"clip_6s.avi", true, true, 6.1, {}, {}, {}, {}, {}, {}});
+        cases.push_back({"song_6s_320k.mp3", false, true, 6.06, {}, {}, {}, {}, {}, {}});
+        cases.push_back({"song_6s_320k.mp3", true, false, 6.06, {}, {}, {}, {}, {}, {}});
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto cutAt = [](const Case &c) { return c.all.size() / 2; };
@@ -931,7 +959,7 @@ private slots:
                 QCOMPARE(quint8(c.all[info + 7]), quint8(0x0F));
                 c.all[info + 7] = char(0x0D);
             }
-            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases.data()).arg(QLatin1String(c.file)));
             QFile out(c.path);
             QVERIFY(out.open(QIODevice::WriteOnly));
             QCOMPARE(out.write(c.all.left(cutAt(c))), cutAt(c));
@@ -984,6 +1012,9 @@ private slots:
                 QVERIFY2(c.furthest < c.stated - 0.5, qPrintable(QString::number(c.furthest)));
             QVERIFY2(c.incomplete->count() == (c.whole ? 0 : 1), qPrintable(c.path));
         }
+        if (underWine())
+            VP_SKIP("the songs pass; the AVI is left out under Wine, whose C runtime reads nothing more of a file "
+                    "once a read has met its end, however it grows (see above)");
     }
 
     // An MP4 whose index comes last (as cameras and phones write them), cut
@@ -4363,6 +4394,172 @@ private slots:
         }
     }
 
+    // What mpv read ahead of a download is dropped for a jump into what has
+    // come since (seekIntoWhatCameSinceMpvReadPlaysOn), and as mpv reads on
+    // once more has come (grownAfterItsOldEndWasReadPlaysToItsEnd). mpv 0.37
+    // crashed, and the app with it, if the film had ended by the time the
+    // drop came: a jump to the end of a cut-off film as it ends, or a read
+    // on as playback reaches what mpv read, on a busy computer. Here the
+    // window's thread waits at that moment until the film has met its end:
+    // before mpv holds it open for the drop (the film ends, nothing is
+    // dropped), or while it does (the drop goes on from its end). No crash:
+    // a cut-off film ends there, once; a growing one read on plays on past
+    // its old end. Neither is said to be held at its end, as the last file
+    // of a list is (the next file would start in place of the jump).
+    void aDropAsTheFilmEndsEndsItOrPlaysOn_data()
+    {
+        QTest::addColumn<bool>("grows");
+        QTest::addColumn<bool>("whileHeld");
+        QTest::newRow("a jump to its end, a pause before it is held") << false << false;
+        QTest::newRow("a jump to its end, a pause while it is held") << false << true;
+        QTest::newRow("reading on at its old end, a pause before it is held") << true << false;
+        QTest::newRow("reading on at its old end, a pause while it is held") << true << true;
+    }
+    void aDropAsTheFilmEndsEndsItOrPlaysOn()
+    {
+        QFETCH(bool, grows);
+        QFETCH(bool, whileHeld);
+        mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, whileHeld);
+        const auto noPause = qScopeGuard([] { mpvtesthooks::setPauseBeforeDrop(0, false); });
+        QFile in(media("clip_30s_sound.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("download.mp4"));
+        const auto write = [&](qsizetype from, qsizetype to) {
+            QFile out(path);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(all.mid(from, to - from)) == to - from;
+        };
+        QVERIFY(write(0, all.size() / 2));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy heldAtItsEnd(&player, &MpvPlayer::reachedEnd);
+        double furthest = 0;
+        connect(&player, &MpvPlayer::positionChanged, &player, [&furthest](double at) {
+            furthest = std::max(furthest, at);
+        });
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 30 * 0.6,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        // mpv has read all there is: about half.
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
+        const double oldEnd = player.duration();
+        // Seconds before that end, playing (within what mpv read: no drop).
+        player.seek(oldEnd - (grows ? 4 : 1.5));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QCOMPARE(mpvtesthooks::pausesBeforeDropThatMetTheEnd(), 0);
+        player.play();
+        if (grows) {
+            // More comes: at its next look the player has mpv read on from
+            // where it plays, which is near what mpv read.
+            QVERIFY(write(all.size() / 2, all.size() * 3 / 4));
+        } else {
+            // The end of the bar: past what mpv read by its last frame.
+            player.seek(player.duration());
+        }
+        // The pause, at the drop, lasted until the film met its end.
+        QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::pausesBeforeDropThatMetTheEnd() == 1, kTimeoutMs);
+        if (grows && whileHeld) {
+            // Held at its old end, it plays on from there, into what came.
+            QTRY_VERIFY2_WITH_TIMEOUT(furthest > oldEnd + 1,
+                                      qPrintable(QStringLiteral("%1, old end %2").arg(furthest).arg(oldEnd)),
+                                      kTimeoutMs);
+            QVERIFY2(ended.isEmpty(), qPrintable(QString::number(furthest)));
+        } else {
+            // It ends there (where the pause met its end), once.
+            QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QTest::qWait(300);
+            QCOMPARE(ended.size(), 1);
+        }
+        QVERIFY2(heldAtItsEnd.isEmpty(), qPrintable(QString::number(furthest)));
+    }
+
+    // The window's asks of mpv are queued, and mpv runs one sent at once
+    // (as the look, before a drop, whether a film is there) ahead of them:
+    // a stop, or the hold at the last file's end taken back (Next made
+    // possible), sent just before a jump past what mpv read, could run
+    // between that look and the drop, and end the film before the drop
+    // came (mpv 0.37 crashed then, and the app with it). Here each reaches
+    // mpv right after the look, and the window's thread waits until the
+    // film has ended. Nothing is dropped: the film is stopped, or ends at
+    // its end, once, and the app plays on.
+    void aStopOrUnholdQueuedBeforeADropDropsNothing_data()
+    {
+        QTest::addColumn<bool>("stops");
+        QTest::newRow("a stop") << true;
+        QTest::newRow("the hold at the end taken back") << false;
+    }
+    void aStopOrUnholdQueuedBeforeADropDropsNothing()
+    {
+        QFETCH(bool, stops);
+        mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, true);
+        const auto noPause = qScopeGuard([] {
+            mpvtesthooks::setPauseBeforeDrop(0, false);
+            mpvtesthooks::holdQueuedUntilADrop(false);
+        });
+        QFile in(media("clip_30s_sound.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("download.mp4"));
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QVERIFY(out.write(in.read(in.size() / 2)) == in.size() / 2);
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+        player.setHoldAtEnd(!stops);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy heldAtItsEnd(&player, &MpvPlayer::reachedEnd);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 30 * 0.6,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
+        // A stop comes mid-film; the hold is taken back near its end.
+        player.seek(player.duration() - (stops ? 4 : 1.5));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        mpvtesthooks::holdQueuedUntilADrop(true);
+        if (stops)
+            player.stop();
+        else
+            player.setHoldAtEnd(false);
+        player.seek(player.duration());   // past what mpv read by its last frame
+        QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::pausesBeforeDropThatMetTheEnd() == 1, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(),
+                 stops ? MpvPlayer::EndReason::Stop : MpvPlayer::EndReason::Eof);
+        QTest::qWait(300);
+        QCOMPARE(ended.size(), 1);
+        QVERIFY(heldAtItsEnd.isEmpty());
+        QVERIFY(!player.isSeeking());
+    }
+
     // A download to a network drive (mpv's cache on) that comes in bursts,
     // seconds apart, a few seconds ahead of playback, plays whole, with
     // nothing skipped, and mpv reads on once at most. Once it is seen to
@@ -6629,6 +6826,294 @@ private slots:
         const qint64 left = heldMb() - before;
         QVERIFY2(left < held / 4, qPrintable(QStringLiteral("%1 MB of %2").arg(left).arg(held)));
 #endif
+    }
+
+    // Undo of a cleared list goes back into a long radio recording (a
+    // chained Ogg file, read straight through, LocalStreams.h) the moment
+    // it loads (MainWindow::onFileLoaded()), when mpv has read seconds of
+    // it. A seek there to 2:26:40 landed at the start ("Cannot seek in this
+    // stream") or minutes in (cut to the length read so far), not where the
+    // recording was. It waits until mpv has read that far, showing that
+    // place meanwhile, and lands there. A seek back into what mpv has read
+    // goes at once, in place of the waiting one. And a wait has a limit (a
+    // drive that stalls): then the seek goes as far as mpv has read.
+    void longChainedOggSeekAsItLoadsWaitsForTheReading()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString radio = dir.filePath(QStringLiteral("radio.opus"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 5, 30 * 60));
+        const QString hour = dir.filePath(QStringLiteral("hour.opus"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), hour, 2, 30 * 60));
+
+        // How far mpv has read, and whether all of it.
+        const auto cache = [](MpvPlayer &player) {
+            return player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+        };
+        const auto timePos = [](MpvPlayer &player) {
+            return player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        };
+        // Loads `path` paused, and as it loads calls `seeks`, as Undo's way
+        // back seeks; how far mpv had read then.
+        const auto loadAndSeek = [&](MpvPlayer &player, const QString &path, const std::function<void()> &seeks) {
+            double readThen = -1;
+            QMetaObject::Connection once;
+            once = connect(&player, &MpvPlayer::fileLoaded, &player, [&] {
+                disconnect(once);
+                readThen = cache(player).value(QStringLiteral("cache-end")).toDouble();
+                seeks();
+            });
+            player.pause();
+            player.load(path);
+            QTest::qWaitFor([&] { return readThen >= 0; }, kTimeoutMs);
+            return readThen;
+        };
+
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            const double readThen = loadAndSeek(player, radio, [&] { player.seek(8800); });
+            QVERIFY2(readThen >= 0 && readThen < 8800 - 60, qPrintable(QString::number(readThen)));
+            QVERIFY(player.isSeeking());
+            QCOMPARE(player.position(), 8800.0);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - 8800) < 0.15,
+                                      qPrintable(QStringLiteral("at %1, length %2")
+                                                     .arg(timePos(player))
+                                                     .arg(player.duration())),
+                                      kTimeoutMs);
+            QCOMPARE(player.position(), 8800.0);
+        }
+        {
+            // The same with a keyframe seek still running (a drag of the
+            // bar to its start, the moment the file loads): its watchdog,
+            // which sends a seek waiting behind it once it has shown no
+            // picture in 1.5 s, sent this one before mpv had read so far.
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QVERIFY(loadAndSeek(player, radio, [&] {
+                        player.seekTo(5, /*exact=*/false);
+                        player.seek(8800);
+                    })
+                    >= 0);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - 8800) < 0.15,
+                                      qPrintable(QString::number(timePos(player))), kTimeoutMs);
+        }
+        {
+            // Back to 0:05 before mpv has read to 56:40 (a keyframe seek
+            // there, as a drag of the bar makes): there, at once, and it
+            // stays there once mpv has read on.
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QVERIFY(loadAndSeek(player, hour, [&] {
+                        player.seekTo(3400, /*exact=*/false);
+                        player.seek(5);
+                    })
+                    >= 0);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() && std::abs(timePos(player) - 5) < 0.15, kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(cache(player).value(QStringLiteral("eof")).toBool(), 2 * kTimeoutMs);
+            QTest::qWait(3 * 50);   // looks for mpv's reading, if one went on
+            QVERIFY2(std::abs(timePos(player) - 5) < 0.15, qPrintable(QString::number(timePos(player))));
+            QCOMPARE(player.position(), timePos(player));
+        }
+        {
+            // The limit, cut to 1 ms: the seek goes at the first look at
+            // mpv's reading, as far as mpv has read then (a second short
+            // of it), not to the length last heard, which lags behind. On a
+            // busy computer a late look may find all of it read: then it is
+            // tried again.
+            mpvtesthooks::setReadingWaitLimit(1);
+            const auto undo = qScopeGuard([] { mpvtesthooks::setReadingWaitLimit(0); });
+            QString seen;
+            for (int attempt = 1; attempt <= 3; ++attempt) {
+                MpvPlayer player(MpvPlayer::Mode::Headless);
+                showLog(player);
+                player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+                // How far mpv had read as the seek went (the place shown
+                // leaves the target then).
+                double readAtGo = -1;
+                connect(&player, &MpvPlayer::positionChanged, &player, [&](double place) {
+                    if (readAtGo < 0 && place > 0 && place < 8800)
+                        readAtGo = cache(player).value(QStringLiteral("cache-end")).toDouble();
+                });
+                QVERIFY(loadAndSeek(player, radio, [&] { player.seek(8800); }) >= 0);
+                QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(timePos(player) > 0, kTimeoutMs);
+                const double at = timePos(player);
+                seen += QStringLiteral(" landed %1 with %2 read;").arg(at).arg(readAtGo);
+                if (readAtGo < 0 || readAtGo > 8800)
+                    continue;   // read on to it before the look: proves nothing
+                QVERIFY2(at > readAtGo - 10 && at < readAtGo, qPrintable(seen));
+                return;
+            }
+            QFAIL(qPrintable(QStringLiteral("mpv read past the target before each look:") + seen));
+        }
+    }
+
+    // A key held back (Left, MainWindow::seekBy(): keyframe seeks while it
+    // repeats) while Undo's seek into a long radio recording waits for
+    // mpv's reading. Each press counted back from the waiting place, but
+    // the way the seeks went was worked out from there too, not from where
+    // the sound was: once the wait ended, every keyframe seek, now "back"
+    // and the sound at the start, counted as one the picture was already
+    // past, and wasn't made. The place shown dropped to 0:00 until the key
+    // was let go. Going on from the wait, the way counts from the sound.
+    // So too for a seek that takes the wait's place, into what mpv has
+    // read (a drag of the bar), after a plain wait or a held key.
+    void aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString radio = dir.filePath(QStringLiteral("radio.opus"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 5, 30 * 60));
+        const auto readTo = [](MpvPlayer &player) {
+            return player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                .toMap()
+                .value(QStringLiteral("cache-end"))
+                .toDouble();
+        };
+        const auto timePos = [](MpvPlayer &player) {
+            return player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        };
+        // Loads the recording paused, and seeks to 2:26:40 as it loads
+        // (Undo's way back): the seek waits for mpv's reading.
+        const auto loadAndWait = [&](MpvPlayer &player) {
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            bool loaded = false;
+            QMetaObject::Connection once;
+            once = connect(&player, &MpvPlayer::fileLoaded, &player, [&] {
+                disconnect(once);
+                loaded = true;
+                player.seek(8800);
+            });
+            player.pause();
+            player.load(radio);
+            return QTest::qWaitFor([&] { return loaded; }, kTimeoutMs) && player.isSeeking()
+                   && player.position() == 8800.0;
+        };
+
+        {
+            // Left held, a press every 33 ms (the key's repeat), until mpv
+            // has read past the place and a second more.
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            QVERIFY(loadAndWait(player));
+            QElapsedTimer held, past;
+            held.start();
+            int presses = 0;
+            double lowest = 8800;
+            QString seen;
+            while (held.elapsed() < 20000 && !(past.isValid() && past.elapsed() > 1000)) {
+                player.seekRelative(-5, /*exact=*/false);
+                ++presses;
+                QTest::qWait(33);
+                const double shown = player.position();
+                lowest = std::min(lowest, shown);
+                if (presses % 15 == 0)
+                    seen += QStringLiteral(" %1 ms: %2 shown, mpv at %3;")
+                                .arg(held.elapsed())
+                                .arg(shown, 0, 'f', 1)
+                                .arg(timePos(player), 0, 'f', 1);
+                if (!past.isValid() && readTo(player) > 8800 - 5 * presses + 2)
+                    past.start();
+            }
+            const double expected = 8800 - 5 * presses;
+            QVERIFY2(past.isValid(), qPrintable(QStringLiteral("mpv never read that far:") + seen));
+            // The place shown goes back from 2:26:40 with each press, the
+            // picture behind it a keyframe or so at most, never to 0:00.
+            QVERIFY2(lowest > expected - 30, qPrintable(QStringLiteral("down to %1 of %2:").arg(lowest).arg(expected) + seen));
+            // And the keyframe seeks are made: mpv follows the key.
+            QVERIFY2(std::abs(timePos(player) - expected) < 30,
+                     qPrintable(QStringLiteral("mpv at %1 of %2:").arg(timePos(player)).arg(expected) + seen));
+            // Let go: lands exactly there.
+            player.finishSeek();
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - expected) < 0.15,
+                                      qPrintable(QStringLiteral("at %1 of %2").arg(timePos(player)).arg(expected)),
+                                      kTimeoutMs);
+        }
+        {
+            // Left pressed three times during the wait (keyframe seeks, as
+            // keys that come while a seek runs make), then nothing: the
+            // wait ends on its own once mpv has read that far, and goes
+            // there.
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            QVERIFY(loadAndWait(player));
+            for (int i = 0; i < 3; ++i)
+                player.seekRelative(-5, /*exact=*/false);
+            QTRY_VERIFY_WITH_TIMEOUT(readTo(player) > 8785, 3 * kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - 8785) < 30 && std::abs(player.position() - 8785) < 30,
+                                      qPrintable(QStringLiteral("mpv at %1, shown %2")
+                                                     .arg(timePos(player))
+                                                     .arg(player.position())),
+                                      kTimeoutMs);
+        }
+        for (const int presses : {0, 3}) {
+            // A drag of the bar into what mpv has read (a keyframe seek)
+            // while the seek waits, plain or with Left pressed: it goes
+            // now, in the wait's place, and mpv shows it.
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            QVERIFY(loadAndWait(player));
+            for (int i = 0; i < presses; ++i)
+                player.seekRelative(-5, /*exact=*/false);
+            QTRY_VERIFY_WITH_TIMEOUT(readTo(player) > 150, kTimeoutMs);
+            QVERIFY2(player.isSeeking() && player.position() == 8800 - 5 * presses,
+                     qPrintable(QStringLiteral("the wait ended before mpv read 2:30: at %1").arg(player.position())));
+            player.seekTo(100, /*exact=*/false);
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos(player) - 100) < 10,
+                                      qPrintable(QStringLiteral("%1 presses: mpv at %2, shown %3")
+                                                     .arg(presses)
+                                                     .arg(timePos(player))
+                                                     .arg(player.position())),
+                                      kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - 100) < 10, qPrintable(QString::number(player.position())));
+        }
+    }
+
+    // A raw Motion JPEG file's seek waits for its first picture
+    // (MpvPlayer::seekTo()), as a seek waits for a long recording's reading
+    // (above), and a key held back meanwhile counts back from the waiting
+    // place: once the picture is there, the way the seeks go counts from
+    // it, not from the waiting place, or the keyframe seek isn't made.
+    void aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("camera.mjpeg"));
+        QVERIFY(writeFile(path, motionJpeg({{picture("jpeg_64x36.mjpeg"), 7500}})));   // 300 s
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        const auto mpvAt = [&] { return player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
+        bool loaded = false;
+        QMetaObject::Connection once;
+        once = connect(&player, &MpvPlayer::fileLoaded, this, [&] {
+            disconnect(once);
+            loaded = true;
+            player.seekTo(200, true);
+        });
+        QTest::qWait(50);   // as rawMotionJpegSeekWaitForTheFirstPictureEnds
+        player.holdPlaybackRestartsForTests(true);
+        auto unhold = qScopeGuard([&] { player.holdPlaybackRestartsForTests(false); });
+        player.pause();
+        player.load(path);
+        QVERIFY(QTest::qWaitFor([&] { return loaded; }, kTimeoutMs));
+        QTest::qWait(300);
+        QVERIFY(player.isSeeking() && mpvAt() < 1.0);
+        for (int i = 0; i < 3; ++i)
+            player.seekRelative(-5, /*exact=*/false);
+        QCOMPARE(player.position(), 185.0);
+        unhold.dismiss();
+        player.holdPlaybackRestartsForTests(false);   // the first picture: the seek goes
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(mpvAt() - 185) < 1,
+                                  qPrintable(QStringLiteral("mpv at %1, shown %2").arg(mpvAt()).arg(player.position())),
+                                  kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 185) < 1, qPrintable(QString::number(player.position())));
     }
 
     // A chained Ogg file (an internet radio recording: each song an Opus
