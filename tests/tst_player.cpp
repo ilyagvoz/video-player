@@ -6272,6 +6272,36 @@ private slots:
         QVERIFY(loaded.wait(kTimeoutMs));
         QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
         QVERIFY(player.canSeek());
+        // Straight to 200 s before the end, as a drag of the bar to its end
+        // does, the moment mpv has read the whole file and before the
+        // window has heard how far its length grew. mpv tells the length as
+        // it reads, and the window hears it on its next turns: a seek made
+        // as the cache first said it held the whole file was cut to the
+        // length heard a third of a second before, 2 to 18 minutes short,
+        // in 1 to 6 runs of 10. Here the window takes no turn while mpv
+        // reads, so it has heard no more than mpv had read as the file
+        // loaded, every time (MpvPlayer::readLengthNow()).
+        {
+            const auto readAll = [&] {
+                return player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                    .toMap()
+                    .value(QStringLiteral("eof"))
+                    .toBool();
+            };
+            QElapsedTimer reading;
+            reading.start();
+            while (!readAll() && reading.elapsed() < 2 * kTimeoutMs)
+                QThread::msleep(20);   // no events: the window hears nothing meanwhile
+            QVERIFY(readAll());
+            QVERIFY2(player.duration() < 8800, qPrintable(QString::number(player.duration())));
+            restarted.clear();
+            player.seekTo(8800, /*exact=*/true);
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(
+                std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - 8800) < 0.15,
+                qPrintable(QStringLiteral("at %1, length %2").arg(player.position()).arg(player.duration())),
+                kTimeoutMs);
+        }
         // mpv reads on until it holds all it may (as it does while the sound
         // plays), letting go of what it may not keep; then each seek lands.
         const auto readingDone = [&] {

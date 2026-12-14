@@ -64,6 +64,20 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   The first time report after a seek ends is now checked against mpv's time
   read then (`MpvPlayer::m_checkNextTime`; tst_player
   `seekEndsAtMpvsOwnTime`).
+- **mpv's late report of a length that grows:** a seek is cut to the
+  length, and a file read straight through (a chained Ogg recording,
+  `LocalStreams.h`) has a length that grows as mpv reads it, which mpv
+  tells a moment late. A seek to near the end of a 2.5-hour recording, made
+  as mpv finished reading it, was cut to the length of a third of a second
+  before, and landed 2 to 18 minutes short, in 1 to 6 runs of 10. A seek
+  past the length the player knows now first reads how far mpv's reader
+  has read, once it has read the whole file (`MpvPlayer::readLengthNow()`;
+  tst_player `longChainedOggSeeksBackToItsStart`). mpv's own `duration`
+  wasn't enough: mpv takes it from its reader only at the start of each of
+  its turns, and answered a read with the last turn's in 1 seek of 40
+  with the Windows and Mac builds' mpv. Before the whole file is read, a
+  seek still stops at the length heard: mpv can't seek past what it has
+  read.
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the

@@ -6,6 +6,7 @@
 #include "player/StartupTrace.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
+#include "ui/MediaKeys.h"
 #include "ui/Notices.h"
 
 #include <QApplication>
@@ -72,6 +73,27 @@ void useCountPauseFromEnvironment()
         return;
     medialength::setScanPauseForTests(std::min(us, 1000000));
     qInfo("Length counts: %d us a step (VP_TEST_COUNT_PAUSE_US)", std::min(us, 1000000));
+}
+
+/// Stands in for the system's media controls: shows nothing, takes no key.
+class NoSystemMediaKeys : public mediakeys::Backend
+{
+public:
+    void show(const mediakeys::NowPlaying &) override {}
+};
+
+/// VP_NO_SYSTEM_MEDIA_KEYS=1, for the tests that start the real app (and
+/// play): this run leaves the system's media controls alone, so a test run
+/// on a person's own computer takes neither the keyboard's media keys nor
+/// the system's panel of what plays (Windows' media pop-up, the Mac's Now
+/// Playing, MPRIS on Linux) from the app they listen with. The window's own
+/// keys work as always. Unset, as for everyone else, nothing changes.
+void useMediaKeysFromEnvironment()
+{
+    if (qEnvironmentVariableIntValue("VP_NO_SYSTEM_MEDIA_KEYS") != 1)
+        return;
+    mediakeys::setBackendFactoryForTests([](WId) { return std::make_unique<NoSystemMediaKeys>(); });
+    qInfo("Media keys: the system's are left alone (VP_NO_SYSTEM_MEDIA_KEYS)");
 }
 
 /// How long the app's end waits, at most, for the looks at files and the
@@ -142,6 +164,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationVersion(QStringLiteral(VP_VERSION));
     useSettingsDirFromEnvironment();   // before anything reads a setting
     useCountPauseFromEnvironment();
+    useMediaKeysFromEnvironment();
     startuptrace::mark("Qt started");
 
     // The look (docs/design.md): stylesheet and window icon, compiled in.

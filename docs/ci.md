@@ -126,9 +126,10 @@ How the time is kept down, all inside the one job:
   `tests/tools/shard_seconds.py`; a new function counts as its program's
   average until the file is written again). `tst_seek` is split the same
   way. `tst_player` (about
-  85 s one function after another, headless) runs as three: in two, its
-  functions fell 55 s and 30 s, and the 55 s share was the last busy test
-  to end. The timing-sensitive tests
+  140 s one function after another, headless; 145-185 s on CI beside the
+  other tests) runs as five: Qt 6.4.2's watchdog caps each process at 60 s
+  in all, and in three CI's shares took 52-64 s, one of them stopped at
+  60 s; in five they take about 30-40 s. The timing-sensitive tests
   (`tst_playlist`, whose background-scan test expects the window's thread to
   keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
   tests: they run together once every other test has ended (`DEPENDS` in

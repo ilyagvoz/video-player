@@ -95,3 +95,9 @@ Two presses from the same way are two presses.
 What only a person at the computer can see: the real keys and headphones
 with another app in front, and the panel itself (the app's name and icon
 in it).
+
+Tests that start the real app (`tst_launch`, `tst_shipped`, `tst_odd_names`)
+set `VP_NO_SYSTEM_MEDIA_KEYS=1` (read in `src/main.cpp`): that run takes
+neither the system's media keys nor its panel, so a test run on the person's
+own computer leaves them with the app they listen with. Unset, as when
+anyone opens the app, nothing changes.
