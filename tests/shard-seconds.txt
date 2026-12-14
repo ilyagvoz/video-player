@@ -75,6 +75,7 @@ tst_player ra144VideoKeepsItsSoundAfterASkip 3.19
 tst_player saysWhenAnAviIsCutShort 3.13
 tst_player headerIsNotReadOnTheWindowsThread 3.09
 tst_player cutShortFileGrowsAsPlaybackPassesIt 2.70
+tst_player longChainedOggSeeksBackToItsStart 2.60
 tst_player rawMotionJpegEstimateIsPutRight 2.54
 tst_player untaggedHdrColoursLeftToAnMpvThatRefusesThem 2.52
 tst_player oldRealAudioOtherSoundCantSeek 2.45

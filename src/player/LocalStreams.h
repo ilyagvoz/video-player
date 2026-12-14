@@ -23,7 +23,8 @@ struct mpv_handle;
 /// start at 0 (Route::mkvStartAtZero, MatroskaStart.h). And raw Dirac
 /// video plays frame by frame at the rate its header states, its times
 /// ignored (Route::ignoreTimes, rawDiracFrameRate()). And chained Ogg
-/// files are read straight through, held whole (isChainedOgg()).
+/// files are read straight through, held whole (isChainedOgg(),
+/// Route::holdAll).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -54,7 +55,25 @@ struct Route {
     /// The frames a second to play it at (mpv's container-fps-override);
     /// 0: as mpv reads it.
     double frameRate = 0;
+    /// Hold all of it that has been read, up to kHoldAllBytes, not mpv's
+    /// usual 150 MB ahead and 50 MB behind (with readWhole): a file read
+    /// through a stream that can't seek, whose every part must stay in
+    /// mpv's cache for a seek back to land there (isChainedOgg()).
+    bool holdAll = false;
 };
+
+/// How much of a file mpv holds with Route::holdAll: up to 512 MiB of what
+/// is still to play (demuxer-max-bytes), and of what has played 128 MiB,
+/// and as much more as is not taken up ahead (demuxer-max-back-bytes, with
+/// demuxer-donate-buffer): 640 MiB at most in all, and only as much as the
+/// file needs. mpv keeps about 500 bytes of its own beside each packet (a
+/// Vorbis packet is about 23 ms, an Opus one 20 ms), so an hour of sound
+/// takes about 120 MB, whatever its bit rate: 2 hours of Vorbis at
+/// 128 kbit/s (a 74 MB file) took 240 MB in mpv's cache, the player 322 MB
+/// in all; of Opus at 96 kbit/s (58 MB), 249 MB (Ubuntu's mpv 0.37, 14
+/// December 2026). So all of a recording of up to about 4 hours is held.
+constexpr char kHoldAllBytes[] = "512MiB";
+constexpr char kHoldAllBackBytes[] = "128MiB";
 
 /// Whether `path` is named as a raw IAMF file (.iamf: Immersive Audio Model
 /// and Formats, the sound of AV1 streaming, outside an MP4). FFmpeg reads
@@ -78,11 +97,20 @@ bool isOggSoundFileName(const QString &path);
 /// sound on), it can't read past the first stream: the file ended after
 /// its first song, on mpv 0.41 with FFmpeg 8.0 ("ogg: Codec not found").
 /// So such a file is read straight through, by the stream that can't seek
-/// (RealAudio1.h, linearStreamUrl()), and held whole by mpv (readWhole),
-/// which plays every stream and seeks among what it holds: up to mpv's
-/// demuxer-max-bytes, 150 MB, about 2.5 hours of Vorbis at 128 kbit/s.
-/// Told by its last page: a stream other than those the file starts with.
-/// Reads its first 64 KB and its last 66 KB.
+/// (RealAudio1.h, linearStreamUrl()), and held whole by mpv (readWhole,
+/// holdAll), which plays every stream and seeks among what it holds: all of
+/// a recording of up to about 4 hours (kHoldAllBytes). With mpv's usual
+/// cache, 150 MB ahead and 50 MB behind, it held about an hour and a half:
+/// the length stopped there at first, and a seek back to the start of a
+/// longer one did nothing. In a longer file than kHoldAllBytes holds, a seek
+/// back to before what mpv still holds does nothing either.
+/// Told by its last page: a stream other than the one the file starts with.
+/// A file that starts with more than one stream (a film: picture and sound)
+/// is no such file: FFmpeg plays no stream after the first of a film's
+/// either way (it changes a stream for another only where it is the
+/// file's only one), so it keeps its seek. A file whose last stream is
+/// its first again (A, B, then A once more) is not told either. Reads its
+/// first 64 KB and its last 66 KB.
 bool isChainedOgg(const QString &path);
 
 /// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,

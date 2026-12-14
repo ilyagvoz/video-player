@@ -45,7 +45,8 @@ constexpr uint64_t kOnLoadHook = 1;
 // mpv's read-ahead, in seconds, for a file read to its end ahead of play
 // (Route::readWhole); mpv still keeps at most demuxer-max-bytes (150 MB)
 // ahead, and demuxer-max-back-bytes (50 MB) of what it has played, among
-// which it then finds a place itself (demuxer-seekable-cache).
+// which it then finds a place itself (demuxer-seekable-cache). (More with
+// Route::holdAll: kHoldAllBytes.)
 constexpr char kWholeFileReadahead[] = "86400";
 
 // The file names a stream may be for, by name alone: anything else is
@@ -120,6 +121,7 @@ Route routeFor(const QString &path)
         // whole by mpv, which seeks among what it has read.
         route.url = realaudio1::linearStreamUrl(path);
         route.readWhole = true;
+        route.holdAll = true;
     }
     return route;
 }
@@ -313,8 +315,10 @@ bool isChainedOgg(const QString &path)
         first.append(oggSerial(head, at));
         at += length;
     }
-    if (first.isEmpty())
-        return false;   // not Ogg
+    // Not Ogg; or a film, picture and sound (more streams at its start),
+    // whose later streams FFmpeg doesn't play read either way.
+    if (first.size() != 1)
+        return false;
     // The stream the file ends with: its last page, found in its last
     // 64 KB (a page is at most 65,307 bytes), the last place a page header
     // starts whose page ends within the file.
@@ -329,7 +333,7 @@ bool isChainedOgg(const QString &path)
         if (length > 0 && at + length <= tail.size())
             last = oggSerial(tail, at);
     }
-    // Another stream at the end than any it started with: streams one after
+    // Another stream at the end than the one it started with: streams one after
     // another (an internet radio recording, each song a stream of its own).
     return last && !first.contains(*last);
 }
@@ -564,6 +568,12 @@ void OnLoad::run()
                         mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
                                                 kWholeFileReadahead);
                         mpv_set_property_string(m_client, "file-local-options/demuxer-seekable-cache", "yes");
+                    }
+                    if (route.holdAll) {
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-max-bytes", kHoldAllBytes);
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-max-back-bytes",
+                                                kHoldAllBackBytes);
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-donate-buffer", "yes");
                     }
                     if (route.crop.isValid())
                         applyCrop(m_client, route.crop);
