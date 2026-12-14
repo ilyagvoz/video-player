@@ -81,6 +81,10 @@ constexpr int kSeekBurstMs = 200;
 constexpr int kSeekSettleMs = 250;
 // How long "This file can't be skipped through" shows after a seek key.
 constexpr int kCantSeekMessageMs = 2500;
+// The note that playback waits for more of a download shows while it waits
+// (onWaitingForDownload()), and goes as it plays on or ends: as good as for
+// ever, a while that a download still growing may take.
+constexpr int kWaitingForDownloadMessageMs = 60 * 60 * 1000;
 // How long the disk is asked whether the files after one that is gone are
 // there too (only those in its own folder, which has just answered), before
 // the rest is left to mpv (missing::findRun(), off the window's thread).
@@ -453,6 +457,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
     connect(m_player, &MpvPlayer::fileIncomplete, this, &MainWindow::onFileIncomplete);
+    connect(m_player, &MpvPlayer::waitingForDownloadChanged, this, &MainWindow::onWaitingForDownload);
     connect(m_player, &MpvPlayer::logMessage, this, [](const QString &level, const QString &text) {
         if (level == QLatin1String("error") || level == QLatin1String("fatal") || level == QLatin1String("warn"))
             qWarning("mpv %s: %s", qPrintable(level), qPrintable(text));
@@ -2592,6 +2597,22 @@ void MainWindow::onFileIncomplete(const QString &path)
         return;
     }
     showCutShort(path);
+}
+
+void MainWindow::onWaitingForDownload(bool waiting)
+{
+    // Playback has caught up with a file still being written (a download
+    // or a copy): it waits for more, picture and time standing still, and
+    // plays on as more comes (MpvPlayer::isWaitingForDownload()). Said for
+    // as long as it waits; once it stops growing, it ends there as cut
+    // short (onFileIncomplete()).
+    if (!waiting) {
+        m_controls->endMessage(std::exchange(m_waitingMessage, QString()));
+        return;
+    }
+    const QString name = QFileInfo(m_player->currentFile()).fileName();
+    m_waitingMessage = tr("Waiting for more of %1 to download").arg(name);
+    m_controls->showMessage(m_waitingMessage, kWaitingForDownloadMessageMs, name);
 }
 
 void MainWindow::showCutShort(const QString &path)

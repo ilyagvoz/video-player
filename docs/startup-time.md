@@ -308,7 +308,12 @@ Several copies may write to one log at once (Explorer starts one copy per
 selected file): each line is added at the log's end as it is written, so
 every copy's lines are there, whole, though lines of different copies can
 interleave (`tests/tst_startup_trace.cpp`; under Wine, the open phase of
-`scripts/wine/check-wine.py`).
+`scripts/wine/check-wine.py`). On Windows the copies take turns at the log
+(Wine's appends from several copies at once can cut lines); a copy that
+waits over a second for its turn goes on starting, and its line follows
+later, with its own times, so lines in the log aren't always in time
+order. `scripts/wine/stress.sh tst_startup_trace` runs that test hundreds
+of times under Wine, four at once.
 
 `scripts/timing/open-times.py` starts the app as a double-click does, runs
 each case several times, and prints each step's median, fastest and slowest

@@ -138,6 +138,7 @@ int finish(int code)
              : !folders ? "a folder's reading"
              : !looks   ? "a look at a file"
                         : "a count of a file's length");
+    startuptrace::end();   // _Exit skips the exit that would write the log's last lines
     std::fflush(nullptr);
     std::_Exit(code);
 }

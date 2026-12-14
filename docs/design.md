@@ -362,7 +362,30 @@ held or let go), that the player queued before could still run between
 the look and the drop: none is dropped until mpv has answered each of
 those, and said that the file a stop ended has gone (tst_player
 `aStopOrUnholdQueuedBeforeADropDropsNothing`). The holds are set at once;
-the player's other asks stay queued, as all are, and never wait for mpv. An
+the player's other asks stay queued, as all are, and never wait for mpv.
+Playback that catches up with a download waits at the end of what has come, and doesn't end
+there: mpv held such an end only 2 s, and not at all before it had seen
+the file grow, and then ended the file, cut short. While a file found cut
+short may still be written (written to within the last 30 s as it opens,
+or seen to grow since), mpv holds it at that end (its keep-open, not
+paused there), the message line says "Waiting for more of film.mkv to
+download" once the file has been seen to grow, and mpv reads on once 4 s
+more have come (by the length counted for a Matroska or MP4 film, by the
+bytes a second its header states for an MP3 or AVI), or the file is whole
+(`MpvPlayer::onDownloadEdge()`, `afterGrowthLook()`). One that hasn't
+grown for 30 s ends there, told as cut short, or, the last of a list, is
+held there as at any end, after playing what came since mpv last read it,
+if anything (what mpv's reader still followed as it came counts as read):
+the message stays until playback moves on from there, or it ends. One
+never seen to grow ends at the next look, within a second; one cut short
+long before it opened ends at once, as mpv ends it (tst_player
+`downloadWaitsAtItsEdgeAndPlaysOnAsItComes`). The read on there is a seek
+to where playback waits, which mpv holds as an end; a song's or an AVI's
+length is where playback is by then, so it gets past the refusal of a
+seek to the end of a file mpv holds at its end (`MpvPlayer::startSeek()`),
+short of the file's own end: one of the person's that took the read on's
+place, as the file reached that end, is refused as any other there
+(tst_player `aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd`). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is
