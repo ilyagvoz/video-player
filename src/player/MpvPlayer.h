@@ -429,6 +429,14 @@ private:
     /// counted again once its size reaches the bytes its header states.
     void lookForSoundGrowth();
     void applySoundGrowth(qint64 bytes, double seconds, double claimed, qint64 wholeBytes);
+    /// After a look at such a file (`bytes` big now): if mpv has read it to
+    /// an end that it has grown past since, mpv reads on from where it
+    /// plays (readOnFromHere()), once the file is whole, or when playback
+    /// nears what mpv has read. mpv's reader keeps an end it has met (its
+    /// cache, on for files on network drives, reads to it as the file
+    /// opens), and would end the file there.
+    void readOnIfMpvHeldAnOldEnd(qint64 bytes);
+    void readOnFromHere();
     /// The length the file playing has, as the bar showed it: the last
     /// file's, kept, once another is asked for (forgetLastFilesTime()).
     double lengthOfThisFile() const { return m_endLookKept ? m_endLookLength : m_duration; }
@@ -619,6 +627,7 @@ private:
     qint64 m_cutLookBytes = 0;            // its size when last looked at
     qint64 m_cutLookHint = -1;            // where its clusters last counted start (scanCutShort())
     quint64 m_cutLookRunningFor = 0;      // the file generation whose look runs; 0: none
+    qint64 m_readOnBytes = 0;             // its size when mpv last read on (readOnIfMpvHeldAnOldEnd())
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
     bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet
