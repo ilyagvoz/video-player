@@ -101,7 +101,10 @@ ff "${A[@]}" -c:a libopus -b:a 64k \
    -streamid 0:0 "$out/audio_iamf_mp4.mp4"
 
 # LC3 (Bluetooth LE Audio): Google's liblc3, in FFmpeg's raw LC3 file.
-if "$FF" -hide_banner -encoders 2>/dev/null | grep -q liblc3; then
+# (The list is read whole: grep -q in a pipe can cut FFmpeg off mid-list, and
+# pipefail would then call liblc3 missing.)
+encoders=$("$FF" -hide_banner -encoders 2>/dev/null) || encoders=
+if grep -q liblc3 <<<"$encoders"; then
     ff "${A[@]}" -c:a liblc3 -b:a 96k "$out/audio_lc3.lc3"
 else
     echo "LC3 not made: $FF has no liblc3" >&2

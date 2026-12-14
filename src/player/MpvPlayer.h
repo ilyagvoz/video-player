@@ -217,13 +217,17 @@ public:
     /// has ended are dropped as the next one starts.
     void holdPlaybackRestartsForTests(bool hold);
     /// Tests: each look at a file that has loaded, on disk (whether it is
-    /// still there, and its size: checkLength()), or that failed (why:
+    /// still there, and its size: checkLength(); whether one found cut
+    /// short has grown: lookForCutGrowth()), or that failed (why:
     /// failLoad()), waits `ms` first, as on a network drive that is slow to
     /// answer, so a test can tell whether the window waits for that look.
     /// 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
-    /// Test builds only: the five functions above (holdReadAnswersForTests()
-    /// to setFileLookDelayForTests()) are compiled only into
+    /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
+    /// the next look is due or runs.
+    bool watchesCutGrowthForTests() const;
+    /// Test builds only: the six functions above (holdReadAnswersForTests()
+    /// to watchesCutGrowthForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -416,6 +420,11 @@ private:
     /// length is what is there (medialength::scanCutShort()), looked at in
     /// the background.
     void countCutShortLength();
+    /// Such a file still being written as it opened (a download, a copy)
+    /// grows: looked at again (its size, then its frames), its length
+    /// grows with it, and once it is whole, it has the length it states.
+    void lookForCutGrowth();
+    void applyCutGrowth(qint64 bytes, std::optional<double> seconds);
     /// FFmpeg's codec of the sound playing, in mpv's `track-list`, if no
     /// track is a moving picture (a cover is none); else empty.
     static QString audioOnlyCodec(const QVariantList &tracks);
@@ -501,7 +510,7 @@ private:
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
     bool m_fileCutShort = false;              // mpv's demuxer said "partial/incomplete file"
-    bool m_soundCutShort = false;             // MPEG audio whose header states more than it holds (countFramesIfNeeded())
+    bool m_soundCutShort = false;             // MPEG audio or AVI whose header states more than it holds (countFramesIfNeeded())
     /// A file that ends this much or more before the length it states ended
     /// early: it is cut short.
     static constexpr double kCutShortSeconds = 0.5;
@@ -593,6 +602,10 @@ private:
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;
+    QTimer *m_cutGrowthTimer = nullptr;   // lookForCutGrowth()
+    qint64 m_cutLookBytes = 0;            // its size when last looked at
+    qint64 m_cutLookHint = -1;            // where its clusters last counted start (scanCutShort())
+    quint64 m_cutLookRunningFor = 0;      // the file generation whose look runs; 0: none
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;
     bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet

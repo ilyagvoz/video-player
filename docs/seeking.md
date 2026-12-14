@@ -159,9 +159,27 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   length, so the bar spans what can be played and a click lands in the
   film. Milliseconds, in the background; a whole file reads a few headers.
   The end of such a file is still told as early ("ended early: the file is
-  cut short"), against the length it states. An MP4 whose index comes last
+  cut short"), against the length it states, also where mpv's reader says
+  nothing of the cut (a Matroska file with its index first). An MP4 whose
+  index comes last
   (FFmpeg's default) and was cut doesn't open at all; a Matroska file of
   unknown size (written live) says nothing of its end and is left to mpv.
+  So is an MP4 whose cut leaves every frame (padding after them cut off),
+  a file only in the cloud (any read of it waits for the whole download),
+  and a Matroska file whose clusters tried hold more elements than a real
+  file's (a crafted one: the look gives up rather than take hours).
+  A download still being written as it opens (wget, curl, a browser
+  writing under the final name) looks cut too. A file found cut is looked
+  at again each second (its size, on a disk look of its own; its frames
+  only if it grew): its length grows with it, and once it is whole it has
+  the length it states, so a seek past where it stood when it opened
+  lands. Only once its top level says so (`statesMoreThanIsThere`): a look
+  that finds nothing after a read failed keeps the length and tries again.
+  A Matroska file is looked at again from where the last look's clusters
+  were, forward a cluster header at a time: a few hundred bytes read, not
+  the megabytes of its end that a look from scratch reads (on a network
+  drive that doubled the traffic of the download). Playback that passes
+  the length grows it at once.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's
