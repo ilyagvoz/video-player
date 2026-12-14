@@ -91,10 +91,27 @@ std::optional<AviCount> countAvi(const QString &path, const std::function<bool()
 /// Segment, of a size it states, or each top-level box ends within the
 /// file; in MP4, a frame of a track that plays is missing), isn't one of
 /// these, nothing whole is found, or an MP4 track has an edit list of more
-/// than one edit. Asks `goOn` at each
-/// MB looked back through and each 64K frames counted, and stops (nothing)
-/// when it says no. Call it off the GUI thread.
-std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {});
+/// than one edit, or a Matroska file's clusters tried hold more elements
+/// than any real file's (a crafted one). Asks `goOn` at each MB looked
+/// back through, each 4096 Matroska elements and each 64K MP4 frames
+/// counted, and stops (nothing) when it says no. Call it off the GUI thread.
+///
+/// `clusterHint`, for a file looked at again as it grows (a download still
+/// being written): where a Matroska file's clusters last counted start, set
+/// by a look that found a length, and given to the next look at the same
+/// file, which then reads forward from there, a header a cluster, rather
+/// than megabytes back from the end. -1, or a place where no cluster
+/// starts, searches back as at first. MP4 needs none (its tables say where
+/// each frame is).
+std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {},
+                                   qint64 *clusterHint = nullptr);
+
+/// Whether a Matroska / WebM or MP4 / MOV file states more than it holds:
+/// its Segment, or a top-level box, ends past the file's end. Nothing if
+/// that can't be told (not one of these, damaged, or a read failed). A file
+/// found cut that grows is whole once this says false: scanCutShort()'s
+/// nothing alone can also be a read that failed (MpvPlayer).
+std::optional<bool> statesMoreThanIsThere(const QString &path);
 
 /// scanCutShort() looks back from the end of a Matroska file this far for
 /// its last cluster: well past the biggest cluster a muxer writes (FFmpeg:

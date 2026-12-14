@@ -43,6 +43,11 @@ done
 # first): tst_player, a cut-short MP4's length by its longest track, and
 # one with such edits left to mpv
 python3 make_mp4_apart.py clip_30s_sound.mp4 clip_30s_sound_apart.mp4
+
+# The same Matroska file with its index (Cues) before its frames, nothing
+# of its own after them: cut short, mpv says nothing of the cut (tst_player,
+# its early end is still told)
+ffmpeg -i clip_30s_sound.mkv -c copy -cues_to_front 1 clip_30s_sound_cues_first.mkv
 ffmpeg -i clip_30s_sound.mp4 -itsoffset 5 -i clip_30s_sound.mp4 \
        -map 1:v -map 0:a -c copy -movflags +faststart clip_30s_sound_late.mp4
 
@@ -257,6 +262,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_160x90.mp4 | H.264 160x90 + AAC mono, 2 s, a keyframe every 0.2 s |
 | clip_30s.mp4 | H.264 160x90, no audio, 30 s, a keyframe every 1 s |
 | clip_30s_sound.mkv, clip_30s_sound.mp4 | H.264 160x90 10 fps + AAC mono, 30 s, a keyframe every 2 s (about 135 KB each) |
+| clip_30s_sound_cues_first.mkv | clip_30s_sound.mkv with its index (Cues) first: cut, mpv's reader says nothing of the cut |
 | clip_30s_sound_apart.mp4 | clip_30s_sound.mp4 with its video stored whole before its sound (`make_mp4_apart.py`) |
 | clip_30s_sound_late.mp4 | clip_30s_sound.mp4 with its video 5 s late, after an empty edit: 35 s |
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
