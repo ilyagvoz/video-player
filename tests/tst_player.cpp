@@ -45,6 +45,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #ifndef Q_OS_WIN
 #include <fcntl.h>
 #include <signal.h>
@@ -64,6 +68,17 @@ QString media(const char *name)
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
 constexpr int kTimeoutMs = 10000;
+
+// Running as a Windows program under Wine (scripts/wine), not on Windows.
+bool underWine()
+{
+#ifdef Q_OS_WIN
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll && GetProcAddress(ntdll, "wine_get_version");
+#else
+    return false;
+#endif
+}
 
 // Shows mpv's warnings and errors in the test output, for failures on CI.
 void showLog(MpvPlayer &player)
@@ -900,6 +915,16 @@ private slots:
     // cut short, and told. A song whose header states no size isn't counted
     // again: its end alone says it was whole. (Side by side: at the end of
     // a file that grew, mpv waits a few seconds for more.)
+    //
+    // Under Wine the AVI is left out, and the function says so (skipped):
+    // mpv's first read of it, as it opens, reaches where it then stops, and
+    // Wine's C runtime (9.0) answers every _read() of a file after one that
+    // read nothing with nothing again, until a seek, however much the file
+    // has grown since. Microsoft's C runtime only does that after a Ctrl+Z
+    // in a file read as text: mpv reads it as binary, and reads on as on
+    // Linux and macOS. (A trace of Wine's runtime shows mpv's first read of
+    // the AVI meeting that end as it opens, and every read after it grew
+    // answered "already at EOF"; the songs' reads meet only their real end.)
     void grownWhilePlayingIsNotCutShort()
     {
         struct Case {
@@ -913,10 +938,12 @@ private slots:
             std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
             double furthest = 0;
         };
-        Case cases[] = {{"song_6s_320k.mp3", true, true, 6.06, {}, {}, {}, {}, {}, {}},
-                        {"clip_6s.avi", true, true, 6.1, {}, {}, {}, {}, {}, {}},
-                        {"song_6s_320k.mp3", false, true, 6.06, {}, {}, {}, {}, {}, {}},
-                        {"song_6s_320k.mp3", true, false, 6.06, {}, {}, {}, {}, {}, {}}};
+        std::vector<Case> cases;
+        cases.push_back({"song_6s_320k.mp3", true, true, 6.06, {}, {}, {}, {}, {}, {}});
+        if (!underWine())
+            cases.push_back({"clip_6s.avi", true, true, 6.1, {}, {}, {}, {}, {}, {}});
+        cases.push_back({"song_6s_320k.mp3", false, true, 6.06, {}, {}, {}, {}, {}, {}});
+        cases.push_back({"song_6s_320k.mp3", true, false, 6.06, {}, {}, {}, {}, {}, {}});
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto cutAt = [](const Case &c) { return c.all.size() / 2; };
@@ -932,7 +959,7 @@ private slots:
                 QCOMPARE(quint8(c.all[info + 7]), quint8(0x0F));
                 c.all[info + 7] = char(0x0D);
             }
-            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases.data()).arg(QLatin1String(c.file)));
             QFile out(c.path);
             QVERIFY(out.open(QIODevice::WriteOnly));
             QCOMPARE(out.write(c.all.left(cutAt(c))), cutAt(c));
@@ -985,6 +1012,9 @@ private slots:
                 QVERIFY2(c.furthest < c.stated - 0.5, qPrintable(QString::number(c.furthest)));
             QVERIFY2(c.incomplete->count() == (c.whole ? 0 : 1), qPrintable(c.path));
         }
+        if (underWine())
+            VP_SKIP("the songs pass; the AVI is left out under Wine, whose C runtime reads nothing more of a file "
+                    "once a read has met its end, however it grows (see above)");
     }
 
     // An MP4 whose index comes last (as cameras and phones write them), cut
