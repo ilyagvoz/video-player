@@ -199,11 +199,23 @@ void FolderScan::start()
             const QUrl url(paths.first());
             oneFolder = QFileInfo(url.isLocalFile() ? url.toLocalFile() : paths.first()).isDir();
         }
+        // What it left out as not video or audio, by name, bar a folder
+        // named so: told here, as the look can take a while on a network
+        // drive. Only names of such files are looked at (none, mostly). Not
+        // when a bound was reached: the window tells that instead. A stop
+        // ends the looks (what is left is not sent then).
+        QStringList notMedia;
+        if (skip == 0 && !leftOut.any() && !shared->stopping.load()) {
+            notMedia = media::namedNotMedia(paths, [&shared](const QString &path) {
+                return shared->stopping.load() || QFileInfo(path).isDir();
+            });
+        }
 
-        post([this, shared, leftOut, oneFolder] {
+        post([this, shared, leftOut, oneFolder, notMedia] {
             m_running = false;
             m_leftOut = leftOut;
             m_oneFolder = oneFolder;
+            m_notMedia = notMedia;
             sendFound();
             if (!shared->stopping.load())
                 emit finished();

@@ -66,6 +66,17 @@ bool anyFolder(const QStringList &paths);
 /// macOS's ".DS_Store" and "._name" resource-fork shadows). Case-insensitive.
 bool isKnownNonMedia(const QString &fileName);
 
+/// Of what was opened or dropped, the names of the files certainly not
+/// video or audio by their names (isKnownNonMedia(): a photo, a text
+/// file), which the list leaves out and the window tells of. Not dot names
+/// (".DS_Store"): a hidden folder is named so too, and macOS leaves such
+/// files beside what a person drags, unseen. Not streams. With `isFolder`,
+/// not what it says is a folder ("Trip.bak" is read as one): pass none on
+/// the window's thread, where a look at the disk could hold up the window
+/// on a slow network drive.
+QStringList namedNotMedia(const QStringList &paths,
+                          const std::function<bool(const QString &path)> &isFolder = {});
+
 /// "Natural" order of names: digit runs compare as numbers ("ep2" before
 /// "ep10"), letters compare case-insensitively and with accents aside ("é"
 /// sorts with "e", as Explorer and Finder sort), then the plain text breaks
