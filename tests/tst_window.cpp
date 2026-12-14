@@ -5253,10 +5253,23 @@ private slots:
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->videoSize().isValid(), 10000);
         // The pointer moving keeps the controls up: drawn in the window.
+        // The first move comes by hand: QTest::mouseMove() makes none to
+        // where the pointer already is (inputThatReachesThePictureWindowStillActs
+        // leaves it on the first spot), and on a busy machine the controls
+        // have faded by now, from the file's start. Each check then waits
+        // until the window has its move, which the system hands on in its
+        // own time.
         QSignalSpy swapped(video, &MpvVideoWidget::frameSwapped);
+        const MoveCount moves(m_window->windowHandle());
         for (int i = 0; i < 12; ++i) {
-            QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2 + (i % 2) * 30, 60));
+            const int movesBefore = moves.count;
+            const QPoint to(m_window->width() / 2 + (i % 2) * 30, 60);
+            if (i == 0)
+                moveByHand(m_window.get(), to);
+            else
+                QTest::mouseMove(m_window.get(), to);
             QTest::qWait(120);
+            QVERIFY(QTest::qWaitFor([&] { return moves.count > movesBefore; }, 5000));
             QVERIFY(m_window->controls()->isVisible());
             QVERIFY(!video->isDirect());
         }
