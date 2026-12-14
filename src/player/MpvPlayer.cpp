@@ -685,6 +685,11 @@ bool MpvPlayer::watchesCutGrowthForTests() const
     return m_cutGrowthTimer->isActive() || m_cutLookRunningFor == m_fileGeneration;
 }
 
+bool MpvPlayer::holdsAtDownloadEdgeForTests() const
+{
+    return m_edgeHeld;
+}
+
 void MpvPlayer::holdReadAnswersForTests(bool hold)
 {
     g_testHolds[this].holdReads = hold;
@@ -1467,7 +1472,20 @@ void MpvPlayer::startSeek(double target, bool exact)
     // (tst_window seekingPastTheEndHolds). mpv is read at once: its report
     // that it reached the end comes after the landing.
     // Only with no seek running: one that mpv hasn't made yet leaves the end.
-    if (!m_seeking && m_duration > 0 && !m_durationEstimated && target >= m_duration && mpvHoldsTheEnd()) {
+    // And not a read on (readOnFromHere(), m_dropWithNextSeek): it seeks to
+    // where playback is, at the end of what mpv read of a file still being
+    // written, which mpv holds as an end (eof-reached) while playback waits
+    // there (onDownloadEdge()), so that its reader goes on past it. A song's
+    // or an AVI's length is where playback is by then (it grows as playback
+    // passes it, applyTimePos(); only a Matroska or MP4 film's is counted
+    // again as it grows), so the read on was refused here at every look,
+    // and a slow MP3 or AVI download waited at its edge until it was whole,
+    // or, stopped part-way, ended there with more of it on disk (tst_player
+    // soundDownloadWaitingAtItsEdgePlaysOnAsItComes). A read on is made only
+    // short of a held end: never once the file is at its end (m_atEnd,
+    // readOnIfMpvHeldAnOldEnd()).
+    if (!m_seeking && !m_dropWithNextSeek && m_duration > 0 && !m_durationEstimated && target >= m_duration
+        && mpvHoldsTheEnd()) {
         qCDebug(lcSeek, "[%05lld] seek to %.3f s not made: mpv holds the file at its end", seekLogClock(), target);
         m_seekWatchdog->stop();
         m_lastSeekWasKeyframe = false;   // nothing to finish (finishSeek())
@@ -2655,11 +2673,20 @@ void MpvPlayer::applyKeepOpen()
     // a change counts for the file that is playing. Set as a whole, not as
     // a file's own option: mpv would put a file's own back as it was when
     // the file ends, over a change made since (setHoldAtEnd()).
-    setMpvProperty(QStringLiteral("keep-open"), m_holdAtEnd || m_edgeHeld ? QStringLiteral("yes") : QStringLiteral("no"));
     // Held at the end of what has come of a file still being written, mpv
     // plays on (not paused there): more read is played as it comes, with
     // no press of Play, and Play and Pause stay the person's.
-    setMpvProperty(QStringLiteral("keep-open-pause"), !m_edgeHeld);
+    // In an order that never has mpv hold that end paused, should playback
+    // reach it between the two (mpv's core runs between them): taking the
+    // hold, no pause first; letting it go, the hold first (as the last of a
+    // list, held as at any end, it holds on; paused there once the second
+    // is set).
+    const QString keepOpen = m_holdAtEnd || m_edgeHeld ? QStringLiteral("yes") : QStringLiteral("no");
+    if (m_edgeHeld)
+        setMpvProperty(QStringLiteral("keep-open-pause"), false);
+    setMpvProperty(QStringLiteral("keep-open"), keepOpen);
+    if (!m_edgeHeld)
+        setMpvProperty(QStringLiteral("keep-open-pause"), true);
 }
 
 void MpvPlayer::setVideoOn(bool on)

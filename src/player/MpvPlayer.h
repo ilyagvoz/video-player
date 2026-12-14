@@ -240,8 +240,11 @@ public:
     /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
     /// the next look is due or runs.
     bool watchesCutGrowthForTests() const;
-    /// Test builds only: the eight functions above (holdReadAnswersForTests()
-    /// to watchesCutGrowthForTests()) are compiled only into
+    /// Tests: mpv is to hold the file playing at the end of what has come of
+    /// it, a download still being written (holdAtDownloadEdge()).
+    bool holdsAtDownloadEdgeForTests() const;
+    /// Test builds only: the nine functions above (holdReadAnswersForTests()
+    /// to holdsAtDownloadEdgeForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
