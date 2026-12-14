@@ -593,10 +593,36 @@ private:
         const ssize_t got = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
         for (ssize_t i = 0; i < got / ssize_t(sizeof(quintptr)); ++i) {
             const int module = codeAt(words[i]);
-            if (module >= 0)
+            if (module >= 0 && followsACall(words[i]))
                 return module;
         }
         return none;
+    }
+    /// Whether the code just before `address` is a call, as before a return
+    /// address (x86-64: a direct call, or an indirect one through a
+    /// register or memory, ModRM's reg field 2). A word of the stack that
+    /// only happens to point into some library's code, a function's
+    /// address kept in a variable or left over, mostly isn't one.
+    static bool followsACall(quintptr address)
+    {
+#if defined(__x86_64__)
+        unsigned char code[7];
+        iovec local{code, sizeof code};
+        iovec remote{reinterpret_cast<void *>(address - sizeof code), sizeof code};
+        if (::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) != ssize_t(sizeof code))
+            return false;
+        const auto at = [&](int back) { return code[sizeof code - back]; };
+        if (at(5) == 0xE8)
+            return true;   // call rel32
+        for (int back : {2, 3, 6, 7}) {
+            if (at(back) == 0xFF && ((at(back - 1) >> 3) & 7) == 2)
+                return true;   // call r/m64
+        }
+        return false;
+#else
+        Q_UNUSED(address);
+        return true;
+#endif
     }
 #endif
 
@@ -647,9 +673,15 @@ private:
                 if (!readSeen(statFd, schedFd, now))
                     break;
                 const qint64 t = clock.nsecsElapsed();
-                if (now.onDisk)
+                // Time between two readings counts as a wait only if both
+                // saw the thread blocked and it didn't run in between: the
+                // same wait all along. A reading late (this thread waiting
+                // for a CPU) then shortens a wait, never lends a wait the
+                // time the window worked or sat in another call.
+                const bool sameWait = now.blocked && last.blocked && now.onCpuNs == last.onCpuNs;
+                if (sameWait && now.onDisk && last.onDisk)
                     m_onDiskNs += t - lastT;
-                if (now.blocked && syscallFd >= 0) {
+                if (sameWait && syscallFd >= 0) {
                     long long number = -1;
                     quintptr sp = 0;
                     const Call kind = callKind(syscallFd, number, sp);
@@ -1409,10 +1441,16 @@ private slots:
         QSKIP("the calls a thread waits in are told on Linux only");
 #else
         static constexpr int kPlantMs = 150;
-        const auto measureOne = [](const std::function<void()> &plant) {
+        // `go` is set once the meter watches, just before the plant: each
+        // helper starts its 0.15 s only then, so time the window's thread
+        // takes to get going on a busy machine doesn't eat into the wait.
+        std::atomic<bool> go{false};
+        const auto measureOne = [&go](const std::function<void()> &plant) {
             auto meter = std::make_unique<StallMeter>();
+            go = false;
             meter->start();
             meter->tick();
+            go = true;
             plant();
             meter->tick();
             meter->stop();
@@ -1436,9 +1474,12 @@ private slots:
         {
             std::mutex lock;
             std::atomic<bool> held{false};
+            go = false;
             std::thread holder([&] {
                 std::lock_guard<std::mutex> hold(lock);
                 held = true;
+                while (!go)
+                    std::this_thread::yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs));
             });
             while (!held)
@@ -1465,16 +1506,26 @@ private slots:
                 qInfo("no X server of the test's own (VP_XVFB_PID): its part is left out");
             } else {
                 QCursor::pos();   // anything Qt does the first time, before the X server stops
-                QCOMPARE(::kill(pid_t(xServer), SIGSTOP), 0);
-                std::thread waker([xServer] {
+                go = false;
+                std::atomic<bool> stopped{false};
+                std::thread waker([xServer, &go, &stopped] {
+                    while (!go)
+                        std::this_thread::yield();
+                    ::kill(pid_t(xServer), SIGSTOP);
+                    stopped = true;
                     std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs));
                     ::kill(pid_t(xServer), SIGCONT);
                 });
                 const auto wake = qScopeGuard([&] {
-                    ::kill(pid_t(xServer), SIGCONT);
+                    go = true;
                     waker.join();
+                    ::kill(pid_t(xServer), SIGCONT);
                 });
-                const auto meter = measureOne([] { QCursor::pos(); });
+                const auto meter = measureOne([&stopped] {
+                    while (!stopped)
+                        std::this_thread::yield();
+                    QCursor::pos();
+                });
                 QVERIFY2(meter->longestBlockedFor("libxcb") >= kPlantMs * 2 / 3,
                          qPrintable(QStringLiteral("the X server stopped: %1 ms told for libxcb (%2)")
                                         .arg(meter->longestBlockedFor("libxcb")).arg(meter->longestBlockedSaid())));
@@ -1496,7 +1547,10 @@ private slots:
             int pipeFds[2];
             QCOMPARE(::pipe2(pipeFds, O_CLOEXEC), 0);
             const auto closeBoth = qScopeGuard([&] { ::close(pipeFds[0]); ::close(pipeFds[1]); });
+            go = false;
             std::thread writer([&] {
+                while (!go)
+                    std::this_thread::yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(kPlantMs));
                 const char c = 'x';
                 (void)::write(pipeFds[1], &c, 1);
