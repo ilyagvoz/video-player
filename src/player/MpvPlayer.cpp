@@ -1796,12 +1796,17 @@ void MpvPlayer::lookForCutGrowth()
 #endif
         const QFileInfo info(path);
         const qint64 bytes = info.isFile() ? info.size() : -1;
-        // Grown: looked at again, as when it opened. Nothing found now
-        // (and the same file still plays) is a file no longer cut.
-        const bool grown = bytes > before;
+        // Grown: looked at again, as when it opened. Nothing found now is a
+        // file no longer cut only if its top level says it is whole: a read
+        // that failed (a share that dropped for a moment), or a look that
+        // gave up, finds nothing too, and the next look tries again.
+        bool grown = bytes > before;
         std::optional<double> seconds;
-        if (grown)
+        if (grown) {
             seconds = medialength::scanCutShort(path, [&] { return live->load() == generation; });
+            if (!seconds && medialength::statesMoreThanIsThere(path) != std::optional<bool>(false))
+                grown = false;   // not known: as if it hadn't grown, looked at again a second later
+        }
         const bool stopped = live->load() != generation;
         QMetaObject::invokeMethod(box, [self, generation, bytes, grown, seconds, stopped] {
             if (!self)

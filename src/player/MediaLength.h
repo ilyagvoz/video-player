@@ -49,6 +49,13 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
 /// counted, and stops (nothing) when it says no. Call it off the GUI thread.
 std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {});
 
+/// Whether a Matroska / WebM or MP4 / MOV file states more than it holds:
+/// its Segment, or a top-level box, ends past the file's end. Nothing if
+/// that can't be told (not one of these, damaged, or a read failed). A file
+/// found cut that grows is whole once this says false: scanCutShort()'s
+/// nothing alone can also be a read that failed (MpvPlayer).
+std::optional<bool> statesMoreThanIsThere(const QString &path);
+
 /// scanCutShort() looks back from the end of a Matroska file this far for
 /// its last cluster: well past the biggest cluster a muxer writes (FFmpeg:
 /// 5 MB or 5 s; mkvmerge: 5 s, about 60 MB at 100 Mbit/s).

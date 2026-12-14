@@ -965,6 +965,37 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
     return cutMp4(bytes, goOn);
 }
 
+std::optional<bool> statesMoreThanIsThere(const QString &path)
+{
+    FileBytes bytes(path, 16);
+    if (!bytes.open() || bytes.size() < 16)
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    const uchar *head = bytes.at(0, 4);
+    if (!head)
+        return std::nullopt;
+    if (be32(head) == kEbmlHeader) {
+        const auto ebml = ebmlAt(bytes, 0);
+        if (!ebml || !ebml->end(size))
+            return std::nullopt;
+        auto segment = ebmlAt(bytes, *ebml->end(size));
+        while (segment && segment->id == kVoid && segment->end(size))
+            segment = ebmlAt(bytes, *segment->end(size));
+        if (!segment || segment->id != kSegment || bytes.cut())
+            return std::nullopt;
+        return segment->size != kEbmlUnknown && !segment->end(size);
+    }
+    for (qint64 pos = 0; pos + 8 <= size;) {
+        const auto b = boxAt(bytes, pos, size);
+        if (!b || bytes.cut())
+            return std::nullopt;
+        if (b->end > size)
+            return true;
+        pos = b->end;
+    }
+    return false;
+}
+
 namespace {
 
 // The next JPEG start marker (FF D8) followed by another marker, at or

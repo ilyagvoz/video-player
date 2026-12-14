@@ -3639,6 +3639,58 @@ private slots:
         QCOMPARE(incomplete.count(), 0);
     }
 
+    // A look at a grown file that finds nothing, though the file still
+    // states more than it holds (a read that failed, here as the file is
+    // made shorter while it is read), is no sign that it is whole: the
+    // length of what is there stays, and the next look that can tell
+    // gives the file its own once it is.
+    void cutShortFileThatGrowsKeepsItsLengthWhenALookFails()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_30s_sound.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray whole = in.readAll();
+        static QString path;
+        path = dir.filePath(QStringLiteral("download.mp4"));
+        static qint64 half = 0;
+        half = whole.size() / 2;
+        const auto write = [&](qsizetype from, qsizetype to) {
+            QFile out(path);
+            return out.open(QIODevice::WriteOnly | QIODevice::Append) && out.write(whole.mid(from, to - from)) == to - from;
+        };
+        QVERIFY(write(0, half));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 13.8) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        // The next look's count opens the file, and it is cut back to half
+        // before it is read (its reads come up short).
+        static std::atomic<int> state{0};
+        state = 1;
+        medialength::setOpenedHookForTests([](const QString &opened) {
+            int expected = 1;
+            if (opened == path && state.compare_exchange_strong(expected, 2)) {
+                QFile f(path);
+                if (f.open(QIODevice::ReadWrite))
+                    f.resize(half);
+            }
+        });
+        const auto undoHook = qScopeGuard([] { medialength::setOpenedHookForTests(nullptr); });
+        QVERIFY(write(half, whole.size() * 3 / 4));
+        QTRY_COMPARE_WITH_TIMEOUT(state.load(), 2, kTimeoutMs);
+        QTest::qWait(1000);
+        QVERIFY2(std::abs(player.duration() - 13.8) < 0.15, qPrintable(QString::number(player.duration())));
+        // Whole: its own length.
+        QVERIFY(write(half, whole.size()));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
     // Playback that passes the length of what was there (the file has
     // grown since) grows it at once, before the next look at the file: the
     // bar's end is never short of the place.
