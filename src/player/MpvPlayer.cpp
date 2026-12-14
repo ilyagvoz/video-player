@@ -533,6 +533,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     connect(m_firstPictureWait, &QTimer::timeout, this, [this] { endFirstPictureWait(false); });
 
     m_readingWait = new QTimer(this);
+    m_readingWait->setObjectName(QStringLiteral("readingWait"));   // found by tst_player
     m_readingWait->setInterval(kReadingLookMs);
     connect(m_readingWait, &QTimer::timeout, this, &MpvPlayer::checkReading);
 
