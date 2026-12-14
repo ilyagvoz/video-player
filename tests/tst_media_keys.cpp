@@ -3,8 +3,9 @@
 // what plays. Here the part every system shares (when the controls are
 // taken, what reaches the system, a press that comes twice) on a stand-in,
 // then this system's own controls:
-//   Windows: the System Media Transport Controls of a real window, read back
-//            from Windows (on the owner's PC; Wine has them only in part);
+//   Windows: the System Media Transport Controls of a real (hidden) window,
+//            read back from Windows (on the owner's PC; Wine has them only in
+//            part);
 //   macOS:   Now Playing, read back from MPNowPlayingInfoCenter;
 //   Linux:   MPRIS on a session bus of its own (tst_media_keys_dbus), driven
 //            the way the desktop and playerctl drive it.
@@ -262,10 +263,11 @@ private slots:
     {
         mediakeys::setBackendFactoryForTests({});
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        // A window of the system's own (Windows ties the controls to it),
+        // never shown: nothing comes up on screen in a lite run.
         QWidget window;
-        window.resize(320, 180);
-        window.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.setAttribute(Qt::WA_NativeWindow);
+        QVERIFY(window.winId());
         MediaKeys keys(&window);
         keys.setNowPlaying(playing(QStringLiteral("Film.mp4")));
         mediakeys::Backend *backend = keys.backend();

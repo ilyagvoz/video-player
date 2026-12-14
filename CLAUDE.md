@@ -60,6 +60,7 @@ What to name for the area:
 | `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace`, `tst_cloud_files`, `tst_open_size`, `tst_no_opengl` (the last four in lite already) |
 | `src/ui/WindowSizer`, `src/sizing` | `tst_window_size`, `tst_screens`, `tst_shipped` |
 | `src/ui/MainWindow`, keys, playlist panel | `tst_window`, `tst_access` (name functions where you can) |
+| `src/ui/MediaKeys*` (the system's media keys and panel) | `tst_media_keys` (in lite already), `tst_window` (`systemMediaKeys*`, `aMediaKeyThatAlsoComesFromTheSystemCountsOnce`) |
 | `src/main.cpp`, `src/ui/ExternalOpen` | `tst_launch`, `tst_open_files`, `tst_shipped` |
 | Colours, drawing | `tst_hdr_colour` |
 
