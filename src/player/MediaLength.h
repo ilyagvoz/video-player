@@ -33,6 +33,10 @@ struct MpegAudioCount
     /// than the bytes it states too (where it states them): -1 if it states
     /// none, or the file holds all its bytes (damage inside isn't a cut).
     double claimedSeconds = -1;
+    /// With claimedSeconds: the size the file has once it holds all the
+    /// bytes its header states (a download or copy still being written gets
+    /// there), or -1 if the header states no bytes.
+    qint64 wholeBytes = -1;
 };
 std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::function<bool()> &goOn = {});
 
@@ -74,6 +78,11 @@ struct AviCount
     /// whose header was never filled in, which states no size and 2^30
     /// frames; damage inside a file that holds all its bytes).
     double claimedSeconds = -1;
+    /// With claimedSeconds: where the last RIFF part seen says it ends, the
+    /// size the file reaches as it is written on (a download or copy still
+    /// being written). In an OpenDML file of many parts, the next part's
+    /// header then says how much more is to come.
+    qint64 wholeBytes = -1;
 };
 std::optional<AviCount> countAvi(const QString &path, const std::function<bool()> &goOn = {});
 
