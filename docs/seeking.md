@@ -139,6 +139,29 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   background (`medialength::scanMpegAudio`, milliseconds per song) and uses
   that length when it differs. Seeking itself is exact in those files
   (checked by ear, see below).
+- **Matroska (.mkv, .webm) and MP4 (.mp4, .mov) cut short** (an
+  interrupted download or copy) keep a header that states the whole
+  length, and mpv took it: in a 30-minute film cut at 70 %, the bar showed
+  30:00 though only 21:00 was there, and a click at three quarters of the
+  bar or later went past the end and ended the film (in a list: the next
+  file played). The player looks at the file's top level as it opens
+  (`medialength::scanCutShort`): a Matroska Segment whose stated size, or an
+  MP4 box (most often the media data) that ends past the file's end, is
+  cut. Only then it finds the last whole frame: in Matroska, the last two
+  clusters' blocks, found by looking back from the end (B-frames shown
+  later can sit in the cluster before the last); in MP4, by the sample
+  tables, the first frame that ends past the cut, in each track: the film
+  lasts as long as its longest track, so a file that stores its video
+  whole before its sound (not beside it) keeps the video's length though
+  part of the sound is gone. Frames are timed as shown (B-frames' offsets)
+  and moved by the track's edit list; an edit list of more than one edit
+  (a track that starts late, after an empty edit) is left to mpv. That time is the file's
+  length, so the bar spans what can be played and a click lands in the
+  film. Milliseconds, in the background; a whole file reads a few headers.
+  The end of such a file is still told as early ("ended early: the file is
+  cut short"), against the length it states. An MP4 whose index comes last
+  (FFmpeg's default) and was cut doesn't open at all; a Matroska file of
+  unknown size (written live) says nothing of its end and is left to mpv.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's
@@ -405,7 +428,10 @@ that a keyframe picture shows before the exact one, and that the two
 presses land exactly 10 s on (about 3 s; on the player before, the second
 press was exact and the only picture was its own).
 
-`tst_seek measure` also has "Left held 3 s", "Right tapped 3/s" (six
+`tst_seek measure` also has "Right paused (5 s)", "Left paused (5 s)" and
+"Right held 3 s, paused" (the same presses with the film paused: only the
+seek's own picture shows, so its time and place are the seek's alone),
+"Left held 3 s", "Right tapped 3/s" (six
 presses 330 ms apart: slower than a key repeats, faster than an exact seek
 on a big file), a "bar off" column (once a seek has settled, how far the
 bar's time is from mpv's), and measures files with no picture by mpv's

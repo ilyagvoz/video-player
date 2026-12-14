@@ -66,6 +66,7 @@ tst_big_folder aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay 0.06
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.48
 tst_player pausedSongJumpsAddUp 7.14
 tst_player playAfterPausedJumpsNeverGoesBack 4.52
+tst_player cutShortFileSeeksWithinWhatIsThere 3.78
 tst_player playFromHeldJumpFollowsMpv 3.32
 tst_player ra144VideoKeepsItsSoundAfterASkip 3.19
 tst_player headerIsNotReadOnTheWindowsThread 3.09
@@ -106,6 +107,7 @@ tst_player motionJpegCutShorterAsItIsCountedPlayerGoesOn 0.76
 tst_player stillPictureJumpsGoNowhere 0.74
 tst_player playsToEndOfFile 0.61
 tst_player seekAsAFileOpensLandsThere 0.54
+tst_player cutShortFileLengthIsWhatIsThere 0.54
 tst_player aPipeNamedLikeASongIsNotCounted 0.53
 tst_player motionJpegCountStopsWithThePlayer 0.39
 tst_player sizeReportForAnOlderFileIsNotSettled 0.37
@@ -115,6 +117,7 @@ tst_player lateSizeReportBeforeTheNextFileIsNotSettled 0.32
 tst_player sizeReplyAfterNextIsNotTheNextFilesSize 0.32
 tst_player exactSeekInTransportStreamLands 0.30
 tst_player realAudio1PlaysToItsEnd 0.28
+tst_player cutShortFileWithEditsIsLeftToMpv 0.28
 tst_player quickExactSeeksAreNotTakenForLate 0.27
 tst_player motionJpegEstimateAsksAcrossAStretchWithNoPictures 0.24
 tst_player seekRightAfterSwitchUsesTheNewLength 0.23

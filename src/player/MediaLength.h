@@ -29,6 +29,30 @@ std::optional<double> scanMpegAudio(const QString &path, const std::function<boo
 /// isn't an AVI with a video stream.
 std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn = {});
 
+/// The length of the part of a Matroska / WebM or MP4 / MOV file that is
+/// there, in seconds, if the file was cut short: an interrupted download or
+/// copy keeps the header, which states the whole length, but not the frames
+/// at the end. mpv takes the header's length, so the seek bar spanned the
+/// whole film, and a click past where the file stops ended it (in a list:
+/// the next file played). This is the time of the last whole frame the file
+/// holds: in Matroska, the last cluster's last block, found by looking back
+/// from the end (a few MB at most); in MP4, by the sample tables, which say
+/// where each frame is: the latest that a track of pictures or sound shows,
+/// in the film's time (its edit list followed), a track with every frame
+/// counting whole. Nothing if the file isn't shown to be cut short (its
+/// Segment, of a size it states, or each top-level box ends within the
+/// file; in MP4, a frame of a track that plays is missing), isn't one of
+/// these, nothing whole is found, or an MP4 track has an edit list of more
+/// than one edit. Asks `goOn` at each
+/// MB looked back through and each 64K frames counted, and stops (nothing)
+/// when it says no. Call it off the GUI thread.
+std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {});
+
+/// scanCutShort() looks back from the end of a Matroska file this far for
+/// its last cluster: well past the biggest cluster a muxer writes (FFmpeg:
+/// 5 MB or 5 s; mkvmerge: 5 s, about 60 MB at 100 Mbit/s).
+constexpr qint64 kCutSearchBack = 256LL * 1024 * 1024;
+
 /// FFmpeg's raw Motion JPEG reader gives a file no rate of its own: it
 /// reads every one at its "framerate" option's default, 25 pictures a
 /// second (mpv's container-fps), which the app leaves as it is.
@@ -61,7 +85,7 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
 std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
 
 /// For tests: each count of a file's length (countMotionJpeg(),
-/// scanMpegAudio(), scanAvi(), ra144fix::soundSeconds()) waits this long
+/// scanMpegAudio(), scanAvi(), scanCutShort(), ra144fix::soundSeconds()) waits this long
 /// at each step (a picture, a frame, a chunk, a packet), so a small file
 /// counts as slowly as a big one on a slow drive. 0, the default, waits
 /// not at all.
@@ -71,8 +95,8 @@ void setScanPauseForTests(int microseconds);
 void pauseForTests();
 
 /// For tests: called with the file's path, on the thread that counts, right
-/// after countMotionJpeg(), estimateMotionJpeg(), scanMpegAudio() or
-/// scanAvi() has opened the file and taken its size, before it reads any of
+/// after countMotionJpeg(), estimateMotionJpeg(), scanMpegAudio(), scanAvi()
+/// or scanCutShort() has opened the file and taken its size, before it reads any of
 /// it, so a test can write more to it then, as a camera that still records
 /// it does, or cut it shorter, as one that starts again under the same name
 /// does. Null, the default, calls nothing.

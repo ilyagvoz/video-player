@@ -3432,6 +3432,146 @@ private slots:
         QVERIFY2(std::abs(player.position() - 10) < 0.15, qPrintable(QString::number(player.position())));
     }
 
+    // An interrupted download or copy keeps its header, which states the
+    // whole length: mpv took that, so the seek bar spanned the whole film,
+    // and a click past where the file stops ended it (in a list, the next
+    // file played). The player looks for the last whole frame instead.
+    // clip_30s_sound: 30 s with sound, a keyframe every 2 s; cut at a part
+    // of its bytes, the last whole frame is where FFmpeg's reader stops.
+    void cutShortFileLengthIsWhatIsThere_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<double>("part");
+        QTest::addColumn<double>("seconds");
+        QTest::newRow("mkv, a quarter") << "clip_30s_sound.mkv" << 0.25 << 7.3;
+        QTest::newRow("mkv, half") << "clip_30s_sound.mkv" << 0.5 << 15.0;
+        QTest::newRow("mkv, 90 %") << "clip_30s_sound.mkv" << 0.9 << 27.0;
+        QTest::newRow("mp4, a quarter") << "clip_30s_sound.mp4" << 0.25 << 5.4;
+        QTest::newRow("mp4, half") << "clip_30s_sound.mp4" << 0.5 << 13.8;
+        QTest::newRow("mp4, 90 %") << "clip_30s_sound.mp4" << 0.9 << 26.7;
+        // The video stored whole before the sound (not beside it): cut at
+        // three quarters, all of the video is there, and part of the sound.
+        // The film lasts as long as the video, not as the sound that is left.
+        QTest::newRow("mp4, tracks apart, half") << "clip_30s_sound_apart.mp4" << 0.5 << 26.1;
+        QTest::newRow("mp4, tracks apart, 3/4") << "clip_30s_sound_apart.mp4" << 0.75 << 30.0;
+    }
+
+    void cutShortFileLengthIsWhatIsThere()
+    {
+        QFETCH(QString, file);
+        QFETCH(double, part);
+        QFETCH(double, seconds);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media(qPrintable(file)));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray whole = in.readAll();
+        const QString path = dir.filePath(file);
+        const auto write = [&](qsizetype bytes) {
+            QFile out(path);
+            return out.open(QIODevice::WriteOnly | QIODevice::Truncate) && out.write(whole.left(bytes)) == bytes;
+        };
+        QVERIFY(write(qsizetype(whole.size() * part)));
+        const std::optional<double> found = medialength::scanCutShort(path);
+        QVERIFY(found);
+        QVERIFY2(std::abs(*found - seconds) < 0.15, qPrintable(QString::number(*found)));
+        // Whole, it is left to mpv; and something else isn't looked at.
+        QVERIFY(!medialength::scanCutShort(media(qPrintable(file))));
+        QVERIFY(!medialength::scanCutShort(media("not_media.txt")));
+        QVERIFY(!medialength::scanCutShort(media("noindex.avi")));
+        // Cut anywhere, from inside the header on: never more than the
+        // next cut gives (each byte more holds as many whole frames), never
+        // past the whole length, and never a crash or a hang.
+        double before = 0;
+        for (qsizetype bytes = 1; bytes < whole.size(); bytes += 509) {
+            QVERIFY(write(bytes));
+            const double s = medialength::scanCutShort(path).value_or(0.0);
+            QVERIFY2(s >= before && s <= 30.0,
+                     qPrintable(QStringLiteral("%1 bytes: %2 s, %3 s at fewer").arg(bytes).arg(s).arg(before)));
+            before = s;
+        }
+        QVERIFY(before > 29.0);
+    }
+
+    // An MP4 whose edit list does more than skip the first frames (here the
+    // video starts 5 s into the film, after an empty edit) has frames whose
+    // time in the film isn't their time in the track: it is left to mpv,
+    // cut short or not, rather than given a length 5 s short.
+    void cutShortFileWithEditsIsLeftToMpv()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_30s_sound_late.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray whole = in.readAll();
+        const QString path = dir.filePath(QStringLiteral("late.mp4"));
+        for (const double part : {0.25, 0.5, 0.9}) {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const qsizetype bytes = qsizetype(whole.size() * part);
+            QCOMPARE(out.write(whole.left(bytes)), bytes);
+            out.close();
+            const std::optional<double> found = medialength::scanCutShort(path);
+            QVERIFY2(!found, qPrintable(QStringLiteral("%1: %2 s").arg(part).arg(found.value_or(0))));
+        }
+    }
+
+    // The player: such a file has the length of what is there, a seek near
+    // its end (a click at 95 % of the bar) lands there and plays on, and its
+    // end is still told as early, against the length it states.
+    void cutShortFileSeeksWithinWhatIsThere_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<double>("seconds");
+        QTest::newRow("mkv") << "clip_30s_sound.mkv" << 27.0;
+        QTest::newRow("mp4") << "clip_30s_sound.mp4" << 26.7;
+    }
+
+    void cutShortFileSeeksWithinWhatIsThere()
+    {
+        QFETCH(QString, file);
+        QFETCH(double, seconds);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("download ") + file);
+        QVERIFY(QFile::copy(media(qPrintable(file)), path));
+        {
+            QFile cut(path);
+            QVERIFY(cut.open(QIODevice::ReadWrite));
+            QVERIFY(cut.resize(cut.size() * 9 / 10));
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - seconds) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        const double target = player.duration() * 0.95;
+        player.seek(target);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - target) < 0.15, qPrintable(QString::number(player.position())));
+        QTest::qWait(200);
+        QVERIFY(ended.isEmpty());
+        QVERIFY2(std::abs(player.duration() - seconds) < 0.15, qPrintable(QString::number(player.duration())));
+        // Played on to its end: early, as before, against its stated 30 s.
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(incomplete.count(), 1);
+
+        // A whole file keeps its own length.
+        loaded.clear();
+        player.pause();
+        player.load(media(qPrintable(file)));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTest::qWait(300);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.15, qPrintable(QString::number(player.duration())));
+    }
+
     // The same file with an index: FFmpeg then believes the header's 2^30
     // frames, years. The size that tells it can't be true comes from a
     // look at the disk, which on a network drive is slow; until it comes,
