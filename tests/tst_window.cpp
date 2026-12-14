@@ -1210,6 +1210,15 @@ private slots:
         drop(m_window.get(), {dir.path()});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(), QStringLiteral("Added 1 file to the playlist"), 10000);
+
+        // A folder and a text file together, read in the background: the
+        // folder's file joins, the text file is told of.
+        QTemporaryDir more;
+        QVERIFY(QFile::copy(data("chirp_30s.mp4"), more.filePath(QStringLiteral("chirp_30s.mp4"))));
+        drop(m_window.get(), {more.path(), notes});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Added 1 file · left out notes.txt: not a video or audio file"), 10000);
         m_window->player()->stop();   // lets go of the file, so the folder can be deleted
     }
 
