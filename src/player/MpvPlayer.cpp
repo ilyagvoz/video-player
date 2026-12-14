@@ -1277,6 +1277,16 @@ void MpvPlayer::seekTo(double seconds, bool exact)
 {
     if (!std::isfinite(seconds))
         return;
+    // A seek is cut to the length (below). Past the length the player has
+    // heard of, mpv may hold more: in a long recording read straight
+    // through (LocalStreams.h, Route::holdAll), its length grows as mpv
+    // reads, and mpv tells each step of it a moment late. A seek to near
+    // the end as mpv finished reading, the moment the cache said it had
+    // it all, was cut to where the length stood a third of a second
+    // before: 2 to 18 minutes short in a 2.5-hour recording, in 1 to 6 runs
+    // of 10 (mpv 0.37, 0.41 and the Windows and Mac builds' mpv).
+    if (m_duration > 0 && !m_durationEstimated && seconds > m_duration)
+        readLengthNow();
     if (!m_seekSupport.canSeek) {
         // Any seek ends playback in this file (canSeek()): it plays on.
         qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
@@ -2061,6 +2071,11 @@ void MpvPlayer::startLengthEstimate(double claimed)
 
 void MpvPlayer::applyDuration(double seconds)
 {
+    // A report from before readLengthNow() read more: the file has not
+    // got shorter since. Left in, a seek made past it would count as one
+    // to the end once it landed, paused on the last file (endSeek()).
+    if (seconds > 0 && seconds < m_lengthReadNow)
+        seconds = m_lengthReadNow;
     if (m_cutShortStated >= 0)
         m_cutShortStated = std::max(m_cutShortStated, seconds);   // what it says, if it said it after the look
     if (m_durationOverride >= 0) {
@@ -2091,6 +2106,39 @@ void MpvPlayer::applyDuration(double seconds)
         emit durationChanged(seconds);
         updateSeeking();
     }
+}
+
+void MpvPlayer::readLengthNow()
+{
+    // Only mpv's own length: one the player found (counted frames, an
+    // estimate, a file cut short) stands. And only for the file asked
+    // for, once it has loaded: until then mpv's length is the last
+    // file's, or none.
+    if (!m_mpv || m_durationOverride >= 0 || !m_fileWasLoaded || m_starting)
+        return;
+    // The time of the last packet mpv's reader holds, once it has read to
+    // the end: read under the reader's own lock, it is current, and never
+    // past mpv's length (one stream's last packet, counted from the file's
+    // start). Not mpv's "duration": mpv takes that from its reader at the
+    // start of each of its turns, and answers reads between turns, more
+    // than one in the same pause, so right after a look that saw the cache
+    // hold the whole file it could still be the last turn's, short of the
+    // end (1 seek in 40 with the Windows and Mac builds' mpv). Before the
+    // end, a seek goes no further than the length heard, as before: mpv
+    // can't yet seek past what it has read. A plain read, made only for a
+    // seek past the length: it waits for mpv's turn to end, as endSeek()'s
+    // look at the picture does.
+    const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+    if (!cache.value(QStringLiteral("eof")).toBool())
+        return;
+    const double seconds = cache.value(QStringLiteral("cache-end")).toDouble();
+    if (!(seconds > m_duration))
+        return;
+    qCDebug(lcSeek, "[%05lld] mpv has read to %.3f s, not %.3f s", seekLogClock(), seconds, m_duration);
+    // mpv's report of a length it had before this read may still be on its
+    // way: the file is no shorter than this (applyDuration()).
+    m_lengthReadNow = seconds;
+    applyDuration(seconds);
 }
 
 void MpvPlayer::setDurationOverride(double seconds)
@@ -2504,6 +2552,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             held->second.heldRestarts = 0;   // the last file's (holdPlaybackRestartsForTests())
 #endif
         ++m_fileGeneration;
+        m_lengthReadNow = -1;   // the last file's (readLengthNow())
         m_liveGeneration->store(m_fileGeneration);
         m_bitrateTimer->stop();
         m_durationOverride = -1;
