@@ -6,7 +6,8 @@
 # Lists PROGRAM's test functions (PROGRAM -functions) and runs share INDEX
 # (1-based) of COUNT. The shares get about the same seconds each: by the
 # seconds that tests/shard-seconds.txt gives each function (a function not
-# in it counts as the program's average there), longest first, each function
+# in it counts as the program's average there; one it times at 0 s, as 0),
+# longest first, each function
 # goes to the share with the fewest seconds so far (the lowest INDEX on a
 # tie). Without any seconds for PROGRAM that is every COUNT-th function:
 # with COUNT=2, share 1 runs the 1st, 3rd, 5th... and share 2 the 2nd,
@@ -49,7 +50,14 @@ mapfile -t mine < <(printf '%s\n' "${all[@]}" | awk \
         while ((getline line < seconds) > 0) {
             if (line ~ /^#/) continue
             split(line, f, " ")
-            if (f[1] == program && f[3] + 0 > 0) { known[f[2]] = f[3] + 0; sum += f[3]; n++ }
+            # A function the file times at 0 s (a check of a few
+            # milliseconds) counts as 0, not as the average: as the average,
+            # the measure function of tst_seek made one share 4 s longer
+            # than another.
+            if (f[1] == program && f[3] ~ /^[0-9]+(\.[0-9]+)?$/) {
+                known[f[2]] = f[3] + 0
+                if (f[3] + 0 > 0) { sum += f[3]; n++ }
+            }
         }
         average = n ? sum / n : 1
     }

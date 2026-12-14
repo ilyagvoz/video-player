@@ -436,17 +436,26 @@ if(VP_APP_QUIT_TEST)
         # Its proof is the quick exit's own line (without it the app ends at
         # once anyway, beside the stuck look); 3 s, as its last wait takes
         # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
-        # starved computer). One test, its four kinds in turn: one display,
-        # and no four tests at once on CI's few cores.
+        # starved computer). Its five kinds in two tests, each kind in turn,
+        # one display each: in one test they took 6.5 s on CI, the last of
+        # the run, while the other three quit checks beside it ended after
+        # 1-3 s. Two tests end the run about 3 s sooner, and still no more
+        # than five app runs are at once on CI's 4 cores, each mostly
+        # waiting on its silent share.
         add_test(NAME app_quit_with_look_stuck
                  COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
-                         --looks failed,size,gone,route,grown
+                         --looks failed,size,gone
                          --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
+        add_test(NAME app_quit_with_read_look_stuck
+                 COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
+                         --looks route,grown
                          --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
                          --grown-file "${VP_TEST_DATA_DIR}/clip_30s_sound.mkv"
-                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
+                         --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-read-look-stuck")
         set(vp_quit_timing_tests app_close_with_drive_silent app_quit_with_drive_silent
-                                 app_quit_with_count_stuck app_quit_with_look_stuck)
+                                 app_quit_with_count_stuck app_quit_with_look_stuck
+                                 app_quit_with_read_look_stuck)
         set_tests_properties(${vp_quit_timing_tests} PROPERTIES TIMEOUT 120)
         # They time the app's exit, so they run last, once the busy tests
         # are done (vp_quiet_tests at the end of this file).

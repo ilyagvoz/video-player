@@ -97,12 +97,19 @@ jobs:
           APT_SNAPSHOT: '1'
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
+      # "g1": objects built with -g1 (below). A cache of the earlier -g
+      # objects would only miss. Restored here and saved by the last step,
+      # also when a test failed or the tests reached their stop: with
+      # actions/cache's own save, at the end of a job that passed, a failed
+      # run on main saved nothing, so every run after it compiled again what
+      # that run had compiled (64-72 s of the job, 14 December 2026).
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        id: ccache
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-linux-debug-${{ github.sha }}
-          restore-keys: ccache-linux-debug-
+          key: ccache-linux-debug-g1-${{ github.sha }}
+          restore-keys: ccache-linux-debug-g1-
 
       # One Debug build for everything: Debug keeps the app's own asserts on,
       # so app_quit_clean catches a crash or assert at exit, and the unit,
@@ -111,9 +118,27 @@ jobs:
       # against the same large Debug libraries, which took GNU ld about 5 s of
       # the build on 4 cores and mold about 1 s (the same programs, the same
       # tests pass).
+      #
+      # The build is the part of the job that a change decides: a change to
+      # a header that many files include (MpvPlayer.h: 32 files) has the
+      # compiler cache miss 35-40 files, which took 33-60 s of the job on
+      # 13-14 December 2026, the 4 cores busy throughout. Two settings cut
+      # that work:
+      # - -g1, not Debug's -g: line numbers and function names, which the
+      #   crash reports' backtraces use (tests/CrashReport.cpp, addr2line),
+      #   without the full description of every variable and type. GCC spent
+      #   12-13 % less time on the same files (a build with 38 misses: 33.5 s
+      #   to 29.5 s on 4 cores; a cold one 52 s to 45 s). Debug's asserts are
+      #   untouched: -g1 changes no code.
+      # - CMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF: each test's moc no longer waits
+      #   for the app's libraries to be built (CMake's default, for moc
+      #   inputs that a dependency generates; there are none here, no .ui or
+      #   generated headers), so the long test files start compiling at
+      #   once instead of after the libraries are linked.
       - name: Configure (Debug, window test and app-quit test on)
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
             -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=3 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -237,3 +262,13 @@ jobs:
         run: |
           grep -ohE 'TestBigFolder::.*(slow drive|longest the window stopped answering).*' \
             build/Testing/Temporary/LastTest.log | sed 's/^TestBigFolder:://' || true
+
+      # The compiler cache, whatever the tests did (above), once the build
+      # ran: a build that failed part-way keeps what it compiled too. Not on
+      # a re-run of the same commit, whose cache is already saved.
+      - name: Save compiler cache
+        if: always() && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
