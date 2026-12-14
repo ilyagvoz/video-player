@@ -20,4 +20,25 @@ namespace mpvtesthooks {
 void holdPauseBack(MpvPlayer &player, bool hold);
 bool pauseBackHeld(const MpvPlayer &player);
 
+/// The longest a seek waits for mpv's reading (MpvPlayer::seekTo(),
+/// kReadingWaitMaxMs), for all players; 0: as the app has it.
+void setReadingWaitLimit(int ms);
+
+/// Right before what mpv read ahead is dropped (MpvPlayer::dropReadAhead():
+/// a jump into what a growing file got since, or reading on in it), the
+/// window's thread waits, as on a busy computer, until mpv has met the
+/// file's end (said so, or ended the file), `maxMs` at most: before mpv
+/// holds the file open for the drop, or while it does (`whileHeld`). For
+/// all players; 0: no wait. pausesBeforeDropThatMetTheEnd() counts the
+/// waits that met the end.
+void setPauseBeforeDrop(int maxMs, bool whileHeld);
+int pausesBeforeDropThatMetTheEnd();
+
+/// While held, a stop or a change of keep-open that a player sends
+/// (MpvPlayer::stop(), setHoldAtEnd()) reaches mpv only as the next drop of
+/// what mpv read ahead is about to run, right after the window has asked
+/// whether a file is there (MpvPlayer::dropReadAhead()): as one that waited
+/// in mpv's queue meanwhile would run. For all players.
+void holdQueuedUntilADrop(bool hold);
+
 } // namespace mpvtesthooks

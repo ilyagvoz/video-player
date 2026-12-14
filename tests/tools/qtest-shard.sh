@@ -6,7 +6,9 @@
 # Lists PROGRAM's test functions (PROGRAM -functions) and runs share INDEX
 # (1-based) of COUNT. The shares get about the same seconds each: by the
 # seconds that tests/shard-seconds.txt gives each function (a function not
-# in it counts as the program's average there; one it times at 0 s, as 0),
+# in it counts as the program's average there; one it times at 0 s, as 0;
+# tests/shard-seconds-busy.txt replaces the seconds of a few that take far
+# longer beside the other tests than alone),
 # longest first, each function
 # goes to the share with the fewest seconds so far (the lowest INDEX on a
 # tie). Without any seconds for PROGRAM that is every COUNT-th function:
@@ -44,9 +46,19 @@ fi
 
 seconds="$(dirname "$0")/../shard-seconds.txt"
 [ -r "$seconds" ] || seconds=/dev/null
+busy="$(dirname "$0")/../shard-seconds-busy.txt"
+[ -r "$busy" ] || busy=/dev/null
 mapfile -t mine < <(printf '%s\n' "${all[@]}" | awk \
-    -v program="$(basename "$program")" -v count="$count" -v share="$index" -v seconds="$seconds" '
+    -v program="$(basename "$program")" -v count="$count" -v share="$index" -v seconds="$seconds" \
+    -v busy="$busy" '
     BEGIN {
+        # Their time beside the other tests, for the few that are far
+        # slower there than alone (tests/shard-seconds-busy.txt).
+        while ((getline line < busy) > 0) {
+            if (line ~ /^#/) continue
+            split(line, f, " ")
+            if (f[1] == program && f[3] ~ /^[0-9]+(\.[0-9]+)?$/) beside[f[2]] = f[3] + 0
+        }
         while ((getline line < seconds) > 0) {
             if (line ~ /^#/) continue
             split(line, f, " ")
@@ -55,6 +67,7 @@ mapfile -t mine < <(printf '%s\n' "${all[@]}" | awk \
             # the measure function of tst_seek made one share 4 s longer
             # than another.
             if (f[1] == program && f[3] ~ /^[0-9]+(\.[0-9]+)?$/) {
+                if (f[2] in beside) f[3] = beside[f[2]]
                 known[f[2]] = f[3] + 0
                 if (f[3] + 0 > 0) { sum += f[3]; n++ }
             }

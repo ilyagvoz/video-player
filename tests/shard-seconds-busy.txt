@@ -1,0 +1,15 @@
+# Seconds that replace tests/shard-seconds.txt's for a few test functions
+# that take far longer beside the other tests than alone: by these, not by
+# their time alone, tests/tools/qtest-shard.sh shares out their program.
+# Kept by hand (tests/tools/shard_seconds.py doesn't write this file).
+#
+# tst_player's three long-radio functions read a 2.5-hour chained Ogg file
+# again and again, with every core of the computer: alone 2-6 s each, but
+# 12-24 s beside CI's other tests (measured on 3 cores, as a slow GitHub
+# runner, 14 December 2026), against 1.0-1.1 times their time alone for
+# most others. By their time alone two of them shared one share, and on CI
+# the two shares that held them took 47-50 s, against 28-31 s for the
+# other four (cf36d50, 7fef87b), near Qt's 60 s stop for the whole process.
+tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 23.94
+tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 18.08
+tst_player longChainedOggSeeksBackToItsStart 11.80

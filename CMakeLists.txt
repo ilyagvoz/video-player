@@ -45,6 +45,7 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Widgets OpenGL OpenGLW
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 include(Mpv)   # defines the mpv::mpv target (see cmake/Mpv.cmake, BUILDING.md)
+include(WindowsManifest)   # vp_add_windows_manifest(): the Windows versions the app was made for
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8)

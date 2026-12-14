@@ -52,6 +52,9 @@ MNT="$WORK/mnt"
 # Settings of its own, so this run never changes the window size, place or
 # volume that the person's own copy keeps in the Mac's preferences.
 export VP_SETTINGS_DIR="$WORK/settings"
+# And the Mac's media keys and Now Playing stay with the app you listen
+# with: the installed app leaves them alone in this run (src/main.cpp).
+export VP_NO_SYSTEM_MEDIA_KEYS=1
 mkdir -p "$MNT" "$WORK/Applications"
 cleanup() { hdiutil detach "$MNT" -quiet -force 2>/dev/null || true; }
 trap cleanup EXIT

@@ -31,6 +31,7 @@ tst_big_folder undoAfterClearAndOpeningAnotherFolderKeepsTheOrderMade 0.94
 tst_big_folder openBigFolder 0.93
 tst_big_folder dropBigFolder 0.87
 tst_big_folder closingWhileReadingDoesNotWait 0.77
+tst_big_folder theStallReportNamesWhatTheWindowWaitedIn 0.75
 tst_big_folder filesDroppedWhileReadingJoinAtOnce 0.75
 tst_big_folder filesOnASlowNetworkDriveJoinInTheOrderMade 0.75
 tst_big_folder aFolderNamedLikeANonMediaFileOnASlowNetworkDriveIsToldApartByTheReading 0.68
@@ -65,13 +66,17 @@ tst_big_folder firstFilesAreSentAtOnce 0.17
 tst_big_folder aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay 0.06
 tst_player downloadWaitsAtItsEdgeAndPlaysOnAsItComes 21.95
 tst_player seekIntoWhatCameSinceMpvReadPlaysOn 18.54
+tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
+tst_player aStopOrUnholdQueuedBeforeADropDropsNothing 2.50
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.47
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 11.35
 tst_player cutShortFileThatGrowsGetsItsLength 8.83
 tst_player grownWhilePlayingIsNotCutShort 8.29
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 8.04
 tst_player pausedSongJumpsAddUp 7.38
+tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 5.72
 tst_player saysWhenASongIsCutShort 5.30
+tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
 tst_player cutShortFileSeeksWithinWhatIsThere 3.89
 tst_player playFromHeldJumpFollowsMpv 3.59
@@ -138,6 +143,7 @@ tst_player mpegAudioScanAsksAcrossDamage 0.48
 tst_player aStalledFileDoesNotHoldTheNext 0.47
 tst_player seekRightAfterSwitchUsesTheNewLength 0.45
 tst_player playsMidiFiles 0.44
+tst_player aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack 0.43
 tst_player emptySizeReadIsReadAgain 0.42
 tst_player realMediaWithNoIndexSkipsLand 0.42
 tst_player motionJpegCountStopsWithThePlayer 0.37

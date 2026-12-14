@@ -1420,8 +1420,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
 # on Linux without a terminal) Qt can send them to the system log instead,
 # unless told to write them to stderr. VP_SETTINGS_DIR (set in main): the
 # app keeps its settings in the results folder, never where the person's own
-# copy keeps them.
-APP_ENV = dict(os.environ, QT_FORCE_STDERR_LOGGING="1")
+# copy keeps them. VP_NO_SYSTEM_MEDIA_KEYS: the app leaves the system's media
+# keys and its panel of what plays alone (src/main.cpp), so a run on a
+# person's own computer never takes them from the app they listen with.
+APP_ENV = dict(os.environ, QT_FORCE_STDERR_LOGGING="1", VP_NO_SYSTEM_MEDIA_KEYS="1")
 
 
 def app_says(app_log, prefix, path):

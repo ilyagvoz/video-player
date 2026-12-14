@@ -5,9 +5,12 @@ The rule for this repository's GitHub Actions:
 - **Linux runners only.** No macOS or Windows runner, ever. The Windows and
   macOS builds, the installers and their smoke tests run on the owner's own
   computers ([packaging/README.md](../packaging/README.md)).
-- **No workflow run takes more than 4 minutes in total**, counting every
-  job. GitHub rounds each job up to a whole minute, so each workflow is one
-  job, and that job's `timeout-minutes: 4` is the hard cap.
+- **No workflow run takes more than 5 minutes in total**, counting every
+  job: "never more than 4-5 minutes total per workflow run across all
+  jobs", in the owner's words. GitHub rounds each job up to a whole minute,
+  so each workflow is one job, and that job's `timeout-minutes` is the hard
+  cap: 5 for `ci.yml` (4 until 14 December 2026, below), 4 for
+  `formats.yml`.
 
 Check a workflow against this rule before pushing a change that would start
 it (a commit message with `[skip ci]` starts nothing).
@@ -17,21 +20,33 @@ own limits are longer than the job (ctest's `TIMEOUT`, up to 300 s, and Qt's
 `QTEST_FUNCTION_TIMEOUT`, up to 240 s, which the long window tests need on
 a desktop), so each workflow keeps a clock from the job's first step:
 
-- `ci.yml` runs ctest with `--stop-time` 3 min 40 s after the job began.
+- `ci.yml` runs ctest with `--stop-time` 4 min 40 s after the job began
+  (3 min 40 s under a 4-minute cap until 14 December 2026).
   ctest then stops every test still running, prints each one's output as
   `***Timeout`, and the step says the tests stopped at the job's time limit.
   A normal run's tests must end well before that stop: the step prints how
   long before ("room"), and warns under 40 s. On 120 runs of 11-13
   December 2026 they ended 2 min 4 s-3 min 32 s after the job began, the
   latest 8 s before the stop; the start order and the shared shader cache
-  below were then put in to give a normal run more room.
+  below were then put in to give a normal run more room. On 14 December
+  2026 about one runner in three ran every test 25-35 % slower (the busy
+  part 130-141 s against 105-112 s, 19 runs), and the start before the
+  tests took 14-73 s (31-35 files compiled again after a change to
+  `MpvPlayer.h`: 35-54 s; once 51 s of cache downloads). A slow runner with
+  a slow start left 3 s (`cf36d50`), or reached the stop with every test
+  passing (`7fef87b`). The tests keep the 4 cores 96-99 % busy until the
+  timing tests at the end, so no start order wins that back: the cap went
+  to 5 minutes and the stop to 4 min 40 s, which gives such a run 60 s more
+  and a normal run the same time as before.
 - `formats.yml` gives `play_lanes.py` `--stop-at` 3 min 40 s after the job
   began. Lanes still playing then are stopped (with their app and display)
   and named, with the clip each was playing. Each clip has
-  its own 60 s limit too, so one clip that hangs fails by itself. The step
-  normally ends 1 min 40 s-2 min 20 s after the job began.
+  its own 60 s limit too, so one clip that hangs fails by itself. With ten
+  lanes the step took 81-101 s on 14 December 2026 and ended 1 min 42 s-2 min
+  11 s after the job began, 89-118 s before the stop; the build before it
+  took 15-23 s there, on a warm compiler cache.
 
-The job's `timeout-minutes: 4` stays the hard cap behind both.
+Each job's `timeout-minutes` (5 and 4) stays the hard cap behind them.
 
 **A Fit that never comes** fails its test at once, not at that stop. Qt
 6.4's `QTRY_*` (Ubuntu 24.04) counts its steps, not the time, and a step
@@ -49,7 +64,7 @@ for most automatic Fits.
 | Workflow | Job | What it proves |
 |---|---|---|
 | `ci.yml` | Linux (build, tests, window test, app quits cleanly) | the notices match the build; one Debug build; `tst_player`, `tst_playlist`, `tst_sizing` (the window-size rules), `tst_black_bars` (Fit's trim of black bars stored in the picture: the rules on made-up frames, then real letterboxed, pillarboxed, fading and dark clips, headless, about 9 s; [sizing.md](sizing.md)), `app_quit_clean` (the app plays a clip, quits and exits 0, with Debug asserts on), `app_quit_during_count` (the app quits while it still counts an MP3's length, made slow on purpose, and must exit within 5 s and say it stopped the count; tests/tools/quit_during_count.py, about 6 s), `app_close_with_drive_silent`, `app_quit_with_drive_silent` and `app_quit_with_count_stuck` (the app closes or quits while its film's, or an MP3 length count's, reads wait on a stand-in silent network share, and must exit within 1 s with its window size saved; tests/tools/close_with_drive_silent.py, about 3 s each), `tst_closing` (the same for the window itself, also after Next, about 5 s), `app_hevc_decodes` (the app plays a 10-bit HEVC clip to the end with its own decoder settings and names the decoder: software there, as the machine has no graphics chip, about 1.5 s), `tst_window` (the real window), `tst_window_size` (the kept size and the Fit button, also on films with black bars in the picture, the app's own start keeping the size the person gave the window as videos of every shape open, with the automatic Fit off by default, and the same rules with it turned on in the menu: each shape fitted with no bar, the setting and the fitted size kept across restarts, the person's size kept once it is turned off; with `VP_REQUIRE_PIXELS=1` so a blank picture fails), `tst_big_folder` (a 2,000-file folder, a 6,400-folder music library and a 25,000-file folder open whole and in order without freezing the window, also on a simulated slow drive; the message when a bound on files or folders is reached; what happens while a folder is still being read; and that, of several opens on a slow drive, the first opened plays first, in whatever order the drive answers; about 57 s alone, run as three shares beside the other tests; a stall is the longest gap in the window's answers, less the time it waited for a CPU and less Mesa's software OpenGL composing the window, which a graphics card does in well under a millisecond: what is left is the app's own blocking, its waits and its own work, against 250 ms; the first file plays within 2 s, less the time the reading thread waited for a CPU before it handed that file over, beyond the CPU time the app's other threads used meanwhile (on GitHub's runners, beside the other tests, most of the 25,000-file folder's 0.5-2 s to its first file is that wait; its own work is about 0.1 s; a player whose own threads keep the reading thread waiting fails, which a test plants); CI prints each run's figures in the step "Window stalls while folders are read"), `tst_single_instance` (a later start hands its files to the open app; crash leftovers don't block a start, a slow first start still gets every file, about 2 s), `tst_keep_awake` and `tst_keep_awake_dbus` (the screen stays on while a video plays and sleeps again on pause, stop, the end, a failed file, sound alone and close, on a headless player and against a stand-in screen saver on a D-Bus bus of its own; about 5 s and 2 s; [keep-awake.md](keep-awake.md)), `installer_file_types` (what the Windows installer and Info.plist register, under 1 s), `tst_open_files` (Finder's open events and handed-over files in the real window, and a double-clicked file opened ahead while the files selected with it come, about 30 s), `tst_launch` (the app program: several launch files in a drop's order, second start hands off, several files opened at once join one list, start after a crash, and that none of those runs changed the person's own saved settings, about 11 s), `tst_shipped` (the app program as the owner gets it, with its shipped defaults on, which most other tests turn off: a folder lists its playable files biggest first, files of one size in a file manager's order; one video brings its folder and plays first; several files on one command line play biggest first, files of one size in a file manager's order; with nothing saved (a fresh install) the window keeps its first-start size, then the size the person gives it, while a 4K, a tiny and a portrait video scale into it, and W fits it; with the automatic Fit turned on by its setting each new video fits the window with no bar, as large as the screen allows and on it, and a resize by the person stays until W fits it again; turned off again, the window keeps the size given while a tiny and a 4K video scale into it, and W fits it; seen from outside through the app's log, mpv's IPC socket and the X server, under openbox on a 1280 x 800 screen, about 15 s), `tst_seek` (the picture follows keys, clicks and drags, about 20 s; [seeking.md](seeking.md)), `tst_mixed_folder` (a folder of videos, songs with and without cover art, and empty, cut-short and misnamed files plays to its last video by itself: each bad file skipped with a note and no dialog, every good file played once and to its own end, the window kept at the user's size throughout, seeking and the volume working on a song; and a folder of only bad files stops with a note and tries nothing twice; under openbox where installed, about 10 s), `tst_vanished_files` (files that go away under a playing list: the next file deleted or renamed, a folder moved or a drive with subfolders removed while a file on it plays, 200 files of a folder deleted, a drive gone while a file on it plays (an MP4, of which mpv says the data ended early, and a transport stream, of which it says nothing), a share that stops answering, whose questions wait off the window's thread while the window runs on, the list edited while it waits (rows added, removed or dragged), and an old answer that comes after the list moved on: each gone file is skipped and marked, a run of them in one step after one try with one note, the file playing is not called cut short, the files elsewhere play, and the gone ones play again once they are back, about 28 s), `tst_odd_names` (files and folders named with accents, Japanese, Korean, Cyrillic, Hebrew, emoji, `# % & ' ; [ ]` and a path over 260 characters open, play and list in a file manager's order from the Open dialog, a drop, the command line and a second start, about 10 s), `tst_window_size_at_1.25x` to `_at_2x` (Fit and the remembered size at 125, 150, 175 and 200 % display scaling, with the screen's own pixels checked (under the openbox window manager, which CI installs), about 8 s each, side by side, and about 20 s at 150 %, which also plays a list of turned, plain and non-square-pixel video, and about 17 s at 200 %, which also runs the automatic Fit through a playlist; [sizing.md](sizing.md)), `tst_window_size_small_1.5x` and `_small_1.75x` (on a 1600 x 1000 screen, which Qt rounds at those scalings: Fit's phone video, tall-pixel DVD and tiny 16:9 at 150 % without a window manager stay on the screen's own pixels, and the first start's window, shrunk to the screen at 175 % under openbox, keeps its frame on it; about 8 s and 1 s, beside the others), `tst_window_size_short_1x` and `_short_1.5x` (Fit with the playlist open on a screen 480 logical px tall, at 100 % without a window manager and at 150 % under openbox: a phone video's picture is narrower than the panel there, so the panel is half the window and as wide as the picture, with no bar; the only place the real window rests on the rule that a window with the full panel is at least twice the panel across; about 3 s each), `tst_access` (every control by keyboard alone, and what a screen reader gets for each through Qt's accessibility interface: names, the seek bar's time, the playlist rows, Tab order, Space and Return on the focused control, the focus ring; about 8 s; its focus ring again at 200 % display scaling, a Retina Mac's, as `tst_access_at_2x`, about 1 s) and `tst_screens` (the remembered window and Fit with two monitors, one of them unplugged at start-up or while the player runs, about 5 s, on a display split into two monitors by the build's own `vp_xrandr`, so no `xrandr` package is needed) on a virtual display with Mesa's software OpenGL |
-| `formats.yml` (with the format test) | Play formats on Linux | FFmpeg makes ~145 sample files in 20+ containers and codecs, one of every other file type the app offers (~80 more, with sox and mpcenc for AMR and Musepack), and two controls that must fail; the real app plays each to the end; a type the app offers with no sample fails it |
+| `formats.yml` (with the format test) | Play formats on Linux | FFmpeg makes sample files in 20+ containers and codecs, plus one of every other file type the app offers (with sox and mpcenc for AMR and Musepack), and two controls that must fail: 288 clips in all on 14 December 2026; the real app plays each to the end; a type the app offers with no sample fails it |
 
 `sound_follows_output` (the sound moves to newly plugged-in headphones and
 back, about 9 s, [sound-output.md](sound-output.md)) is in CI's test list
@@ -127,9 +142,16 @@ How the time is kept down, all inside the one job:
   average until the file is written again). `tst_seek` is split the same
   way. `tst_player` (about
   140 s one function after another, headless; 145-185 s on CI beside the
-  other tests) runs as five: Qt 6.4.2's watchdog caps each process at 60 s
+  other tests) runs as seven: Qt 6.4.2's watchdog caps each process at 60 s
   in all, and in three CI's shares took 52-64 s, one of them stopped at
-  60 s; in five they take about 30-40 s. The timing-sensitive tests
+  60 s; in five they took about 30-40 s, until with 121 functions one
+  share took 60.7 s on CI (#392), so six; the tests of playback waiting at
+  a download's edge added about 23 s, so seven. Its shares start first, before the
+  window tests (their `COST`), and three long-radio functions, which read
+  a 2.5-hour file with all the CPU they get (2-6 s alone, 12-24 s beside
+  the other tests), count by their time beside the others
+  (`tests/shard-seconds-busy.txt`), so no share holds two: the two shares
+  that did took 47-50 s on CI, started 80 s in, the others 28-31 s. The timing-sensitive tests
   (`tst_playlist`, whose background-scan test expects the window's thread to
   keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
   tests: they run together once every other test has ended (`DEPENDS` in
@@ -157,13 +179,15 @@ How the time is kept down, all inside the one job:
   `tst_player`) start with the busy ones but don't hold back the quiet
   tests at the end. One after another the tests take ~130 s; side by side
   about 46 s.
-- **The clips play in six lanes** (`tests/formats/play_lanes.py`), each on
-  its own display; the step fails unless every clip has exactly one result.
-  One after another the ~120 clips of 10 December took ~200 s. When the
-  runners had two cores, six lanes slowed each clip down and four were used;
-  with four cores and ~190 clips (every offered type, 11 December), six
-  lanes took 61 s on Ubuntu 26.04 in Docker (four lanes: 86 s; eight: 49 s),
-  and still 82 s with every clip passing when held to two cores. FFmpeg
+- **The clips play in ten lanes** (`tests/formats/play_lanes.py --lanes 10`),
+  each on its own display; the step fails unless every clip has exactly one
+  result. Each clip costs about 1 s more than its length (the app starts
+  anew for it), so lanes, not cores, set the pace. For the 288 clips of 14
+  December 2026, in Ubuntu 26.04 in Docker on 4 cores with every clip
+  passing: six lanes 126 s (CI's: 128 s), seven 112 s, eight 108 s, ten
+  77-93 s; held to 3 cores, ten lanes 87-111 s; held to 2 cores, 107-110 s.
+  On GitHub, ten lanes played them in 81-101 s. More than ten leaves a slow
+  runner too little CPU (`formats.yml`, the step's comment). FFmpeg
   makes the clips while the app builds, as many at a time as there are
   cores (`--jobs`): about 9 s for all of them, against 18 s one by one.
 - **The packages come from a snapshot** of an earlier install on the same
@@ -266,5 +290,5 @@ Add steps to the existing job rather than a new job, and new tests to the
 existing `ctest` run, which runs them side by side. A new test program that
 opens a window needs `${VP_DISPLAY_LAUNCHER}` in front of its command (see
 `tests/CMakeLists.txt`). Time the new step on a 2-core Linux machine first and keep the run under 3 minutes of steps, which
-leaves room for GitHub's overhead under the 4-minute timeout. Anything that
+leaves room for GitHub's overhead under the job's timeout. Anything that
 needs Windows or macOS goes into the scripts run on the owner's computers.
