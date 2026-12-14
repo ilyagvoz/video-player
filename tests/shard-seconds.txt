@@ -64,14 +64,15 @@ tst_big_folder dropOnAPlayingVideoAddsAfterIt 0.20
 tst_big_folder leftOutMessageFitsTheFirstWindow 0.20
 tst_big_folder firstFilesAreSentAtOnce 0.17
 tst_big_folder aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay 0.06
+tst_player downloadWaitsAtItsEdgeAndPlaysOnAsItComes 21.95
 tst_player seekIntoWhatCameSinceMpvReadPlaysOn 18.54
-tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 16.50
+tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
 tst_player aStopOrUnholdQueuedBeforeADropDropsNothing 2.50
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.47
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 11.35
 tst_player cutShortFileThatGrowsGetsItsLength 8.83
+tst_player grownWhilePlayingIsNotCutShort 8.29
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 8.04
-tst_player grownWhilePlayingIsNotCutShort 8.02
 tst_player pausedSongJumpsAddUp 7.38
 tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 5.72
 tst_player saysWhenASongIsCutShort 5.30
@@ -120,6 +121,7 @@ tst_player motionJpegWrittenOnAsItIsCountedPlaysOn 1.17
 tst_player rawMotionJpegStillBeingWrittenGrows 1.17
 tst_player realMediaInTheStreamCanBeRenamedAndDeletedWhilePlaying 1.17
 tst_player rawDiracPlaysEveryPictureAtItsRate 1.14
+tst_player aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd 1.13
 tst_player rawMotionJpegShowsItsLengthAndSeeks 1.12
 tst_player cutShortFileMpvSaysNothingOfIsToldEarly 1.10
 tst_player lengthScanStopsWithThePlayer 1.10
@@ -214,6 +216,7 @@ tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
+tst_window waitingForADownloadIsSaid 3.63
 tst_window heldVolumeStaysWhereTheHandLeftIt 3.84
 tst_window seekBarToTheEndFinishesTheList 3.81
 tst_window seekingPastTheEndHolds 3.69

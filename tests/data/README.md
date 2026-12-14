@@ -92,6 +92,14 @@ ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=44100:duration=6" \
 ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=44100" -t 6 \
        -c:v mpeg4 -q:v 10 -g 20 -c:a libmp3lame -b:a 192k -ac 1 clip_6s.avi
 
+# A song and an AVI long enough to play on, a few seconds at a time, while
+# they are still being written: tst_player writes them in pieces as they
+# play, a download that playback catches up with (about 290 and 400 KB)
+ffmpeg -f lavfi -i "sine=frequency=550:sample_rate=44100:duration=24" \
+       -c:a libmp3lame -b:a 96k -ac 1 song_24s_96k.mp3
+ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=44100" -t 24 \
+       -c:v mpeg4 -q:v 20 -g 20 -c:a libmp3lame -b:a 96k -ac 1 clip_24s.avi
+
 # Chained Ogg: two Opus streams, one after the other (an internet radio
 # recording, each song a stream of its own)
 ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5" \
@@ -291,6 +299,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_4s.avi | AVI with its header filled in and an index: MPEG-4 160x90 + MP3 mono, 4 s (about 74 KB) |
 | song_6s_320k.mp3 | MP3 mono at 320 kbit/s with an Info header (frames and bytes), 6 s (about 240 KB) |
 | clip_6s.avi | AVI with its header filled in and an index: MPEG-4 160x90 + MP3 mono at 192 kbit/s, 6 s (about 230 KB) |
+| song_24s_96k.mp3 | MP3 mono at 96 kbit/s with an Info header (frames and bytes), 24 s (about 290 KB) |
+| clip_24s.avi | AVI with its header filled in and an index: MPEG-4 160x90 at 10 fps + MP3 mono at 96 kbit/s, 24 s (about 440 KB) |
 | chained.opus | chained Ogg: two Opus mono streams of 1.5 s, one after the other (3 s, about 7 KB) |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |

@@ -460,6 +460,7 @@ private:
     void onLoadFailed(const QString &path, const QString &message);
     /// The file that played stopped short (MpvPlayer::fileIncomplete).
     void onFileIncomplete(const QString &path);
+    void onWaitingForDownload(bool waiting);
     void showCutShort(const QString &path);
     /// The current file failed because it is not there, or stopped short
     /// (`whilePlaying`): asks the disk, off the window's thread, whether it
@@ -607,6 +608,7 @@ private:
     // waits for it to go on.
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
+    QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
     bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     // The current file's, while it is fetched before it can play

@@ -110,14 +110,17 @@ function(vp_add_test name)
     # alone), but with 121 functions (29-32 s alone) one of CI's shares
     # took 60.7 s on 14 December 2026 (#392), the shares holding the
     # real-time waits for growing files slowing most beside the other
-    # tests. Six at least now. A new function counts as the program's
-    # average until tests/shard-seconds.txt has its time. The shares start
+    # tests. Six at least then; seven since the tests of playback waiting
+    # at a download's edge (14 December 2026, real time there, about 23 s
+    # more, their rows side by side), which took the six to 42 s each
+    # alone. A new function counts as the program's average until
+    # tests/shard-seconds.txt has its time. The shares start
     # first (their COST, below vp_test_seconds), and three long-radio
     # functions count by their time beside the other tests
     # (tests/shard-seconds-busy.txt).
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        set(shards 6)
-        if(VP_TEST_SHARDS GREATER 6)
+        set(shards 7)
+        if(VP_TEST_SHARDS GREATER 7)
             set(shards ${VP_TEST_SHARDS})
         endif()
         foreach(i RANGE 1 ${shards})
