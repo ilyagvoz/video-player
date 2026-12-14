@@ -163,6 +163,18 @@ elseif(NOT WIN32 AND TARGET Qt6::DBus)
     endif()
 endif()
 
+# The app's Windows manifest (resources/windows/VideoPlayer.manifest): the
+# built VideoPlayer.exe and this program carry it, and Windows takes it (its
+# real version, a layered child window). Windows only: the owner's PC and
+# the Wine build (scripts/wine/check-wine.py).
+if(WIN32)
+    add_executable(tst_manifest tst_manifest.cpp)
+    target_link_libraries(tst_manifest PRIVATE Qt6::Core Qt6::Test user32)
+    add_dependencies(tst_manifest VideoPlayer)
+    add_test(NAME tst_manifest COMMAND tst_manifest)
+    set_tests_properties(tst_manifest PROPERTIES TIMEOUT 60)
+endif()
+
 # What the Windows installer and the macOS Info.plist register for opening
 # files ("Open with", no takeover of defaults, uninstall cleanup), checked on
 # any machine: tests/packaging/check_file_types.py.
@@ -189,6 +201,13 @@ if(Python3_Interpreter_FOUND)
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/open_with_test_test.py")
         set_tests_properties(mac_open_with_list PROPERTIES TIMEOUT 60)
     endif()
+    # The Windows manifest's text, on any machine: XML that reads, the
+    # Windows versions, nothing that Qt or the linker sets. A manifest that
+    # Windows can't read stops the app from starting at all, so this fails
+    # on Linux CI before any Windows build.
+    add_test(NAME windows_manifest_text
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows_manifest_test.py")
+    set_tests_properties(windows_manifest_text PROPERTIES TIMEOUT 60)
     # The Windows scripts' Path/PATH merge (Merge-DuplicateEnvironmentNames
     # in smoke-test.ps1 and build-windows.ps1): the same in both, and the
     # merged Path starts with the copy Windows gives programs. Text only.
@@ -1100,6 +1119,19 @@ if(vp_quit_timing_tests)
     else()
         set_tests_properties(${vp_quit_timing_tests} PROPERTIES RUN_SERIAL TRUE)
     endif()
+endif()
+
+# Windows: every test program carries the app's manifest
+# (cmake/WindowsManifest.cmake), so the app's code runs in them as Windows
+# runs it in the app.
+if(WIN32)
+    get_property(vp_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS vp_test_targets)
+        get_target_property(type ${target} TYPE)
+        if(type STREQUAL "EXECUTABLE")
+            vp_add_windows_manifest(${target})
+        endif()
+    endforeach()
 endif()
 
 # A test whose program printed a crash report fails, whatever its exit code:

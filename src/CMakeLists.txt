@@ -250,3 +250,6 @@ endif()
 # App icon, stylesheet and control icons (cmake/AppResources.cmake).
 include(AppResources)
 vp_add_app_resources(VideoPlayer)
+# Windows: the manifest that says which Windows versions the app was made
+# for (cmake/WindowsManifest.cmake, resources/windows/VideoPlayer.manifest).
+vp_add_windows_manifest(VideoPlayer)

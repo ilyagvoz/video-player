@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Video Player's application manifest on Windows, put into the .exe and into
+  each test program by cmake/WindowsManifest.cmake.
+
+  It says which versions of Windows the app was made for: 8, 8.1, and
+  10/11 (one id for both). Without it Windows runs the app as one written for
+  Windows 7: it gives it the old answers to "which Windows is this?" (6.2,
+  where Qt asks the kernel and gets 10.0), and it doesn't let a child window
+  be layered, which Qt makes some of its own windows.
+
+  Left out on purpose:
+    - DPI awareness: Qt sets it itself (per monitor, version 2) as it starts,
+      and a manifest's choice would win over Qt's and turn qt.conf's setting off.
+    - longPathAware: it only counts where long paths are turned on in the
+      registry, and the app already opens long paths in the "\\?\" form.
+    - The UAC part (requestedExecutionLevel): Microsoft's linker adds its own
+      "asInvoker" one and merges this file into it.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 8 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <!-- Windows 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>
