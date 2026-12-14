@@ -3309,6 +3309,11 @@ private slots:
         QTest::addColumn<QString>("next");     // Next pressed as it ends: "", "busy", "slow drive"
         QTest::newRow("last bytes missing, ends on its own") << false << QString();
         QTest::newRow("last bytes missing, Next on a busy computer") << false << QStringLiteral("busy");
+        // No Next at all: the film ends on its own while the window is busy,
+        // and the window reads none of mpv's time between a place well
+        // before the end and mpv's word that the film ended.
+        QTest::newRow("last bytes missing, ends on its own on a busy computer") << false
+                                                                             << QStringLiteral("busy, no press");
         QTest::newRow("last bytes missing, Next on a slow drive") << false << QStringLiteral("slow drive");
         // The window last read a place well before the end (more than half
         // a second), and mpv has told the time on to the end since, unread
@@ -3342,6 +3347,7 @@ private slots:
         const bool slowDrive = next.endsWith(QStringLiteral("slow drive"));
         const bool busySlowDrive = next == QStringLiteral("busy, slow drive");
         const bool beforeCut = next == QStringLiteral("before the cut, slow drive");
+        const bool noPress = next == QStringLiteral("busy, no press");
         if (slowDrive && !slowdrive::available())
             QSKIP("A drive slow to close a file can be made on Linux only (SlowDrive.h)");
         const QString share = m_dir.path() + QStringLiteral("/Share");
@@ -3394,14 +3400,18 @@ private slots:
                 QVERIFY2(!player->isPaused() && !mpvTime.gone() && player->position() < 13,
                          qPrintable(QString::number(player->position())));
             } else if (busySlowDrive) {
-                // Near its end, as the window last read it: paused there,
-                // so the window reads mpv's place before it gets busy.
+                // Before its end, as the window last read it: paused there,
+                // so the window reads mpv's place before it gets busy. For
+                // the whole film, well before (more than half a second):
+                // only mpv's own word on where it ended shows that it
+                // played to its end.
                 player->pause();
-                const double lastRead = half ? 14.0 : 29.5;
+                const double lastRead = half ? 14.0 : 28.0;
                 player->seekTo(lastRead, true);
                 QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1, 5000);
                 QTest::qWait(100);
                 const double readAt = player->position();
+                QVERIFY2(half || readAt < player->duration() - 0.5, qPrintable(QString::number(player->duration())));
                 // The film plays on to where its data ends, and mpv closes
                 // its file, held by the drive; the window, busy, reads none
                 // of it.
@@ -3476,23 +3486,29 @@ private slots:
             QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
             QVERIFY(holdmpv::sameFile(ended.first().at(1).toString(), film));
         } else if (!next.isEmpty()) {
-            // Near its end, as the window last read it: paused there, so
-            // the window reads mpv's place before it gets busy.
+            // Before its end, as the window last read it: paused there, so
+            // the window reads mpv's place before it gets busy. For the
+            // whole film, well before (more than half a second): the window
+            // reads none of mpv's time after this, and only mpv's own word
+            // on where it ended shows that it played to its end.
             player->pause();
-            const double lastRead = half ? 14.0 : 29.5;
+            const double lastRead = half ? 14.0 : 28.0;
             player->seekTo(lastRead, true);
             QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1, 5000);
             QTest::qWait(100);
             qInfo("Read last at %.3f s", player->position());
+            QVERIFY2(half || player->position() < player->duration() - 0.5,
+                     qPrintable(QString::number(player->duration())));
             // The film plays on to its end, and mpv says it ended, but the
             // window is busy: the press of Next is read first, mpv's word
-            // after it.
+            // after it. With no press, the window reads that word next.
             player->setMpvProperty(QStringLiteral("pause"), false);
             QVERIFY(holdmpv::untilIdle(*player));
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
-            m_window->playNext();
+            if (!noPress)
+                m_window->playNext();
         }
-        if (!next.isEmpty() && !timeUnread) {   // timeUnread: seen above, while mpv was held
+        if (!next.isEmpty() && !timeUnread && !noPress) {   // timeUnread: seen above, while mpv was held
             QCOMPARE(m_window->playlist()->currentIndex(), 2);
             QVERIFY(player->isStarting());
         }

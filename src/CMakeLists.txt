@@ -30,6 +30,8 @@ add_library(vp_core_parts OBJECT
     player/ContainerCrop.h
     player/DiskLooks.cpp
     player/DiskLooks.h
+    player/EndPlace.cpp
+    player/EndPlace.h
     player/EngineClose.cpp
     player/EngineClose.h
     player/LocalStreams.cpp

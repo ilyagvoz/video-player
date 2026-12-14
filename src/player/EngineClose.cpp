@@ -1,5 +1,6 @@
 #include "player/EngineClose.h"
 
+#include "player/EndPlace.h"
 #include "player/LocalStreams.h"
 
 #include <QtGlobal>
@@ -33,7 +34,8 @@ State &state()
 }
 
 // The engine's own close. mpv's calls may wait here as long as a drive does.
-void closeNow(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad)
+void closeNow(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad,
+              std::unique_ptr<endplace::Watch> endPlaces)
 {
     if (onLoad) {
         // A file mpv holds while its header is checked (on a stalled drive
@@ -43,12 +45,14 @@ void closeNow(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad)
         mpv_command(mpv, stop);
         onLoad.reset();   // its client and thread go before the core
     }
+    endPlaces.reset();    // so too this one's
     mpv_terminate_destroy(mpv);
 }
 
 } // namespace
 
-bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad, int waitMs)
+bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad,
+           std::unique_ptr<endplace::Watch> endPlaces, int waitMs)
 {
     if (!mpv)
         return true;
@@ -59,13 +63,14 @@ bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad, int wa
         const std::lock_guard<std::mutex> lock(s.mutex);
         ++s.closing;
     }
-    // The thread owns the OnLoad from here; if it can't start, the close
-    // happens right here, as it did before there was a thread.
+    // The thread owns the OnLoad and the Watch from here; if it can't start,
+    // the close happens right here, as it did before there was a thread.
     localstreams::OnLoad *checks = onLoad.release();
+    endplace::Watch *ends = endPlaces.release();
     std::thread thread;
     try {
-        thread = std::thread([mpv, checks, done] {
-            closeNow(mpv, std::unique_ptr<localstreams::OnLoad>(checks));
+        thread = std::thread([mpv, checks, ends, done] {
+            closeNow(mpv, std::unique_ptr<localstreams::OnLoad>(checks), std::unique_ptr<endplace::Watch>(ends));
             State &s = state();
             {
                 const std::lock_guard<std::mutex> lock(s.mutex);
@@ -75,7 +80,7 @@ bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad, int wa
             s.changed.notify_all();
         });
     } catch (const std::system_error &) {
-        closeNow(mpv, std::unique_ptr<localstreams::OnLoad>(checks));
+        closeNow(mpv, std::unique_ptr<localstreams::OnLoad>(checks), std::unique_ptr<endplace::Watch>(ends));
         const std::lock_guard<std::mutex> lock(s.mutex);
         --s.closing;
         return true;

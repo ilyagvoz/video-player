@@ -7,6 +7,9 @@ struct mpv_handle;
 namespace localstreams {
 class OnLoad;
 }
+namespace endplace {
+class Watch;
+}
 
 /// Closing the playback engine (the mpv core) without letting a drive that
 /// stopped answering hold up the window or the app's exit.
@@ -37,12 +40,13 @@ constexpr int kWaitMs = 250;
 constexpr int kAfterEndWaitMs = 3000;
 
 /// Stops playback, deletes `onLoad` (the app's file checks, which must go
-/// before the core: LocalStreams.h), and destroys the core `mpv`, on a
-/// thread of its own. Any render context on `mpv` must already be freed,
+/// before the core: LocalStreams.h) and `endPlaces` (EndPlace.h, likewise),
+/// and destroys the core `mpv`, on a thread of its own. Any render context on `mpv` must already be freed,
 /// and no callback of mpv's may reach an object that is about to go (clear
 /// the wakeup callback first). Waits up to `waitMs` for it: true if it has
 /// finished, false if it was left to finish on its own.
-bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad, int waitMs = kWaitMs);
+bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad,
+           std::unique_ptr<endplace::Watch> endPlaces = nullptr, int waitMs = kWaitMs);
 
 /// Waits up to `ms` until no engine is still closing: true if none is.
 bool waitForAll(int ms);
