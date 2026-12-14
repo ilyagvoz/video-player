@@ -64,12 +64,14 @@ tst_big_folder leftOutMessageFitsTheFirstWindow 0.20
 tst_big_folder firstFilesAreSentAtOnce 0.17
 tst_big_folder aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay 0.06
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.48
+tst_player cutShortFileThatGrowsGetsItsLength 8.70
 tst_player pausedSongJumpsAddUp 7.14
 tst_player playAfterPausedJumpsNeverGoesBack 4.52
 tst_player cutShortFileSeeksWithinWhatIsThere 3.78
 tst_player playFromHeldJumpFollowsMpv 3.32
 tst_player ra144VideoKeepsItsSoundAfterASkip 3.19
 tst_player headerIsNotReadOnTheWindowsThread 3.09
+tst_player cutShortFileGrowsAsPlaybackPassesIt 2.70
 tst_player rawMotionJpegEstimateIsPutRight 2.57
 tst_player untaggedHdrColoursLeftToAnMpvThatRefusesThem 2.50
 tst_player oldRealAudioOtherSoundCantSeek 2.40
@@ -95,8 +97,10 @@ tst_player ra144SoundAloneLengthAndSeeking 1.15
 tst_player realMediaInTheStreamCanBeRenamedAndDeletedWhilePlaying 1.14
 tst_player rawMotionJpegStillBeingWrittenGrows 1.14
 tst_player jumpAsPlayStartsCountsFromTheTarget 1.10
+tst_player cutShortFileInTheCloudIsNotLookedAt 1.10
 tst_player fileThatCantSeekPlaysOnThroughASeek 1.08
 tst_player rawDiracPlaysEveryPictureAtItsRate 1.04
+tst_player cutShortFileMpvSaysNothingOfIsToldEarly 1.00
 tst_player lengthScanStopsWithThePlayer 0.96
 tst_player rawMotionJpegShowsItsLengthAndSeeks 0.89
 tst_player saysWhenAFileIsCutShort 0.85
@@ -142,6 +146,7 @@ tst_player describesWhyAFileCantPlay 0.07
 tst_player rotatedVideoReportsDisplaySize 0.06
 tst_player untaggedHdrColoursKeepTheShape 0.04
 tst_player reportsFailureForNonMedia 0.03
+tst_player cutShortMatroskaOfFakeClustersGivesUp 0.03
 tst_player vbrMp3WithoutHeaderHasItsTrueLength 0.02
 tst_player audioOnlyHasNoVideoSize 0.02
 tst_player untaggedHdrColoursDontGoToTheNextFile 0.01
@@ -149,6 +154,7 @@ tst_player reportsFailureForMissingFile 0.01
 tst_player untaggedHdrColoursDontOutliveAStop 0.01
 tst_player untaggedHdrColoursForTheirFileAlone 0.01
 tst_player motionJpegCountOfAFileStillBeingWritten 0.01
+tst_player cutShortMp4WithEveryFrameIsLeftToMpv 0.01
 tst_player ra144TimeFixOnlyForStillSound 0.00
 tst_player motionJpegPicturesAreCounted 0.00
 tst_player saysWhenTheInstrumentSoundsAreMissing 0.00
