@@ -334,7 +334,23 @@ follows (`MpvPlayer::readOnForASeek()` decides, `sendSeekAfterADrop()`
 sends; mpv may say the drop's own restart before it runs the jump, so the
 jump ends at the first restart after mpv says it runs it, `MPV_EVENT_SEEK`;
 tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`, also with a pause right
-after the drop, and right after another jump). An
+after the drop, and right after another jump). mpv 0.37 crashes, and the
+app with it, if it drops what it read ahead with no file there; the file
+playing could end between the player's look at mpv and the drop (a jump
+to the end of a cut-off file as it ends, or a read on as playback reaches
+what mpv read). So for each drop mpv holds the file open (keep-open, not
+paused there) before it is asked whether one is there, and the drop goes
+only if one is: an end mpv says meanwhile doesn't count while the seek
+after the drop runs, which decides (`MpvPlayer::dropReadAhead()`;
+tst_player `aDropAsTheFilmEndsEndsItOrPlaysOn`, with a pause at the drop
+until the film has met its end, before mpv holds it and while it does).
+mpv runs what is asked at once (that look, the drop) ahead of what waits
+in its queue, so a stop, or a change of keep-open (the end of the list
+held or let go), that the player queued before could still run between
+the look and the drop: none is dropped until mpv has answered each of
+those, and said that the file a stop ended has gone (tst_player
+`aStopOrUnholdQueuedBeforeADropDropsNothing`). The holds are set at once;
+the player's other asks stay queued, as all are, and never wait for mpv. An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

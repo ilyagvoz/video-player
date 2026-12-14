@@ -101,6 +101,11 @@ constexpr quint64 kPauseBackReply = quint64(1) << 54;
 // The read of the time of the file that played as another is asked for
 // (forgetLastFilesTime()), with that file's generation.
 constexpr quint64 kEndLookReplyTag = quint64(1) << 53;
+// The replies to a stop and to a change of keep-open (sendStop(),
+// applyKeepOpen()): until they come, mpv may yet end the file it plays
+// (dropReadAhead()).
+constexpr quint64 kStopReply = quint64(1) << 52;
+constexpr quint64 kKeepOpenReply = quint64(1) << 51;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -112,6 +117,34 @@ std::atomic<int> g_fileLookDelayMs{0};
 std::atomic<int> g_pauseAfterDropMs{0};
 // mpvtesthooks::setReadingWaitLimit().
 std::atomic<int> g_readingWaitMaxMs{0};
+// mpvtesthooks::setPauseBeforeDrop().
+std::atomic<int> g_pauseBeforeDropMs{0};
+std::atomic<bool> g_pauseBeforeDropWhileHeld{false};
+std::atomic<int> g_pausesBeforeDropThatMetTheEnd{0};
+// mpvtesthooks::holdQueuedUntilADrop().
+std::atomic<bool> g_queuedWaitsForADrop{false};
+
+// mpvtesthooks::setPauseBeforeDrop(): waits until mpv has met the end of
+// the file playing (says so, held open there, or has ended it: nothing
+// plays), or the pause's longest, if this is where it is asked for.
+void pauseBeforeDropForTests(mpv_handle *mpv, bool held)
+{
+    const int maxMs = g_pauseBeforeDropMs.load();
+    if (!maxMs || held != g_pauseBeforeDropWhileHeld.load())
+        return;
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < maxMs) {
+        int eof = 0;
+        if (mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) < 0 || eof) {
+            ++g_pausesBeforeDropThatMetTheEnd;
+            // A moment more: mpv has done with that end (sent its word).
+            QThread::msleep(100);
+            return;
+        }
+        QThread::msleep(5);
+    }
+}
 #endif
 
 // Lives as long as the program, on the window's thread (made by the first
@@ -141,6 +174,9 @@ struct TestHolds
     // opened ahead waits, and that step, while it does.
     bool holdPauseBack = false;
     std::function<void()> pauseBack;
+    // mpvtesthooks::holdQueuedUntilADrop(): stops and keep-open changes,
+    // each ready to be sent to mpv, in the order the window sent them.
+    std::vector<std::function<void()>> sentAtADrop;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -709,6 +745,23 @@ void mpvtesthooks::setReadingWaitLimit(int ms)
     g_readingWaitMaxMs = std::max(0, ms);
 }
 
+void mpvtesthooks::setPauseBeforeDrop(int maxMs, bool whileHeld)
+{
+    g_pauseBeforeDropMs = std::max(0, maxMs);
+    g_pauseBeforeDropWhileHeld = whileHeld;
+    g_pausesBeforeDropThatMetTheEnd = 0;
+}
+
+int mpvtesthooks::pausesBeforeDropThatMetTheEnd()
+{
+    return g_pausesBeforeDropThatMetTheEnd.load();
+}
+
+void mpvtesthooks::holdQueuedUntilADrop(bool hold)
+{
+    g_queuedWaitsForADrop = hold;
+}
+
 void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
 {
     TestHolds &holds = g_testHolds[this];
@@ -946,7 +999,7 @@ void MpvPlayer::dropPreload()
     if (m_preload.state != PreloadState::Held)
         return;
     // Nothing else is asked for: mpv stops it (and its own list).
-    mpvCommand({QStringLiteral("stop")});
+    sendStop();
     endPreloadHold(false);
 }
 
@@ -1267,7 +1320,24 @@ void MpvPlayer::stop()
     resetSeeking();       // nothing waiting is sent once the file is gone (load())
     m_starting = false;   // nothing asked for starts now
     ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
-    mpvCommand({QStringLiteral("stop")});
+    sendStop();
+}
+
+void MpvPlayer::sendStop()
+{
+    ++m_stopsQueued;   // until mpv answers it (noteQueuedEnds())
+#ifdef VP_TEST_HOOKS
+    if (g_queuedWaitsForADrop.load()) {
+        g_testHolds[this].sentAtADrop.push_back([mpv = m_mpv] {
+            NodeBuilder node(QVariantList{QStringLiteral("stop")});
+            mpv_command_node_async(mpv, kStopReply, node.node());
+        });
+        return;
+    }
+#endif
+    NodeBuilder node(QVariantList{QStringLiteral("stop")});
+    if (mpv_command_node_async(m_mpv, kStopReply, node.node()) < 0)
+        --m_stopsQueued;   // not queued: no answer comes
 }
 
 void MpvPlayer::play()
@@ -1658,6 +1728,7 @@ void MpvPlayer::endSeek(bool landed)
         return;
     }
     m_seeking = false;
+    m_endMayBeStale = false;
     m_seekWatchdog->stop();
     m_seekCheck->stop();
     // Paused, an exact seek to the end of a file whose end is held stops on
@@ -2163,8 +2234,13 @@ void MpvPlayer::readOnFromHere()
     // what it holds, which has its reader read on from there. It reads
     // again only from the keyframe before, not the file from the start.
     qInfo("mpv: the file has grown past where mpv read it to: it reads on from %.1f s", std::max(0.0, seekBase()));
-    mpvCommand({QStringLiteral("drop-buffers")});
-    seekTo(seekBase(), true);
+    // Held open from the drop until the seek is sent: mpv, its read-ahead
+    // dropped at an end it met, would end a playing file there before the
+    // seek came (dropReadAhead()).
+    holdOpenForADrop(true);
+    if (dropReadAhead() >= 0)
+        seekTo(seekBase(), true);
+    holdOpenForADrop(false);
 }
 
 MpvPlayer::SeekReadOn MpvPlayer::readOnForASeek(double target)
@@ -2218,14 +2294,79 @@ int MpvPlayer::sendSeekAfterADrop(double target, const QString &flags)
     // the seek, in its place (MPV_EVENT_CLIENT_MESSAGE), after all mpv sent
     // before; the seek's own playback-restart is the first after mpv runs
     // it (MPV_EVENT_SEEK, handleEvent()).
-    const QString list = QStringLiteral("drop-buffers; seek %1 %2; script-message-to %3 %4 %5")
+    const QString then = QStringLiteral("; seek %1 %2; script-message-to %3 %4 %5")
                              .arg(secondsArg(target), flags, QString::fromUtf8(mpv_client_name(m_mpv)),
                                   QLatin1String(kSeekTakenMessage), QString::number(m_seekSerial));
-    const int err = mpv_command_string(m_mpv, list.toUtf8().constData());
+    // Once mpv has taken the seek it ends no file before running it (mpv's
+    // handle_eof() waits for a seek): the hold ends with the list.
+    holdOpenForADrop(true);
+    const int err = dropReadAhead(then);
+    holdOpenForADrop(false);
 #ifdef VP_TEST_HOOKS
     if (const int pause = g_pauseAfterDropMs.load())
         QThread::msleep(pause);
 #endif
+    return err;
+}
+
+void MpvPlayer::holdOpenForADrop(bool hold)
+{
+#ifdef VP_TEST_HOOKS
+    if (hold && !m_dropHolds)
+        pauseBeforeDropForTests(m_mpv, false);
+#endif
+    m_dropHolds = std::max(0, m_dropHolds + (hold ? 1 : -1));
+    if (m_dropHolds == (hold ? 1 : 0))
+        applyKeepOpen(true);
+}
+
+int MpvPlayer::dropReadAhead(const QString &then)
+{
+    // mpv (0.37, Linux's) crashes, and the app with it, if it drops what it
+    // read ahead with no file there: drop-buffers resets the filters of the
+    // file playing (reset_playback_state() in mpv's playloop.c), which are
+    // gone once the file has ended (mp_filter_reset(NULL)). A playing file
+    // can end at any moment between a look at mpv and a command. So the
+    // file is held open (holdOpenForADrop(), mpv's keep-open, set at once,
+    // not queued: in force from here) before mpv is asked whether one is
+    // there (eof-reached is there only while a file plays, its filters
+    // with it): one that has ended stays ended, with nothing dropped, and
+    // one there now can't end on its own before the drop has run (mpv holds
+    // it at its end, handle_keep_open()). Else only this window's own asks
+    // end a file: a stop, and a change of keep-open that undoes the hold.
+    // It sends none meanwhile, but mpv runs what is sent at once (this look,
+    // the drop) ahead of what is queued: one sent before may still wait in
+    // mpv's queue, and run between the look and the drop (a stop ends the
+    // file then; mpv frees its filters before it next lets the window in).
+    // So nothing is dropped until mpv has answered all those, and said the
+    // file a stop ended has gone (noteQueuedEnds()).
+    Q_ASSERT(m_dropHolds > 0);
+    int atEnd = 0;   // only whether mpv can say
+    int err = mpv_get_property(m_mpv, "eof-reached", MPV_FORMAT_FLAG, &atEnd);
+#ifdef VP_TEST_HOOKS
+    // As if mpv ran them only now, though sent before.
+    if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
+        for (const auto &send : std::exchange(held->second.sentAtADrop, {}))
+            send();
+#endif
+    if (err < 0) {
+        qInfo("mpv: the file ended before what mpv read ahead was dropped: nothing dropped");
+        return err;
+    }
+#ifdef VP_TEST_HOOKS
+    pauseBeforeDropForTests(m_mpv, true);
+#endif
+    // (As well before the look: what the window has had answered can't
+    // change before it reads mpv's news again.)
+    if (m_stopsQueued > 0 || m_stoppedFileMayBeThere || m_keepOpenChangesQueued > 0) {
+        qInfo("mpv: a stop or a change of keep-open sent before may still end the file: nothing dropped");
+        return MPV_ERROR_GENERIC;
+    }
+    err = mpv_command_string(m_mpv, (QLatin1String("drop-buffers") + then).toUtf8().constData());
+    // Held at its end meanwhile, mpv may have said so: the seek after the
+    // drop goes on from there (MpvPlayer::handlePropertyChange()).
+    if (err >= 0)
+        m_endMayBeStale = true;
     return err;
 }
 
@@ -2502,6 +2643,7 @@ void MpvPlayer::resetSeeking()
     m_seekAfterReadOn = -1;
     m_seekReadOnMade = false;
     m_seekNotRunYet = false;
+    m_endMayBeStale = false;
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;
@@ -2599,10 +2741,69 @@ void MpvPlayer::setHoldAtEnd(bool hold)
     if (hold == m_holdAtEnd)
         return;
     m_holdAtEnd = hold;
+    applyKeepOpen(false);
+}
+
+void MpvPlayer::applyKeepOpen(bool now)
+{
     // Only one file is ever in mpv's own playlist (load() replaces it), so
     // "yes" holds every file that ends. mpv reads it when the file ends, so
     // a change counts for the file that is playing.
-    setMpvProperty(QStringLiteral("keep-open"), hold ? QStringLiteral("yes") : QStringLiteral("no"));
+    const bool hold = m_holdAtEnd || m_dropHolds > 0;
+    const char *value = hold ? "yes" : "no";
+    if (!now) {
+        // Queued, as all the window asks of mpv (the window never waits for
+        // it): counted until mpv answers, as mpv runs a change sent at once
+        // ahead of queued ones, and one still queued could undo a hold for
+        // a drop (dropReadAhead()).
+        ++m_keepOpenChangesQueued;
+#ifdef VP_TEST_HOOKS
+        if (g_queuedWaitsForADrop.load()) {
+            g_testHolds[this].sentAtADrop.push_back([mpv = m_mpv, value] {
+                mpv_set_property_async(mpv, kKeepOpenReply, "keep-open", MPV_FORMAT_STRING, const_cast<char **>(&value));
+            });
+            return;
+        }
+#endif
+        if (mpv_set_property_async(m_mpv, kKeepOpenReply, "keep-open", MPV_FORMAT_STRING, &value) < 0)
+            --m_keepOpenChangesQueued;   // not queued: no answer comes
+        return;
+    }
+    // For a hold, at once: in force before mpv is asked whether a file is
+    // there (dropReadAhead()).
+    int err = mpv_set_property_string(m_mpv, "keep-open", value);
+    // Held only for a drop, mpv doesn't pause at the end (it plays on from
+    // where the seek after the drop lands): Play and Pause stay the person's.
+    if (err >= 0)
+        err = mpv_set_property_string(m_mpv, "keep-open-pause", m_dropHolds > 0 ? "no" : "yes");
+    if (err < 0)
+        qWarning("mpv: could not set keep-open: %s", mpv_error_string(err));
+}
+
+void MpvPlayer::noteQueuedEnds(const mpv_event &event)
+{
+    switch (event.event_id) {
+    case MPV_EVENT_COMMAND_REPLY:
+        if (event.reply_userdata == kStopReply) {
+            --m_stopsQueued;
+            // mpv has run it: a file there then ends, and mpv says so
+            // before it says anything of a file after it (END_FILE, then
+            // START_FILE); what it said before this answer was before it.
+            m_stoppedFileMayBeThere = true;
+        }
+        break;
+    case MPV_EVENT_SET_PROPERTY_REPLY:
+        if (event.reply_userdata == kKeepOpenReply)
+            --m_keepOpenChangesQueued;
+        break;
+    case MPV_EVENT_START_FILE:
+    case MPV_EVENT_END_FILE:
+        if (m_stopsQueued == 0)
+            m_stoppedFileMayBeThere = false;
+        break;
+    default:
+        break;
+    }
 }
 
 void MpvPlayer::setVideoOn(bool on)
@@ -2631,6 +2832,7 @@ void MpvPlayer::onWakeup()
         const mpv_event *event = mpv_wait_event(m_mpv, 0);
         if (event->event_id == MPV_EVENT_NONE)
             break;
+        noteQueuedEnds(*event);
         if (m_pauseComingBack && event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == PropPause)
             continue;   // as it was while a file was opened ahead (endPreloadHold())
         if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseBackReply) {
@@ -3173,6 +3375,17 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         break;
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
+        // Said while the seek after a drop of what mpv read ahead runs
+        // (dropReadAhead()): of before the seek ran, which decides. mpv held
+        // the file open at its end for the drop, or, its read-ahead gone,
+        // its decoders met that end again while the seek waited. Where the
+        // seek lands mpv says the end again, if it is there. (Else, with
+        // more files in the list, the next would start, in place of it.)
+        if (v && m_endMayBeStale && m_seeking) {
+            qCDebug(lcSeek, "[%05lld] an end mpv said before #%llu ran, after a drop: the seek decides",
+                    seekLogClock(), m_seekSerial);
+            break;
+        }
         if (v != m_atEnd) {
             // Held there already (m_endBySeek): said once.
             const bool wasAtEnd = isAtEnd();
