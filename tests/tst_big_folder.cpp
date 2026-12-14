@@ -18,6 +18,7 @@
 #include "DragPoint.h"
 #include "OwnSettings.h"
 #include "BigFolder.h"
+#include "DiskSyncs.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
 #include "SlowDrive.h"
@@ -34,8 +35,10 @@
 
 #include <QApplication>
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QFile>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMimeData>
 #include <QPointer>
@@ -45,6 +48,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTest>
@@ -655,9 +659,35 @@ private slots:
         // on disk for every later window. That is not the reading of a
         // folder, which these cases hold to the owner's bar (kStallMs), so
         // a clip of the folder's kind is drawn first, in a window of its
-        // own.
+        // own: its picture, and the controls laid over a picture drawn in
+        // the video's own window (MpvVideoWidget::isDirect()), which takes
+        // OpenGL programs of its own.
+        //
+        // Meanwhile the window's thread syncs nothing to disk. Qt would keep
+        // each OpenGL program it builds (the window's picture, the controls
+        // over the video) in a cache on disk, saved and synced from the
+        // thread that built it: the window's, the first time a program is
+        // built on a computer (and again after a new graphics driver). A
+        // sync waits until the disk has written everything else pending on
+        // it: 0.1 s and more on a disk busy with other programs, as GitHub's
+        // runners are while the tests start (OwnSettings.h). The first case
+        // here, the first to lay the controls over the video, stopped the
+        // window for 278 ms once there, its own work 43 ms of it. So the app
+        // keeps no such cache (MpvVideoWidget). Qt's cache folder is emptied
+        // first, as on a computer the player has never run on. The app's
+        // settings are left out: on Linux alone they are a file Qt syncs,
+        // here in memory (OwnSettings.h); a person's player saves them to
+        // the registry or the Mac's preferences.
+#ifdef Q_OS_LINUX
+        QVERIFY2(disksyncs::available(), "the syncs to disk can't be watched in this build");
+#endif
+        QDir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/qtshadercache-")
+             + QSysInfo::buildAbi())
+            .removeRecursively();
+        const QString settingsFolder = QFileInfo(QSettings().fileName()).absolutePath();
         QElapsedTimer warm;
         warm.start();
+        disksyncs::start();
         {
             MainWindow window;
             window.player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
@@ -670,7 +700,25 @@ private slots:
             window.openFiles({kData + QStringLiteral("/clip_160x90.mp4")});
             MpvPlayer *player = window.player();
             QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->position() > 0.2, 10000);
+            // The controls over the video, drawn in its own window.
+            QTRY_VERIFY_WITH_TIMEOUT(video->hasOverlay(), 10000);
+            QSignalSpy drawn(video, &MpvVideoWidget::frameSwapped);
+            QTRY_VERIFY_WITH_TIMEOUT(drawn.count() >= 2 && video->hasOverlay(), 10000);
         }
+        QStringList synced;
+        double syncedMs = 0;
+        for (const disksyncs::Sync &sync : disksyncs::stop()) {
+            if (sync.file.startsWith(settingsFolder + QLatin1Char('/')))
+                continue;
+            QString file = sync.file;   // a file saved whole is synced under a name of its own
+            file.remove(QStringLiteral(" (deleted)"));
+            synced.append(QStringLiteral("%1 (%2 ms)").arg(file).arg(sync.ms, 0, 'f', 1));
+            syncedMs += sync.ms;
+        }
+        QVERIFY2(synced.isEmpty(),
+                 qPrintable(QStringLiteral("the window's thread synced %1 files to disk while it drew its first "
+                                           "pictures, %2 ms in all: %3")
+                                .arg(synced.size()).arg(syncedMs, 0, 'f', 1).arg(synced.join(QStringLiteral(", ")))));
         ownsettings::remove();
         ownsettings::use(QStringLiteral("tst_big_folder"));
         report(QStringLiteral("drew a first picture: %1 ms").arg(warm.elapsed()));
