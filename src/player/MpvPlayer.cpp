@@ -1459,6 +1459,7 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // seek goes once that has landed (endSeek()), once. A newer seek
     // replaces it.
     m_seekAfterReadOn = -1;
+    m_seekNotRunYet = false;
     const SeekReadOn readOn = std::exchange(m_seekReadOnMade, false) ? SeekReadOn{} : readOnForASeek(target);
     if (readOn.first >= 0) {
         m_seekAfterReadOn = target;
@@ -1499,10 +1500,10 @@ void MpvPlayer::sendSeek(double target, bool exact)
 
 void MpvPlayer::onSeekDone()
 {
-    if (!m_seeking || !m_seekTaken) {
+    if (!m_seeking || !m_seekTaken || m_seekNotRunYet) {
         qCDebug(lcSeek, "[%05lld] playback-restart, not for #%llu (%s)", seekLogClock(), m_seekSerial,
-                m_seeking ? "mpv hasn't taken it yet" : "no seek running");
-        return;   // no seek, or a restart from before mpv took it (sendSeek())
+                !m_seeking ? "no seek running" : m_seekTaken ? "mpv hasn't run it yet" : "mpv hasn't taken it yet");
+        return;   // no seek, or a restart from before mpv took (or ran) it (sendSeek())
     }
     endSeek(true);
 }
@@ -2143,7 +2144,8 @@ int MpvPlayer::sendSeekAfterADrop(double target, const QString &flags)
     // computer while two settings were read). A command list has no reply
     // of its own: its last command tells this window that mpv has taken
     // the seek, in its place (MPV_EVENT_CLIENT_MESSAGE), after all mpv sent
-    // before and ahead of the seek's own playback-restart.
+    // before; the seek's own playback-restart is the first after mpv runs
+    // it (MPV_EVENT_SEEK, handleEvent()).
     const QString list = QStringLiteral("drop-buffers; seek %1 %2; script-message-to %3 %4 %5")
                              .arg(secondsArg(target), flags, QString::fromUtf8(mpv_client_name(m_mpv)),
                                   QLatin1String(kSeekTakenMessage), QString::number(m_seekSerial));
@@ -2337,6 +2339,7 @@ void MpvPlayer::resetSeeking()
     m_seekPending = false;
     m_seekAfterReadOn = -1;
     m_seekReadOnMade = false;
+    m_seekNotRunYet = false;
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;
@@ -2811,6 +2814,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         break;
     }
 
+    case MPV_EVENT_SEEK:
+        // mpv runs a seek now. Only one sent after a drop waits for this
+        // (sendSeekAfterADrop()): any seek mpv runs after its word that it
+        // took that one is that one, the newest it has.
+        if (std::exchange(m_seekNotRunYet, false))
+            qCDebug(lcSeek, "[%05lld] #%llu run by mpv", seekLogClock(), m_seekSerial);
+        break;
+
     case MPV_EVENT_PLAYBACK_RESTART:
         startuptrace::mark("mpv: first picture ready");
         startuptrace::awaitPicture();
@@ -2865,6 +2876,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             qCDebug(lcSeek, "[%05lld] #%s taken by mpv (after a drop)%s", seekLogClock(), qPrintable(args.at(1)),
                     args.at(1).toULongLong() != m_seekSerial ? " (replaced since)" : "");
             onSeekTaken(args.at(1).toULongLong(), 0);
+            // mpv may hold the seek a moment before it runs it (within
+            // 0.3 s of the last one, until a picture shows), and meanwhile
+            // say the drop's own restart: its decoders, started again, met
+            // the end it had read to. The seek's restart is the first after
+            // mpv says it runs it (MPV_EVENT_SEEK).
+            m_seekNotRunYet = m_seeking && args.at(1).toULongLong() == m_seekSerial;
             break;
         }
         emit clientMessage(args);
