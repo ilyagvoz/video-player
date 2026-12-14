@@ -219,6 +219,7 @@ tst_window oldRealAudioOtherSoundPlaysAgainAfterItsEnd 3.46
 tst_window pointerOverAPlayingPictureBringsTheControlsBack 3.31
 tst_window muteAtZeroBringsTheSoundBack 3.23
 tst_window noWelcomeScreenBetweenFiles 3.08
+tst_window controlsStayTheWholeWaitAfterEachMove 2.95
 tst_window nextAsAFileEndsIsThatSameMove 2.91
 tst_window inputThatReachesThePictureWindowStillActs 2.88
 tst_window volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen 2.58
