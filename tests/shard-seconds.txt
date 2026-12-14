@@ -132,6 +132,7 @@ tst_player emptySizeReadIsReadAgain 0.22
 tst_player exactSeekInTransportStreamLands 0.22
 tst_player lateSizeReplyForTheLastFileIsDropped 0.22
 tst_player positionIsTheTargetWhileSeeking 0.18
+tst_player cutShortMatroskaLookedAtAgainReadsWhatIsNew 0.16
 tst_player lengthCountOfAFileCutShorter 0.14
 tst_player aviWithoutHeaderHasItsTrueLength 0.12
 tst_player imaAdpcmSkipLandsWhereTheClockSays 0.12
@@ -159,6 +160,7 @@ tst_player untaggedHdrColoursDontOutliveAStop 0.01
 tst_player untaggedHdrColoursForTheirFileAlone 0.01
 tst_player motionJpegCountOfAFileStillBeingWritten 0.01
 tst_player cutShortMp4WithEveryFrameIsLeftToMpv 0.01
+tst_player cutShortFileStatesMoreThanIsThere 0.01
 tst_player ra144TimeFixOnlyForStillSound 0.00
 tst_player motionJpegPicturesAreCounted 0.00
 tst_player saysWhenTheInstrumentSoundsAreMissing 0.00

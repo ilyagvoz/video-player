@@ -174,7 +174,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   only if it grew): its length grows with it, and once it is whole it has
   the length it states, so a seek past where it stood when it opened
   lands. Only once its top level says so (`statesMoreThanIsThere`): a look
-  that finds nothing after a read failed keeps the length and tries again. Playback that passes the length grows it at once.
+  that finds nothing after a read failed keeps the length and tries again.
+  A Matroska file is looked at again from where the last look's clusters
+  were, forward a cluster header at a time: a few hundred bytes read, not
+  the megabytes of its end that a look from scratch reads (on a network
+  drive that doubled the traffic of the download). Playback that passes
+  the length grows it at once.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's
