@@ -23,6 +23,7 @@
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/UiTiming.h"
+#include "ui/WindowSizer.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -1250,18 +1251,21 @@ private slots:
     // A pile dropped with a photo and a text file in it: those are left
     // out, as they can't play, and the message says so, both when the
     // rest joins the list and when it starts playing. A folder's own
-    // non-media files (a cover picture) are no news, and not counted.
+    // non-media files (a cover picture) are no news, and not counted; nor
+    // are the ".DS_Store" files a Mac leaves beside what is dragged, which
+    // the person never saw.
     void dropSaysWhichFilesAreNotMedia()
     {
         QTemporaryDir dir;
         const QString photo = dir.filePath(QStringLiteral("photo.jpg"));
         const QString notes = dir.filePath(QStringLiteral("notes.txt"));
-        for (const QString &path : {photo, notes}) {
+        const QString dsStore = dir.filePath(QStringLiteral(".DS_Store"));
+        for (const QString &path : {photo, notes, dsStore}) {
             QFile f(path);
             QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
         }
         // Nothing playing: the video plays, and the two are told of.
-        drop(m_window.get(), {data("clip_30s.mp4"), photo, notes});
+        drop(m_window.get(), {data("clip_30s.mp4"), photo, notes, dsStore});
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4"}), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
                                   QStringLiteral("Left out 2 files: not video or audio"), 10000);
@@ -1271,7 +1275,7 @@ private slots:
         drop(m_window.get(), {photo, data("clip_160x90.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4", "clip_160x90.mp4"}), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
-                                  QStringLiteral("Added clip_160x90.mp4 · left out photo.jpg: not a video or audio file"),
+                                  QStringLiteral("Left out photo.jpg: not a video or audio file · added 1 file"),
                                   10000);
 
         // A folder with a picture in it: nothing to tell beyond what joined.
@@ -1281,14 +1285,97 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(), QStringLiteral("Added 1 file to the playlist"), 10000);
 
         // A folder and a text file together, read in the background: the
-        // folder's file joins, the text file is told of.
+        // folder's file joins, the text file is told of, the dot file not.
         QTemporaryDir more;
         QVERIFY(QFile::copy(data("chirp_30s.mp4"), more.filePath(QStringLiteral("chirp_30s.mp4"))));
-        drop(m_window.get(), {more.path(), notes});
+        drop(m_window.get(), {more.path(), notes, dsStore});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
-                                  QStringLiteral("Added 1 file · left out notes.txt: not a video or audio file"), 10000);
+                                  QStringLiteral("Left out notes.txt: not a video or audio file · added 1 file"), 10000);
         m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+    }
+
+    // A folder whose name ends like a file that can't play ("Trip.bak",
+    // "Old.zip") is a folder all the same: it is read, its videos join the
+    // list, and nothing says it was left out (it once did, by its name
+    // alone, while its video played).
+    void aFolderNamedLikeANonMediaFileIsNotLeftOut()
+    {
+        QTemporaryDir dir;
+        const QString trip = dir.filePath(QStringLiteral("Trip.bak"));
+        const QString old = dir.filePath(QStringLiteral("Old.zip"));
+        QVERIFY(QDir().mkpath(trip) && QDir().mkpath(old));
+        QVERIFY(QFile::copy(data("clip_30s.mp4"), trip + QStringLiteral("/clip_30s.mp4")));
+        QVERIFY(QFile::copy(data("chirp_30s.mp4"), old + QStringLiteral("/chirp_30s.mp4")));
+        const QString notes = dir.filePath(QStringLiteral("notes.txt"));
+        {
+            QFile f(notes);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+        }
+
+        // Alone, into an empty window: it plays, and nothing is left out.
+        drop(m_window.get(), {trip});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4"}), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        QVERIFY2(!m_window->controls()->message().contains(QLatin1String("left out"), Qt::CaseInsensitive),
+                 qPrintable(m_window->controls()->message()));
+
+        // With a text file, onto "Add to playlist": the folder's video
+        // joins, only the text file is told of.
+        drop(m_window.get(), {old, notes});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList({"clip_30s.mp4", "chirp_30s.mp4"}), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->message(),
+                                  QStringLiteral("Left out notes.txt: not a video or audio file · added 1 file"), 10000);
+        m_window->player()->stop();   // lets go of the files, so the folders can be deleted
+    }
+
+    // In a window of the first-run size the bar has room for about one
+    // short sentence. What was left out comes first and shows whole there;
+    // a long name is shortened in its middle, so its end (".txt") shows,
+    // and what was added is told by its number. (With the added film's
+    // name first, "Added Holiday 2024 ... (1080p).mp4 · l…" said nothing of
+    // what was left out.) Checked on what the bar draws, not on the words
+    // it was given: those were right while the screen cut them.
+    void leftOutFileShowsWholeInTheFirstWindow()
+    {
+        m_window->resize(WindowSizer::kDefaultSize);
+        QTRY_COMPARE(m_window->size(), WindowSizer::kDefaultSize);
+        ControlBar *bar = m_window->controls();
+        QTemporaryDir dir;
+        const QString film = dir.filePath(QStringLiteral("Holiday 2024 - Day 3 - Beach at sunset (1080p).mp4"));
+        QVERIFY(QFile::copy(data("clip_160x90.mp4"), film));
+        const QString longNotes = dir.filePath(QStringLiteral("Holiday 2024 - Day 3 - Beach at sunset - notes.txt"));
+        const QString photo = dir.filePath(QStringLiteral("photo.jpg"));
+        for (const QString &path : {longNotes, photo}) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("not media") > 0);
+        }
+        drop(m_window.get(), {data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+
+        // A short name: all of it shows.
+        drop(m_window.get(), {photo, film});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        const QString shortText = QStringLiteral("Left out photo.jpg: not a video or audio file · added 1 file");
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), shortText, 10000);
+        QTRY_COMPARE(bar->shownMessage(), shortText);
+
+        // A long one: only it is shortened, in its middle.
+        m_window->playlist()->remove({1});
+        drop(m_window.get(), {longNotes, film});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        const QString before = QStringLiteral("Left out ");
+        const QString after = QStringLiteral(": not a video or audio file · added 1 file");
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), before + QFileInfo(longNotes).fileName() + after, 10000);
+        QTRY_VERIFY2(bar->shownMessage().startsWith(before) && bar->shownMessage().endsWith(after),
+                     qPrintable(QStringLiteral("cut off: \"%1\"").arg(bar->shownMessage())));
+        const QString shownName = bar->shownMessage().mid(before.size()).chopped(after.size());
+        QVERIFY2(shownName.contains(QChar(0x2026)) && shownName.startsWith(QLatin1String("Holiday"))
+                     && shownName.endsWith(QLatin1String(".txt")),
+                 qPrintable(shownName));
+        m_window->player()->stop();   // lets go of the files, so the folder can be deleted
     }
 
     void dropZoneShowsOverAVideo()

@@ -1012,6 +1012,24 @@ bool isKnownNonMedia(const QString &fileName)
     return nonMediaExtensions().contains(lowerSuffix(fileName));
 }
 
+QStringList namedNotMedia(const QStringList &paths, const std::function<bool(const QString &path)> &isFolder)
+{
+    QStringList names;
+    for (const QString &raw : paths) {
+        const QUrl url(raw);
+        if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
+            continue;   // a stream
+        const QString path = url.isLocalFile() ? url.toLocalFile() : raw;
+        const QString name = QFileInfo(path).fileName();
+        if (name.startsWith(QLatin1Char('.')) || !isKnownNonMedia(name))
+            continue;
+        if (isFolder && isFolder(path))
+            continue;   // read as a folder is: its files joined the list
+        names.append(name);
+    }
+    return names;
+}
+
 namespace {
 
 // An accent or other mark written as a character of its own: it doesn't

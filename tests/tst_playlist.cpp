@@ -1306,6 +1306,27 @@ private slots:
             QVERIFY2(!media::isKnownNonMedia(name), name);
     }
 
+    void namedNotMediaIsWhatTheWindowTellsOf()
+    {
+        // What the window says it left out of a drop: files that can't play
+        // by their names, as dropped (a path or a file URL).
+        const QStringList dropped{"/m/clip.mp4", "/m/photo.jpg", QUrl::fromLocalFile("/m/notes.txt").toString(),
+                                  "/m/song.flac", "/m/Old.zip"};
+        QCOMPARE(media::namedNotMedia(dropped), QStringList({"photo.jpg", "notes.txt", "Old.zip"}));
+        // Not dot names: macOS leaves ".DS_Store" and "._name" shadows
+        // beside what is dragged, unseen, and a hidden folder is named so
+        // too. Telling of them would name files the person never saw.
+        QCOMPARE(media::namedNotMedia({"/m/.DS_Store", "/m/._clip.mp4", "/m/.hidden.txt", "/m/clip.mp4"}),
+                 QStringList());
+        QCOMPARE(media::namedNotMedia({"/m/.DS_Store", "/m/a.txt"}), QStringList({"a.txt"}));
+        // Not a stream, whatever its name ends with.
+        QCOMPARE(media::namedNotMedia({"https://example.com/notes.txt"}), QStringList());
+        // Not what is a folder on the disk ("Trip.bak" is read as one): the
+        // reading thread passes its look; the window's passes none.
+        const auto isFolder = [](const QString &path) { return path == QLatin1String("/m/Old.zip"); };
+        QCOMPARE(media::namedNotMedia(dropped, isFolder), QStringList({"photo.jpg", "notes.txt"}));
+    }
+
     void rarerFilesPeopleKeep()
     {
         // Camcorder and recorder files under names of their own, voice

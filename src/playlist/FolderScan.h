@@ -100,6 +100,13 @@ public:
     /// sent, if nothing was found or a bound left something out. Looked at
     /// on the reading thread, so the window doesn't look at the disk.
     bool askedOneFolder() const { return m_oneFolder; }
+    /// Of what was asked for, the files certainly not video or audio by
+    /// their names (media::namedNotMedia()), which the list leaves out: not
+    /// a folder named like such a file ("Trip.bak"), which is read as a
+    /// folder is. Looked at on the reading thread, so the window doesn't
+    /// look at the disk. Set by the time finished() is sent; empty when the
+    /// reading skips files already added (`skip`).
+    QStringList namedNotMedia() const { return m_notMedia; }
 
 signals:
     /// The next files of the list (never empty).
@@ -131,6 +138,7 @@ private:
     bool m_running = false;
     media::LeftOut m_leftOut;
     bool m_oneFolder = false;
+    QStringList m_notMedia;
     QTimer *m_batchTimer;         // sends what waits, 100 ms after the last batch
     bool m_sentAny = false;       // the first batch went out
     QElapsedTimer m_sinceSent;    // since the last batch (or the start)

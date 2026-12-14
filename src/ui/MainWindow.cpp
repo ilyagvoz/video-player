@@ -114,26 +114,6 @@ QStringList localPaths(const QMimeData *mime)
 // own (FolderScan::look()), and the window waits this long for it at most:
 // then it goes on, and the files join the list when the answer comes
 // (MainWindow::classify()).
-// Of what was opened or dropped, the files certainly not video or audio by
-// their names (a photo, a text file): the list leaves them out, and says so
-// (MainWindow::notMediaMessage()). Files of a folder are not counted: a
-// folder holds such files as a matter of course. By the names alone: a look
-// at the disk here would hold up the window on a slow network drive.
-// Dot-names (".DS_Store") are left out: a hidden folder is named so too.
-QStringList namedNotMedia(const QStringList &paths)
-{
-    QStringList names;
-    for (const QString &raw : paths) {
-        const QUrl url(raw);
-        if (!url.isLocalFile() && raw.contains(QLatin1String("://")))
-            continue;   // a stream
-        const QString name = QFileInfo(url.isLocalFile() ? url.toLocalFile() : raw).fileName();
-        if (!name.startsWith(QLatin1Char('.')) && media::isKnownNonMedia(name))
-            names.append(name);
-    }
-    return names;
-}
-
 constexpr qsizetype kQuickItems = 64;
 constexpr int kLookWaitMs = 100;
 
@@ -1354,12 +1334,20 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // end of the list otherwise).
     const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
-    const QStringList notMedia = namedNotMedia(request.paths);
+    // Of what was opened or dropped, the files certainly not video or audio
+    // by their names (a photo, a text file): the list leaves them out, and
+    // says so (notMediaMessage()). Files of a folder are not counted: a
+    // folder holds such files as a matter of course. By the names alone: a
+    // look at the disk here would hold up the window on a slow network
+    // drive. None of these is a folder: the look found none (a folder named
+    // like such a file, "Trip.bak", is read in the background, and the
+    // reading tells, FolderScan::namedNotMedia()).
+    const QStringList notMedia = media::namedNotMedia(request.paths);
     const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty(), &started,
                                !earlierFirst && !playThere.isValid(), start, sortsIn(request));
     if (!notMedia.isEmpty())
-        m_controls->showMessage(notMediaMessage(notMedia, started ? QStringList() : files),
-                                2 * ControlBar::kMessageMs);
+        m_controls->showMessage(notMediaMessage(notMedia, started ? 0 : int(files.size())),
+                                2 * ControlBar::kMessageMs, notMediaName(notMedia));
     if (playThere.isValid() && request.playNow) {
         playRow(playThere.row());
         started = true;
@@ -1570,15 +1558,16 @@ void MainWindow::onScanFinished()
     if (job.added > 0)
         sortAfter(job.request);
 
-    const QStringList notMedia = job.request.skip == 0 ? namedNotMedia(job.request.paths) : QStringList();
+    // Told by the reading, which looked at the disk: a folder named like a
+    // file that can't play ("Trip.bak") was read, and isn't left out.
+    const QStringList notMedia = job.scan->namedNotMedia();
     if (job.scan->leftOut().any())
         reportLeftOut(job.request.paths, job.scan->leftOut(), job.added, job.scan->askedOneFolder());
     else if (job.added == 0)
         reportNothingToPlay(job.request.paths, job.scan->askedOneFolder());
     else if (!notMedia.isEmpty())
-        m_controls->showMessage(notMediaMessage(notMedia, job.playing ? QStringList() : QStringList{QString()},
-                                                job.added),
-                                2 * ControlBar::kMessageMs);
+        m_controls->showMessage(notMediaMessage(notMedia, job.playing ? 0 : job.added), 2 * ControlBar::kMessageMs,
+                                notMediaName(notMedia));
     else if (!job.playing)
         m_controls->showMessage(job.added == 1 ? tr("Added 1 file to the playlist")
                                                : tr("Added %1 files to the playlist").arg(job.added));
@@ -1672,22 +1661,23 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
     m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
 }
 
-QString MainWindow::notMediaMessage(const QStringList &notMedia, const QStringList &added, int addedCount)
+QString MainWindow::notMediaMessage(const QStringList &notMedia, int added)
 {
     const QLocale locale;
+    // "Left out" first, whole, even in a window of the first-run size (the
+    // review of #355: "Added <a long film name> · l…" said nothing of it).
     const QString left = notMedia.size() == 1
-                             ? tr("left out %1: not a video or audio file").arg(notMedia.first())
-                             : tr("left out %1 files: not video or audio").arg(locale.toString(notMedia.size()));
-    if (added.isEmpty()) {
-        // What was dropped plays: only what was left out needs saying.
-        return left.left(1).toUpper() + left.mid(1);
-    }
-    const int count = addedCount >= 0 ? addedCount : int(added.size());
-    const QString one = count == 1 && !added.first().isEmpty() ? QFileInfo(added.first()).fileName() : QString();
-    const QString joined = !one.isEmpty() ? tr("Added %1").arg(one)
-                           : count == 1   ? tr("Added 1 file")
-                                          : tr("Added %1 files").arg(locale.toString(count));
-    return joined + QStringLiteral(" · ") + left;
+                             ? tr("Left out %1: not a video or audio file").arg(notMedia.first())
+                             : tr("Left out %1 files: not video or audio").arg(locale.toString(notMedia.size()));
+    if (added <= 0)
+        return left;   // what was dropped plays: only what was left out needs saying
+    return left + QStringLiteral(" · ")
+           + (added == 1 ? tr("added 1 file") : tr("added %1 files").arg(locale.toString(added)));
+}
+
+QString MainWindow::notMediaName(const QStringList &notMedia)
+{
+    return notMedia.size() == 1 ? notMedia.first() : QString();
 }
 
 QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &leftOut, int added)
