@@ -1,0 +1,88 @@
+#include "player/EndPlace.h"
+
+#include <mpv/client.h>
+
+namespace endplace {
+
+namespace {
+
+// The reply mpv gives this client's watch of its time.
+constexpr uint64_t kTime = 1;
+
+// Times kept of files whose end the player hasn't read yet (it takes each
+// as mpv says the file ended): enough for a few that end unread.
+constexpr std::size_t kKept = 16;
+
+} // namespace
+
+Watch::Watch(mpv_handle *mpv)
+    : m_client(mpv_create_client(mpv, "end-place"))
+{
+    if (!m_client)
+        return;
+    // Only a file's start (which file the time is of), the time, and the
+    // end wake this thread.
+    for (int id = 1; id < 64; ++id) {
+        if (id != MPV_EVENT_START_FILE && id != MPV_EVENT_PROPERTY_CHANGE && id != MPV_EVENT_SHUTDOWN)
+            mpv_request_event(m_client, mpv_event_id(id), 0);
+    }
+    m_ok = mpv_observe_property(m_client, kTime, "time-pos", MPV_FORMAT_DOUBLE) >= 0;
+    if (m_ok)
+        m_thread = std::thread([this] { run(); });
+}
+
+Watch::~Watch()
+{
+    if (!m_client)
+        return;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_stop = true;
+    }
+    mpv_wakeup(m_client);
+    if (m_thread.joinable())
+        m_thread.join();
+    mpv_destroy(m_client);
+}
+
+std::optional<double> Watch::take(int64_t entryId)
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_times.find(entryId);
+    if (it == m_times.end())
+        return std::nullopt;
+    const double time = it->second;
+    m_times.erase(it);
+    return time;
+}
+
+void Watch::run()
+{
+    // The playlist entry mpv plays. mpv hands a reader that is behind its
+    // words (a file's start) before the newest time; a time read after the
+    // next file's start may still be the last file's (it goes as mpv takes
+    // that file down, so mostly it is read as gone), and is put right by
+    // the next file's own first time.
+    int64_t entry = -1;
+    for (;;) {
+        const mpv_event *event = mpv_wait_event(m_client, -1);
+        if (event->event_id == MPV_EVENT_SHUTDOWN)
+            break;
+        if (event->event_id == MPV_EVENT_START_FILE) {
+            entry = static_cast<const mpv_event_start_file *>(event->data)->playlist_entry_id;
+        } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == kTime) {
+            const auto *prop = static_cast<const mpv_event_property *>(event->data);
+            if (prop->format == MPV_FORMAT_DOUBLE && prop->data && entry >= 0) {
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                m_times[entry] = *static_cast<const double *>(prop->data);
+                while (m_times.size() > kKept)
+                    m_times.erase(m_times.begin());   // the oldest entry
+            }
+        }
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_stop)
+            break;
+    }
+}
+
+} // namespace endplace

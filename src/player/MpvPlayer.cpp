@@ -3,6 +3,7 @@
 
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
+#include "player/EndPlace.h"
 #include "player/LocalStreams.h"
 #include "player/StartupTrace.h"
 #include "player/MediaLength.h"
@@ -93,6 +94,9 @@ constexpr quint64 kReadReplyTag = quint64(1) << 55;
 // The reply to putting pause back as it was after a file opened ahead
 // (preload()): until it comes, mpv may still say paused.
 constexpr quint64 kPauseBackReply = quint64(1) << 54;
+// The read of the time of the file that played as another is asked for
+// (forgetLastFilesTime()), with that file's generation.
+constexpr quint64 kEndLookReplyTag = quint64(1) << 53;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -521,6 +525,14 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (!m_localStreams)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
                  "some RealVideo files lose their sound on a skip, and old RealAudio files may play nothing");
+    // Where mpv itself says a file ended (EndPlace.h): without it, the place
+    // the window last read counts (MPV_EVENT_END_FILE).
+    m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
+    if (!m_endPlaces->ok()) {
+        m_endPlaces.reset();
+        qWarning("mpv: could not watch where files end; on a busy computer a whole file that warns near "
+                 "its end may be called cut short");
+    }
 
     if (mode == Mode::Render) {
         // Codecs whose hardware decoder already failed on this computer go
@@ -557,7 +569,7 @@ MpvPlayer::~MpvPlayer()
     // plays out the sound still queued: up to 0.75 s of a short WavPack
     // clip, whose blocks are 0.5 s long, in the format checks. No read can
     // be stuck then (the file was read to its end), so the wait is longer.
-    engineclose::close(m_mpv, std::move(m_localStreams),
+    engineclose::close(m_mpv, std::move(m_localStreams), std::move(m_endPlaces),
                        m_endedAtEof ? engineclose::kAfterEndWaitMs : engineclose::kWaitMs);
     m_mpv = nullptr;
 #ifdef VP_TEST_HOOKS
@@ -1873,6 +1885,20 @@ void MpvPlayer::forgetLastFilesTime()
         m_endLookKept = true;
         m_endLookPlace = m_position;
         m_endLookLength = m_duration;
+        // Whether mpv had stopped playing it on its own by then: at its end
+        // (or on an error), it takes the file down, and its time goes, a
+        // while before it says the file ended. Taking it down waits for the
+        // drive to close the file (a network drive can take seconds), and
+        // mpv takes a Next that comes meanwhile then: it says the file was
+        // stopped, not that it ended, and a file cut short would get no
+        // word (tst_window wholeFilmThatWarnsIsNotCutShortAfterNext, "half
+        // missing, Next on a slow drive"). mpv carries out what it is asked
+        // in order, so this read is answered just before it takes the Next
+        // asked for next (load()): no time then means it had stopped the
+        // file itself. The window may not have read yet that the time went
+        // (a busy computer): mpv's answer is the word that counts.
+        m_endLookEnded = false;
+        mpv_get_property_async(m_mpv, kEndLookReplyTag | m_fileGeneration, "time-pos", MPV_FORMAT_DOUBLE);
     }
     m_timeGoneBeforeEnd = false;
     if (m_duration != 0.0) {
@@ -1995,6 +2021,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             }
 #endif
             read.done(value);
+        } else if ((event.reply_userdata & kEndLookReplyTag)
+                   && (event.reply_userdata & ~kEndLookReplyTag) == m_fileGeneration) {
+            // forgetLastFilesTime(): answered before mpv says the file ended.
+            if (m_endLookKept)
+                m_endLookEnded = event.error == MPV_ERROR_PROPERTY_UNAVAILABLE;
         } else if ((event.reply_userdata & kLengthReplyTag)
             && (event.reply_userdata & ~kLengthReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -2185,6 +2216,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_loggedHwdec.clear();
         m_fileCutShort = false;
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
+        m_endLookEnded = false;
         break;
     }
 
@@ -2239,11 +2271,21 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // and length are those it had then, or any of its own read since
         // (forgetLastFilesTime()): the new file's none would call a film
         // that played to its end cut short (tst_window
-        // wholeFilmThatWarnsIsNotCutShortAfterNext).
+        // wholeFilmThatWarnsIsNotCutShortAfterNext). A file that mpv had
+        // stopped on its own by then ended, although mpv says it was
+        // stopped (a drive slow to close it).
+        // And the last time mpv gave of it, read on a thread that is never
+        // busy (EndPlace.h): on a busy computer the window may have read
+        // none of mpv's time for the last seconds of a film, mpv's last time
+        // and its word that the time is gone coming together, and the
+        // second alone seen. The film looked stopped where the window last
+        // read it, and a whole film was called cut short.
         const bool kept = std::exchange(m_endLookKept, false);
-        const double endedAt = kept ? std::max(m_endLookPlace, m_position) : m_position;
+        const bool endedBeforeNext = std::exchange(m_endLookEnded, false) && kept && reason == EndReason::Stop;
+        const std::optional<double> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
+        const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position, mpvEnd.value_or(0.0));
         const double length = kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
-        const bool cutShort = reason == EndReason::Eof && m_fileWasLoaded && m_fileCutShort
+        const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded && m_fileCutShort
                               && (length <= 0.0 || endedAt < length - 0.5);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;

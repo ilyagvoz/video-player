@@ -25,6 +25,7 @@ struct mpv_handle;
 struct mpv_event;
 struct mpv_node;
 namespace localstreams { class OnLoad; }
+namespace endplace { class Watch; }
 
 /// Thin Qt wrapper around one libmpv core.
 ///
@@ -447,6 +448,9 @@ private:
     // Picks the files that go through the app's own streams (the WAV header
     // fix, the RealMedia sound times fix), off this thread (LocalStreams.h).
     std::unique_ptr<localstreams::OnLoad> m_localStreams;
+    // Where mpv says a file was as it took it down, read off this thread
+    // (EndPlace.h): whether a file that warns it is cut short ended early.
+    std::unique_ptr<endplace::Watch> m_endPlaces;
 
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.
@@ -514,6 +518,7 @@ private:
     // for (forgetLastFilesTime()), for the look, as it ends, at whether it
     // stopped short (MPV_EVENT_END_FILE). Until it ends, or another starts.
     bool m_endLookKept = false;
+    bool m_endLookEnded = false;   // mpv had stopped it on its own by then (its time was gone)
     double m_endLookPlace = 0.0;
     double m_endLookLength = 0.0;
 

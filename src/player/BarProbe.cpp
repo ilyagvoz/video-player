@@ -1,5 +1,6 @@
 #include "BarProbe.h"
 
+#include "player/EndPlace.h"
 #include "player/EngineClose.h"
 #include "player/LocalStreams.h"
 
