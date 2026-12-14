@@ -152,6 +152,10 @@ constexpr qint64 kSeekWaitMaxMs = 1500;
 // this long since it took the seek and isn't seeking, the seek is over.
 constexpr qint64 kSeekIgnoredMs = 1000;
 constexpr int kSeekCheckMs = 250;
+// A file found cut short is looked at this often while it plays or is
+// paused (lookForCutGrowth()): a download still being written grows, and
+// its new length shows a second later.
+constexpr int kCutGrowthLookMs = 1000;
 
 // A seek in a raw Motion JPEG file waits for the file's first picture
 // (seekTo()) at most this long, from the first seek that waits: a picture
@@ -478,6 +482,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_bitrateTimer = new QTimer(this);
     m_bitrateTimer->setInterval(1000);
     connect(m_bitrateTimer, &QTimer::timeout, this, &MpvPlayer::estimateLengthFromBitrate);
+
+    m_cutGrowthTimer = new QTimer(this);
+    m_cutGrowthTimer->setSingleShot(true);
+    m_cutGrowthTimer->setInterval(kCutGrowthLookMs);
+    connect(m_cutGrowthTimer, &QTimer::timeout, this, &MpvPlayer::lookForCutGrowth);
 
     observeProperties();
 
@@ -1733,15 +1742,19 @@ void MpvPlayer::countCutShortLength()
         // A pipe or a device named like a film; or a file only in the
         // cloud, whose reading would wait for all of it (MainWindow
         // downloads such a file before it plays).
-        if (!QFileInfo(path).isFile() || cloudfiles::isCloudOnly(path))
+        const QFileInfo info(path);
+        if (!info.isFile() || cloudfiles::isCloudOnly(path))
             return;
+        // Its size as looked at: one that grows since (a download still
+        // being written) is looked at again (lookForCutGrowth()).
+        const qint64 bytes = info.size();
         const std::optional<double> seconds
             = medialength::scanCutShort(path, [&] { return live->load() == generation; });
         if (!seconds) {
             sayIfStopped(path, live->load(), generation);
             return;
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, bytes] {
             if (!self || self->m_fileGeneration != generation)
                 return;
             // A Matroska file written live has no length but its frames'
@@ -1755,10 +1768,74 @@ void MpvPlayer::countCutShortLength()
             self->m_cutShortStated = std::max(0.0, self->m_duration);
             // The bar spans what can be played, so a click on it lands in
             // the film, not past its end (which ended it, or played the
-            // next file). Playback that passes it grows it, as for an AVI.
+            // next file). Playback that passes it grows it (applyTimePos()),
+            // and so does the file growing (lookForCutGrowth()).
             self->setDurationOverride(std::max(s, self->m_position));
+            self->m_cutLookBytes = bytes;
+            self->m_cutGrowthTimer->start();
         }, Qt::QueuedConnection);
     });
+}
+
+void MpvPlayer::lookForCutGrowth()
+{
+    // Only while the file playing is one found cut, and one look at a time:
+    // on a share whose server went silent the look waits with it, and no
+    // more pile up behind it.
+    if (m_cutShortStated < 0 || m_cutLookRunningFor == m_fileGeneration)
+        return;
+    m_cutLookRunningFor = m_fileGeneration;
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    // Counted until it ends: the app's end doesn't wait for it (DiskLooks.h).
+    disklooks::start(disklooks::kCutGrowthName, [self, box, path = m_currentFile, generation = m_fileGeneration,
+                                                 before = m_cutLookBytes, live = m_liveGeneration] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;
+        // Grown: looked at again, as when it opened. Nothing found now
+        // (and the same file still plays) is a file no longer cut.
+        const bool grown = bytes > before;
+        std::optional<double> seconds;
+        if (grown)
+            seconds = medialength::scanCutShort(path, [&] { return live->load() == generation; });
+        const bool stopped = live->load() != generation;
+        QMetaObject::invokeMethod(box, [self, generation, bytes, grown, seconds, stopped] {
+            if (!self)
+                return;
+            if (self->m_cutLookRunningFor == generation)
+                self->m_cutLookRunningFor = 0;
+            if (self->m_fileGeneration != generation || stopped || self->m_cutShortStated < 0)
+                return;
+            if (grown)
+                self->applyCutGrowth(bytes, seconds);
+            if (self->m_cutShortStated >= 0)
+                self->m_cutGrowthTimer->start();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
+{
+    m_cutLookBytes = bytes;
+    if (!seconds) {
+        // Whole now (a download or copy that was still being written as it
+        // opened): its own length, asked for again, as at its load; and its
+        // end is told as any file's.
+        qInfo("mpv: the file has grown and is whole now: its length is the %.1f s it says", m_cutShortStated);
+        m_cutShortStated = -1;
+        m_durationOverride = -1;
+        m_cutGrowthTimer->stop();
+        mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+        return;
+    }
+    if (*seconds > m_duration) {
+        qInfo("mpv: the file has grown: what is there lasts %.1f s", *seconds);
+        setDurationOverride(*seconds);
+    }
 }
 
 void MpvPlayer::startLengthEstimate(double claimed)
@@ -1902,8 +1979,10 @@ void MpvPlayer::applyTimePos(double v)
     if (v == m_position)
         return;
     m_position = v;
-    // An estimated length that playback passes was too short.
-    if (m_durationEstimated && v > m_duration && m_duration > 0)
+    // An estimated length that playback passes was too short; so was the
+    // length of a file found cut short, which has grown since (a download
+    // still being written; lookForCutGrowth() says how far).
+    if ((m_durationEstimated || m_cutShortStated >= 0) && v > m_duration && m_duration > 0)
         setDurationOverride(v);
     // Played on from a held seek: mpv's time is the place once it
     // reaches the target, or turns out to be elsewhere.
@@ -2266,6 +2345,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_loggedHwdec.clear();
         m_fileCutShort = false;
         m_cutShortStated = -1;
+        m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
         break;
