@@ -2078,22 +2078,29 @@ double MpvPlayer::readOnIfASeekPassesMpvsOldEnd(double target)
     // mpv's cache, once its reader has met the end of a file (eof), takes a
     // seek anywhere past what it holds as one in what it holds: it lands at
     // that end, and the file ends there, called cut short. Let go, the seek
-    // is one in the file; but FFmpeg's reader (MP4, AVI, MP3; not
-    // Matroska, which mpv reads itself) keeps the end it met until it seeks
-    // back, and a seek a little way past it (into its next 64 KB or so)
-    // ends the file all the same. So mpv reads on from where it plays first
-    // (as readOnFromHere()), back from that end, and then seeks on.
+    // is one in the file.
     const QVariantMap state = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
     const QVariant end = state.value(QStringLiteral("cache-end"));
     if (!state.value(QStringLiteral("eof")).toBool() || !end.isValid() || target <= end.toDouble())
         return -1;
-    const double from = std::clamp(m_position, 0.0, end.toDouble());
-    qInfo("mpv: a seek to %.1f s goes past where mpv read the file to (%.1f s): it reads on from %.1f s first", target,
-          end.toDouble(), from);
     mpvCommand({QStringLiteral("drop-buffers")});
     // What is there now is read from here on: the next look reads on only
     // for what comes after it (readOnIfMpvHeldAnOldEnd()).
     m_readOnBytes = std::max(m_readOnBytes, m_cutLookBytes);
+    // But FFmpeg's reader (MP4, AVI, MP3) keeps the end it met until it
+    // seeks back, and a seek a little way past it (into its next 64 KB or
+    // so) ends the file all the same: mpv reads on from where it plays
+    // first (as readOnFromHere()), back from that end, and then seeks on.
+    // Not where mpv reads the file itself (Matroska): that needs no step
+    // back, and one there now and then waited seconds for its picture.
+    if (getMpvProperty(QStringLiteral("current-demuxer")).toString() != QLatin1String("lavf")) {
+        qInfo("mpv: a seek to %.1f s goes past where mpv read the file to (%.1f s): it reads on there", target,
+              end.toDouble());
+        return -1;
+    }
+    const double from = std::clamp(m_position, 0.0, end.toDouble());
+    qInfo("mpv: a seek to %.1f s goes past where mpv read the file to (%.1f s): it reads on from %.1f s first", target,
+          end.toDouble(), from);
     return from;
 }
 

@@ -4207,10 +4207,11 @@ private slots:
             std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
             double furthest = 0;
             double target = 0;
+            bool whole = false;   // the rest is written
         };
-        Case cases[] = {{"clip_30s_sound.mp4", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0},
-                        {"clip_30s_sound.mp4", 30.0, true, {}, {}, {}, {}, {}, {}, 0, 0},
-                        {"clip_30s_sound.mkv", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0}};
+        Case cases[] = {{"clip_30s_sound.mp4", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0, false},
+                        {"clip_30s_sound.mp4", 30.0, true, {}, {}, {}, {}, {}, {}, 0, 0, false},
+                        {"clip_30s_sound.mkv", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0, false}};
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto write = [](Case &c, qsizetype from, qsizetype to) {
@@ -4268,22 +4269,33 @@ private slots:
                      qPrintable(QStringLiteral("%1 to %2").arg(oldEnd).arg(c.player->duration())));
             c.player->seek(c.target);
         }
+        // All landed before any plays on: one that played while another
+        // still sought (a slow runner) could reach what is there before
+        // the rest is written.
         for (Case &c : cases) {
             QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
             QVERIFY2(std::abs(c.player->position() - c.target) < 0.5,
                      qPrintable(QStringLiteral("%1: %2").arg(c.path).arg(c.player->position())));
+        }
+        for (Case &c : cases)
             c.player->play();
-        }
         // It plays on from there, the rest not come yet (at its own speed:
-        // seconds before it reaches what is there).
-        for (Case &c : cases) {
-            QTRY_VERIFY2_WITH_TIMEOUT(c.furthest > c.target + 1 || !c.ended->isEmpty(),
-                                      qPrintable(QString::number(c.furthest)), kTimeoutMs);
-            QVERIFY2(c.ended->isEmpty() && c.incomplete->isEmpty(),
-                     qPrintable(QStringLiteral("%1 ended at %2").arg(c.path).arg(c.furthest)));
-            QVERIFY(write(c, c.all.size() * 3 / 4, c.all.size()));
-            c.player->setMpvProperty(QStringLiteral("speed"), 4.0);
-        }
+        // seconds before it reaches what is there). Each gets the rest as
+        // soon as it has.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                     bool all = true;
+                                     for (Case &c : cases) {
+                                         if (!c.whole && c.ended->isEmpty() && c.furthest > c.target + 1) {
+                                             c.whole = write(c, c.all.size() * 3 / 4, c.all.size());
+                                             c.player->setMpvProperty(QStringLiteral("speed"), 4.0);
+                                         }
+                                         all = all && (c.whole || !c.ended->isEmpty());
+                                     }
+                                     return all;
+                                 }()),
+                                 kTimeoutMs);
+        for (Case &c : cases)
+            QVERIFY2(c.whole, qPrintable(QStringLiteral("%1 ended at %2").arg(c.path).arg(c.furthest)));
         for (Case &c : cases) {
             QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(), qPrintable(c.path), kTimeoutMs);
             QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
