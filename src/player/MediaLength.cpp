@@ -1,5 +1,8 @@
 #include "MediaLength.h"
 
+#include "player/CloudFiles.h"
+#include "playlist/MediaSniff.h"
+
 #include <QFile>
 #include <QStringList>
 #include <QThread>
@@ -190,7 +193,44 @@ Frame parseHeader(const uchar *h)
 
 } // namespace
 
+// The number of frames a Xing, Info or VBRI header in the frame at `data`
+// (`f`, `available` bytes of it read) states; -1 if it has none. The
+// header's own frame is not among them. `bytes` is set to the bytes of
+// sound it states, counted from that frame, or -1.
+static qint64 statedFrames(const uchar *data, qint64 available, const Frame &f, qint64 *bytes)
+{
+    auto u32 = [](const uchar *p) { return qint64(p[0]) << 24 | qint64(p[1]) << 16 | qint64(p[2]) << 8 | qint64(p[3]); };
+    *bytes = -1;
+    const qint64 have = std::min<qint64>(available, f.bytes);
+    const bool mpeg1 = ((data[1] >> 3) & 3) == 3;
+    const bool mono = (data[3] >> 6) == 3;
+    // Xing and Info: after the frame's side information
+    const qint64 xing = 4 + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+    if (xing + 12 <= have
+        && (std::memcmp(data + xing, "Xing", 4) == 0 || std::memcmp(data + xing, "Info", 4) == 0)) {
+        const qint64 flags = u32(data + xing + 4);
+        if (!(flags & 1))   // no frame count
+            return -1;
+        if ((flags & 2) && xing + 16 <= have)
+            *bytes = u32(data + xing + 12);
+        return u32(data + xing + 8);
+    }
+    // VBRI (Fraunhofer's encoder): 32 bytes after the frame's header
+    constexpr qint64 vbri = 4 + 32;
+    if (vbri + 18 <= have && std::memcmp(data + vbri, "VBRI", 4) == 0) {
+        *bytes = u32(data + vbri + 10);
+        return u32(data + vbri + 14);
+    }
+    return -1;
+}
+
 std::optional<double> scanMpegAudio(const QString &path, const std::function<bool()> &goOn)
+{
+    const std::optional<MpegAudioCount> count = countMpegAudio(path, goOn);
+    return count ? std::optional<double>(count->seconds) : std::nullopt;
+}
+
+std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::function<bool()> &goOn)
 {
     FileBytes bytes(path);
     if (!bytes.open())
@@ -218,6 +258,7 @@ std::optional<double> scanMpegAudio(const QString &path, const std::function<boo
     qint64 askAt = pos + kAskEvery;
     double seconds = 0;
     qint64 frames = 0;
+    double claimed = -1;
     int skipped = 0;
     while (pos + 4 <= size) {
         if (goOn && pos >= askAt) {
@@ -234,6 +275,18 @@ std::optional<double> scanMpegAudio(const QString &path, const std::function<boo
         if (f.bytes >= 4 && f.bytes <= kLook - 4 && pos + f.bytes <= size
             && (pos + f.bytes + 4 > size || parseHeader(data + f.bytes).bytes > 0
                 || std::memcmp(data + f.bytes, "TAG", 3) == 0)) {
+            if (frames == 0) {
+                qint64 statedBytes = -1;
+                const qint64 stated = statedFrames(data, std::min(size - pos, kLook), f, &statedBytes);
+                // Its own frame is one of the file's frames, and counted.
+                // Told only if the file is shorter than the bytes stated
+                // too (where they are): a whole file with damage inside,
+                // whose broken frames aren't counted, isn't cut short.
+                // Two frames' slack for how encoders count; a cut of
+                // 0.5 s is far more, even at 32 kbit/s (2 KB).
+                if (stated > 0 && (statedBytes <= 0 || size - pos < statedBytes - 2 * f.bytes))
+                    claimed = double(stated + 1) * f.samples / f.sampleRate;
+            }
             seconds += double(f.samples) / f.sampleRate;
             ++frames;
             pos += f.bytes;
@@ -254,7 +307,95 @@ std::optional<double> scanMpegAudio(const QString &path, const std::function<boo
         return std::nullopt;   // cut shorter meanwhile: no count of anything
     if (frames < 16)
         return std::nullopt;
-    return seconds;
+    return MpegAudioCount{seconds, claimed};
+}
+
+namespace {
+
+// What a walk over an MP4 or QuickTime file's top-level boxes found.
+struct Mp4Boxes
+{
+    bool mp4 = false;          // its first box is one such a file starts with
+    bool index = false;        // a "moov" box was seen
+    bool media = false;        // an "mdat" box was seen
+    bool runsPastEnd = false;  // the last box seen runs past the end of the file
+    bool whole = false;        // walked to the end of the file
+};
+
+// Reads 16 bytes at each top-level box, up to `maxBoxes` of them, stopping
+// at the first "moov" if `toIndex`. Asks `goOn` at every 256th box.
+Mp4Boxes walkMp4(const QString &path, int maxBoxes, bool toIndex, const std::function<bool()> &goOn)
+{
+    Mp4Boxes found;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return found;
+    const qint64 size = file.size();
+    auto u32 = [](const uchar *p) { return quint64(p[0]) << 24 | quint64(p[1]) << 16 | quint64(p[2]) << 8 | quint64(p[3]); };
+    qint64 pos = 0;
+    for (int box = 0; box < maxBoxes && pos + 8 <= size; ++box) {
+        if (goOn && box % 256 == 255 && !goOn())
+            return Mp4Boxes{};
+        uchar head[16] = {};
+        const qint64 got = file.seek(pos) ? file.read(reinterpret_cast<char *>(head), 16) : -1;
+        if (got < 8)
+            return Mp4Boxes{};
+        const QByteArray type(reinterpret_cast<const char *>(head + 4), 4);
+        if (box == 0) {
+            static const QByteArray kFirst[] = {"ftyp", "moov", "mdat", "wide", "free", "skip", "pnot", "styp"};
+            if (std::find(std::begin(kFirst), std::end(kFirst), type) == std::end(kFirst))
+                return found;
+            // A HEIC or AVIF photo is built the same way, with no index.
+            if (type == "ftyp" && (got < 12 || media::isPictureBrand(QByteArray(reinterpret_cast<const char *>(head + 8), 4))))
+                return found;
+            found.mp4 = true;
+        }
+        if (type == "moov") {
+            found.index = true;
+            if (toIndex)
+                return found;
+        }
+        quint64 length = u32(head);
+        if (length == 1) {   // a 64-bit length follows
+            if (got < 16 || pos + 16 > size) {
+                found.runsPastEnd = true;
+                return found;
+            }
+            length = u32(head + 8) << 32 | u32(head + 12);
+        } else if (length == 0) {
+            length = quint64(size - pos);   // to the end of the file
+        }
+        if (length < 8) {
+            found.mp4 = false;   // damaged: no telling
+            return found;
+        }
+        if (type == "mdat")
+            found.media = true;
+        if (length > quint64(size - pos)) {
+            found.runsPastEnd = true;
+            return found;
+        }
+        pos += qint64(length);
+    }
+    found.whole = pos >= size;
+    return found;
+}
+
+} // namespace
+
+Mp4Index mp4Index(const QString &path)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return Mp4Index::NotMp4;   // a read would download it all first
+    const Mp4Boxes boxes = walkMp4(path, 64, true, {});
+    if (!boxes.mp4)
+        return Mp4Index::NotMp4;
+    if (boxes.index)
+        return Mp4Index::Present;
+    if (boxes.runsPastEnd)
+        return boxes.media ? Mp4Index::CutOffBefore : Mp4Index::NotMp4;
+    // More boxes than looked at, or none with media data: no telling.
+    return boxes.whole && boxes.media ? Mp4Index::Missing : Mp4Index::NotMp4;
 }
 
 std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn)

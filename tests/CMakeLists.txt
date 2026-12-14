@@ -976,7 +976,9 @@ endif()
 # the timing tests at the end back on 16 of 22 runs, by up to 7 s (about 5 s
 # typically), and not at all on the other 6. tst_window_size_openbox
 # took 58-85 s, not 38; pc_kit_explorer_open 66, not 56; and
-# tst_window_size_small_1.75x 1 s, not 7.
+# tst_window_size_small_1.75x 1 s, not 7. tst_mixed_folder: 11 s, and about
+# 10 s more since its folder of misnamed files plays at its own speed (20 s
+# here, 14 December 2026).
 set(vp_test_seconds
     tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 108
     tst_window_size_openbox 68 pc_kit_explorer_open 66
@@ -988,7 +990,7 @@ set(vp_test_seconds
     generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17
     tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
-    tst_mixed_folder 11 sound_follows_output 10 tst_keep_awake 8
+    tst_mixed_folder 21 sound_follows_output 10 tst_keep_awake 8
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6
     tst_window_size_short_1.5x 6 tst_window_size_short_1x 5
     local_build_not_tested 5 tst_window_keys_1366x768_1.25x 4

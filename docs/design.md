@@ -268,10 +268,54 @@ was left out first: "Left out photo.jpg: not a video or audio file ·
 added 1 file" (a long name shortened in its middle; several go by their
 number). Dot files a Mac leaves beside what is dragged (".DS_Store") are
 not named. A folder whose name ends like such a file ("Trip.bak") is a
-folder all the same: it is read, and never called left out. The window
-judges by names alone, as a look at the disk could hold it up on a slow
-network drive; for what is read in the background, the reading thread
-looks (`FolderScan::namedNotMedia()`).
+folder all the same: it is read, and never called left out. A video or
+song saved under such a name (a video saved as "clip.txt", a download
+still named "film.mp4.part") is looked inside: its first 4 KB tell
+(`media::looksLikeMedia()`, `src/playlist/MediaSniff.cpp`), and it plays,
+and isn't called left out. A camera's small copy of each clip (GoPro's
+".LRV", DJI's ".LRF") and a DVD's subtitles (".sub") are built as videos
+are, and are what their names say all the same: never looked inside,
+even picked with the rest of a folder. Every such look at the disk is made off the
+window's thread, as one could hold it up on a slow network drive: a few
+files are looked at on a thread of their own (`FolderScan::look()`, whose
+answer carries what was left out), and what is read in the background is
+looked at by the reading thread (`FolderScan::namedNotMedia()`).
+
+A folder's files are judged by their names, at no cost beyond the
+listing, but for files whose names plainly don't say what they are: no
+extension ("clip", from a chat app or a phone backup), ".txt", a Video
+CD's ".DAT", or a last dot that starts no extension at all: an episode
+("Show.S01E02"), a short number ("Episode.1") or words ("Mr. Robot S01").
+Those are looked inside too,
+on the reading thread, and play if they hold a video or a song; up to
+256 of them in one open or drop (`media::kMaxLooksInside`), so a home
+folder dropped by mistake costs a bounded number of reads (under a second
+on a network drive, before that folder's files play); past it the rest
+are left out, and the message line says some files weren't looked
+inside. A file whose first 64 bytes are all text is no video or song,
+whatever word it starts with ("caffeine", "MAC address", "Get free").
+Any other extension the app doesn't know is taken at its word, and so
+are pictures (cameras' raw photos too: ".CR3", ".ARW", ".RAF"), photo
+apps' edit files (".AAE"), subtitles (".mks" too), documents, archives,
+programs, downloads still in progress (".part", ".crdownload", ".!qB"),
+backups ("film.mp4_original", "film.mp4~") and dot files: never read,
+whatever they hold. A folder of videos holds them as a matter of course;
+reading them would cost a look each on a network drive, list a backup
+beside its film, and tell of a camera card's photos as not looked inside.
+
+A file cut off part-way (an unfinished download or copy) plays up to the
+cut, and the message line says it ended early. For an MP3 that is told
+by its first frame, which states how many frames the whole song has
+(LAME's and FFmpeg's Info and Xing headers, Fraunhofer's VBRI): the
+player counts the frames there are, and a song more than 0.5 s short of
+what it states ended early (`medialength::countMpegAudio()`), if the
+file is also shorter than the bytes the header states: a whole song with
+damage inside, whose broken frames don't count, isn't cut short. An MP4 or
+MOV whose index comes last, as cameras and phones write them, can't play
+at all once cut off before it; the reason says so ("the file is cut off
+before its index (an unfinished download or copy?)"), or that its index is
+missing, for a recording that was never finished
+(`medialength::mp4Index()`), in place of "not a video or audio file".
 
 Files can go away under a playing list: deleted, renamed, a folder moved,
 a USB stick or network share gone. A file that is gone is skipped with a

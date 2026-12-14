@@ -1084,6 +1084,8 @@ MpvPlayer::FileLook MpvPlayer::lookAtFile(const QString &path)
     look.isFile = look.exists && info.isFile();
     look.readable = look.isFile && info.isReadable();
     look.size = look.isFile ? info.size() : -1;
+    if (look.readable && look.size > 0)
+        look.mp4Index = medialength::mp4Index(path);
     return look;
 }
 
@@ -1115,6 +1117,16 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError, const Fi
                 .arg(midi::soundFontFileName());
         }
         return tr("it is a MIDI file, but it is damaged or has no notes to play");
+    }
+    // An MP4 or MOV without its index: FFmpeg can't tell more than an
+    // unknown format, but the file can (medialength::mp4Index()).
+    if (mpvError == MPV_ERROR_UNKNOWN_FORMAT || mpvError == MPV_ERROR_LOADING_FAILED) {
+        if (look.mp4Index == medialength::Mp4Index::CutOffBefore)
+            return tr("the file is cut off before its index (an unfinished download or copy?), "
+                      "and without the index nothing in it can be played");
+        if (look.mp4Index == medialength::Mp4Index::Missing)
+            return tr("its index is missing (a recording that was never finished?), "
+                      "and without it nothing in the file can be played");
     }
     switch (mpvError) {
     case MPV_ERROR_UNKNOWN_FORMAT:
@@ -1710,16 +1722,34 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
         // whole file, and stops at its next frame, chunk or packet once
         // the player is closed or the next file starts.
         const auto goOn = [&] { return live->load() == generation; };
-        const std::optional<double> seconds = ra144       ? ra144fix::soundSecondsFile(path, goOn)
-                                              : mpegAudio ? medialength::scanMpegAudio(path, goOn)
-                                                          : medialength::scanAvi(path, goOn);
+        std::optional<double> seconds;
+        double claimed = -1;   // MPEG audio: the length its own header states
+        if (ra144) {
+            seconds = ra144fix::soundSecondsFile(path, goOn);
+        } else if (mpegAudio) {
+            if (const std::optional<medialength::MpegAudioCount> count = medialength::countMpegAudio(path, goOn)) {
+                seconds = count->seconds;
+                claimed = count->claimedSeconds;
+            }
+        } else {
+            seconds = medialength::scanAvi(path, goOn);
+        }
         if (!seconds) {
             sayIfStopped(path, live->load(), generation);
             return;
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, claimed] {
             if (!self || self->m_fileGeneration != generation)
                 return;
+            // Its header states more frames than it holds: a download or
+            // copy that stopped part-way, whose sound ends early. (mpv
+            // takes the header's length, and says nothing at the end.) Told
+            // when it ends there (fileIncomplete()), as for a cut-short
+            // video.
+            if (claimed > 0 && claimed - s > kCutShortSeconds) {
+                qInfo("mpv: the file's header states %.1f s of sound; it holds %.1f s: it is cut short", claimed, s);
+                self->m_soundCutShort = true;
+            }
             // Only where the header's length is off (or only estimated): a
             // file with a Xing header or an index already says it.
             if (self->m_durationEstimated
@@ -2349,6 +2379,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
+        m_soundCutShort = false;
         m_cutShortStated = -1;
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
@@ -2402,7 +2433,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // then ends like any other. mpv's demuxer says so in its log
         // ("partial file", "incomplete file?"); only if playback also
         // stopped short of the stated length is the user told, so a
-        // warning about a file that played in full says nothing. Where
+        // warning about a file that played in full says nothing. An MP3 whose first frame states more frames than it
+        // holds is told of without a word from mpv (m_soundCutShort). Where
         // another file was asked for before this word was read, the place
         // and length are those it had then, or any of its own read since
         // (forgetLastFilesTime()): the new file's none would call a film
@@ -2421,16 +2453,19 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         const std::optional<double> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
         const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position, mpvEnd.value_or(0.0));
         // A file found cut short (countCutShortLength()) has the length of
-        // what is there; its end is early against the length it states.
+        // what is there; its end is early against the length it states. An
+        // MP3 whose header states more than it holds is told by its count.
         const bool foundCut = m_cutShortStated >= 0;
         const double length = foundCut ? std::max(m_cutShortStated, m_duration)
                               : kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
         const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded
-                              && (m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - 0.5);
+                              && (((m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - kCutShortSeconds))
+                                  || m_soundCutShort);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_fileCutShort = false;
         m_cutShortStated = -1;
+        m_soundCutShort = false;
         if (cutShort)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {

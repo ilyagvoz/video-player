@@ -34,7 +34,8 @@ build does (cmake/FileTypes.cmake in script mode), then checks:
     - the installers register exactly the types the Open dialog offers and
       folders are read for (src/playlist/MediaFiles.cpp: mediaExtensions(),
       the playlists and .cue): none missing, none more;
-    - every format the format test plays is offered;
+    - every format the format test plays is offered (bar the samples
+      misnamed on purpose, wrongext_...);
     - every offered type has played on both shipped engines: in the format
       test, or with a sample on both (PLAYED_ON_BOTH), or, for the few that
       no free tool can make a sample of, both engines have its decoder
@@ -72,7 +73,11 @@ def check(ok, what, detail=""):
 
 def format_test_extensions():
     text = open(os.path.join(REPO, "tests", "formats", "generate_clips.py"), encoding="utf-8").read()
-    exts = {name.rsplit(".", 1)[1].lower() for name in re.findall(r'file="([^"]+\.[A-Za-z0-9]+)"', text)}
+    # A sample named wrongext_... is misnamed on purpose (an MP4 saved as
+    # .txt, a Video CD's .dat): the app plays it for what is inside, so its
+    # extension is no type the app offers.
+    exts = {name.rsplit(".", 1)[1].lower() for name in re.findall(r'file="([^"]+\.[A-Za-z0-9]+)"', text)
+            if not name.startswith("wrongext_")}
     return exts - NOT_OFFERED
 
 

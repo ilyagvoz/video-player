@@ -71,11 +71,14 @@ bool isKnownNonMedia(const QString &fileName);
 /// file), which the list leaves out and the window tells of. Not dot names
 /// (".DS_Store"): a hidden folder is named so too, and macOS leaves such
 /// files beside what a person drags, unseen. Not streams. With `isFolder`,
-/// not what it says is a folder ("Trip.bak" is read as one): pass none on
-/// the window's thread, where a look at the disk could hold up the window
-/// on a slow network drive.
+/// not what it says is a folder ("Trip.bak" is read as one); with
+/// `isMedia`, not what it says is a video or song all the same (a video
+/// saved as "clip.txt": expandPaths() keeps it, as looksLikeMedia() says).
+/// Pass neither on the window's thread, where a look at the disk could
+/// hold up the window on a slow network drive.
 QStringList namedNotMedia(const QStringList &paths,
-                          const std::function<bool(const QString &path)> &isFolder = {});
+                          const std::function<bool(const QString &path)> &isFolder = {},
+                          const std::function<bool(const QString &path)> &isMedia = {});
 
 /// "Natural" order of names: digit runs compare as numbers ("ep2" before
 /// "ep10"), letters compare case-insensitively and with accents aside ("é"
@@ -114,6 +117,18 @@ constexpr int kMaxFolderDepth = 64;
 constexpr int kMaxFiles = 200000;
 constexpr int kMaxFolders = 50000;
 
+/// The most files of folders one open or drop looks inside because their
+/// names don't say what they are (no extension, an unknown one, ".txt": a
+/// video saved as "clip", "Show.S01E02" or "clip.txt"). Each look is one
+/// read of the file's first 4 KB (media::looksLikeMedia()), on a network
+/// drive a round trip to the server, made on the reading thread; this
+/// bounds what a folder of thousands of such files (a home folder dropped
+/// by mistake) costs: at 256, under a second on a network drive at a few
+/// milliseconds a round trip, before that folder's files play. Files past
+/// it are left out, as all such files were, and the window says so
+/// (LeftOut::unread).
+constexpr int kMaxLooksInside = 256;
+
 /// What a scan left out because it reached one of its bounds. Nothing is
 /// left out quietly: the window tells the person (MainWindow).
 struct LeftOut
@@ -121,7 +136,8 @@ struct LeftOut
     bool files = false;     ///< it stopped at `limit` files: more were there
     bool folders = false;   ///< it stopped after `maxFolders` folders: more were there
     bool deep = false;      ///< folders more than kMaxFolderDepth levels down weren't read
-    bool any() const { return files || folders || deep; }
+    bool unread = false;    ///< more than kMaxLooksInside files whose names don't say: the rest weren't looked inside
+    bool any() const { return files || folders || deep || unread; }
 };
 
 /// Expands `paths` (files, folders, or URLs given as text) into an ordered
@@ -131,8 +147,13 @@ struct LeftOut
 ///    kMaxFolderDepth levels; files that are not media, hidden files and
 ///    hidden folders are skipped, and a folder reached twice (through a
 ///    link, or a link that loops back) is read once;
+///  - a file in a folder whose name doesn't say what it is (no extension,
+///    an unknown one, ".txt") is kept if its first bytes are a video's or a
+///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;
 ///  - a file named directly is kept unless it is known not to be media (an
-///    unusual extension may still be a format mpv can play);
+///    unusual extension may still be a format mpv can play), or is so by
+///    its name but its first bytes are a video's or a song's (a video
+///    saved as "clip.txt", a download still named "film.mp4.part");
 ///  - a playlist named directly (.m3u, .m3u8, .pls) becomes what it names,
 ///    in its order, each entry taken as if named here (a relative path is
 ///    relative to the playlist's folder; either kind of slash); a playlist

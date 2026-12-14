@@ -65,6 +65,11 @@ public:
         QStringList files;
         /// Where in `files` the one asked for is (LookOptions::folder).
         int start = 0;
+        /// Of them, the files that can't play, which `files` leaves out
+        /// and the window tells of (media::namedNotMedia()): not a video
+        /// or song saved under a name that says otherwise ("clip.txt"),
+        /// which only a look inside tells, on this thread.
+        QStringList notMedia;
     };
     struct LookOptions
     {
@@ -103,7 +108,8 @@ public:
     /// Of what was asked for, the files certainly not video or audio by
     /// their names (media::namedNotMedia()), which the list leaves out: not
     /// a folder named like such a file ("Trip.bak"), which is read as a
-    /// folder is. Looked at on the reading thread, so the window doesn't
+    /// folder is, nor a video or song saved under such a name ("clip.txt"),
+    /// which plays. Looked at on the reading thread, so the window doesn't
     /// look at the disk. Set by the time finished() is sent; empty when the
     /// reading skips files already added (`skip`), or a bound was reached
     /// (leftOut(), which the window tells instead).
