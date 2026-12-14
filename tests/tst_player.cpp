@@ -4070,6 +4070,123 @@ private slots:
         QCOMPARE(incomplete.count(), 0);
     }
 
+    // On a network drive mpv reads ahead to the end of what is there (its
+    // cache is on for such files: cache=yes here), so a download still
+    // being written as it opened has been read to where it then stopped,
+    // and mpv's reader keeps that end, before the rest arrives. Once the
+    // file is whole it plays to its own end all the same, not to the end
+    // it had when it opened, and nothing is said about it being cut short.
+    // So too a download that comes in ahead of playback, part by part: mpv
+    // reads on only as playback nears what it has read (each read-on is a
+    // seek to where it plays), not at each look at the file.
+    // (Side by side: each waits for its own reads.)
+    void grownAfterItsOldEndWasReadPlaysToItsEnd()
+    {
+        struct Case {
+            const char *file;
+            double stated;
+            double startAt;   // where playback starts, for the long ones: far before their old end, or near it
+            bool inSteps;     // three quarters first; the rest once playback passes the old end
+            QString path;
+            QByteArray all;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
+            double furthest = 0;
+            QList<double> readOnAt;   // where each seek after the file grew landed
+        };
+        Case cases[] = {{"song_6s_320k.mp3", 6.06, 0, false, {}, {}, {}, {}, {}, {}},
+                        {"clip_6s.avi", 6.1, 0, false, {}, {}, {}, {}, {}, {}},
+                        {"clip_30s_sound.mkv", 30.0, 4.0, false, {}, {}, {}, {}, {}, {}},
+                        {"clip_30s_sound.mp4", 30.0, 12.0, false, {}, {}, {}, {}, {}, {}},
+                        {"clip_30s_sound.mkv", 30.0, 4.0, true, {}, {}, {}, {}, {}, {}}};
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [](Case &c, qsizetype from, qsizetype to) {
+            QFile out(c.path);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(c.all.mid(from, to - from)) == to - from;
+        };
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            QVERIFY(write(c, 0, c.all.size() / 2));
+        }
+        const auto readToItsEnd = [](Case &c) {
+            return c.player->getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                .toMap()
+                .value(QStringLiteral("eof"))
+                .toBool();
+        };
+        for (Case &c : cases) {
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.incomplete = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileIncomplete);
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(),
+                    [&c](double at) { c.furthest = std::max(c.furthest, at); });
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            // Counted: the length of what is there, about half of it.
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < c.stated * 0.6,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            if (c.startAt > 0) {
+                c.player->seek(c.startAt);
+                QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
+            }
+            // mpv has read all there is.
+            QTRY_VERIFY_WITH_TIMEOUT(readToItsEnd(c), kTimeoutMs);
+            // From here the only seeks are mpv's reads on (a seek ends in
+            // a playback-restart).
+            connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(),
+                    [&c] { c.readOnAt.append(c.player->position()); });
+        }
+        const auto oldEnd = [](const Case &c) { return c.stated / 2; };
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() / 2, c.inSteps ? c.all.size() * 3 / 4 : c.all.size()));
+        for (Case &c : cases) {
+            // Whole: its length is all of it. In steps: three quarters, and
+            // mpv doesn't read on yet, so far before its old end.
+            const double length = c.inSteps ? c.stated * 3 / 4 : c.stated;
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - length) < 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+        }
+        for (Case &c : cases) {
+            c.player->setMpvProperty(QStringLiteral("speed"), 4.0);
+            c.player->play();
+        }
+        for (Case &c : cases) {
+            if (!c.inSteps)
+                continue;
+            QTRY_VERIFY2_WITH_TIMEOUT(c.furthest > oldEnd(c) + 1, qPrintable(QString::number(c.furthest)), kTimeoutMs);
+            QVERIFY(write(c, c.all.size() * 3 / 4, c.all.size()));
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(), qPrintable(c.path), kTimeoutMs);
+            QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY2(c.furthest > c.stated - 0.5,
+                     qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
+            QVERIFY2(c.incomplete->isEmpty(), qPrintable(c.path));
+            QStringList at;
+            for (const double s : c.readOnAt)
+                at.append(QString::number(s, 'f', 1));
+            qInfo("%s: read on at %s s", qPrintable(c.path), qPrintable(at.join(u' ')));
+            // Read on once whole, or, in steps, first only once playback
+            // came near its old end, not as the first part came in.
+            QVERIFY(!c.readOnAt.isEmpty());
+            if (c.inSteps)
+                QVERIFY2(c.readOnAt.first() > c.startAt + 1, qPrintable(QString::number(c.readOnAt.first())));
+        }
+    }
+
     // A Matroska download looked at again as it grows goes on from the
     // clusters it counted last (scanCutShort()'s hint). Something else
     // between two clusters (padding here; a SeekHead, Cues or Tags that a

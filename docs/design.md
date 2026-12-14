@@ -317,7 +317,14 @@ that is still being copied or downloaded as it opens looks the same, and
 mpv plays it on as it grows: its end is judged against the length the
 header states, so one that grew whole and played to its end says nothing.
 It is looked at again each second (its size only), and counted again once
-it reaches the size its header states, when it gets its whole length. An
+it reaches the size its header states, when it gets its whole length.
+On a network drive mpv's cache reads such a file to its end as it opens,
+and mpv's reader keeps that end however the file grows: the player then
+has mpv read on (it drops what it read ahead and seeks to where it
+plays), once the file is whole, or earlier as playback comes within 8 s
+of what was read, for this and for a Matroska or MP4 file still being
+written (`MpvPlayer::readOnIfMpvHeldAnOldEnd()`, tst_player
+`grownAfterItsOldEndWasReadPlaysToItsEnd`). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is
