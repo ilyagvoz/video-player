@@ -62,7 +62,10 @@ in the dialog's file-type list.
   "Add to playlist" (once the list has finished, one: "Play"). Added files
   are sorted into the list by size, as the half says. Dropped files that
   aren't video or audio (a photo, a text file) are left out, and the bar
-  says which. Clearing the
+  says which; a video or song saved under the wrong name or none (a
+  "clip.txt", a file with no extension) plays all the same, in a folder
+  too, and a download cut off part-way plays up to the cut and says it
+  ended early. Clearing the
   playlist can be undone for a few seconds.
 - **Opens files the usual way**: double-click a video in Explorer or Finder
   (once you have chosen Video Player for it), use **Open with**, drop files

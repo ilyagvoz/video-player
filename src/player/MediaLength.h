@@ -20,6 +20,38 @@ namespace medialength {
 /// waits for it otherwise. Nothing if `path` isn't MPEG audio.
 std::optional<double> scanMpegAudio(const QString &path, const std::function<bool()> &goOn = {});
 
+/// scanMpegAudio()'s count, and what the file's own header says: an MP3
+/// from LAME (most of them: VBR and CBR alike) or another encoder that
+/// writes a Xing, Info or VBRI header in its first frame states how many
+/// frames follow. A download or copy that stopped part-way keeps that
+/// header, and holds fewer: its sound ends early. (FFmpeg, and so mpv,
+/// takes the header's length and says nothing of it but a warning.)
+struct MpegAudioCount
+{
+    double seconds = 0;          ///< the frames there are, as scanMpegAudio()
+    /// The length the header's frame count states, if the file is shorter
+    /// than the bytes it states too (where it states them): -1 if it states
+    /// none, or the file holds all its bytes (damage inside isn't a cut).
+    double claimedSeconds = -1;
+};
+std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::function<bool()> &goOn = {});
+
+/// What the top-level boxes of an MP4, MOV or M4A file say of its index
+/// (its "moov" box: where each picture and sound is, and how to decode
+/// them). A camera or phone writes it last, so a download or copy that
+/// stopped part-way, or a recording that was never finished, has none, and
+/// nothing in it can be played: FFmpeg only says "moov atom not found".
+enum class Mp4Index {
+    NotMp4,        ///< not an MP4 or QuickTime file, or it can't be read
+    Present,       ///< it has its index (or another reason not to play)
+    CutOffBefore,  ///< its media data runs past the end of the file, with no index before it
+    Missing,       ///< its media data is whole, but no index follows it
+};
+/// Reads a few bytes at each top-level box (at most 64 of them), so it is
+/// quick, but call it off the GUI thread: on a network share each read is
+/// a round trip.
+Mp4Index mp4Index(const QString &path);
+
 /// The length of an AVI file, in seconds, by counting its video frames:
 /// an AVI whose header was never filled in (written to a pipe, or by a
 /// capture that stopped) claims 2^30 frames, and has no index to count.

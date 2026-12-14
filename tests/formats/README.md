@@ -7,7 +7,7 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 164
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 171
    sample files, 1–3 seconds each (about 80 MB in all), plus on CI one of
    every other type the app offers (82 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
@@ -178,7 +178,8 @@ same scripts run on the owner's own computers (see "Run it yourself").
    destroyed header, an empty file) passes when the app gives
    up within 10 s, exits with code 1 and shows a message saying why (the
    app also writes it to its log as `Can't play <file>: <reason>`); for the
-   empty file the reason must say so. A file **cut off halfway**
+   empty file the reason must say so, and for the MP4 cut off before its
+   index, that it is cut off before its index. A file **cut off halfway**
    (an interrupted download) must play up to the cut and the app must say
    that it ended early. A **one-frame** file plays with the app's own
    settings (no option of the test's): mpv shows its single picture for
@@ -253,9 +254,9 @@ small, so they add about 45 s to the run):
 
 | Video | Audio-only | Damaged or odd |
 |---|---|---|
-| HEVC 10-bit HLG and HDR10 in MP4; VP9 10-bit, AV1 in WebM; AV1 10-bit | FLAC 24-bit 192 kHz, ALAC 24-bit 96 kHz | MKV named .mp4, MP3 named .wav (must play) |
-| H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV and MP4 cut off halfway (play to the cut, say "ended early") |
-| VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index, MP4 with its first 4 KB destroyed, empty file (refused with a message) |
+| HEVC 10-bit HLG and HDR10 in MP4; VP9 10-bit, AV1 in WebM; AV1 10-bit | FLAC 24-bit 192 kHz, ALAC 24-bit 96 kHz | MKV named .mp4, MP3 named .wav, MP4 named .avi, MP4 saved as .txt, Video CD MPEG named .dat, MKV and MP3 with no extension (must play) |
+| H.264 4:4:4, H.264 4:2:2 10-bit (camera MOV), HEVC 4:4:4 (no hardware decoder takes these) | WavPack, TTA, WAV 32-bit float 96 kHz, WAV 8-bit 8 kHz, Wave64, Sun AU µ-law | MKV, MP4, fragmented MP4 (screen recording, no sound) and MP3 cut off halfway (play to the cut, say "ended early") |
+| VP9 with alpha (WebM), ProRes 4444 with alpha | Apple CAF (ALAC), M4B audiobook, MPEG Layer II, Speex, WebM audio (Opus) | MP4 cut off before its index (refused, saying so), MP4 with its first 4 KB destroyed, empty file (refused with a message) |
 | DNxHR in MXF, FFV1/FLAC in MKV, DV (PAL camcorder) | AAC 7.1, FLAC 7.1, Dolby TrueHD 7.1, Opus 5.1, MIDI (played by the app's own synthesizer), tracker music (.mod, through libopenmpt; written byte by byte, as FFmpeg can't make one) | |
 | Interlaced H.264 TV recording (TS), DVD .VOB (interlaced MPEG-2 16:9, AC-3), Video CD MPEG-1 | | one-frame MP4; variable frame rate MKV; 240 fps MP4; raw Dirac / VC-2 (.drc, 30 fps; FFmpeg stamps its pictures with wrong times, so the app plays them at its header's rate) |
 | DivX 3 (MS-MPEG4v3) AVI, WMV 7/WMA 1, RealMedia (RealVideo 2, RealAudio 14.4), Cinepak AVI, QuickTime Animation, H.264 in AVI, ASS styled subtitles | | |

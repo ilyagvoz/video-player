@@ -1,0 +1,40 @@
+#pragma once
+
+#include <QByteArray>
+#include <QString>
+
+/// Telling a video or song by what is inside it, for files whose names
+/// don't say: no extension ("clip", saved from a chat app or a phone
+/// backup), one the app doesn't know ("Show.S01E02", "AVSEQ01.DAT"), or a
+/// wrong one (a video saved as "clip.txt", a download still named
+/// "film.mp4.part"). No widgets, so it is unit-tested headless.
+namespace media {
+
+/// How much of a file looksLikeMedia() reads: one read, enough for an
+/// MPEG transport stream's first three packets (3 x 192 bytes) and the
+/// second frame of a 320 kbit/s MP3.
+constexpr int kSniffBytes = 4096;
+
+/// True if `head`, the start of a file, is that of a video or audio file
+/// FFmpeg plays: MP4, MOV, M4A and 3GP (but not HEIC or AVIF pictures,
+/// which are built the same way), Matroska and WebM, AVI, WAV, AIFF, MPEG
+/// program and transport streams, MP3, AAC, FLAC, Ogg, Windows Media, FLV,
+/// RealMedia, WavPack, Monkey's Audio, TTA, Musepack, CAF, Sun AU, AMR,
+/// DSD, IVF and DV. Not pictures, text, documents, archives or programs,
+/// whatever they hold after their first bytes, nor anything whose first
+/// 64 bytes are all text (a note that starts "caffeine" or "MAC address"). Looks at no disk.
+bool looksLikeMediaHead(const QByteArray &head);
+
+/// True for the brand of an ISO file (its "ftyp" box) that is a picture's:
+/// HEIC, HEIF, AVIF, a Canon raw, JPEG 2000. Such a file is built as an
+/// MP4 is, so its brand alone tells it from one.
+bool isPictureBrand(const QByteArray &brand);
+
+/// looksLikeMediaHead() of the first kSniffBytes of the file at `path`:
+/// one read. False if it can't be read, or is only in the cloud (iCloud
+/// Drive, OneDrive: cloudfiles::isCloudOnly()), where a read would download
+/// the whole file first. On a network drive that read is a round trip to
+/// the server, so never call it on the window's thread.
+bool looksLikeMedia(const QString &path);
+
+} // namespace media

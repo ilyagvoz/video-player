@@ -1,0 +1,224 @@
+#include "MediaSniff.h"
+
+#include "player/CloudFiles.h"
+
+#include <QFile>
+
+#include <cstring>
+
+namespace media {
+
+namespace {
+
+bool at(const QByteArray &head, qsizetype offset, const char *magic, qsizetype length)
+{
+    return head.size() >= offset + length && std::memcmp(head.constData() + offset, magic, size_t(length)) == 0;
+}
+
+bool at(const QByteArray &head, qsizetype offset, const char *magic)
+{
+    return at(head, offset, magic, qsizetype(std::strlen(magic)));
+}
+
+unsigned byte(const QByteArray &head, qsizetype i)
+{
+    return i < head.size() ? unsigned(static_cast<unsigned char>(head.at(i))) : 0u;
+}
+
+// ISO base media (MP4, MOV, M4A, 3GP): its first box is "ftyp", naming
+// the file's brand. HEIC and AVIF photos are built the same way, and only
+// their brand tells them from a video. QuickTime files from before "ftyp"
+// start with another box of their own.
+bool isIsoMedia(const QByteArray &head)
+{
+    if (at(head, 4, "ftyp"))
+        return head.size() >= 12 && !isPictureBrand(head.mid(8, 4));
+    for (const char *box : {"moov", "mdat", "wide", "free", "skip", "pnot"}) {
+        if (!at(head, 4, box))
+            continue;
+        // A box's size: 1 (a 64-bit size follows) or at least its own 8 bytes.
+        const quint32 size = (byte(head, 0) << 24) | (byte(head, 1) << 16) | (byte(head, 2) << 8) | byte(head, 3);
+        return size == 1 || size >= 8;
+    }
+    return false;
+}
+
+// Text, as people write it: nothing but letters, digits, punctuation, tabs
+// and line ends in its first 64 bytes. Every format looked for here has a
+// byte of another kind there (a size, a version, a count), so a note that
+// happens to start "caffeine", "MAC address" or "Get free tickets" is no
+// song or film.
+bool isPlainText(const QByteArray &head)
+{
+    for (qsizetype i = 0; i < std::min<qsizetype>(head.size(), 64); ++i) {
+        const unsigned c = byte(head, i);
+        if (c < 0x09 || (c > 0x0d && c < 0x20) || c == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+// One MPEG audio frame header (MP3, MP2, MP1) at `i`: its length in bytes,
+// 0 if there is none.
+int mpegAudioFrame(const QByteArray &head, qsizetype i, unsigned *key)
+{
+    const unsigned b1 = byte(head, i + 1), b2 = byte(head, i + 2);
+    if (head.size() < i + 4 || byte(head, i) != 0xff || (b1 & 0xe0) != 0xe0)
+        return 0;
+    const unsigned version = (b1 >> 3) & 3;   // 0: MPEG 2.5, 2: MPEG 2, 3: MPEG 1
+    const unsigned layer = (b1 >> 1) & 3;     // 1: III, 2: II, 3: I
+    const unsigned rateIndex = b2 >> 4;
+    const unsigned freqIndex = (b2 >> 2) & 3;
+    if (version == 1 || layer == 0 || rateIndex == 0 || rateIndex == 15 || freqIndex == 3)
+        return 0;
+    static const int kbps[2][3][15] = {
+        // MPEG 1: layer I, II, III
+        {{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
+         {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384},
+         {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}},
+        // MPEG 2 and 2.5
+        {{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256},
+         {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
+         {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160}},
+    };
+    static const int hz[3] = {44100, 48000, 32000};
+    const bool mpeg1 = version == 3;
+    const int bitrate = kbps[mpeg1 ? 0 : 1][3 - layer][rateIndex] * 1000;
+    const int rate = hz[freqIndex] >> (mpeg1 ? 0 : version == 2 ? 1 : 2);
+    const int padding = (b2 >> 1) & 1;
+    int length = 0;
+    if (layer == 3)
+        length = (12 * bitrate / rate + padding) * 4;
+    else if (layer == 1 && !mpeg1)
+        length = 72 * bitrate / rate + padding;
+    else
+        length = 144 * bitrate / rate + padding;
+    *key = (b1 << 8) | (b2 & 0x0c);   // version, layer, sample rate: the same in every frame
+    return length;
+}
+
+// An AAC frame in an ADTS header at `i`: its length in bytes, 0 if none.
+int adtsFrame(const QByteArray &head, qsizetype i, unsigned *key)
+{
+    const unsigned b1 = byte(head, i + 1), b2 = byte(head, i + 2);
+    if (head.size() < i + 7 || byte(head, i) != 0xff || (b1 & 0xf6) != 0xf0 || ((b2 >> 2) & 0x0f) > 12)
+        return 0;
+    *key = (b1 << 8) | (b2 & 0xfc);
+    return int(((byte(head, i + 3) & 3) << 11) | (byte(head, i + 4) << 3) | (byte(head, i + 5) >> 5));
+}
+
+// Frames of MP3 or AAC with no tag before them: one frame is two bytes of
+// pattern any file can hold, so the next must start where the first ends,
+// alike, and the one after that too where the head reaches it.
+bool isFramedAudio(const QByteArray &head, int (*frame)(const QByteArray &, qsizetype, unsigned *))
+{
+    unsigned first = 0;
+    const int length = frame(head, 0, &first);
+    if (length < 7)
+        return false;
+    qsizetype next = length;
+    for (int seen = 1; seen < 3; ++seen) {
+        if (next + 7 > head.size())   // too near the end of the head for a header
+            return seen >= 2;
+        unsigned key = 0;
+        const int more = frame(head, next, &key);
+        if (more < 7 || key != first)
+            return false;
+        next += more;
+    }
+    return true;
+}
+
+// MPEG transport stream packets, 188 bytes each (TV recordings, .ts), or
+// 192 with a 4-byte time before each (Blu-ray and AVCHD .m2ts).
+bool isTransportStream(const QByteArray &head)
+{
+    for (const auto &[start, packet] : {std::pair<int, int>{0, 188}, {4, 192}}) {
+        if (head.size() > start + 2 * packet && byte(head, start) == 0x47 && byte(head, start + packet) == 0x47
+            && byte(head, start + 2 * packet) == 0x47)
+            return true;
+    }
+    return false;
+}
+
+// Raw H.264 or HEVC from a security camera or dashcam: a start code, then
+// the stream's first unit (its settings, or an access unit delimiter).
+bool isRawVideoStream(const QByteArray &head)
+{
+    if (!at(head, 0, "\x00\x00\x00\x01", 4) || head.size() < 6)
+        return false;
+    const unsigned nal = byte(head, 4);
+    if ((nal & 0x80) == 0 && ((nal & 0x1f) == 7 || (nal & 0x1f) == 9))
+        return true;   // H.264: sequence parameter set, access unit delimiter
+    const unsigned hevcType = (nal >> 1) & 0x3f;
+    return (nal & 0x80) == 0 && byte(head, 5) == 0x01 && (hevcType == 32 || hevcType == 35);   // HEVC: VPS, AUD
+}
+
+} // namespace
+
+bool isPictureBrand(const QByteArray &brand)
+{
+    static const char *const pictures[] = {"heic", "heix", "hevc", "hevx", "heim", "heis", "mif1",
+                                           "msf1", "avif", "avis", "avci", "crx ", "jpx ", "jp2 "};
+    for (const char *picture : pictures) {
+        if (brand == QByteArray(picture))
+            return true;
+    }
+    return false;
+}
+
+bool looksLikeMediaHead(const QByteArray &head)
+{
+    if (head.size() < 12 || isPlainText(head))
+        return false;
+    if (isIsoMedia(head))
+        return true;
+    if (at(head, 0, "\x1a\x45\xdf\xa3", 4))   // Matroska, WebM
+        return true;
+    if (at(head, 0, "RIFF")) {
+        for (const char *form : {"AVI ", "AVIX", "WAVE", "CDXA"}) {   // CDXA: a Video CD's AVSEQ01.DAT
+            if (at(head, 8, form))
+                return true;
+        }
+        return false;   // WebP pictures, Windows cursors, and more
+    }
+    if ((at(head, 0, "RF64") || at(head, 0, "BW64")) && at(head, 8, "WAVE"))
+        return true;
+    if (at(head, 0, "FORM") && (at(head, 8, "AIFF") || at(head, 8, "AIFC")))
+        return true;
+    if (at(head, 0, "FRM8") && at(head, 12, "DSD "))   // DSDIFF
+        return true;
+    if (at(head, 0, "ID3") && byte(head, 3) >= 2 && byte(head, 3) <= 4)   // an MP3 (or AAC) with tags first
+        return true;
+    for (const char *magic : {"OggS", "fLaC", "FLV\x01", ".RMF", "wvpk", "MAC ", "TTA1", "MPCK", "MP+", "caff",
+                              ".snd", "#!AMR", "DSD ", "DKIF"}) {
+        if (at(head, 0, magic))
+            return true;
+    }
+    // Windows Media (ASF): WMV, WMA
+    if (at(head, 0, "\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16))
+        return true;
+    // MPEG program stream (DVD, VOB, .mpg) and MPEG video
+    if (at(head, 0, "\x00\x00\x01\xba", 4) || at(head, 0, "\x00\x00\x01\xb3", 4))
+        return true;
+    // DV from a camcorder tape: its first block's header
+    if (at(head, 0, "\x1f\x07\x00", 3) && (byte(head, 3) == 0x3f || byte(head, 3) == 0xbf))
+        return true;
+    return isTransportStream(head) || isRawVideoStream(head) || isFramedAudio(head, mpegAudioFrame)
+           || isFramedAudio(head, adtsFrame);
+}
+
+bool looksLikeMedia(const QString &path)
+{
+    // Only in the cloud (iCloud Drive, OneDrive): reading its first bytes
+    // would download all of it, and wait. Not looked inside: such a file is
+    // judged by its name, as before.
+    if (cloudfiles::isCloudOnly(path))
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    return looksLikeMediaHead(file.read(kSniffBytes));
+}
+
+} // namespace media
