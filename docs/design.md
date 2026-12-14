@@ -342,8 +342,10 @@ once it has met an end). The drop goes with the jump, and with each read
 on, in one command list, so a playing file can't end between the two, and
 for FFmpeg's reader mpv reads on from where it plays first, and the jump
 follows (`MpvPlayer::readOnForASeek()` decides, `sendSeekAfterADrop()`
-sends; tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`, also with a pause
-right after the drop). An
+sends; mpv may say the drop's own restart before it runs the jump, so the
+jump ends at the first restart after mpv says it runs it, `MPV_EVENT_SEEK`;
+tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`, also with a pause right
+after the drop, and right after another jump). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

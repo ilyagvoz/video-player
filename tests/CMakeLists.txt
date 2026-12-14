@@ -397,6 +397,18 @@ if(VP_APP_QUIT_TEST)
         ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings"
         FAIL_REGULAR_EXPRESSION "Quitting without waiting")
 
+    # The whole app on a session bus of its own (Linux): unset, as shipped,
+    # it takes the media panel's MPRIS name; with VP_NO_SYSTEM_MEDIA_KEYS=1
+    # (src/main.cpp) it takes none. About 2 s.
+    if(Python3_Interpreter_FOUND AND VP_DBUS_RUN_SESSION AND TARGET Qt6::DBus)
+        add_test(NAME app_media_keys_switch
+                 COMMAND ${VP_DISPLAY_LAUNCHER} ${VP_DBUS_RUN_SESSION} -- "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/media_keys_switch.py"
+                         --app $<TARGET_FILE:VideoPlayer> --file "${VP_TEST_DATA_DIR}/tone.mp3"
+                         --mpv-option gpu-dumb-mode=yes)
+        set_tests_properties(app_media_keys_switch PROPERTIES TIMEOUT 120)
+    endif()
+
     # The whole app quits at once while it still counts an MP3's length
     # (each frame made slow with VP_TEST_COUNT_PAUSE_US: 23 s in full); with
     # the stop broken, its exit waits ~17 s for the count. The same script
