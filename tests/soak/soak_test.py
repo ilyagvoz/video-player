@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The soak's verdict on growth (tests/soak/soak.py, growth_faults()): a
-warm-up that levels off passes; memory, open files or threads that keep
-rising, or switches that keep slowing, fail. Made-up runs, shaped as the
-real ones (a warm-up from 250 to 520 MB over the first 60 switches, then a
-plateau that wanders by +-10 MB), and two runs of the real player
-(measured_runs.json): a clean one of 1,000 switches, and one with a leak
-planted in it."""
+"""The soak's verdict on growth (tests/soak/soak.py, growth_faults() and
+not_judged()): a warm-up that levels off passes; memory, open files or
+threads that keep rising, or switches that keep slowing, fail; a run too
+short to judge memory says so. Made-up runs, shaped as the real ones (a
+warm-up from 250 to 520 MB over the first 60 switches, then a plateau that
+wanders by +-10 MB), and runs of the real player (measured_runs.json):
+clean ones, and ones with a leak planted in the player."""
 
 import json
 import math
@@ -17,18 +17,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import soak  # noqa: E402
 
 
-def run(n=330, leak_kb=0, fd_every=0, thread_every=0, slow_ms=0.0, window_growth_kb=0):
+def run(n=330, leak_kb=0, fd_every=0, thread_every=0, slow_ms=0.0, window_growth_kb=0,
+        files=60, slow_keys_ms=0.0, keys_in_3=1):
     rows = []
     for i in range(1, n + 1):
         warm = 250 * 1024 + 270 * 1024 * (1 - math.exp(-i / 25))
         wander = 10 * 1024 * math.sin(i / 7)
         later = window_growth_kb if i > n * 0.6 else 0   # a bigger window, once: bigger buffers
+        why = "N" if i % 3 < keys_in_3 else "end"
         rows.append(dict(
-            i=i, why="end" if i % 3 else "N", path="clip%d.mp4" % (i % 60),
+            i=i, why=why, path="clip%d.mp4" % (i % files),
             VmRSS=int(warm + wander + leak_kb * i + later),
             fds=24 + (i // fd_every if fd_every else 0) - (i % 5 == 0),
             Threads=17 + (i % 7) + (i // thread_every if thread_every else 0),
-            switch_ms=int(80 + 30 * math.sin(i) + slow_ms * i),
+            switch_ms=int(80 + 30 * math.sin(i) + slow_ms * i + (slow_keys_ms * i if why == "N" else 0)),
         ))
     return rows
 
@@ -40,8 +42,17 @@ def measured(name):
     return [dict(zip(data["keys"], r)) for r in data["runs"][name]]
 
 
+CLEAN = ("clean_1000", "clean_330", "clean_301", "clean_151")
+
+
 def kinds(rows):
     return sorted(f["kind"] + ":" + f["msg"].split()[0] for f in soak.growth_faults(rows))
+
+
+def plus(rows, mb_a_switch=0.0, step_mb=0, step_at=1.0):
+    """rows with a leak, or one step up at a share of the run, added."""
+    return [dict(r, VmRSS=int(r["VmRSS"] + 1024 * (mb_a_switch * k + (step_mb if k >= step_at * len(rows) else 0))))
+            for k, r in enumerate(rows)]
 
 
 class GrowthVerdict(unittest.TestCase):
@@ -55,7 +66,12 @@ class GrowthVerdict(unittest.TestCase):
 
     def test_a_leak_of_3_mb_a_switch_fails(self):
         self.assertEqual(kinds(run(leak_kb=3 * 1024)), ["growth:memory"])
-        self.assertEqual(kinds(run(n=120, leak_kb=3 * 1024)), ["growth:memory"])
+
+    def test_a_short_run_leaves_memory_unjudged_and_says_so(self):
+        rows = run(n=299, leak_kb=3 * 1024)
+        self.assertEqual(kinds(rows), [])
+        self.assertTrue(any(s.startswith("memory not judged") for s in soak.not_judged(rows)))
+        self.assertEqual(soak.not_judged(run(n=300)), [])
 
     def test_open_files_that_keep_rising_fail(self):
         self.assertEqual(kinds(run(fd_every=20)), ["growth:open"])
@@ -66,22 +82,66 @@ class GrowthVerdict(unittest.TestCase):
     def test_switches_that_keep_slowing_fail(self):
         self.assertEqual(kinds(run(slow_ms=2.0)), ["slow:a"])
 
+    def test_slowing_seen_in_fewer_than_10_files_says_nothing(self):
+        self.assertEqual(kinds(run(slow_ms=2.0, files=9)), [])
+
+    def test_only_switches_after_a_files_end_count_for_speed(self):
+        # N presses (two switches in three here) that slow down are not the
+        # switch after a file's end that the rule compares.
+        self.assertEqual(kinds(run(slow_keys_ms=4.0, keys_in_3=2)), [])
+
     def test_a_short_run_says_nothing(self):
-        self.assertEqual(kinds(run(n=90, leak_kb=10 * 1024)), [])
+        self.assertEqual(kinds(run(n=90, leak_kb=10 * 1024, fd_every=5, thread_every=5)), [])
+        self.assertTrue(soak.not_judged(run(n=90))[0].startswith("nothing on growth"))
 
-    def test_the_real_players_climb_and_plateau_pass_at_every_length(self):
-        # 1,000 switches of the real player: memory climbs in steps from
-        # 250 to about 690 MB by switch 500, then holds. Cut anywhere from
-        # 100 switches on, nothing is judged to grow.
-        rows = measured("clean_1000")
-        for n in range(100, len(rows) + 1, 10):
-            self.assertEqual(kinds(rows[:n]), [], "cut at %d switches" % n)
+    def test_the_real_players_clean_runs_pass_at_every_length(self):
+        # Clean runs of the real player, 151 to 1,000 switches: memory climbs
+        # in steps (in one, 3.5 MB a switch over its first 90), then holds.
+        # Cut anywhere from 100 switches on, nothing is judged to grow.
+        for name in CLEAN:
+            rows = measured(name)
+            for n in range(100, len(rows) + 1):
+                self.assertEqual(kinds(rows[:n]), [], "%s cut at %d switches" % (name, n))
 
-    def test_the_real_player_with_a_planted_leak_fails(self):
-        # The same player made to keep 3 MB of every file it opens.
-        rows = measured("leak_3mb_a_file")
-        for n in (100, 110, len(rows)):
+    def test_a_clean_run_under_300_switches_leaves_memory_unjudged(self):
+        self.assertTrue(soak.not_judged(measured("clean_151"))[0].startswith("memory not judged"))
+
+    def test_the_real_player_with_a_1_mb_leak_fails_from_300_switches(self):
+        # The player made to keep 1 MB of every file it opens: +700 MB in 331.
+        rows = measured("leak_1mb_a_file")
+        self.assertGreaterEqual(len(rows), 330)
+        for n in range(soak.MEMORY_MIN_SWITCHES, len(rows) + 1):
             self.assertEqual(kinds(rows[:n]), ["growth:memory"], "cut at %d switches" % n)
+
+    def test_the_real_player_with_a_3_mb_leak_fails_from_300_switches(self):
+        rows = measured("leak_3mb_a_file")
+        self.assertGreaterEqual(len(rows), 330)
+        for n in range(soak.MEMORY_MIN_SWITCHES, len(rows) + 1):
+            self.assertEqual(kinds(rows[:n]), ["growth:memory"], "cut at %d switches" % n)
+
+    def test_a_3_mb_leak_in_a_short_run_is_left_unjudged_not_passed(self):
+        rows = measured("leak_3mb_a_file_short")
+        self.assertEqual(kinds(rows), [])
+        self.assertTrue(soak.not_judged(rows)[0].startswith("memory not judged"))
+
+    def test_leaks_of_a_mb_a_switch_and_more_added_to_a_clean_run_fail(self):
+        clean = measured("clean_1000")
+        for mb in (0.8, 1.0, 1.9):
+            for n in (300, 500, 1000):
+                self.assertEqual(kinds(plus(clean[:n], mb_a_switch=mb)), ["growth:memory"],
+                                 "%.1f MB a switch, %d switches" % (mb, n))
+
+    def test_one_step_up_late_in_a_clean_run_passes(self):
+        # A Fit to a bigger window late on: memory steps up once and holds.
+        clean = measured("clean_1000")
+        for n in (300, 1000):
+            for at in (0.55, 0.65, 0.8, 0.9):
+                self.assertEqual(kinds(plus(clean[:n], step_mb=250, step_at=at)), [],
+                                 "250 MB at %.2f of %d switches" % (at, n))
+
+    def test_rise(self):
+        self.assertAlmostEqual(soak.rise([1, 3, 5, 7]), 2.0)
+        self.assertEqual(soak.rise([5, 5, 5, 105, 105, 105, 105, 105, 105, 105]), 0.0)
 
     def test_slope(self):
         self.assertAlmostEqual(soak.slope([1, 2, 3, 4], [2, 4, 6, 8]), 2.0)

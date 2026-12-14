@@ -39,7 +39,7 @@ It lists in `OUT/faults.json`, and exits 1 for, any of:
 | `size` | With Keep my size, the window isn't the size the person last gave it (their resize or a Fit), 1 px of slack; or a restart doesn't bring it back. |
 | `stuck` | No next file within `--limit` (5 s) of a file's end, a key or the drop; playback that stops before the list's last file (by the player's own `Playing N/M` line); a file that starts but never plays; Space that doesn't pause; a quit over 5 s. |
 | `picture` | A playing video whose picture is black three grabs running (a grab overlapped by a file change is taken again: mpv draws nothing for a moment between files). |
-| `growth` | Over the last half, memory still rises by more than 2 MB a switch and the last quarter's mean is over the third's by more than 80 MB; or open files or threads in the last quarter go over the first quarter's highest by more than 4. Judged on runs of 100 switches or more. |
+| `growth` | Memory, on runs of 300 switches or more: over the last half it still rises by more than 0.75 MB a switch, and by more than half that in each of its two quarters (a steady climb, not one step up). Open files or threads, on runs of 100 or more: the last quarter's highest is over the first quarter's by more than 4. A shorter run says `NOT JUDGED` on stderr, in `OUT/steps.log` and under `not_judged` in `OUT/summary.json`: that is no pass. |
 | `slow` | For the files met in both halves of the run (10 at least), the median switch to each, after the file before it ended by itself, is later over twice its first time plus 200 ms. |
 
 ## Running it
@@ -69,11 +69,16 @@ resize and fault as it happens; `OUT/summary.json` has the numbers.
   670-700 MB to switch 1,000): FFmpeg's
   frame pools and the drawing buffers grow to fit the biggest picture and
   the biggest window met, and glibc keeps freed memory for reuse. A Fit to
-  a bigger window part way raises the level once. Over any 100 switches of
-  that climb the real player gained at most 1.6 MB a switch; a planted
-  leak of 3 MB a file gained 4 MB a switch, so the verdict draws the line
-  at 2. A smaller leak passes a short run: run 1,000 switches or more and
-  look for a level that never settles.
+  a bigger window part way raises the level once. That climb can be
+  steeper than a leak: one clean run gained 3.5 MB a switch over its first
+  90, while a planted leak of 3 MB a file gained about 3. So memory is
+  judged only from 300 switches on, by the median slope between pairs of
+  points of the last half (one step up moves few of those, a leak moves
+  them all). Clean runs of 300-1,000 switches stayed at or under 0.54 MB a
+  switch there; planted leaks of 1 and 3 MB a file read 1.23-1.33 and
+  3.03-3.13. A
+  leak under about 0.75 MB a file passes: for that, run longer and look
+  for a level that never settles.
 - Switch times depend on the files: a sound-only file after a video, or a
   video after one, reopens the sound output or the picture (about 0.3 s
   here); an 8 kHz MP3 about 1 s. The list plays biggest first, so the
@@ -87,9 +92,12 @@ resize and fault as it happens; `OUT/summary.json` has the numbers.
 
 ## Does it catch faults?
 
-Three faults were planted in a local build and the soak run on it (50-120
-switches): Fit forced on at every file (`size`, 15 faults), the end of a
-file ignored after the 40th (`stuck`, 29), and 3 MB kept from every file
-opened (`growth`, memory rising 4.1 MB a switch). `soak_test.py` holds the
-verdict to two measured runs (`measured_runs.json`: the clean 1,000
-switches and the planted leak) at every length from 100 switches.
+Faults were planted in local builds and the soak run on them: Fit forced
+on at every file (`size`, 15 faults in 50 switches), the end of a file
+ignored after the 40th (`stuck`, 29 in 50), and 1 MB or 3 MB kept from
+every file opened (`growth`, at every length from 300 switches; a
+120-switch run of the 3 MB leak says memory was not judged).
+`soak_test.py` holds the verdict to those runs and to four clean ones
+(`measured_runs.json`) at every length from 100 switches, to leaks of
+0.8-1.9 MB a switch added to the clean 1,000, and to one late step up of
+250 MB, which must pass.

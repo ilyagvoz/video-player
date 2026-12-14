@@ -29,7 +29,9 @@ checks, and lists in OUT/faults.json:
             key or the drop; a playing file's clock moves; keys still work;
   * picture: every 10th video shows a picture (the app's own grab, not
             black);
-  * growth: memory, open files or threads that keep rising (see summary);
+  * growth: memory, open files or threads that keep rising; memory only
+            on runs of 300 switches or more (a shorter run says "memory
+            not judged" in its summary and on stderr, and is no pass);
   * restart: after Ctrl+Q the player quits within 5 s, and a new start
             comes back at the last size.
 
@@ -89,42 +91,77 @@ def line_within(stream, seconds):
     return stream.readline() if ready else ""
 
 
+# Memory is judged only on runs this long: the player's own warm-up (decoder
+# pools and drawing buffers growing to the biggest picture and window met,
+# the allocator keeping what it freed) climbs for the first few hundred
+# switches, at times faster than a leak of 3 MB a file.
+MEMORY_MIN_SWITCHES = 300
+# A leak: memory still rising by more than this, in MB a switch, over the
+# last half of the run, and by more than half of it in each of that half's
+# two quarters. Measured clean runs of 300-1,000 switches stayed at or under
+# 0.54 (median slope over the last half); planted leaks of 1 MB a file read
+# 1.23 or more.
+LEAK_MB_A_SWITCH = 0.75
+
+
+def rise(ys):
+    """How fast ys climbs, per row: the median of the slopes between every
+    two of (at most 60, evenly spaced) points. One step up, as when a
+    Fit makes the window bigger, moves few of those slopes and so not the
+    median; a steady climb moves them all."""
+    step = max(1, -(-len(ys) // 60))
+    pts = list(range(0, len(ys), step))
+    slopes = sorted((ys[j] - ys[i]) / (j - i) for a, i in enumerate(pts) for j in pts[a + 1:])
+    return slopes[len(slopes) // 2] if slopes else 0.0
+
+
+def not_judged(rows):
+    """What a run was too short to judge, in words for its summary."""
+    n = len([r for r in rows if r.get("VmRSS")])
+    said = []
+    if n < 100:
+        said.append("nothing on growth or speed: %d switches, it needs 100" % n)
+    elif n < MEMORY_MIN_SWITCHES:
+        said.append("memory not judged: %d switches, it needs %d (the player's warm-up runs for the "
+                    "first few hundred)" % (n, MEMORY_MIN_SWITCHES))
+    return said
+
+
 def growth_faults(rows):
     """What keeps growing over a run (rows: one per switch, in order, with
-    VmRSS in kB, fds, Threads and switch_ms). Compared quarter by quarter,
-    so the warm-up of the first files (decoder pools sized for the biggest
-    picture met, the allocator's kept memory) doesn't count:
+    VmRSS in kB, fds, Threads and switch_ms). The warm-up of the first files
+    doesn't count:
 
-      * open files or threads: the last quarter's highest is more than 4
-        above the first quarter's highest;
-      * memory: over the last half it still rises by more than 2 MB a
-        switch, and the last quarter's mean is above the third's by more
-        than 80 MB. The real player's memory climbs in steps for its first
-        few hundred switches (up to 1.6 MB a switch over 100 of them) and
-        then holds; a leak of 3 MB a file climbs 4 MB a switch. A smaller
-        leak shows only in a longer run, as a level that never settles;
+      * open files or threads (100 switches or more): the last quarter's
+        highest is more than 4 above the first quarter's highest;
+      * memory (MEMORY_MIN_SWITCHES or more): it still rises by more than
+        LEAK_MB_A_SWITCH over the last half, and by more than half of that
+        in each of the last two quarters, so a steady climb and not one step
+        up. A leak smaller than that per switch passes;
       * switch time: for files met in both halves, the median switch to
         each (after its forerunner ended by itself) is above twice its
         first time and 200 ms more. A run that meets fewer than 10 files
         twice says nothing on it.
+
+    not_judged() says what a run was too short for.
     """
     rows = [r for r in rows if r.get("VmRSS")]
     if len(rows) < 100:
         return []
     q = len(rows) // 4
-    first, third, last = rows[:q], rows[2 * q:3 * q], rows[-q:]
+    first, last = rows[:q], rows[-q:]
     found = []
     for key, name in (("fds", "open files"), ("Threads", "threads")):
         a, b = max(r[key] for r in first), max(r[key] for r in last)
         if b > a + 4:
             found.append(dict(kind="growth", msg="%s rose from at most %d to %d" % (name, a, b)))
-    m3 = sum(r["VmRSS"] for r in third) / len(third)
-    m4 = sum(r["VmRSS"] for r in last) / len(last)
-    half = rows[len(rows) // 2:]
-    per_switch = slope(range(len(half)), [r["VmRSS"] / 1024 for r in half])
-    if per_switch > 2 and m4 - m3 > 80 * 1024:
-        found.append(dict(kind="growth", msg="memory rose %.1f MB a switch over the last half, "
-                          "from %d MB to %d MB" % (per_switch, m3 / 1024, m4 / 1024)))
+    if len(rows) >= MEMORY_MIN_SWITCHES:
+        mb = [r["VmRSS"] / 1024 for r in rows]
+        half, r3, r4 = rise(mb[len(mb) // 2:]), rise(mb[2 * q:3 * q]), rise(mb[-q:])
+        if half > LEAK_MB_A_SWITCH and min(r3, r4) > LEAK_MB_A_SWITCH / 2:
+            found.append(dict(kind="growth", msg="memory still rising %.2f MB a switch over the last half "
+                              "(%.2f and %.2f in its two quarters), from %d MB to %d MB"
+                              % (half, r3, r4, sum(mb[2 * q:3 * q]) / q, sum(mb[-q:]) / q)))
 
     def median(xs):
         xs = sorted(xs)
@@ -800,7 +837,11 @@ def main():
         last_q = [r["switch_ms"] for r in rows[-len(rows) // 4:] if r["why"] == "end" and r["switch_ms"]]
         for f in growth_faults(rows):
             fault(f["kind"], f["msg"])
-        summary = dict(
+        unjudged = not_judged(rows)
+        for said in unjudged:
+            note("NOT JUDGED: " + said)
+            print("NOT JUDGED:", said, file=sys.stderr)
+        summary = dict(not_judged=unjudged,
             switches=len(rows), faults=len(faults), fault_kinds=sorted({f["kind"] for f in faults}),
             minutes=round((now() - t_start) / 60, 1), first_size=first_size, last_size=sized_before_quit,
             size_after_restart=size_after, quit_s=round(quit_s, 2), reopened=reopened, grabs=grabs,
