@@ -14,8 +14,11 @@
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QStringList>
+
+#include <algorithm>
 
 namespace mediakeys {
 namespace {
@@ -90,7 +93,17 @@ public:
             map.insert(QStringLiteral("mpris:length"), qlonglong(state.duration * 1e6));
         return map;
     }
-    qlonglong position() const { return qlonglong(state.position * 1e6); }
+    /// Where it is now: from the last show(), on by the time since while
+    /// it plays (MediaKeys passes on only jumps, not each tick).
+    qlonglong position() const
+    {
+        double seconds = state.position;
+        if (state.loaded && state.playing && since.isValid())
+            seconds += since.elapsed() / 1000.0;
+        if (state.duration > 0)
+            seconds = std::min(seconds, state.duration);
+        return qlonglong(seconds * 1e6);
+    }
     bool canGoNext() const { return state.hasNext; }
     bool canGoPrevious() const { return state.hasPrevious; }
     bool canPlay() const { return state.canPlay; }
@@ -100,6 +113,7 @@ public:
     double one() const { return 1.0; }
 
     int trackId = 0;   // a new one for each file
+    QElapsedTimer since;   // since the last show()
 
 public slots:
     void Play() { m_backend->pressed(Command::Play); }
@@ -161,6 +175,7 @@ public:
         if (state.loaded && (state.title != before.title || !before.loaded))
             ++m_player->trackId;
         m_player->state = state;
+        m_player->since.start();
         QVariantMap changed;
         if (state.loaded != before.loaded || state.playing != before.playing)
             changed.insert(QStringLiteral("PlaybackStatus"), m_player->playbackStatus());

@@ -2273,6 +2273,12 @@ private slots:
         press(Command::Pause);   // Pause while paused changes nothing
         QTest::qWait(400);
         QVERIFY(player->isPaused());
+        // A seek (the arrow keys, the seek bar) is a jump the panel can't
+        // guess: it is told where the file is now. Paused, so that nothing
+        // else (the screen kept on or let sleep) brings the news.
+        player->seek(20);
+        QTRY_VERIFY2(shown().position >= 19, qPrintable(QString::number(shown().position)));
+        QVERIFY(player->isPaused());
         press(Command::Play);
         QTRY_VERIFY(!player->isPaused());
         QTRY_VERIFY(shown().playing);

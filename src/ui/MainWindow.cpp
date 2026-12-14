@@ -406,6 +406,9 @@ MainWindow::MainWindow(QWidget *parent)
         connect(m_player, signal, m_mediaKeysTimer, qOverload<>(&QTimer::start));
     connect(m_player, &MpvPlayer::durationChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
     connect(m_player, &MpvPlayer::seekingChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
+    // Each tick of the clock too: MediaKeys passes on only a jump (a seek),
+    // as the panel runs its own clock.
+    connect(m_player, &MpvPlayer::positionChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
     connect(m_player, &MpvPlayer::idleChanged, this, [this](bool idle) {
         if (idle) {
             // Between two files of the playlist mpv may go idle for a

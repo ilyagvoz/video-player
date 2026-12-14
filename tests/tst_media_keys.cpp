@@ -354,6 +354,12 @@ private slots:
         QCOMPARE(get(player, QStringLiteral("CanGoNext")).toBool(), true);
         QCOMPARE(get(player, QStringLiteral("CanPause")).toBool(), true);
         QCOMPARE(get(player, QStringLiteral("CanSeek")).toBool(), false);
+        // Where it is runs on while it plays, as the panel asks now and then.
+        const qlonglong at = get(player, QStringLiteral("Position")).toLongLong();
+        QVERIFY2(at >= 1000000, qPrintable(QString::number(at)));
+        QTest::qWait(400);
+        const qlonglong later = get(player, QStringLiteral("Position")).toLongLong();
+        QVERIFY2(later >= at + 300000, qPrintable(QStringLiteral("%1 then %2").arg(at).arg(later)));
 
         // The desktop's media keys (and playerctl) call these.
         for (const char *method : {"Next", "Previous", "PlayPause", "Pause", "Play", "Stop"}) {
@@ -373,6 +379,10 @@ private slots:
         last.playing = false;
         keys->setNowPlaying(last);
         QTRY_VERIFY(!heard.changes.isEmpty());
+        // Paused, it stays put.
+        const qlonglong paused = get(player, QStringLiteral("Position")).toLongLong();
+        QTest::qWait(300);
+        QCOMPARE(get(player, QStringLiteral("Position")).toLongLong(), paused);
         QCOMPARE(heard.changes.last().value(QStringLiteral("PlaybackStatus")).toString(), QStringLiteral("Paused"));
         QCOMPARE(heard.changes.last().value(QStringLiteral("CanGoNext")).toBool(), false);
         QCOMPARE(metadata().value(QStringLiteral("xesam:title")).toString(), QStringLiteral("Last.flac"));
