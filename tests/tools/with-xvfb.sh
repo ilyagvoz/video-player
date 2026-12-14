@@ -137,6 +137,9 @@ if ! start_xvfb; then
 fi
 
 export DISPLAY=":$(tr -d '[:space:]' < "$numfile")"
+# The X server, for a test that tells its waits from the app's
+# (tst_big_folder's StallMeter).
+export VP_XVFB_PID="$xvfb_pid"
 
 # The first monitor takes over Xvfb's one output (so the whole-screen monitor
 # goes); the others have none.

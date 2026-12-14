@@ -169,6 +169,7 @@ public:
         m_longestOwnWork = -1;
         m_longestWall = 0;
         m_longestComposing = 0;
+        m_longestBlocked = Blocked();
         m_clock.start();
         m_last = 0;
         m_lastWaitNs = runQueueWaitNs(&m_lastCpuNs);
@@ -179,6 +180,7 @@ public:
         m_lastComposedCpuNs = 0;
         m_timer.start();
         startWatching();
+        m_lastBlocked = blockedSoFar();   // once watching (m_onDiskNs)
     }
     /// Leaves out the time `video`'s window spends composing its picture
     /// with the software OpenGL of the tests (see the class's note). Only
@@ -227,13 +229,16 @@ public:
         const qint64 composedCpu = (m_composedCpuNs - m_lastComposedCpuNs) / 1000000;
         if (waitNs >= 0 && m_lastWaitNs >= 0)
             own = std::max<qint64>(0, wall - (waitNs - m_lastWaitNs) / 1000000 - composed);
+        const Blocked blocked = blockedSoFar();
         if (own > m_longest) {
             m_longest = own;
             m_longestOwnWork = cpuNs >= 0 && m_lastCpuNs >= 0
                                    ? std::max<qint64>(0, (cpuNs - m_lastCpuNs) / 1000000 - composedCpu)
                                    : -1;
             m_longestComposing = composed;
+            m_longestBlocked = blocked.since(m_lastBlocked);
         }
+        m_lastBlocked = blocked;
         m_longestWall = std::max(m_longestWall, wall);
         m_last = now;
         m_lastWaitNs = waitNs;
@@ -265,6 +270,10 @@ public:
     /// The software OpenGL's composing left out of longest(), in ms
     /// (leaveOutComposing()).
     qint64 longestComposing() const { return m_longestComposing; }
+    /// What the window's thread was blocked on in the longest stall, as far
+    /// as the kernel tells (Linux; else "", like any part it can't tell):
+    /// for a failure to say. Nothing here is left out of longest().
+    QString longestBlockedSaid() const { return m_longestBlocked.said(); }
     /// The window's thread's longest single wait, in ms, or -1 where it
     /// can't be watched (not Linux). Read it after stop().
     qint64 longestWait() const { return m_watched ? m_longestWaitNs / 1000000 : -1; }
@@ -332,6 +341,7 @@ private:
     struct Seen
     {
         bool blocked = false;
+        bool onDisk = false;   // waiting for the disk (D): a read, a sync, a page of code
         long long onCpuNs = -1;
     };
     static bool readSeen(int statFd, int schedFd, Seen &seen)
@@ -346,6 +356,7 @@ private:
         if (!close || close[1] != ' ' || close[2] == '\0')
             return false;
         seen.blocked = close[2] == 'S' || close[2] == 'D';
+        seen.onDisk = close[2] == 'D';
         n = ::pread(schedFd, buf, sizeof buf - 1, 0);
         if (n <= 0)
             return false;
@@ -363,6 +374,7 @@ private:
     {
         stopWatching();
         m_longestWaitNs = 0;
+        m_onDiskNs = 0;
         m_watched = false;
 #ifdef Q_OS_LINUX
         const long tid = ::syscall(SYS_gettid);
@@ -383,6 +395,7 @@ private:
             QElapsedTimer clock;
             clock.start();
             Seen last;
+            qint64 lastT = 0;
             qint64 since = 0;   // the wait seen now started by then
             bool waiting = false;
             while (m_watching.load(std::memory_order_relaxed)) {
@@ -390,6 +403,9 @@ private:
                 if (!readSeen(statFd, schedFd, now))
                     break;
                 const qint64 t = clock.nsecsElapsed();
+                if (now.onDisk)
+                    m_onDiskNs += t - lastT;
+                lastT = t;
                 if (now.blocked && waiting && now.onCpuNs == last.onCpuNs) {
                     m_longestWaitNs = std::max(m_longestWaitNs.load(), t - since);
                 } else {
@@ -436,6 +452,71 @@ private:
     std::atomic<bool> m_watching{false};
     std::atomic<qint64> m_longestWaitNs{0};
     bool m_watched = false;
+
+    /// What the window's thread was blocked on, so far (blockedSoFar()):
+    /// waiting for the disk (state D, seen by the watching thread), pages
+    /// it had to read from the disk (major faults: code or data not in
+    /// memory yet), and the X server's waits for a CPU (VP_XVFB_PID, which
+    /// tests/tools/with-xvfb.sh sets): the window waits for its answers. In
+    /// ms and counts, -1 where not known.
+    struct Blocked
+    {
+        qint64 onDiskMs = -1;
+        qint64 majorFaults = -1;
+        qint64 xServerCpuWaitMs = -1;
+        Blocked since(const Blocked &before) const
+        {
+            const auto less = [](qint64 a, qint64 b) { return a >= 0 && b >= 0 ? a - b : -1; };
+            return {less(onDiskMs, before.onDiskMs), less(majorFaults, before.majorFaults),
+                    less(xServerCpuWaitMs, before.xServerCpuWaitMs)};
+        }
+        QString said() const
+        {
+            QStringList parts;
+            if (onDiskMs >= 0)
+                parts << QStringLiteral("%1 ms of it waiting for the disk").arg(onDiskMs);
+            if (majorFaults >= 0)
+                parts << QStringLiteral("%1 pages read from the disk").arg(majorFaults);
+            if (xServerCpuWaitMs >= 0)
+                parts << QStringLiteral("the X server waited %1 ms for a CPU meanwhile").arg(xServerCpuWaitMs);
+            return parts.join(QStringLiteral(", "));
+        }
+    };
+    Blocked blockedSoFar() const
+    {
+        Blocked b;
+#ifdef Q_OS_LINUX
+        if (m_watched)
+            b.onDiskMs = m_onDiskNs.load() / 1000000;
+        if (std::FILE *f = std::fopen("/proc/thread-self/stat", "r")) {
+            char buf[1024];
+            const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+            std::fclose(f);
+            buf[n] = '\0';
+            // After the name: state ppid pgrp session tty tpgid flags minflt
+            // cminflt majflt.
+            if (const char *close = std::strrchr(buf, ')')) {
+                long long majflt = -1;
+                if (std::sscanf(close + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %lld", &majflt) == 1)
+                    b.majorFaults = majflt;
+            }
+        }
+        static const QByteArray xServer = qgetenv("VP_XVFB_PID");
+        if (!xServer.isEmpty()) {
+            if (std::FILE *f = std::fopen(("/proc/" + xServer + "/schedstat").constData(), "r")) {
+                long long onCpu = 0;
+                long long waiting = -1;
+                if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) == 2 && waiting >= 0)
+                    b.xServerCpuWaitMs = waiting / 1000000;
+                std::fclose(f);
+            }
+        }
+#endif
+        return b;
+    }
+    std::atomic<qint64> m_onDiskNs{0};
+    Blocked m_lastBlocked;
+    Blocked m_longestBlocked;
 };
 
 /// A drive that hangs where a test says: the reading stops before each
@@ -605,6 +686,7 @@ struct Times
     qint64 longestStallWork = -1;  // the window's own work in it
     qint64 longestStallWall = -1;  // as the wall clock saw it
     qint64 longestStallComposing = -1;  // software OpenGL's composing left out of it
+    QString longestStallBlocked;   // what the window was blocked on in it (StallMeter::longestBlockedSaid())
     QString composingShared;   // StallMeter::composingShared()
 };
 
@@ -3213,6 +3295,7 @@ private:
         t.longestStallWork = stall.longestOwnWork();
         t.longestStallWall = stall.longestWall();
         t.longestStallComposing = stall.longestComposing();
+        t.longestStallBlocked = stall.longestBlockedSaid();
         t.composingShared = stall.composingShared();
         // Waits the app's other threads may have caused are the app's: only
         // those beyond their CPU time are left out (firstFileOwn()).
@@ -3240,16 +3323,22 @@ private:
             .arg(firstFileOwn(t)).arg(t.playing).arg(t.readerWaitLeftOut).arg(t.readerCpuWait).arg(t.appCpuMeanwhile);
     }
 
+    /// What the window was blocked on in its longest stall, for a report.
+    static QString blockedSaid(const Times &t)
+    {
+        return t.longestStallBlocked.isEmpty() ? QString() : QStringLiteral("; blocked: ") + t.longestStallBlocked;
+    }
+
     void check(const Times &t, const QString &how) { check(t, how, m_tree.expected); }
 
     void check(const Times &t, const QString &how, const QStringList &expected)
     {
         report(QStringLiteral("%1: call returned %2 ms, first row %3 ms, all %4 rows %5 ms, first file plays %6, "
                               "longest the window stopped answering %7 ms (its own work %8 ms; %9 ms with waits for "
-                              "a CPU, and %10 ms of software OpenGL composing left out)")
+                              "a CPU, and %10 ms of software OpenGL composing left out%11)")
                    .arg(how).arg(t.call).arg(t.firstRow).arg(expected.size()).arg(t.allRows)
                    .arg(firstFileSaid(t)).arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall)
-                   .arg(t.longestStallComposing));
+                   .arg(t.longestStallComposing).arg(blockedSaid(t)));
         // The whole list, in natural order, and the first file plays.
         QCOMPARE(m_window->playlist()->files(), expected);
         QVERIFY2(t.playing >= 0, "the first file never played");
@@ -3289,9 +3378,9 @@ private:
         QVERIFY2(t.longestStall < kStallMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (its own work %2 ms; %3 ms with "
                                            "waits for a CPU and %4 ms of software OpenGL composing, both left out) "
-                                           "while the folder was read or just after (%5)")
+                                           "while the folder was read or just after (%5)%6")
                                 .arg(t.longestStall).arg(t.longestStallWork).arg(t.longestStallWall)
-                                .arg(t.longestStallComposing).arg(how)));
+                                .arg(t.longestStallComposing).arg(how).arg(blockedSaid(t))));
         QVERIFY2(t.allRows < 10000, "the list took more than 10 s");
     }
 
@@ -3317,11 +3406,14 @@ private:
     /// kNetworkBusyMs), after stall.stop().
     static void checkNetworkStall(const StallMeter &stall)
     {
+        const QString blocked = stall.longestBlockedSaid().isEmpty()
+                                    ? QString()
+                                    : QStringLiteral("; blocked: ") + stall.longestBlockedSaid();
         report(QStringLiteral("slow drive: the longest single wait %1 ms, the window stopped answering for %2 ms "
                               "(its own work %3 ms; %4 ms with waits for a CPU, and %5 ms of the software OpenGL "
-                              "composing the window left out)")
+                              "composing the window left out%6)")
                    .arg(stall.longestWait()).arg(stall.longest()).arg(stall.longestOwnWork())
-                   .arg(stall.longestWall()).arg(stall.longestComposing()));
+                   .arg(stall.longestWall()).arg(stall.longestComposing()).arg(blocked));
         QVERIFY2(stall.composingShared().isEmpty(), qPrintable(stall.composingShared()));
 #ifdef Q_OS_LINUX
         QVERIFY2(stall.longestWait() >= 0, "the window's thread could not be watched");
@@ -3332,9 +3424,9 @@ private:
         QVERIFY2(stall.longest() < kNetworkBusyMs,
                  qPrintable(QStringLiteral("the window stopped answering for %1 ms (its own work %2 ms, blocked the "
                                            "rest; %3 ms with waits for a CPU and %4 ms of software OpenGL "
-                                           "composing, both left out)")
+                                           "composing, both left out%5)")
                                 .arg(stall.longest()).arg(stall.longestOwnWork()).arg(stall.longestWall())
-                                .arg(stall.longestComposing())));
+                                .arg(stall.longestComposing()).arg(blocked)));
     }
 
     static void report(const QString &line)
