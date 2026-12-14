@@ -134,6 +134,7 @@ tst_player stillPictureJumpsGoNowhere 0.83
 tst_player cutShortMatroskaLookedAtAgainReadsWhatIsNew 0.79
 tst_player motionJpegCutShorterAsItIsCountedPlayerGoesOn 0.78
 tst_player realAudio1PlaysToItsEnd 0.75
+tst_player keyframeSeekAsAFilmOpensAfterASeekEndsOnItsPicture 0.73
 tst_player playsToEndOfFile 0.71
 tst_player sizeReportForAnOlderFileIsNotSettled 0.60
 tst_player exactSeekInTransportStreamLands 0.58

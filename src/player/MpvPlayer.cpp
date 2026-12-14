@@ -1723,10 +1723,11 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // back, and at or after it going forward (mpv picks that from where the
     // picture is), so the picture always moves the way it was asked to.
     const QString flags = exact ? QStringLiteral("absolute+exact") : QStringLiteral("absolute+keyframes");
-    // Its playback-restart is the first one after mpv's reply to this very
-    // command: one that comes before the reply belongs to something mpv did
-    // before it took the seek (the file's first picture, or a seek this one
-    // replaced), and must not end it.
+    // Its playback-restart is the first one after mpv runs it
+    // (MPV_EVENT_SEEK), once it has replied to this very command: one that
+    // comes before belongs to something mpv did before it ran the seek (the
+    // file's first picture, or a seek this one replaced), and must not end
+    // it (onSeekTaken()).
     ++m_seekSerial;
     m_seekTaken = false;
     qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s%s", seekLogClock(), m_seekSerial, target,
@@ -2656,10 +2657,25 @@ void MpvPlayer::onSeekTaken(quint64 serial, int error)
     if (error < 0) {
         if (m_seeking)
             endSeek(false);
-    } else {
-        m_seekTakenClock.start();
-        m_seekCheck->start();
+        return;
     }
+    m_seekTakenClock.start();
+    m_seekCheck->start();
+    // mpv only notes the seek when it takes it, and runs it on a later turn
+    // (MPV_EVENT_SEEK, then its playback-restart once its picture is
+    // there). Meanwhile it may still say a restart of what it did before:
+    // a new film's first picture above all, since mpv holds a seek that
+    // comes within 0.3 s of its last one until that picture shows
+    // (execute_queued_seek() in mpv's playloop.c), and with no sound to
+    // wait for, says that picture before it runs the seek. Taken as the
+    // seek's, it ended a keyframe seek to 0:25 there, with the picture
+    // still at the film's start and then at the keyframe at 0:20: for that
+    // moment the place read 0:25, and a drag step was judged from there
+    // (tst_player keyframeSeekAsAFilmOpensAfterASeekEndsOnItsPicture). So
+    // the seek's restart is the first after mpv says it runs it. mpv sends
+    // no MPV_EVENT_SEEK for a seek it can't make, and no restart either:
+    // checkSeekIgnored() ends that one.
+    m_seekNotRunYet = m_seeking;
 }
 
 void MpvPlayer::startLengthEstimate(double claimed)
@@ -3496,9 +3512,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
     }
 
     case MPV_EVENT_SEEK:
-        // mpv runs a seek now. Only one sent after a drop waits for this
-        // (sendSeekAfterADrop()): any seek mpv runs after its word that it
-        // took that one is that one, the newest it has.
+        // mpv runs a seek now. A seek it has taken waits for this
+        // (onSeekTaken()): any seek mpv runs after its word that it took
+        // that one is that one, the newest it has (mpv runs only the last
+        // of the seeks it holds).
         if (std::exchange(m_seekNotRunYet, false))
             qCDebug(lcSeek, "[%05lld] #%llu run by mpv", seekLogClock(), m_seekSerial);
         break;
@@ -3556,13 +3573,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             // mpv's reply, the word that it has taken it.
             qCDebug(lcSeek, "[%05lld] #%s taken by mpv (after a drop)%s", seekLogClock(), qPrintable(args.at(1)),
                     args.at(1).toULongLong() != m_seekSerial ? " (replaced since)" : "");
-            onSeekTaken(args.at(1).toULongLong(), 0);
             // mpv may hold the seek a moment before it runs it (within
             // 0.3 s of the last one, until a picture shows), and meanwhile
             // say the drop's own restart: its decoders, started again, met
             // the end it had read to. The seek's restart is the first after
-            // mpv says it runs it (MPV_EVENT_SEEK).
-            m_seekNotRunYet = m_seeking && args.at(1).toULongLong() == m_seekSerial;
+            // mpv says it runs it (MPV_EVENT_SEEK, onSeekTaken()).
+            onSeekTaken(args.at(1).toULongLong(), 0);
             break;
         }
         emit clientMessage(args);

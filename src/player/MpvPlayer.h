@@ -703,7 +703,7 @@ private:
     bool m_dropWithNextSeek = false; // readOnFromHere(): the next seek goes with a drop
     bool m_askingReadOn = false;     // readOnFromHere() calls seekTo()
     bool m_readOnIsNext = false;     // the seek asked last is a read on's own (seekTo(), startSeek())
-    bool m_seekNotRunYet = false;    // one sent after a drop: taken, not run yet (MPV_EVENT_SEEK)
+    bool m_seekNotRunYet = false;    // the seek running is taken, not run yet (MPV_EVENT_SEEK, onSeekTaken())
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
     quint64 m_seekSerial = 0;        // numbers each seek command sent
