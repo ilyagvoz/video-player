@@ -21,9 +21,10 @@ The app plays a short sound to its end (--exit-on-end) twice:
   - VP_NO_SYSTEM_MEDIA_KEYS=1: it must take none, and log that it leaves
     the keys alone.
 Both runs must exit 0 and play the file to its end. Before and after each
-run a dbus-send call to the bus is a marker: the bus hands a monitor its
-messages in order, so once the marker's own name shows up in the record,
-everything the run did on the bus is in it. About 1 s a run on CI.
+run, dbus-send takes a marker name of its own on the bus for a moment: the
+bus hands a monitor its messages in order, so once the second marker's name
+shows up in the record, everything the run did on the bus is in it, between
+the two. About 1 s a run on CI.
 
   dbus-run-session -- media_keys_switch.py --app VideoPlayer --file tone.mp3
 """
@@ -49,6 +50,7 @@ class Monitor:
     def __init__(self):
         self.lines = []
         self.lock = threading.Lock()
+        self.count = 0
         self.proc = subprocess.Popen(
             ["dbus-monitor", "--session",
              "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged'"],
@@ -65,28 +67,32 @@ class Monitor:
             return list(self.lines)
 
     def marker(self, timeout=10.0):
-        """Calls the bus from a new connection, and waits until the record
-        shows that connection's name: all that came before is in it too.
-        Returns the record's length at that point."""
+        """Takes a name of its own on the bus for a moment (a new connection,
+        so the name comes and goes), and waits until the record shows that
+        name: the bus hands a monitor its messages in order, so all that
+        came before is in the record too. Returns the record's index of the
+        name's first line."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            before = len(self.snapshot())
+            self.count += 1
+            name = "org.videoplayer.TestMarker.m%d" % self.count
             out = subprocess.run(
                 ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus",
-                 "/org/freedesktop/DBus", "org.freedesktop.DBus.GetId"],
+                 "/org/freedesktop/DBus", "org.freedesktop.DBus.RequestName",
+                 "string:" + name, "uint32:0"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             if out.returncode != 0:
                 sys.exit("FAIL: dbus-send can't reach the session bus (run this under "
                          "dbus-run-session): " + out.stderr.strip())
-            # Its unique name comes and goes: two NameOwnerChanged signals.
+            wanted = 'string "%s"' % name
             wait_until = time.monotonic() + 2.0
             while time.monotonic() < wait_until:
-                if len(self.snapshot()) > before:
-                    time.sleep(0.05)   # its second signal, close behind
-                    return len(self.snapshot())
+                for i, line in enumerate(self.snapshot()):
+                    if wanted in line:
+                        return i
                 time.sleep(0.01)
-            # The monitor wasn't listening yet: call again.
-        sys.exit("FAIL: dbus-monitor recorded nothing within %.0f s" % timeout)
+            # The monitor wasn't listening yet: take another name.
+        sys.exit("FAIL: dbus-monitor recorded no marker within %.0f s" % timeout)
 
     def stop(self):
         self.proc.terminate()
