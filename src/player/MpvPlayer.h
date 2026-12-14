@@ -94,6 +94,10 @@ public:
     /// frame (only with setHoldAtEnd(true); mpv's eof-reached), or, paused,
     /// a seek to its end landed there (m_endBySeek).
     bool isAtEnd() const { return m_atEnd || m_endBySeek; }
+    /// Playback has caught up with a file still being written (a download,
+    /// a copy) and waits at the end of what has come, for more: not at its
+    /// end (onDownloadEdge()).
+    bool isWaitingForDownload() const { return m_waitingAtEdge; }
     /// Seconds, 0 if unknown. Where the file's own header is wrong, the
     /// length counted from its frames (VBR MP3 without a length header) or
     /// estimated from its bitrate (an AVI that claims years), see
@@ -228,10 +232,15 @@ public:
     /// thread waits `ms`, as on a busy computer, while mpv's core runs on.
     /// 0 (the default) waits for nothing.
     static void setPauseAfterDropForTests(int ms);
+    /// Tests: playback that has caught up with a file still being written
+    /// waits at the end of what has come as long as the file has been seen
+    /// to grow within `ms` (onDownloadEdge()). 0: as the app does (half a
+    /// minute).
+    static void setDownloadStallForTests(int ms);
     /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
     /// the next look is due or runs.
     bool watchesCutGrowthForTests() const;
-    /// Test builds only: the seven functions above (holdReadAnswersForTests()
+    /// Test builds only: the eight functions above (holdReadAnswersForTests()
     /// to watchesCutGrowthForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
@@ -351,6 +360,8 @@ signals:
     void idleChanged(bool idle);
     /// The file reached its end and is held there (see setHoldAtEnd()).
     void reachedEnd();
+    /// isWaitingForDownload() changed.
+    void waitingForDownloadChanged(bool waiting);
     /// canSeek() or clockRuns() changed.
     void seekingChanged();
     /// mpv finished a seek (or the start of a file): the picture and sound
@@ -472,6 +483,31 @@ private:
         double first = -1;   // where to seek first (< 0: straight to the target)
     };
     SeekReadOn readOnForASeek(double target);
+    /// mpv holds a file still being written (found cut short, and looked
+    /// at as it grows) at the end of what it reads of it, where it would
+    /// end it (mpv's keep-open, not paused there): `hold`. Off as the file
+    /// ends, and for the next one.
+    void holdAtDownloadEdge(bool hold);
+    /// mpv's keep-open and keep-open-pause, as setHoldAtEnd() and
+    /// holdAtDownloadEdge() want them.
+    void applyKeepOpen();
+    /// Playback has reached the end of what mpv read of such a file (mpv's
+    /// eof-reached, held there): it waits there while the file grows, and
+    /// plays on as more comes (readOnIfMpvHeldAnOldEnd()). One that has
+    /// stopped growing, or is whole, ends there, as without the hold.
+    void onDownloadEdge();
+    /// A look at the file (lookForCutGrowth()) found it `bytes` big (< 0:
+    /// not there): whether it grows; waiting at that end, whether it still
+    /// does; and mpv reads on if there is more to read
+    /// (readOnIfMpvHeldAnOldEnd()).
+    void afterGrowthLook(qint64 bytes);
+    /// Waiting at that end: a few seconds more have come (`bytes` now).
+    bool enoughCameAtEdge(qint64 bytes) const;
+    /// The file has grown within downloadStallMs().
+    bool downloadStillComing() const;
+    /// Waiting at that end no longer: mpv ends the file there, or holds it
+    /// there as at any end (setHoldAtEnd()).
+    void leaveDownloadEdge();
     /// Sends the seek with a drop of what mpv read ahead before it, in one
     /// go (nothing of mpv's comes between): mpv's error, or 0.
     int sendSeekAfterADrop(double target, const QString &flags);
@@ -672,6 +708,11 @@ private:
     quint64 m_cutLookRunningFor = 0;      // the file generation whose look runs; 0: none
     qint64 m_readOnBytes = 0;             // its size when mpv last read on (readOnIfMpvHeldAnOldEnd())
     bool m_readAheadLimited = false;      // limitReadAhead(), for the file playing
+    bool m_edgeHeld = false;              // holdAtDownloadEdge(), for the file playing
+    bool m_waitingAtEdge = false;         // ... and playback waits there (onDownloadEdge())
+    qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
+    qint64 m_grownTo = 0;                 // the biggest a look found the file (noteGrowthLook())
+    QElapsedTimer m_grewClock;            // since a look found it bigger (invalid: none has)
     double m_cacheSeconds = 3600000;      // mpv's cache-secs, as for any file
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;

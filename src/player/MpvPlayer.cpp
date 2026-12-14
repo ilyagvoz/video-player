@@ -110,7 +110,10 @@ std::atomic<int> g_readDelayMs{0};
 std::atomic<int> g_fileLookDelayMs{0};
 // setPauseAfterDropForTests().
 std::atomic<int> g_pauseAfterDropMs{0};
+// setDownloadStallForTests(); 0: kDownloadStallMs.
+std::atomic<int> g_downloadStallMs{0};
 #endif
+
 
 // Lives as long as the program, on the window's thread (made by the first
 // player): the answers of the threads that look at a file on disk are
@@ -170,6 +173,27 @@ constexpr double kReadOnAheadSeconds = 8;
 // on a network drive mpv's cache reads ahead as far as the file goes),
 // until it is whole (limitReadAhead()).
 constexpr double kGrowingReadAheadSeconds = 2;
+// Playback that catches up with a file still being written waits at the
+// end of what has come (onDownloadEdge()), as long as a look at the file
+// has seen it grow within this long; then it ends there, cut short.
+// Seconds without a byte are common on a slow or busy connection (a
+// torrent, a share on Wi-Fi); half a minute is a download that stopped.
+constexpr int kDownloadStallMs = 30000;
+// Waiting there, it plays on once this much more has come (by the bytes a
+// second of what played: a few seconds, not a second at a time, each a
+// read on with a gap in its sound), once the file is whole, or, once the
+// download stops, with what came.
+constexpr double kDownloadResumeSeconds = 4;
+
+// kDownloadStallMs, or a test's (setDownloadStallForTests()).
+int downloadStallMs()
+{
+#ifdef VP_TEST_HOOKS
+    if (const int ms = g_downloadStallMs.load())
+        return ms;
+#endif
+    return kDownloadStallMs;
+}
 
 // A seek in a raw Motion JPEG file waits for the file's first picture
 // (seekTo()) at most this long, from the first seek that waits: a picture
@@ -643,6 +667,11 @@ void MpvPlayer::setFileLookDelayForTests(int ms)
 void MpvPlayer::setPauseAfterDropForTests(int ms)
 {
     g_pauseAfterDropMs = std::max(0, ms);
+}
+
+void MpvPlayer::setDownloadStallForTests(int ms)
+{
+    g_downloadStallMs = std::max(0, ms);
 }
 
 bool MpvPlayer::watchesCutGrowthForTests() const
@@ -1846,7 +1875,10 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
             if (self->m_soundCutStated >= 0 && wholeBytes > 0) {
                 self->m_cutLookBytes = bytes;
                 self->m_readOnBytes = bytes;
+                self->m_grownTo = bytes;
                 self->m_cutGrowthTimer->start();
+                // Not ended where what has come ends, while it grows.
+                self->holdAtDownloadEdge(true);
             }
         }, Qt::QueuedConnection);
     });
@@ -1899,8 +1931,11 @@ void MpvPlayer::countCutShortLength()
             self->setDurationOverride(std::max(s, self->m_position));
             self->m_cutLookBytes = bytes;
             self->m_readOnBytes = bytes;
+            self->m_grownTo = bytes;
             self->m_cutLookHint = hint;
             self->m_cutGrowthTimer->start();
+            // Not ended where what has come ends, while it grows.
+            self->holdAtDownloadEdge(true);
         }, Qt::QueuedConnection);
     });
 }
@@ -1957,7 +1992,7 @@ void MpvPlayer::lookForCutGrowth()
             // Still being written: read only a little ahead from here on.
             if (bytes > before && self->m_cutShortStated >= 0)
                 self->limitReadAhead(true);
-            self->readOnIfMpvHeldAnOldEnd(bytes);
+            self->afterGrowthLook(bytes);
             if (self->m_cutShortStated >= 0)
                 self->m_cutGrowthTimer->start();
         }, Qt::QueuedConnection);
@@ -2037,7 +2072,7 @@ void MpvPlayer::lookForSoundGrowth()
             // As above.
             if (bytes > before && self->m_soundCutStated >= 0)
                 self->limitReadAhead(true);
-            self->readOnIfMpvHeldAnOldEnd(bytes);
+            self->afterGrowthLook(bytes);
             if (self->m_soundCutStated >= 0)
                 self->m_cutGrowthTimer->start();
         }, Qt::QueuedConnection);
@@ -2087,6 +2122,95 @@ void MpvPlayer::limitReadAhead(bool limit)
                    limit ? kGrowingReadAheadSeconds : m_cacheSeconds);
 }
 
+void MpvPlayer::holdAtDownloadEdge(bool hold)
+{
+    if (hold == m_edgeHeld)
+        return;
+    m_edgeHeld = hold;
+    applyKeepOpen();
+}
+
+void MpvPlayer::afterGrowthLook(qint64 bytes)
+{
+    if (bytes > m_grownTo) {
+        m_grownTo = bytes;
+        m_grewClock.start();
+    }
+    // Waiting at the end of what had come (onDownloadEdge()), for a file
+    // that has stopped growing, or never was seen to (one cut short for
+    // good), or is whole now: on with what has come since mpv last read
+    // on, if anything, and else it ends here.
+    if (m_waitingAtEdge && (!downloadStillComing() || (m_cutShortStated < 0 && m_soundCutStated < 0))
+        && (bytes <= m_readOnBytes || m_endLookKept || !m_seekSupport.canSeek)) {
+        if (m_cutShortStated < 0 && m_soundCutStated < 0)
+            qInfo("mpv: the file is whole, and all of it was read: it ends here");
+        else if (m_grewClock.isValid())
+            qInfo("mpv: the file has not grown for %.0f s: it ends where it is cut short",
+                  m_grewClock.elapsed() / 1000.0);
+        else
+            qInfo("mpv: the file has not grown since it opened: it ends where it is cut short");
+        leaveDownloadEdge();
+        return;
+    }
+    readOnIfMpvHeldAnOldEnd(bytes);
+}
+
+bool MpvPlayer::enoughCameAtEdge(qint64 bytes) const
+{
+    // Matroska and MP4: the length of what is there, as its looks count it
+    // (applyCutGrowth()).
+    if (m_cutShortStated >= 0)
+        return m_duration - m_position >= kDownloadResumeSeconds;
+    // MP3 and AVI: by the bytes a second its header states for all of it.
+    // (Not those of what played: an MP4's index, at its start, is as big as
+    // minutes of its sound.)
+    if (m_soundCutStated > 0 && m_soundWholeBytes > 0)
+        return bytes - m_edgeBytes >= m_soundWholeBytes / m_soundCutStated * kDownloadResumeSeconds;
+    return true;
+}
+
+bool MpvPlayer::downloadStillComing() const
+{
+    return m_grewClock.isValid() && m_grewClock.elapsed() < downloadStallMs();
+}
+
+void MpvPlayer::onDownloadEdge()
+{
+    if (m_waitingAtEdge)
+        return;
+    // Whole now (its looks have ended): this is its end.
+    if (m_cutShortStated < 0 && m_soundCutStated < 0) {
+        leaveDownloadEdge();
+        return;
+    }
+    // Until the next look at the file at least, which comes within a
+    // second: one cut short for good, never seen to grow, ends then
+    // (afterGrowthLook()).
+    m_waitingAtEdge = true;
+    m_edgeBytes = std::max(m_grownTo, m_readOnBytes);
+    qInfo("mpv: playback has reached the end of what has come of a file still being written (%.1f s): it waits "
+          "there for more",
+          m_position);
+    emit waitingForDownloadChanged(true);
+}
+
+void MpvPlayer::leaveDownloadEdge()
+{
+    const bool waited = std::exchange(m_waitingAtEdge, false);
+    holdAtDownloadEdge(false);
+    if (!waited)
+        return;
+    emit waitingForDownloadChanged(false);
+    // Held as at any end (setHoldAtEnd()): mpv already says it is at its
+    // end, and says so no more; it pauses there now.
+    if (m_holdAtEnd && !m_atEnd) {
+        const bool wasAtEnd = isAtEnd();
+        m_atEnd = true;
+        if (!wasAtEnd)
+            emit reachedEnd();
+    }
+}
+
 void MpvPlayer::readOnIfMpvHeldAnOldEnd(qint64 bytes)
 {
     // Only for what has come since mpv last read on: nothing new, nothing
@@ -2094,6 +2218,10 @@ void MpvPlayer::readOnIfMpvHeldAnOldEnd(qint64 bytes)
     if (bytes <= m_readOnBytes || m_endLookKept || m_atEnd || !m_seekSupport.canSeek)
         return;
     const bool whole = m_cutShortStated < 0 && m_soundCutStated < 0;
+    // Waiting at the end of what had come (onDownloadEdge()): on once a few
+    // seconds more have, or the download has stopped with less.
+    if (m_waitingAtEdge && !whole && downloadStillComing() && !enoughCameAtEdge(bytes))
+        return;
     readMpvProperty(QStringLiteral("demuxer-cache-state"), this,
                     [this, bytes, whole, generation = m_fileGeneration](const QVariant &value) {
         if (m_fileGeneration != generation || m_endLookKept || m_atEnd || bytes <= m_readOnBytes)
@@ -2483,10 +2611,21 @@ void MpvPlayer::setHoldAtEnd(bool hold)
     if (hold == m_holdAtEnd)
         return;
     m_holdAtEnd = hold;
+    applyKeepOpen();
+}
+
+void MpvPlayer::applyKeepOpen()
+{
     // Only one file is ever in mpv's own playlist (load() replaces it), so
     // "yes" holds every file that ends. mpv reads it when the file ends, so
-    // a change counts for the file that is playing.
-    setMpvProperty(QStringLiteral("keep-open"), hold ? QStringLiteral("yes") : QStringLiteral("no"));
+    // a change counts for the file that is playing. Set as a whole, not as
+    // a file's own option: mpv would put a file's own back as it was when
+    // the file ends, over a change made since (setHoldAtEnd()).
+    setMpvProperty(QStringLiteral("keep-open"), m_holdAtEnd || m_edgeHeld ? QStringLiteral("yes") : QStringLiteral("no"));
+    // Held at the end of what has come of a file still being written, mpv
+    // plays on (not paused there): more read is played as it comes, with
+    // no press of Play, and Play and Pause stay the person's.
+    setMpvProperty(QStringLiteral("keep-open-pause"), !m_edgeHeld);
 }
 
 void MpvPlayer::setVideoOn(bool on)
@@ -2759,6 +2898,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_soundCutStated = -1;
         m_cutShortStated = -1;
         m_readAheadLimited = false;   // mpv has set it back (limitReadAhead())
+        leaveDownloadEdge();          // the last file's, if it still held
+        m_grownTo = 0;
+        m_grewClock.invalidate();
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
@@ -2848,6 +2990,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_cutShortStated = -1;
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
+        leaveDownloadEdge();
         if (cutShort)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {
@@ -3041,6 +3184,17 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         break;
     case PropEofReached: {
         const bool v = has && *static_cast<int *>(prop->data);
+        // At the end of what has come of a file still being written, held
+        // there (holdAtDownloadEdge()): not its end. It waits there for
+        // more, or, stopped growing or whole, mpv ends it now, or holds it
+        // as at any end (setHoldAtEnd()).
+        if (v && m_edgeHeld && !m_atEnd) {
+            onDownloadEdge();
+            if (m_waitingAtEdge || !m_holdAtEnd)
+                break;
+        }
+        if (!v && std::exchange(m_waitingAtEdge, false))
+            emit waitingForDownloadChanged(false);   // read on: it plays again
         if (v != m_atEnd) {
             // Held there already (m_endBySeek): said once.
             const bool wasAtEnd = isAtEnd();
