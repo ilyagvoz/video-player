@@ -280,7 +280,9 @@ std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::fun
                 // Told only if the file is shorter than the bytes stated
                 // too (where they are): a whole file with damage inside,
                 // whose broken frames aren't counted, isn't cut short.
-                if (stated > 0 && (statedBytes <= 0 || size - pos < statedBytes - kLook))
+                // Two frames' slack for how encoders count; a cut of
+                // 0.5 s is far more, even at 32 kbit/s (2 KB).
+                if (stated > 0 && (statedBytes <= 0 || size - pos < statedBytes - 2 * f.bytes))
                     claimed = double(stated + 1) * f.samples / f.sampleRate;
             }
             seconds += double(f.samples) / f.sampleRate;

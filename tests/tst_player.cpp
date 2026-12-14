@@ -676,6 +676,20 @@ private slots:
         QVERIFY2(std::abs(half->claimedSeconds - whole->seconds) < 0.1, qPrintable(QString::number(half->claimedSeconds)));
         QVERIFY2(half->seconds < whole->seconds * 0.6, qPrintable(QString::number(half->seconds)));
 
+        // Its last 0.8 s gone: at 32 kbit/s that is only 3.2 KB, yet more
+        // than the 0.5 s that is told.
+        const QString tailPath = dir.filePath(QStringLiteral("tail.mp3"));
+        QVERIFY(QFile::copy(media("tone.mp3"), tailPath));
+        {
+            QFile file(tailPath);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.resize(file.size() - 3300));
+        }
+        const std::optional<medialength::MpegAudioCount> tail = medialength::countMpegAudio(tailPath);
+        QVERIFY(tail);
+        QVERIFY2(tail->claimedSeconds - tail->seconds > 0.5,
+                 qPrintable(QStringLiteral("%1 / %2").arg(tail->claimedSeconds).arg(tail->seconds)));
+
         // Whole, with a stretch of damage inside (a bad sector, a copy that
         // went wrong): fewer frames count than the header states, but the
         // file holds all the bytes it states, and played to its end it is
