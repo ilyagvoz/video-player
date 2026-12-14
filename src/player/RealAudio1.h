@@ -38,12 +38,20 @@ bool isOldFormat(QIODevice &file);
 /// isOldFormat() on the file at `path`; false if it can't be read.
 bool isOldFormatFile(const QString &path);
 
-/// Registers the "vpra1" protocol on this mpv core (call once). False if
-/// libmpv refused.
+/// Registers the "vpra1" protocol, and "vpline" (linearStreamUrl()), on
+/// this mpv core (call once). False if libmpv refused.
 bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv's loadfile for the file at `path`.
 QString streamUrl(const QString &path);
+
+/// The same stream, which reads the file from its start to its end and
+/// can't seek, under another name: for a file FFmpeg must never seek in,
+/// but that mpv, holding all of it as it plays (LocalStreams.h,
+/// Route::readWhole), seeks in among what it has read. Unlike streamUrl(),
+/// it leaves the seek bar working (isStreamUrl() is false for it): chained
+/// Ogg files (LocalStreams.h, isChainedOgg()).
+QString linearStreamUrl(const QString &path);
 
 /// True if mpv opened `url` (its stream-open-filename) through this stream:
 /// the file can't be seeked in, whatever its sound (MpvPlayer::canSeek()).

@@ -398,7 +398,7 @@ Mp4Index mp4Index(const QString &path)
     return boxes.whole && boxes.media ? Mp4Index::Missing : Mp4Index::NotMp4;
 }
 
-std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn)
+std::optional<AviCount> countAvi(const QString &path, const std::function<bool()> &goOn)
 {
     // 16 KB at a time: a chunk's header is all that is read of it, and a
     // video chunk is often bigger than that. (From the disk cache: 4 ms
@@ -427,6 +427,14 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
     quint32 scale = 0, rate = 0;
     quint32 microSecPerFrame = 0;
     qint64 frames = 0;
+    // What the header states: the video stream's frames (its `strh`
+    // length, all of them in an OpenDML file of many parts, where the
+    // main header's count is of the first part alone), and where the last
+    // RIFF part (`RIFF AVI ` or `RIFF AVIX`) says it ends.
+    quint32 statedFrames = 0;
+    qint64 riffEnd = -1;
+    if (const quint32 first = u32(head + 4); first != 0 && first != 0xFFFFFFFF)
+        riffEnd = 8 + qint64(first);
     qint64 pos = 12;
     uchar c[12] = {};   // the chunk's header (at()'s answer lasts until its next call)
     while (const uchar *header = at(pos, 12 <= size - pos ? 12 : 8)) {
@@ -440,6 +448,10 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
         if (is(c, "RIFF") || is(c, "LIST")) {
             if (size - pos >= 12 && is(c + 8, "strl"))
                 ++stream;
+            // 0 and 0xFFFFFFFF: a size never filled in (written to a pipe,
+            // a capture that stopped), which states nothing.
+            if (is(c, "RIFF") && chunkBytes != 0 && chunkBytes != 0xFFFFFFFF)
+                riffEnd = pos + 8 + qint64(chunkBytes);
             pos += 12;
             continue;
         }
@@ -451,11 +463,12 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
             if (const uchar *h = at(pos + 8, 4))
                 microSecPerFrame = u32(h);
         } else if (is(c, "strh")) {
-            const uchar *h = at(pos + 8, 28);
+            const uchar *h = at(pos + 8, 36);
             if (h && video < 0 && is(h, "vids") && u32(h + 20) > 0 && u32(h + 24) > 0) {
                 video = stream;
                 scale = u32(h + 20);
                 rate = u32(h + 24);
+                statedFrames = u32(h + 32);
             }
         } else if (video >= 0 && video < 100 && c[0] == '0' + video / 10 && c[1] == '0' + video % 10
                    && c[2] == 'd' && (c[3] == 'c' || c[3] == 'b')) {
@@ -467,10 +480,25 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
         return std::nullopt;   // cut shorter meanwhile: no count of anything
     if (frames < 1)
         return std::nullopt;
+    AviCount count;
     if (scale > 0 && rate > 0)
-        return double(frames) * scale / rate;
-    if (microSecPerFrame > 0)
-        return double(frames) * microSecPerFrame / 1e6;
+        count.seconds = double(frames) * scale / rate;
+    else if (microSecPerFrame > 0)
+        count.seconds = double(frames) * microSecPerFrame / 1e6;
+    else
+        return std::nullopt;
+    // Cut short: the file ends before its last RIFF part says it does,
+    // and the header states more frames than it holds. A header never
+    // filled in claims 2^30 frames, or a size of none: that is no cut.
+    if (riffEnd > size && statedFrames > frames && statedFrames < (quint32(1) << 30) && scale > 0 && rate > 0)
+        count.claimedSeconds = double(statedFrames) * scale / rate;
+    return count;
+}
+
+std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn)
+{
+    if (const std::optional<AviCount> count = countAvi(path, goOn))
+        return count->seconds;
     return std::nullopt;
 }
 

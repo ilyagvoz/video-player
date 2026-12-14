@@ -71,6 +71,7 @@ tst_player playAfterPausedJumpsNeverGoesBack 4.52
 tst_player cutShortFileSeeksWithinWhatIsThere 3.78
 tst_player playFromHeldJumpFollowsMpv 3.32
 tst_player ra144VideoKeepsItsSoundAfterASkip 3.19
+tst_player saysWhenAnAviIsCutShort 3.13
 tst_player headerIsNotReadOnTheWindowsThread 3.09
 tst_player cutShortFileGrowsAsPlaybackPassesIt 2.70
 tst_player rawMotionJpegEstimateIsPutRight 2.54
@@ -133,6 +134,7 @@ tst_player exactSeekInTransportStreamLands 0.22
 tst_player lateSizeReplyForTheLastFileIsDropped 0.22
 tst_player positionIsTheTargetWhileSeeking 0.18
 tst_player cutShortMatroskaLookedAtAgainReadsWhatIsNew 0.16
+tst_player chainedOggPlaysEverySong 0.15
 tst_player lengthCountOfAFileCutShorter 0.14
 tst_player aviWithoutHeaderHasItsTrueLength 0.12
 tst_player imaAdpcmSkipLandsWhereTheClockSays 0.12

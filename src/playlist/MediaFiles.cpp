@@ -57,6 +57,9 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Android's wideband voice recordings (AMR-WB), Broadcast Wave from
         // field recorders, game music: CRI ADX and Nintendo's AST
         "awb", "bwf", "adx", "ast",
+        // Dolby Digital Plus as a raw stream under its usual name (Dolby's
+        // demo files, streaming downloads); .eac3 above is the same
+        "ec3",
         // MIDI music: notes the app plays with its own synthesizer (player/MidiStream.h)
         "mid", "midi", "kar", "rmi",
     };

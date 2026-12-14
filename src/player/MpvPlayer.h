@@ -510,7 +510,7 @@ private:
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
     bool m_fileCutShort = false;              // mpv's demuxer said "partial/incomplete file"
-    bool m_soundCutShort = false;             // MPEG audio whose header states more than it holds (countFramesIfNeeded())
+    bool m_soundCutShort = false;             // MPEG audio or AVI whose header states more than it holds (countFramesIfNeeded())
     /// A file that ends this much or more before the length it states ended
     /// early: it is cut short.
     static constexpr double kCutShortSeconds = 0.5;

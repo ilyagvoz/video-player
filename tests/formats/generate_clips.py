@@ -250,6 +250,47 @@ def dts_14bit_wav(out, tmp):
                 + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(words)) + words)
 
 
+def xavc_brand(out, tmp):
+    """Sony's XAVC S MP4: the QuickTime file FFmpeg wrote in {tmp} (H.264
+    and 'twos' PCM, which its MP4 writer refuses), with the file type box
+    of Sony's cameras: brand XAVC, compatible with XAVC and mp42 (the same
+    20 bytes as QuickTime's, so nothing after it moves)."""
+    with open(tmp, "rb") as f:
+        data = bytearray(f.read())
+    if data[4:12] != b"ftypqt  " or int.from_bytes(data[0:4], "big") != 20:
+        raise ValueError(f"unexpected QuickTime file type box: {bytes(data[0:20])!r}")
+    data[8:20] = b"XAVC" + (0x01001F20).to_bytes(4, "big") + b"XAVC"
+    data[0:4] = (24).to_bytes(4, "big")
+    data[20:20] = b"mp42"      # one more compatible brand
+    # Every chunk offset (stco/co64, in moov/trak/mdia/minf/stbl) moves by
+    # the 4 bytes added.
+    def walk(start, end):
+        while start + 8 <= end:
+            size = int.from_bytes(data[start:start + 4], "big")
+            kind = bytes(data[start + 4:start + 8])
+            if size < 8:
+                raise ValueError(f"box {kind!r} of size {size}")
+            if kind in (b"moov", b"trak", b"mdia", b"minf", b"stbl"):
+                walk(start + 8, start + size)
+            elif kind in (b"stco", b"co64"):
+                width = 4 if kind == b"stco" else 8
+                count = int.from_bytes(data[start + 12:start + 16], "big")
+                for k in range(count):
+                    p = start + 16 + k * width
+                    data[p:p + width] = (int.from_bytes(data[p:p + width], "big") + 4).to_bytes(width, "big")
+            start += size
+    walk(0, len(data))
+    with open(out, "wb") as f:
+        f.write(data)
+
+
+def append_tmp(out, tmp):
+    """Puts the file FFmpeg wrote in {tmp} after {out}: two Ogg streams one
+    after the other make a chained Ogg file."""
+    with open(tmp, "rb") as f, open(out, "ab") as o:
+        o.write(f.read())
+
+
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
@@ -906,6 +947,163 @@ CLIPS = [
     dict(name="audio_mp3_vbr", dur=SOUND_SECONDS, file="audio_mp3_vbr.mp3", container="MP3 (variable bit rate, Xing header)",
          ac="MP3 VBR (LAME -V 2)", kind="audio",
          args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-q:a", "2"]),
+]] + [dict(c, rare=True) for c in [
+    # ---- what disks hold, fourth round (14 December 2026) ------------------
+    # Sony's XAVC S cameras (and Canon's): H.264 with uncompressed PCM in an
+    # MP4 whose brand is XAVC; the sound is QuickTime's 'twos', which
+    # FFmpeg's MP4 writer refuses, so the file is written as QuickTime and
+    # its brand set as Sony's are (xavc_brand).
+    dict(name="mp4_h264_lpcm_xavc", dur=1.0, file="mp4_h264_lpcm_xavc.mp4", container="MP4 (Sony XAVC S camera)",
+         vc="H.264", ac="PCM 16-bit big-endian ('twos')",
+         size=(640, 360), steps=[
+             ["ffmpeg"] + vsrc(640, 360, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + X264 + [
+                 "-c:a", "pcm_s16be", "-shortest", "-f", "mov", "{tmp}"],
+             xavc_brand]),
+    # Blu-ray discs' uncompressed sound (concert and music discs): LPCM
+    # in Blu-ray's own framing, in a .m2ts
+    dict(name="m2ts_h264_lpcm", dur=1.0, file="m2ts_h264_lpcm.m2ts", container="MPEG-TS (Blu-ray .m2ts)",
+         vc="H.264", ac="Blu-ray LPCM 16-bit stereo",
+         size=(640, 360), args=vsrc(640, 360, rate=24, dur=1.0) + asrc(dur=1.0) + X264 + [
+             "-c:a", "pcm_bluray", "-mpegts_m2ts_mode", "1", "-f", "mpegts"]),
+    # Music DVDs: MPEG-2 with DVD's LPCM in a .VOB
+    dict(name="vob_mpeg2_lpcm", dur=1.0, file="vob_mpeg2_lpcm.vob", container="DVD .VOB (music DVD)",
+         vc="MPEG-2, 720x480 16:9", ac="DVD LPCM 16-bit stereo",
+         size=(853, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "mpeg2video", "-b:v", "4M", "-aspect", "16:9", "-c:a", "pcm_dvd", "-f", "dvd"]),
+    # Sony IMX (D-10): MPEG-2 4:2:2 intra at 50 Mbit/s, 720x608 (576 lines
+    # of picture and 32 of the blanking interval), in D-10's MXF; TV archives
+    dict(name="mxf_d10_imx", dur=1.0, file="mxf_d10_imx.mxf", container="MXF D-10 (Sony IMX 50)",
+         vc="MPEG-2 4:2:2 intra, 720x608, 50 Mbit/s", ac="PCM 24-bit, 4 channels",
+         size=(811, 608), args=vsrc(720, 576, dur=1.0) + asrc(dur=1.0, layout="4.0") + [
+             "-vf", "pad=720:608:0:32", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-g", "1",
+             "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M", "-bufsize", "2000000",
+             "-rc_init_occupancy", "2000000", "-intra_vlc", "1", "-qmin", "1", "-qmax", "12",
+             "-dc", "10", "-ps", "1", "-flags", "+ildct+low_delay", "-top", "1", "-aspect", "4:3",
+             "-c:a", "pcm_s24le", "-f", "mxf_d10"]),
+    # Avid Media Composer's own media files: OP-Atom MXF, one track per file
+    # (the picture here, its sound in files beside it)
+    dict(name="mxf_opatom_dnxhd", dur=1.0, file="mxf_opatom_dnxhd.mxf", container="MXF OP-Atom (Avid media file)",
+         vc="Avid DNxHD 36, 1920x1080 (its sound is in files of its own)", ac="(none)",
+         size=(1920, 1080), args=vsrc(1920, 1080, dur=1.0) + [
+             "-c:v", "dnxhd", "-b:v", "36M", "-pix_fmt", "yuv422p", "-an", "-f", "mxf_opatom"]),
+    # HDV camcorders (2004-2010): MPEG-2 1440x1080 interlaced, shown
+    # 1920x1080, with MPEG Layer II, captured over FireWire to .m2t
+    dict(name="m2t_hdv_mpeg2", dur=1.0, file="m2t_hdv_mpeg2.m2t", container="MPEG-TS (HDV camcorder .m2t)",
+         vc="MPEG-2 1440x1080 interlaced, shown 1920x1080", ac="MPEG Layer II 384 kbit/s",
+         size=(1920, 1080), args=vsrc(1440, 1080, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "mpeg2video", "-b:v", "25M", "-maxrate", "25M", "-bufsize", "7M",
+             "-flags", "+ilme+ildct", "-top", "1", "-aspect", "16:9", "-g", "12", "-bf", "2",
+             "-c:a", "mp2", "-b:a", "384k", "-f", "mpegts"]),
+    # Super Video CD (late 1990s-2000s): MPEG-2 480x480, shown 4:3
+    dict(name="mpg_svcd", dur=1.0, file="mpg_svcd.mpg", container="MPEG-2 program stream (Super Video CD)",
+         vc="MPEG-2 480x480, shown 4:3", ac="MPEG Layer II",
+         size=(640, 480), args=vsrc(640, 480, rate="30000/1001", dur=1.0) + asrc(rate=44100, dur=1.0) + [
+             "-target", "ntsc-svcd"]),
+    # A phone video trimmed on the phone (Photos, QuickTime): the start
+    # is cut by an edit list, not by re-encoding, so the file holds pictures
+    # before the cut that must not be shown, and its length is the trimmed one
+    dict(name="mp4_h264_editlist", dur=1.4, file="mp4_h264_editlist.mp4", container="MP4 trimmed by an edit list",
+         vc="H.264 (first 0.6 s hidden by the edit list)", ac="AAC",
+         size=(640, 360), steps=[
+             ["ffmpeg"] + vsrc(640, 360) + asrc() + X264 + ["-g", "25"] + AAC + ["-shortest", "-f", "mp4", "{tmp}"],
+             ["ffmpeg", "-ss", "0.6", "-i", "{tmp}", "-c", "copy", "-f", "mp4", "{out}"]]),
+    # iTunes and HandBrake MP4s: a text subtitle track (mov_text) beside
+    # the picture and sound
+    dict(name="mp4_h264_movtext", dur=1.0, file="mp4_h264_movtext.mp4", container="MP4 with a subtitle track",
+         vc="H.264, with a mov_text subtitle track", ac="AAC",
+         size=(640, 360), files={"movtext.srt": "1\n00:00:00,000 --> 00:00:01,000\nSubtitle line\n"},
+         args=vsrc(640, 360, dur=1.0) + asrc(dur=1.0) + ["-i", "{dir}/movtext.srt", "-map", "0", "-map", "1", "-map", "2"]
+         + X264 + AAC + ["-c:s", "mov_text"]),
+    # A browser's recording (MediaRecorder: web meetings, screen recorders
+    # in the browser): WebM written as it streams, with no length, no index
+    # (cues) and a segment of unknown size
+    dict(name="webm_mediarecorder", dur=1.0, file="webm_mediarecorder.webm", container="WebM as a browser records it (no length, no index)",
+         vc="VP8", ac="Opus",
+         size=(640, 360), args=vsrc(640, 360, rate=30, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
+             "-c:a", "libopus", "-b:a", "48k", "-f", "webm", "-live", "1"]),
+    # Anime and film downloads with two languages: the first sound track
+    # (Japanese) is not the default one, the second (English) is
+    dict(name="mkv_h264_dual_audio", dur=1.0, file="mkv_h264_dual_audio.mkv", container="Matroska MKV, two sound tracks",
+         vc="H.264", ac="AAC (Japanese) and Opus (English, the default)",
+         size=(640, 360), args=vsrc(640, 360, rate=24, dur=1.0) + asrc(dur=1.0) + asrc(dur=1.0, freq=880) + [
+             "-map", "0", "-map", "1", "-map", "2"] + X264 + [
+             "-c:a:0", "aac", "-b:a:0", "64k", "-c:a:1", "libopus", "-b:a:1", "48k",
+             "-metadata:s:a:0", "language=jpn", "-metadata:s:a:1", "language=eng",
+             "-disposition:a:0", "0", "-disposition:a:1", "default"]),
+    # 2000s XviD rips with quarter-pixel motion and B-frames, which many
+    # DVD players and some software decoders got wrong
+    dict(name="avi_xvid_qpel", dur=1.0, file="avi_xvid_qpel.avi", container="AVI (XviD rip)",
+         vc="MPEG-4 Part 2 with quarter-pixel motion and B-frames (XviD tag)", ac="MP3",
+         size=(640, 352), args=vsrc(640, 352, dur=1.0) + asrc(rate=44100, dur=1.0) + [
+             "-c:v", "mpeg4", "-vtag", "XVID", "-q:v", "4", "-bf", "2", "-flags", "+qpel+mv4",
+             "-c:a", "libmp3lame", "-b:a", "128k"]),
+    # VirtualDub and AutoGK rips: MP3 of variable bit rate inside AVI
+    dict(name="avi_xvid_mp3_vbr", dur=1.0, file="avi_xvid_mp3_vbr.avi", container="AVI (rip with VBR MP3)",
+         vc="MPEG-4 Part 2 (XviD tag)", ac="MP3 variable bit rate",
+         size=(640, 352), args=vsrc(640, 352, dur=1.0) + asrc(rate=44100, dur=1.0) + [
+             "-c:v", "mpeg4", "-vtag", "XVID", "-q:v", "5", "-c:a", "libmp3lame", "-q:a", "4"]),
+    # A Flash webcam or chat recording with the microphone in Speex
+    dict(name="flv_flv1_speex", dur=1.0, file="flv_flv1_speex.flv", container="Flash Video FLV (webcam recording)",
+         vc="Sorenson Spark (flv1)", ac="Speex 16 kHz mono",
+         size=(320, 240), args=vsrc(320, 240, rate=15, dur=1.0) + asrc(rate=16000, dur=1.0, layout="mono") + [
+             "-c:v", "flv", "-q:v", "6", "-c:a", "libspeex"]),
+    # SD satellite or cable recording (DVB-S): MPEG-2 with two sound tracks,
+    # MPEG Layer II and Dolby Digital
+    dict(name="ts_dvb_two_audio", dur=1.0, file="ts_dvb_two_audio.ts", container="MPEG-TS (DVB-S TV recording, two sound tracks)",
+         vc="MPEG-2 720x576 16:9", ac="MPEG Layer II and AC-3",
+         size=(1024, 576), args=vsrc(720, 576, dur=1.0) + asrc(dur=1.0) + asrc(dur=1.0, freq=660) + [
+             "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg2video", "-b:v", "4M", "-aspect", "16:9",
+             "-c:a:0", "mp2", "-b:a:0", "192k", "-c:a:1", "ac3", "-b:a:1", "192k", "-f", "mpegts"]),
+    # An AVI download or copy that stopped halfway: its index (idx1, at the
+    # end) is lost
+    dict(name="truncated_avi", file="truncated_avi.avi", container="AVI, cut off halfway", vc="MPEG-4 Part 2 (XviD tag)", ac="MP3",
+         size=(320, 180), post="truncate", min_played=0.3, cut_short=True,
+         args=vsrc(320, 180) + asrc(rate=44100) + ["-c:v", "mpeg4", "-vtag", "XVID", "-q:v", "5",
+                                                   "-c:a", "libmp3lame", "-b:a", "96k"]),
+    # A TV recording whose start is missing (a recorder that joined the
+    # broadcast late, or a copy cut from the middle): it begins inside a
+    # 188-byte packet and inside a group of pictures (cut_head)
+    dict(name="ts_cut_start", file="ts_cut_start.ts", container="MPEG-TS starting mid-packet, mid-picture",
+         vc="H.264", ac="AAC",
+         size=(640, 360), post="cut_head", args=vsrc(640, 360) + asrc() + X264 + ["-g", "12"] + AAC + ["-f", "mpegts"]),
+    # ---- sound -------------------------------------------------------------
+    # Internet radio recorded to Ogg: each song a stream of its own, one
+    # after another in the same file (chained Ogg)
+    dict(name="audio_ogg_chained", dur=SOUND_SECONDS, file="audio_ogg_chained.ogg", container="Ogg, two chained streams (internet radio recording)",
+         ac="Vorbis, 1.5 s + 1.5 s", kind="audio",
+         steps=[["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS / 2) + [
+                    "-c:a", "libvorbis", "-q:a", "2", "-metadata", "title=First song", "-f", "ogg", "{out}"],
+                ["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS / 2, freq=660) + [
+                    "-c:a", "libvorbis", "-q:a", "2", "-metadata", "title=Second song", "-f", "ogg", "{tmp}"],
+                append_tmp]),
+    # The same with Opus (Icecast radio streams and their recordings since
+    # the 2010s)
+    dict(name="audio_opus_chained", dur=SOUND_SECONDS, file="audio_opus_chained.opus", container="Ogg Opus, two chained streams (internet radio recording)",
+         ac="Opus, 1.5 s + 1.5 s", kind="audio",
+         steps=[["ffmpeg"] + asrc(dur=SOUND_SECONDS / 2) + [
+                    "-c:a", "libopus", "-b:a", "48k", "-metadata", "title=First song", "-f", "ogg", "{out}"],
+                ["ffmpeg"] + asrc(dur=SOUND_SECONDS / 2, freq=660) + [
+                    "-c:a", "libopus", "-b:a", "48k", "-metadata", "title=Second song", "-f", "ogg", "{tmp}"],
+                append_tmp]),
+    # Vorbis in WebM audio (browser and youtube-dl audio before Opus)
+    dict(name="audio_weba_vorbis", dur=SOUND_SECONDS, file="audio_weba_vorbis.weba", container="WebM audio",
+         ac="Vorbis", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libvorbis", "-q:a", "2", "-f", "webm"]),
+    # Recorded internet phone calls (VoIP, HD voice): G.722 in WAV
+    dict(name="audio_wav_g722", dur=SOUND_SECONDS, file="audio_wav_g722.wav", container="WAV (recorded VoIP call)",
+         ac="G.722 ADPCM 16 kHz mono", kind="audio",
+         args=asrc(rate=16000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "adpcm_g722", "-f", "wav"]),
+    # Sound alone in a QuickTime movie (a Mac's sound recordings and
+    # exports of a film's sound)
+    dict(name="audio_mov_aac", dur=SOUND_SECONDS, file="audio_mov_aac.mov", container="QuickTime MOV, sound only",
+         ac="AAC", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + AAC + ["-f", "mov"]),
+    # Dolby Digital Plus as a raw stream under its usual name, .ec3
+    # (Dolby's demo files, streaming downloads)
+    dict(name="audio_ec3", dur=SOUND_SECONDS, file="audio_ec3.ec3", container="raw E-AC-3 stream (.ec3)",
+         ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "eac3", "-b:a", "384k", "-f", "eac3"]),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can
@@ -929,6 +1127,17 @@ def damage(path, how):
         # so it is lost; Matroska is readable up to the cut.
         with open(path, "r+b") as f:
             f.truncate(size // 2)
+    elif how == "cut_head":
+        # A recording that joined late, or a piece copied from the middle:
+        # the first 3% of the file is gone, cut inside a 188-byte packet
+        # (and inside a group of pictures), so it starts mid-packet.
+        cut = size * 3 // 100
+        cut += 1 if cut % 188 == 0 else 0
+        with open(path, "rb") as f:
+            f.seek(cut)
+            rest = f.read()
+        with open(path, "wb") as f:
+            f.write(rest)
     elif how == "zero_head":
         # A damaged start: the first 4 KB (file type and index) are zeros.
         with open(path, "r+b") as f:
