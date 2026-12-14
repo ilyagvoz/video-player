@@ -217,6 +217,7 @@ tst_window volumePopupGivesTheWholeDelayAfterComingBack 2.08
 tst_window pictureDrawnDirectlyWithTheControlsOverIt 1.98
 tst_window clockThatStandsStillShowsUnknown 1.97
 tst_window volumeInReachAtEveryWidth 1.91
+tst_window aMediaKeyThatAlsoComesFromTheSystemCountsOnce 1.88
 tst_window addedMessageKeepsItsWordsInANarrowBar 1.81
 tst_window previousAtTheEndOfTheListPlaysTheFileBefore 1.81
 tst_window ctrlZStillUndoesLateInTheOffer 1.80
@@ -225,7 +226,9 @@ tst_window controlsComeOverAPausedPicture 1.56
 tst_window briefMessageDoesNotCutALongOneShort 1.55
 tst_window autoAdvanceToTheEnd 1.55
 tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.48
+tst_window dropPlaysAVideoNamedAsText 1.47
 tst_window nowPlayingReadsAtEveryWidth 1.46
+tst_window systemMediaKeysPlayPauseAndSkip 1.43
 tst_window clearingThePlaylistCanBeUndone 1.39
 tst_window droppedFilesTakeTheirPlaceByName 1.38
 tst_window mediaKeysPlayPauseAndSkip 1.27
@@ -243,6 +246,7 @@ tst_window cancellingTheFileWindowsChangesNothing 0.71
 tst_window dragInPanelMakesAFileTheNextOne 0.70
 tst_window loadingNeverResizesTheWindow 0.70
 tst_window macWindowKeysActOnTheWindowInFront 0.69
+tst_window systemMediaKeysWithNothingToPlayOpenNoDialog 0.67
 tst_window addToPlaylistWindowAddsAfterWhatIsThere 0.63
 tst_window undoStaysWhileOtherMessagesShow 0.62
 tst_window manyFilesInTheListAlreadyAreNotListedTwice 0.59
@@ -262,7 +266,6 @@ tst_window macWindowItemsGreyWithNoWindowInFront 0.40
 tst_window volumeMessageGoesAway 0.38
 tst_window openFolderPlaysMediaInNaturalOrder 0.37
 tst_window volumeBarClickJumps 0.37
-tst_window dropPlaysAVideoNamedAsText 1.47
 tst_window leftOutFileShowsWholeInTheFirstWindow 0.36
 tst_window fileDroppedOnARowStaysThere 0.35
 tst_window seekBarClickJumps 0.35

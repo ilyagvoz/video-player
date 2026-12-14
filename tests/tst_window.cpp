@@ -7,6 +7,7 @@
 // under xvfb-run). Sound goes nowhere (ao=null).
 
 #include "DragPoint.h"
+#include "FakeMediaControls.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
 #include "OwnSettings.h"
@@ -20,6 +21,7 @@
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
 #include "ui/JumpSlider.h"
+#include "ui/MediaKeys.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
 #include "ui/UiTiming.h"
@@ -859,6 +861,11 @@ private slots:
 
     void init()
     {
+        // The system's media controls are a stand-in's, never the system's
+        // (FakeMediaControls.h): a test window never takes the computer's
+        // media keys.
+        m_media = std::make_shared<FakeMediaControls::Record>();
+        mediakeys::setBackendFactoryForTests(FakeMediaControls::factory(m_media));
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
         m_window->show();
@@ -2268,6 +2275,126 @@ private slots:
         pressKey(m_window.get(), Qt::Key_MediaPlay);
         QTRY_VERIFY_WITH_TIMEOUT(startedAgain(), 5000);
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
+    void systemMediaKeysPlayPauseAndSkip()
+    {
+        // Another app in front: the keyboard's and headphones' media keys,
+        // and the buttons of the system's media panel, reach the player
+        // through the system (ui/MediaKeys.h): they do what the window's
+        // own keys and buttons do, the panel shows the file, and the window
+        // keeps the size it has.
+        using mediakeys::Command;
+        // Nothing has played yet: the keys stay with the app that had them.
+        QCOMPARE(m_media->made, 0);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25 && !player->isPaused(), 10000);
+        QTRY_VERIFY(m_media->current);
+        QCOMPARE(m_media->made, 1);
+        const auto shown = [this] { return m_media->shown.isEmpty() ? mediakeys::NowPlaying() : m_media->shown.last(); };
+        QTRY_COMPARE(shown().title, QStringLiteral("clip_30s.mp4"));
+        QTRY_VERIFY(shown().playing);
+        QVERIFY(shown().hasNext);
+        QVERIFY(shown().hasPrevious);   // back to its start
+        QTRY_VERIFY(shown().duration > 25);
+        const QSize size = m_window->size();
+        const auto press = [this](Command command) { m_media->current->press(command); };
+        const auto file = [player] { return QFileInfo(player->currentFile()).fileName(); };
+
+        press(Command::Pause);
+        QTRY_VERIFY(player->isPaused());
+        QTRY_VERIFY(!shown().playing);
+        press(Command::Pause);   // Pause while paused changes nothing
+        QTest::qWait(400);
+        QVERIFY(player->isPaused());
+        // A seek (the arrow keys, the seek bar) is a jump the panel can't
+        // guess: it is told where the file is now. Paused, so that nothing
+        // else (the screen kept on or let sleep) brings the news.
+        player->seek(20);
+        QTRY_VERIFY2(shown().position >= 19, qPrintable(QString::number(shown().position)));
+        QVERIFY(player->isPaused());
+        press(Command::Play);
+        QTRY_VERIFY(!player->isPaused());
+        QTRY_VERIFY(shown().playing);
+        press(Command::PlayPause);
+        QTRY_VERIFY(player->isPaused());
+        press(Command::PlayPause);
+        QTRY_VERIFY(!player->isPaused());
+
+        press(Command::Next);
+        QTRY_COMPARE_WITH_TIMEOUT(file(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QTRY_COMPARE(shown().title, QStringLiteral("clip_160x90.mp4"));
+        QTRY_VERIFY(!shown().hasNext);
+        // The last file: Next is off, as its button is.
+        press(Command::Next);
+        QTest::qWait(400);
+        QCOMPARE(file(), QStringLiteral("clip_160x90.mp4"));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        press(Command::Previous);
+        QTRY_COMPARE_WITH_TIMEOUT(file(), QStringLiteral("clip_30s.mp4"), 10000);
+        QTRY_COMPARE(shown().title, QStringLiteral("clip_30s.mp4"));
+        QCOMPARE(m_window->size(), size);
+        QCOMPARE(m_media->made, 1);
+    }
+
+    void aMediaKeyThatAlsoComesFromTheSystemCountsOnce()
+    {
+        // The window has the keys, and the system passes the same press on
+        // too: one file on, not two; paused, not paused and played again.
+        using mediakeys::Command;
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("chirp_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25 && !player->isPaused(), 10000);
+        QTRY_VERIFY(m_media->current);
+
+        // The window's key first.
+        pressKey(m_window.get(), Qt::Key_MediaNext);
+        m_media->current->press(Command::Next);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QTest::qWait(MediaKeys::kTwinMs);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+
+        // The system's first: Windows sends the play/pause key as Pause
+        // while it plays, the window sees Play/Pause.
+        m_media->current->press(Command::Pause);
+        QTRY_VERIFY(player->isPaused());
+        pressKey(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        QTest::qWait(400);   // a second toggle shows by now
+        QVERIFY(player->isPaused());
+        // A later press of the key is a press of its own.
+        QTest::qWait(MediaKeys::kTwinMs);
+        pressKey(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        QTRY_VERIFY(!player->isPaused());
+    }
+
+    void systemMediaKeysWithNothingToPlayOpenNoDialog()
+    {
+        // The window's Space with an empty list asks for files. The same key
+        // pressed in another app must not put up a file dialog over it.
+        using mediakeys::Command;
+        m_window->openFiles({data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        QTRY_VERIFY(m_media->current);
+        m_window->clearPlaylist();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        QVERIFY(m_window->playlist()->isEmpty());
+        bool dialog = false;
+        QTimer closer;
+        connect(&closer, &QTimer::timeout, this, [&dialog] {
+            if (QWidget *modal = QApplication::activeModalWidget()) {
+                dialog = true;
+                modal->close();
+            }
+        });
+        closer.start(50);
+        m_media->current->press(Command::PlayPause);
+        m_media->current->press(Command::Play);
+        QTest::qWait(500);
+        QVERIFY(!dialog);
+        QVERIFY(player->isIdle());
     }
 
     void hintsNeverStartALineWithADot()
@@ -6849,6 +6976,7 @@ private:
     }
 
     QPalette m_systemPalette;
+    std::shared_ptr<FakeMediaControls::Record> m_media;   // the system's media controls, as the window used them
     QTemporaryDir m_dir;
     QString m_show;
     std::unique_ptr<MainWindow> m_window;

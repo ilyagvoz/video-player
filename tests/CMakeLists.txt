@@ -144,6 +144,26 @@ vp_add_test(tst_open_size WINDOW)   # the window opens at its first video's fitt
 target_link_libraries(tst_open_size PRIVATE vp_ui vp_core)
 vp_add_test(tst_no_opengl)   # no OpenGL for the picture: the window says so, files still play (offscreen everywhere, no display)
 target_link_libraries(tst_no_opengl PRIVATE vp_ui vp_core)
+# The system's media keys and panel (src/ui/MediaKeys.h): the shared rules on
+# a stand-in; on Windows the System Media Transport Controls of a real window
+# (so not offscreen), on a Mac Now Playing, on Linux MPRIS on a session bus
+# of its own (tst_media_keys_dbus).
+if(WIN32)
+    vp_add_test(tst_media_keys WINDOW)
+else()
+    vp_add_test(tst_media_keys)
+endif()
+target_link_libraries(tst_media_keys PRIVATE vp_ui vp_core)
+if(NOT WIN32 AND NOT APPLE AND TARGET Qt6::DBus)
+    find_program(VP_DBUS_RUN_SESSION dbus-run-session)
+    if(VP_DBUS_RUN_SESSION)
+        add_test(NAME tst_media_keys_dbus
+                 COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_media_keys> theSystemsControlsShowWhatPlays)
+        set_tests_properties(tst_media_keys_dbus PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000;VP_DBUS_TEST=1"
+            TIMEOUT 120)
+    endif()
+endif()
 if(APPLE)
     target_link_libraries(tst_keep_awake PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(NOT WIN32 AND TARGET Qt6::DBus)

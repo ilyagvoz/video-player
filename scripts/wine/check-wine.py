@@ -442,11 +442,14 @@ def phase_install(a):
 # tst_black_bars looks for bars in real clips with a second mpv core and
 # trims them with video-crop: with the pinned Windows libmpv here, a newer
 # mpv than Linux's.
+# tst_media_keys asks for the System Media Transport Controls of a real
+# (hidden) window: Wine has them only in part, so that check may skip, with
+# Wine's answer; the shared rules run in full.
 UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_matroska_start", "offscreen"),
               ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_startup_trace", "offscreen"),
-              ("tst_keep_awake", "offscreen"),
+              ("tst_keep_awake", "offscreen"), ("tst_media_keys", "windows"),
               ("tst_black_bars", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
 NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars"}

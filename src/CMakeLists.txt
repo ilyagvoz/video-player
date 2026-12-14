@@ -190,6 +190,9 @@ add_library(vp_ui OBJECT
     ui/JumpSlider.cpp
     ui/JumpSlider.h
     ui/LaunchKind.h
+    ui/MediaKeys.cpp
+    ui/MediaKeys.h
+    ui/MediaKeysSystem.h
     ui/Notices.cpp
     ui/Notices.h
     ui/PlaylistPanel.cpp
@@ -215,6 +218,27 @@ if(WIN32)
     # frame shows (Fit keeps all of that on screen). MpvVideoWidget keeps the
     # video's own window a plain child window (user32's window styles).
     target_link_libraries(vp_ui PRIVATE dwmapi user32)
+endif()
+# The system's media controls: media keys from anywhere and the system's
+# panel of what plays (ui/MediaKeys.h). Windows: its System Media Transport
+# Controls (the Windows Runtime's activation and strings, runtimeobject);
+# macOS: Now Playing (MediaPlayer); Linux: MPRIS over D-Bus, where Qt has its
+# D-Bus module.
+if(WIN32)
+    target_sources(vp_ui PRIVATE ui/MediaKeysWindows.cpp)
+    target_link_libraries(vp_ui PRIVATE runtimeobject)
+elseif(APPLE)
+    target_sources(vp_ui PRIVATE ui/MediaKeysMac.mm)
+    set_source_files_properties(ui/MediaKeysMac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(vp_ui PRIVATE "-framework MediaPlayer")
+else()
+    find_package(Qt6 QUIET COMPONENTS DBus)
+    if(TARGET Qt6::DBus)
+        target_sources(vp_ui PRIVATE ui/MediaKeysMpris.cpp)
+        target_link_libraries(vp_ui PUBLIC Qt6::DBus)
+    else()
+        target_sources(vp_ui PRIVATE ui/MediaKeysNone.cpp)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
