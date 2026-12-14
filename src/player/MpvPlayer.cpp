@@ -203,6 +203,11 @@ constexpr int kCutGrowthLookMs = 1000;
 // once playback comes this near that end (readOnIfMpvHeldAnOldEnd()): a
 // few looks before it, at four times the speed too.
 constexpr double kReadOnAheadSeconds = 8;
+// A file still being written (found cut short, and grown since) is read
+// only this far ahead of playback (mpv's cache-secs, for this file alone:
+// on a network drive mpv's cache reads ahead as far as the file goes),
+// until it is whole (limitReadAhead()).
+constexpr double kGrowingReadAheadSeconds = 2;
 
 // A seek in a raw Motion JPEG file waits for the file's first picture
 // (seekTo()) at most this long, from the first seek that waits: a picture
@@ -571,6 +576,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (err < 0)
         qFatal("mpv_initialize() failed: %s", mpv_error_string(err));
     startuptrace::mark("mpv initialized");
+    mpv_get_property(m_mpv, "cache-secs", MPV_FORMAT_DOUBLE, &m_cacheSeconds);
     if (char *version = mpv_get_property_string(m_mpv, "mpv-version")) {
         m_formatFilterTakesHdrData = playback::formatFilterTakesHdrData(QString::fromUtf8(version));
         mpv_free(version);
@@ -1614,7 +1620,12 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // replaces it.
     m_seekAfterReadOn = -1;
     m_seekNotRunYet = false;
-    const SeekReadOn readOn = std::exchange(m_seekReadOnMade, false) ? SeekReadOn{} : readOnForASeek(target);
+    const bool readOnMade = std::exchange(m_seekReadOnMade, false);
+    SeekReadOn readOn;
+    if (std::exchange(m_dropWithNextSeek, false))
+        readOn.drop = true;   // a read on (readOnFromHere()): decided there
+    else if (!readOnMade)
+        readOn = readOnForASeek(target);
     if (readOn.first >= 0) {
         m_seekAfterReadOn = target;
         target = readOn.first;
@@ -2088,7 +2099,7 @@ void MpvPlayer::lookForCutGrowth()
                 grown = false;   // not known: as if it hadn't grown, looked at again a second later
         }
         const bool stopped = live->load() != generation;
-        QMetaObject::invokeMethod(box, [self, generation, bytes, grown, seconds, stopped, hint] {
+        QMetaObject::invokeMethod(box, [self, generation, bytes, before, grown, seconds, stopped, hint] {
             if (!self)
                 return;
             if (self->m_cutLookRunningFor == generation)
@@ -2099,6 +2110,9 @@ void MpvPlayer::lookForCutGrowth()
                 self->m_cutLookHint = hint;
                 self->applyCutGrowth(bytes, seconds);
             }
+            // Still being written: read only a little ahead from here on.
+            if (bytes > before && self->m_cutShortStated >= 0)
+                self->limitReadAhead(true);
             self->readOnIfMpvHeldAnOldEnd(bytes);
             if (self->m_cutShortStated >= 0)
                 self->m_cutGrowthTimer->start();
@@ -2117,6 +2131,7 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
         m_cutShortStated = -1;
         m_durationOverride = -1;
         m_cutGrowthTimer->stop();
+        limitReadAhead(false);
         mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
         return;
     }
@@ -2165,7 +2180,7 @@ void MpvPlayer::lookForSoundGrowth()
             }
         }
         const bool stopped = live->load() != generation;
-        QMetaObject::invokeMethod(box, [self, generation, bytes, seconds, claimed, wholeBytes, stopped] {
+        QMetaObject::invokeMethod(box, [self, generation, bytes, before, seconds, claimed, wholeBytes, stopped] {
             if (!self)
                 return;
             if (self->m_cutLookRunningFor == generation)
@@ -2175,6 +2190,9 @@ void MpvPlayer::lookForSoundGrowth()
                 return;
             if (seconds >= 0)
                 self->applySoundGrowth(bytes, seconds, claimed, wholeBytes);
+            // As above.
+            if (bytes > before && self->m_soundCutStated >= 0)
+                self->limitReadAhead(true);
             self->readOnIfMpvHeldAnOldEnd(bytes);
             if (self->m_soundCutStated >= 0)
                 self->m_cutGrowthTimer->start();
@@ -2198,6 +2216,7 @@ void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, q
         qInfo("mpv: the file has grown and is whole now: its frames last %.1f s", seconds);
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
+        limitReadAhead(false);
         setDurationOverride(std::max(seconds, m_position));
         return;
     }
@@ -2210,6 +2229,18 @@ void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, q
         qInfo("mpv: the file has grown: its frames last %.1f s", seconds);
         setDurationOverride(seconds);
     }
+}
+
+void MpvPlayer::limitReadAhead(bool limit)
+{
+    if (limit == m_readAheadLimited)
+        return;
+    m_readAheadLimited = limit;
+    // For this file only: mpv sets it back as the file ends. Where mpv's
+    // cache is off (a file on a local disk), it reads a second ahead
+    // (demuxer-readahead-secs) and this changes nothing.
+    setMpvProperty(QStringLiteral("file-local-options/cache-secs"),
+                   limit ? kGrowingReadAheadSeconds : m_cacheSeconds);
 }
 
 void MpvPlayer::readOnIfMpvHeldAnOldEnd(qint64 bytes)
@@ -2246,13 +2277,12 @@ void MpvPlayer::readOnFromHere()
     // what it holds, which has its reader read on from there. It reads
     // again only from the keyframe before, not the file from the start.
     qInfo("mpv: the file has grown past where mpv read it to: it reads on from %.1f s", std::max(0.0, seekBase()));
-    // Held open from the drop until the seek is sent: mpv, its read-ahead
-    // dropped at an end it met, would end a playing file there before the
-    // seek came (dropReadAhead()).
-    holdOpenForADrop(true);
-    if (dropReadAhead() >= 0)
-        seekTo(seekBase(), true);
-    holdOpenForADrop(false);
+    // The drop goes with the seek, in one go (sendSeekAfterADrop()): a
+    // playing file whose read-ahead is dropped at the end mpv met ends
+    // unless a seek waits by then. The file is held open for it there, and
+    // nothing is dropped if it has ended (dropReadAhead()).
+    m_dropWithNextSeek = true;
+    seekTo(seekBase(), true);
 }
 
 MpvPlayer::SeekReadOn MpvPlayer::readOnForASeek(double target)
@@ -2263,15 +2293,29 @@ MpvPlayer::SeekReadOn MpvPlayer::readOnForASeek(double target)
         return {};
     // mpv's cache, once its reader has met the end of a file (eof), takes a
     // seek anywhere past what it holds as one in what it holds: it lands at
-    // that end, and the file ends there, called cut short. What it read
-    // ahead is let go with the seek (sendSeekAfterADrop()), so the seek is
-    // one in the file. This is the one place that decides it.
+    // that end, and the file ends there, called cut short. And a seek in
+    // what it holds has its reader go on from that end, where it stopped
+    // part way into what was being written then, with no seek of its own:
+    // a Matroska reader took the rest of that part for damage, and skipped
+    // on past it ("Corrupt file detected"), and FFmpeg's still had its end.
+    // What it read ahead is let go with the seek (sendSeekAfterADrop()), so
+    // the seek is one in the file, and the reader starts again where it
+    // lands. This is the one place that decides it.
     const QVariantMap state = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
     const QVariant end = state.value(QStringLiteral("cache-end"));
-    if (!state.value(QStringLiteral("eof")).toBool() || !end.isValid() || target <= end.toDouble())
+    if (!state.value(QStringLiteral("eof")).toBool() || !end.isValid())
+        return {};
+    // In what it holds, only once the file has been seen to grow (as it
+    // reads only a little ahead, limitReadAhead()): before, its reader
+    // goes on at the end it met, and meets that end again.
+    if (target <= end.toDouble() && !m_readAheadLimited)
         return {};
     SeekReadOn readOn;
     readOn.drop = true;
+    if (target <= end.toDouble()) {
+        qInfo("mpv: a seek to %.1f s in what mpv read of a file still being written: it reads on from there", target);
+        return readOn;
+    }
     // But FFmpeg's reader (MP4, AVI, MP3) keeps the end it met until it
     // seeks back, and a seek a little way past it (into its next 64 KB or
     // so) ends the file all the same: mpv reads on from where it plays
@@ -2656,6 +2700,7 @@ void MpvPlayer::resetSeeking()
     m_seekPending = false;
     m_seekAfterReadOn = -1;
     m_seekReadOnMade = false;
+    m_dropWithNextSeek = false;
     m_seekNotRunYet = false;
     m_endMayBeStale = false;
     m_lastSeekWasKeyframe = false;
@@ -3092,6 +3137,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileCutShort = false;
         m_soundCutStated = -1;
         m_cutShortStated = -1;
+        // mpv sets a limit of the last file's back as that file ends
+        // (limitReadAhead()). But one sent after load() and before mpv
+        // started this file (a look at the last file answered in between)
+        // reached this one: set back here too, after it in mpv's queue.
+        limitReadAhead(false);
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
