@@ -3994,6 +3994,11 @@ private slots:
             // picture (at 29.8 s) is gone and the one before is broken:
             // mpv warns, and plays to 29.6 s. Half of it plays to 15 s.
             QVERIFY(file.resize(half ? file.size() / 2 : file.size() - 256));
+            // Cut short long ago, not a download still being written: mpv
+            // ends it where it is cut short, on its own, busy window or
+            // not. (One written to lately is held at that end for a look
+            // at whether more comes: MpvPlayer::holdAtDownloadEdgeIfWritten().)
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
         }
         MpvPlayer *player = m_window->player();
         QStringList warnings;

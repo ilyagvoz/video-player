@@ -95,9 +95,9 @@ public:
     /// a seek to its end landed there (m_endBySeek).
     bool isAtEnd() const { return m_atEnd || m_endBySeek; }
     /// Playback has caught up with a file still being written (a download,
-    /// a copy) and waits at the end of what has come, for more: not at its
-    /// end (onDownloadEdge()).
-    bool isWaitingForDownload() const { return m_waitingAtEdge; }
+    /// a copy), seen to grow, and waits at the end of what has come, for
+    /// more: not at its end (onDownloadEdge()).
+    bool isWaitingForDownload() const { return m_saidWaiting; }
     /// Seconds, 0 if unknown. Where the file's own header is wrong, the
     /// length counted from its frames (VBR MP3 without a length header) or
     /// estimated from its bitrate (an AVI that claims years), see
@@ -488,6 +488,9 @@ private:
     /// end it (mpv's keep-open, not paused there): `hold`. Off as the file
     /// ends, and for the next one.
     void holdAtDownloadEdge(bool hold);
+    /// That hold, for a file found cut short, if it was written to within
+    /// downloadStallMs() (`writtenMsAgo`, as its count found it).
+    void holdAtDownloadEdgeIfWritten(qint64 writtenMsAgo);
     /// mpv's keep-open and keep-open-pause, as setHoldAtEnd() and
     /// holdAtDownloadEdge() want them.
     void applyKeepOpen();
@@ -496,6 +499,8 @@ private:
     /// plays on as more comes (readOnIfMpvHeldAnOldEnd()). One that has
     /// stopped growing, or is whole, ends there, as without the hold.
     void onDownloadEdge();
+    /// isWaitingForDownload(), and waitingForDownloadChanged() if it changes.
+    void sayWaitingForDownload(bool waiting);
     /// A look at the file (lookForCutGrowth()) found it `bytes` big (< 0:
     /// not there): whether it grows; waiting at that end, whether it still
     /// does; and mpv reads on if there is more to read
@@ -712,8 +717,9 @@ private:
     bool m_readAheadLimited = false;      // limitReadAhead(), for the file playing
     bool m_edgeHeld = false;              // holdAtDownloadEdge(), for the file playing
     bool m_waitingAtEdge = false;         // ... and playback waits there (onDownloadEdge())
+    bool m_saidWaiting = false;           // ... and says so (sayWaitingForDownload())
     qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
-    qint64 m_grownTo = 0;                 // the biggest a look found the file (noteGrowthLook())
+    qint64 m_grownTo = 0;                 // the biggest a look found the file (afterGrowthLook())
     QElapsedTimer m_grewClock;            // since a look found it bigger (invalid: none has)
     double m_cacheSeconds = 3600000;      // mpv's cache-secs, as for any file
     bool m_durationEstimated = false;

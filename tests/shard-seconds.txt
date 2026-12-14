@@ -63,6 +63,7 @@ tst_big_folder dropOnAPlayingVideoAddsAfterIt 0.20
 tst_big_folder leftOutMessageFitsTheFirstWindow 0.20
 tst_big_folder firstFilesAreSentAtOnce 0.17
 tst_big_folder aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay 0.06
+tst_player downloadThatFallsBehindWaitsAtItsEdge 19.00
 tst_player seekIntoWhatCameSinceMpvReadPlaysOn 18.54
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.47
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 11.35
