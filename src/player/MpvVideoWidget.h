@@ -54,6 +54,10 @@ struct mpv_render_context;
 /// VP_VIDEO_DIRECT=forward makes it do on any system. Windows hands the
 /// mouse of such a window to the one under it (qwindowscontext.cpp), and
 /// X11 lets it through, so they lay the controls over the picture.
+///
+/// On Windows the native window is a plain child window, never a layered
+/// one, which Qt 6.10 would make it (MpvVideoWidget.cpp says why that
+/// matters, before directWindowFormat()).
 class MpvVideoWidget : public QOpenGLWidget
 {
     Q_OBJECT
