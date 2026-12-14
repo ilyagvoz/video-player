@@ -360,7 +360,12 @@ bytes a second its header states for an MP3 or AVI), or the file is whole
 grown for 30 s ends there, told as cut short, or, the last of a list, is
 held there as at any end; one never seen to grow ends at the next look,
 within a second; one cut short long before it opened ends at once, as
-mpv ends it (tst_player `downloadThatFallsBehindWaitsAtItsEdge`). An
+mpv ends it (tst_player `downloadThatFallsBehindWaitsAtItsEdge`). The
+read on there is a seek to where playback waits, which mpv holds as an
+end; a song's or an AVI's length is where playback is by then, so it
+gets past the refusal of a seek to the end of a file mpv holds at its
+end (`MpvPlayer::startSeek()`; tst_player
+`soundDownloadWaitingAtItsEdgePlaysOnAsItComes`). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

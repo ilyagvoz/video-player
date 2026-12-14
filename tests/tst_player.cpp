@@ -978,8 +978,12 @@ private slots:
             c.player->setMpvProperty(QStringLiteral("speed"), 4.0);
             c.player->play();
         }
+        // The one that stops waits there 2 s, then mpv reads on from there
+        // (what came since it last read on, as far as a look can tell), and
+        // waits 5 s more at that end, as at any end of a file it saw grow:
+        // 15 s in all beside the other tests.
         for (Case &c : cases) {
-            QTRY_VERIFY_WITH_TIMEOUT(!c.ended->isEmpty(), kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!c.ended->isEmpty(), 3 * kTimeoutMs);
             QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
             // The whole one played to its end, the other stopped short of it.
             if (c.whole)
