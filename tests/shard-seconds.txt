@@ -31,6 +31,7 @@ tst_big_folder undoAfterClearAndOpeningAnotherFolderKeepsTheOrderMade 0.94
 tst_big_folder openBigFolder 0.93
 tst_big_folder dropBigFolder 0.87
 tst_big_folder closingWhileReadingDoesNotWait 0.77
+tst_big_folder theStallReportNamesWhatTheWindowWaitedIn 0.75
 tst_big_folder filesDroppedWhileReadingJoinAtOnce 0.75
 tst_big_folder filesOnASlowNetworkDriveJoinInTheOrderMade 0.75
 tst_big_folder aFolderNamedLikeANonMediaFileOnASlowNetworkDriveIsToldApartByTheReading 0.68
