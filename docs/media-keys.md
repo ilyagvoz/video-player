@@ -81,10 +81,16 @@ Two presses from the same way are two presses.
   of a real window (Wine has them only in part, so there the check is
   skipped with Wine's answer); on a Mac Now Playing; on Linux MPRIS on a
   session bus of its own (`tst_media_keys_dbus`), called the way the
-  desktop calls it.
+  desktop calls it: each change in the news the panel hears
+  (`PropertiesChanged`), a seek as `Seeked`, and no look for a session
+  bus when none is named (`noSessionBusLeavesDBusAlone`, first in that run).
 - `tests/tst_window.cpp` (`systemMediaKeys*`,
   `aMediaKeyThatAlsoComesFromTheSystemCountsOnce`): the real window acting
-  on the system's presses, the window's size unchanged.
+  on the system's presses, the window's size unchanged, and the panel told
+  of a change of the list with no key pressed (a file added after the last).
+- Every other test program that makes the player's window uses a stand-in
+  that does nothing (`tests/NoSystemMediaKeys.cpp`), so a test run never
+  takes the media keys or the panel of the computer it runs on.
 
 What only a person at the computer can see: the real keys and headphones
 with another app in front, and the panel itself (the app's name and icon

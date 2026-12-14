@@ -158,7 +158,8 @@ if(NOT WIN32 AND NOT APPLE AND TARGET Qt6::DBus)
     find_program(VP_DBUS_RUN_SESSION dbus-run-session)
     if(VP_DBUS_RUN_SESSION)
         add_test(NAME tst_media_keys_dbus
-                 COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_media_keys> theSystemsControlsShowWhatPlays)
+                 COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_media_keys>
+                         noSessionBusLeavesDBusAlone theSystemsControlsShowWhatPlays)
         set_tests_properties(tst_media_keys_dbus PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000;VP_DBUS_TEST=1"
             TIMEOUT 120)
@@ -1132,3 +1133,16 @@ if(VP_CRASH_REPORT)
         set_property(TEST ${test} APPEND PROPERTY FAIL_REGULAR_EXPRESSION "=== Crash report: signal")
     endforeach()
 endif()
+
+# Each test program that makes the player's window, but tst_media_keys (the
+# system's own controls, on purpose): the system's media controls are a
+# stand-in from the start (NoSystemMediaKeys.cpp), so a test window that
+# plays never takes the media keys or the system's media panel of the
+# computer the tests run on. tst_window sets a stand-in of its own on top.
+foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
+             tst_access tst_mixed_folder tst_hdr_colour tst_vanished_files tst_closing
+             tst_cloud_files tst_open_size tst_no_opengl)
+    if(TARGET ${name})
+        target_sources(${name} PRIVATE NoSystemMediaKeys.cpp)
+    endif()
+endforeach()
