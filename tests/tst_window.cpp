@@ -1200,11 +1200,16 @@ private slots:
         // counted (an event filter), from the moment the list is opened to
         // the end of its last file: a flash with a small file lasts about
         // 10 ms, which a look every 10 ms caught only half the time, and the
-        // count holds however late the test itself gets to look.
+        // count holds however late the test itself gets to look. Any card
+        // counts, and the story says what it said: under load it caught
+        // the card of a file of sound alone over the first film, whose
+        // picture came late (aLatePictureShowsNoSoundCard).
         QFETCH(int, lateMs);
         MpvPlayer *player = m_window->player();
         auto *hint = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
-        QVERIFY(hint);
+        auto *title = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        auto *words = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        QVERIFY(hint && title && words);
         setSpeed(player, 4);
         const QStringList files({data("clip_160x90.mp4"), data("rotated_90.mp4"), data("clip_160x90.mp4")});
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
@@ -1224,9 +1229,14 @@ private slots:
             }
         } counter;
         counter.seen = [&](QEvent::Type type) {
-            if (type == QEvent::Show)
+            if (type == QEvent::Show) {
                 ++shows;
-            story << QStringLiteral("%1 at %2 ms").arg(type == QEvent::Show ? "shown" : "hidden").arg(clock.elapsed());
+                story << QStringLiteral("shown (\"%1\", \"%2\") at %3 ms")
+                             .arg(title->text(), words->text().replace(QLatin1Char('\n'), QLatin1Char(' ')))
+                             .arg(clock.elapsed());
+                return;
+            }
+            story << QStringLiteral("hidden at %1 ms").arg(clock.elapsed());
         };
         QObject context;
         connect(player, &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
@@ -1244,6 +1254,75 @@ private slots:
         const QByteArray what = story.join(QStringLiteral(", ")).toUtf8();
         QVERIFY2(shows == 0, what.constData());
         QVERIFY2(!hint->isVisible(), what.constData());
+    }
+
+    void aLatePictureShowsNoSoundCard_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("film");
+        QTest::newRow("a film") << data("clip_30s.mp4") << true;
+        QTest::newRow("sound alone") << data("tone.opus") << false;
+    }
+
+    void aLatePictureShowsNoSoundCard()
+    {
+        // A film's first picture can come well after the film has loaded:
+        // 0.7 s on a busy computer (CI), longer from a slow drive. Until it
+        // comes the window is black, as while any file starts. Before, it
+        // waited 0.6 s for the picture, then put up the card of a file of
+        // sound alone ("clip.mp4", "Audio") over the film until the picture
+        // came (caught under load by noWelcomeScreenBetweenFiles). Here the
+        // file's start is held back past that wait, however late its timer
+        // fires: mpv's reports of the picture's size are off, and its word
+        // that the first picture (or sound) is out waits. Once that word
+        // comes, a film shows its picture, never the card, and sound alone
+        // its card.
+        QFETCH(QString, file);
+        QFETCH(bool, film);
+        if (film && !m_hasVideo)
+            VP_SKIP("No OpenGL video here: a film plays as sound alone, with its card");
+        MpvPlayer *player = m_window->player();
+        auto *card = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *words = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        auto *pictureWait = m_window->findChild<QTimer *>(QStringLiteral("PictureWait"));
+        QVERIFY(card && words && pictureWait);
+        QVERIFY(mpv_unobserve_property(player->handle(), MpvPlayer::kVideoSizeReportId) > 0);
+        player->holdPlaybackRestartsForTests(true);
+        const auto unhold = qScopeGuard([&] { player->holdPlaybackRestartsForTests(false); });
+        int shows = 0;
+        struct ShowCounter : QObject {
+            int *shows = nullptr;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Show)
+                    ++*shows;
+                return false;
+            }
+        } counter;
+        counter.shows = &shows;
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({file});
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && !card->isVisible(), 10000);
+        card->installEventFilter(&counter);
+        const auto removeFilter = qScopeGuard([&] { card->removeEventFilter(&counter); });
+        // The window's wait for the picture, started as the file loaded,
+        // has run out: nothing came meanwhile.
+        QVERIFY(pictureWait->isActive());
+        QTRY_VERIFY_WITH_TIMEOUT(!pictureWait->isActive(), 5000);
+        QVERIFY(!player->isVideoSizeSettled());
+        QVERIFY2(shows == 0 && !card->isVisible(), qPrintable(words->text()));
+
+        player->holdPlaybackRestartsForTests(false);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 5000);
+        if (film) {
+            QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 5000);
+            QTest::qWait(100);
+            QVERIFY2(shows == 0 && !card->isVisible(), qPrintable(words->text()));
+        } else {
+            QVERIFY(!player->videoSize().isValid());
+            QTRY_VERIFY2_WITH_TIMEOUT(card->isVisible() && words->text() == QStringLiteral("Audio"),
+                                      qPrintable(words->text()), 5000);
+        }
     }
 
     void clearWhileStartingThenDropPlays()

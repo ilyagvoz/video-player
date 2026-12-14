@@ -278,6 +278,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     // A video file reports its picture a moment after it starts; wait that
     // long before showing the "audio only" screen, so it doesn't flash.
+    // (And, however long it takes, until mpv has said whether the file has
+    // a picture: updatePictureState().)
+    m_pictureTimer->setObjectName(QStringLiteral("PictureWait"));
     m_pictureTimer->setSingleShot(true);
     m_pictureTimer->setInterval(600);
     connect(m_pictureTimer, &QTimer::timeout, this, &MainWindow::updatePictureState);
@@ -439,6 +442,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::mutedChanged, m_controls, &ControlBar::setMuted);
     connect(m_player, &MpvPlayer::mutedChanged, m_actMute, &QAction::setChecked);
     connect(m_player, &MpvPlayer::videoSizeChanged, this, &MainWindow::updatePictureState);
+    // A file found to have no picture, often with no change of size (sound
+    // after sound): its card shows then (updatePictureState()).
+    connect(m_player, &MpvPlayer::videoSizeSettled, this, &MainWindow::updatePictureState);
     connect(m_player, &MpvPlayer::audioDeviceFailed, this, [this] {
         m_controls->showMessage(tr("No sound: the audio device could not be opened"));
     });
@@ -2782,7 +2788,13 @@ void MainWindow::updatePictureState()
         // (A file that has just been downloaded: so does that card.)
         if (!m_player->isIdle())
             m_empty->hide();
-    } else if (picture || m_pictureTimer->isActive()) {
+    } else if (picture || m_pictureTimer->isActive() || !m_player->isVideoSizeSettled()) {
+        // A picture, or one still to come: until mpv has shown the file's
+        // first picture, or found it has none (isVideoSizeSettled()), black,
+        // as while any file starts. The 0.6 s wait alone was too short on a
+        // busy computer: a film's first picture came 0.7 s after it loaded,
+        // and the card of a file of sound alone, "Audio", flashed up over
+        // the film until it did.
         m_empty->hide();
     } else {
         // Audio only (or no picture possible): show what plays.
