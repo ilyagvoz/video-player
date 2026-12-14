@@ -182,7 +182,9 @@ def play(app, clip_path, extra_opts, seconds):
     cmd.append(clip_path)
     # VP_SETTINGS_DIR: settings of its own, fresh for each run (no decoder
     # failure remembered from the run before), never the person's own.
-    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1",
+    # VP_NO_SYSTEM_MEDIA_KEYS: the system's media keys and panel stay with
+    # the person's own player (src/main.cpp).
+    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1", VP_NO_SYSTEM_MEDIA_KEYS="1",
                VP_SETTINGS_DIR=os.path.join(tmpdir, "settings"))
     log_path = os.path.join(tmpdir, "app.log")
     r = {"decoder": None, "played": 0.0, "dropped": None, "decoder_dropped": None,

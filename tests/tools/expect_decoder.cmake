@@ -20,6 +20,9 @@ set(ENV{VP_SETTINGS_DIR} "${SETTINGS}")
 
 # Qt on Windows and macOS can send the app's messages elsewhere than stderr.
 set(ENV{QT_FORCE_STDERR_LOGGING} 1)
+# The system's media keys and panel stay with the person's own player
+# (src/main.cpp).
+set(ENV{VP_NO_SYSTEM_MEDIA_KEYS} 1)
 
 set(cmd ${APP} --exit-on-end --mpv-option ao=null "${CLIP}")
 if(LAUNCHER)

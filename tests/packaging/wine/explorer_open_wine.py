@@ -118,7 +118,8 @@ def main():
         key = "vp-explorer-check-" + uuid.uuid4().hex
         token = uuid.uuid4().hex
         env.update(VP_STARTUP_LOG=work_w + "\\timing.log", VP_INSTANCE_KEY=key,
-                   VP_SETTINGS_DIR=work_w + "\\settings", VP_EXPLORER_PROBE=token)
+                   VP_SETTINGS_DIR=work_w + "\\settings", VP_EXPLORER_PROBE=token,
+                   VP_NO_SYSTEM_MEDIA_KEYS="1")
         env.pop("VP_PLAIN_OPEN", None)
 
         files = [work_w + "\\Selected files\\" + n for n in reversed(eot.NAMES)]

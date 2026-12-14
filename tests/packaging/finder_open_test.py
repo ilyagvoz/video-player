@@ -269,6 +269,8 @@ def main():
         expect("plays: two starts, both new copies that open waits for, with the settings folder and output files",
                len(opens) == 2 and all(" -n -W -a " in l and "--env VP_SETTINGS_DIR=" in l and "--stdout " in l
                                         and "--stderr " in l for l in opens), calls)
+        expect("plays: the copy that plays leaves the Mac's media keys alone (VP_NO_SYSTEM_MEDIA_KEYS)",
+               len(opens) == 2 and "--env VP_NO_SYSTEM_MEDIA_KEYS=1 " in opens[1], calls)
         expect("plays: the file is open's argument, before --args, never after it",
                len(opens) == 2 and "Finder sample clip_160x90.mp4 --args --exit-on-end --mpv-option ao=null" in opens[1]
                and "Finder sample" not in opens[1].split(" --args ", 1)[1], calls)

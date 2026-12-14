@@ -33,7 +33,8 @@
   five, played in name order, passes. The copies get this run's own
   settings folder (VP_SETTINGS_DIR) and their own single-instance key
   (VP_INSTANCE_KEY), so your player's settings and an open player are
-  never touched; a first probe (a small .cmd file opened the same way)
+  never touched, and they leave Windows' media keys and media pop-up to
+  the app you listen with (VP_NO_SYSTEM_MEDIA_KEYS); a first probe (a small .cmd file opened the same way)
   shows that the shell passes them on. If it doesn't, nothing is opened,
   and the result is NOT TESTED. Only the check's own copies are counted
   and closed at the end (asked first, then ended after 10 s): those the
@@ -927,7 +928,7 @@ function Same-Path($a, $b) {
 $ownWork = $false
 $watch = $null
 $started = @()
-$envNames = 'VP_STARTUP_LOG', 'VP_INSTANCE_KEY', 'VP_SETTINGS_DIR', 'VP_PLAIN_OPEN', 'VP_EXPLORER_PROBE'
+$envNames = 'VP_STARTUP_LOG', 'VP_INSTANCE_KEY', 'VP_SETTINGS_DIR', 'VP_PLAIN_OPEN', 'VP_EXPLORER_PROBE', 'VP_NO_SYSTEM_MEDIA_KEYS'
 $envBefore = @{}
 foreach ($e in $envNames) { $envBefore[$e] = [Environment]::GetEnvironmentVariable($e) }
 $exitCode = 3
@@ -992,6 +993,8 @@ try {
     $env:VP_STARTUP_LOG = $trace
     $env:VP_INSTANCE_KEY = 'vp-explorer-check-' + [guid]::NewGuid()
     $env:VP_SETTINGS_DIR = $settings
+    # Windows' media keys and media pop-up stay with the app you listen with.
+    $env:VP_NO_SYSTEM_MEDIA_KEYS = '1'
     Remove-Item env:VP_PLAIN_OPEN -ErrorAction SilentlyContinue
 
     # The probe: a .cmd file opened the same way writes what it was given.
