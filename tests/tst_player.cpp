@@ -4912,6 +4912,7 @@ private slots:
             QElapsedTimer waited;  // since it last began to wait
             bool waiting = false;
             qint64 waitedMs = -1;  // how long it first waited, once it played on or ended
+            qint64 longestWaitMs = 0;   // the longest it waited at an edge, once it played on or ended
             int pieces = 0;        // the pieces written while it waits
             int piecesAtEdge = 0;  // ... at the edge it waits at now
             qint64 endedMsAfterLastWrite = -1;
@@ -5023,6 +5024,8 @@ private slots:
                 }
                 if (c.waitedMs < 0 && c.waited.isValid())
                     c.waitedMs = c.waited.elapsed();
+                if (c.waited.isValid())
+                    c.longestWaitMs = std::max(c.longestWaitMs, c.waited.elapsed());
                 // Said until playback moves on from there, or it leaves
                 // that end (it ends, or another file starts).
                 if (c.wordWent.isEmpty() && std::abs(c.player->position() - c.edges.last()) < 0.2
@@ -5197,8 +5200,8 @@ private slots:
         }
         watch.stop();
         for (Case &c : cases) {
-            qInfo("%s: waited at %s, first for %lld ms; played to %.2f (%.2f before it was whole); ended %lld ms "
-                  "after the last write",
+            qInfo("%s: waited at %s, first for %lld ms, at most %lld ms; played to %.2f (%.2f before it was whole); "
+                  "ended %lld ms after the last write",
                   qPrintable(c.path),
                   qPrintable([&] {
                       QStringList at;
@@ -5206,7 +5209,7 @@ private slots:
                           at << QString::number(edge, 'f', 2);
                       return at.join(QLatin1String(", "));
                   }()),
-                  c.waitedMs, c.furthest, c.furthestBeforeWhole, c.endedMsAfterLastWrite);
+                  c.waitedMs, c.longestWaitMs, c.furthest, c.furthestBeforeWhole, c.endedMsAfterLastWrite);
             QVERIFY2(c.pausedHold.isEmpty(), qPrintable(c.pausedHold));
             QVERIFY2(c.wordWent.isEmpty(), qPrintable(c.wordWent));
             QVERIFY2(!c.heldAsItEnded, qPrintable(c.path));
@@ -5275,12 +5278,17 @@ private slots:
             // Played on from its edge, a step at a time long before it was
             // whole, and to its real end once it was, not cut short.
             QVERIFY(c.whole);
-            if (c.steps)
+            if (c.steps) {
                 QVERIFY2(c.furthestBeforeWhole > c.stated * 0.6 - 0.5,
                          qPrintable(QStringLiteral("%1 played to %2 before it was whole")
                                         .arg(c.path)
                                         .arg(c.furthestBeforeWhole)));
-            else
+                // Not on at the first piece: it waited until 4 s more had
+                // come, a second piece, 2 s on (1.1 s at most when it read
+                // on at each piece, 2.2-3.1 s here).
+                QVERIFY2(c.longestWaitMs > 1800,
+                         qPrintable(QStringLiteral("%1 waited %2 ms at most").arg(c.path).arg(c.longestWaitMs)));
+            } else
                 QVERIFY2(c.waitedMs > 5000, qPrintable(QStringLiteral("%1 waited %2 ms").arg(c.path).arg(c.waitedMs)));
             QVERIFY2(c.furthest > c.stated - 0.5,
                      qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
