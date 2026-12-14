@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QList>
 
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
@@ -27,9 +28,12 @@
 #  include <io.h>
 #endif
 
+#include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <iterator>
 #include <mutex>
+#include <optional>
 
 namespace localstreams {
 
@@ -51,7 +55,7 @@ bool mayGoThroughAStream(const QString &path)
     return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
-           || isRawDiracFileName(path);
+           || isRawDiracFileName(path) || isOggSoundFileName(path);
 }
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -110,6 +114,13 @@ Route routeFor(const QString &path)
         route.mkvStartAtZero = mkvstart::startsLateFile(path);
     if (isRawDiracFileName(path))
         route.ignoreTimes = isRawDirac(path, &route.frameRate);
+    if (isOggSoundFileName(path) && isChainedOgg(path)) {
+        // Read straight through, never seeked in by FFmpeg (whose seek in
+        // a chained file loses every stream after the first), and held
+        // whole by mpv, which seeks among what it has read.
+        route.url = realaudio1::linearStreamUrl(path);
+        route.readWhole = true;
+    }
     return route;
 }
 
@@ -245,6 +256,82 @@ double rawDiracFrameRate(const QByteArray &head)
 bool isIamfFileName(const QString &path)
 {
     return QFileInfo(path).suffix().compare(QLatin1String("iamf"), Qt::CaseInsensitive) == 0;
+}
+
+bool isOggSoundFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("ogg") || suffix == QLatin1String("oga") || suffix == QLatin1String("opus")
+           || suffix == QLatin1String("spx");
+}
+
+namespace {
+
+// An Ogg page's header (RFC 3533 6): "OggS", version 0, its flags (0x02:
+// the first page of a stream), granule position, the stream's serial
+// number at byte 14, page number, CRC, then the number of segments at
+// byte 26 and their sizes. `bytes` holds it from `at`; the page's whole
+// length, or 0 if `bytes` holds no page header there.
+int oggPageLength(const QByteArray &bytes, qsizetype at)
+{
+    if (at < 0 || at + 27 > bytes.size() || std::memcmp(bytes.constData() + at, "OggS", 4) != 0
+        || bytes[at + 4] != 0)
+        return 0;
+    const int segments = quint8(bytes[at + 26]);
+    if (at + 27 + segments > bytes.size())
+        return 0;
+    int length = 27 + segments;
+    for (int i = 0; i < segments; ++i)
+        length += quint8(bytes[at + 27 + i]);
+    return length;
+}
+
+quint32 oggSerial(const QByteArray &bytes, qsizetype at)
+{
+    quint32 v = 0;
+    for (int i = 3; i >= 0; --i)
+        v = v << 8 | quint8(bytes[at + 14 + i]);
+    return v;
+}
+
+} // namespace
+
+bool isChainedOgg(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // The streams the file starts with: its first pages, each the first of
+    // a stream (a song's sound; a film's picture and sound), before any
+    // page of their data.
+    const QByteArray head = file.read(64 * 1024);
+    QList<quint32> first;
+    for (qsizetype at = 0; first.size() < 64;) {
+        const int length = oggPageLength(head, at);
+        if (length == 0 || !(quint8(head[at + 5]) & 0x02))
+            break;
+        first.append(oggSerial(head, at));
+        at += length;
+    }
+    if (first.isEmpty())
+        return false;   // not Ogg
+    // The stream the file ends with: its last page, found in its last
+    // 64 KB (a page is at most 65,307 bytes), the last place a page header
+    // starts whose page ends within the file.
+    const qint64 size = file.size();
+    const qint64 tailStart = std::max<qint64>(0, size - 66 * 1024);
+    if (!file.seek(tailStart))
+        return false;
+    const QByteArray tail = file.read(size - tailStart);
+    std::optional<quint32> last;
+    for (qsizetype at = tail.indexOf("OggS"); at >= 0; at = tail.indexOf("OggS", at + 1)) {
+        const int length = oggPageLength(tail, at);
+        if (length > 0 && at + length <= tail.size())
+            last = oggSerial(tail, at);
+    }
+    // Another stream at the end than any it started with: streams one after
+    // another (an internet radio recording, each song a stream of its own).
+    return last && !first.contains(*last);
 }
 
 bool isMotionJpegFileName(const QString &path)

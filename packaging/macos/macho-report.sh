@@ -23,7 +23,7 @@ files=()
 for t in "${TARGETS[@]}"; do
     if [[ -d "$t" ]]; then
         while IFS= read -r -d '' f; do
-            if file -b "$f" | grep -q 'Mach-O'; then files+=("$f"); fi
+            if [[ $(file -b "$f") == *Mach-O* ]]; then files+=("$f"); fi
         done < <(find "$t" -type f -print0)
     else
         files+=("$t")

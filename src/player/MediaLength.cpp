@@ -398,7 +398,7 @@ Mp4Index mp4Index(const QString &path)
     return boxes.whole && boxes.media ? Mp4Index::Missing : Mp4Index::NotMp4;
 }
 
-std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn)
+std::optional<AviCount> countAvi(const QString &path, const std::function<bool()> &goOn)
 {
     // 16 KB at a time: a chunk's header is all that is read of it, and a
     // video chunk is often bigger than that. (From the disk cache: 4 ms
@@ -427,6 +427,14 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
     quint32 scale = 0, rate = 0;
     quint32 microSecPerFrame = 0;
     qint64 frames = 0;
+    // What the header states: the video stream's frames (its `strh`
+    // length, all of them in an OpenDML file of many parts, where the
+    // main header's count is of the first part alone), and where the last
+    // RIFF part (`RIFF AVI ` or `RIFF AVIX`) says it ends.
+    quint32 statedFrames = 0;
+    qint64 riffEnd = -1;
+    if (const quint32 first = u32(head + 4); first != 0 && first != 0xFFFFFFFF)
+        riffEnd = 8 + qint64(first);
     qint64 pos = 12;
     uchar c[12] = {};   // the chunk's header (at()'s answer lasts until its next call)
     while (const uchar *header = at(pos, 12 <= size - pos ? 12 : 8)) {
@@ -440,6 +448,10 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
         if (is(c, "RIFF") || is(c, "LIST")) {
             if (size - pos >= 12 && is(c + 8, "strl"))
                 ++stream;
+            // 0 and 0xFFFFFFFF: a size never filled in (written to a pipe,
+            // a capture that stopped), which states nothing.
+            if (is(c, "RIFF") && chunkBytes != 0 && chunkBytes != 0xFFFFFFFF)
+                riffEnd = pos + 8 + qint64(chunkBytes);
             pos += 12;
             continue;
         }
@@ -451,11 +463,12 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
             if (const uchar *h = at(pos + 8, 4))
                 microSecPerFrame = u32(h);
         } else if (is(c, "strh")) {
-            const uchar *h = at(pos + 8, 28);
+            const uchar *h = at(pos + 8, 36);
             if (h && video < 0 && is(h, "vids") && u32(h + 20) > 0 && u32(h + 24) > 0) {
                 video = stream;
                 scale = u32(h + 20);
                 rate = u32(h + 24);
+                statedFrames = u32(h + 32);
             }
         } else if (video >= 0 && video < 100 && c[0] == '0' + video / 10 && c[1] == '0' + video % 10
                    && c[2] == 'd' && (c[3] == 'c' || c[3] == 'b')) {
@@ -467,10 +480,25 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
         return std::nullopt;   // cut shorter meanwhile: no count of anything
     if (frames < 1)
         return std::nullopt;
+    AviCount count;
     if (scale > 0 && rate > 0)
-        return double(frames) * scale / rate;
-    if (microSecPerFrame > 0)
-        return double(frames) * microSecPerFrame / 1e6;
+        count.seconds = double(frames) * scale / rate;
+    else if (microSecPerFrame > 0)
+        count.seconds = double(frames) * microSecPerFrame / 1e6;
+    else
+        return std::nullopt;
+    // Cut short: the file ends before its last RIFF part says it does,
+    // and the header states more frames than it holds. A header never
+    // filled in claims 2^30 frames, or a size of none: that is no cut.
+    if (riffEnd > size && statedFrames > frames && statedFrames < (quint32(1) << 30) && scale > 0 && rate > 0)
+        count.claimedSeconds = double(statedFrames) * scale / rate;
+    return count;
+}
+
+std::optional<double> scanAvi(const QString &path, const std::function<bool()> &goOn)
+{
+    if (const std::optional<AviCount> count = countAvi(path, goOn))
+        return count->seconds;
     return std::nullopt;
 }
 
@@ -580,11 +608,26 @@ std::optional<qint64> blockTicks(FileBytes &bytes, qint64 at, quint64 clusterTic
     return qint64(clusterTicks) + qint16(quint16((t[0] << 8) | t[1]));
 }
 
+// The elements that cutMatroska() looks at, over all the clusters it
+// tries: a real file's last two clusters hold a few thousand blocks, and an
+// ID found inside a frame is no cluster at its first element. A file made
+// of clusters' IDs and times hidden in padding, each looked at from there
+// through the rest of the file, would take hours; it gives up instead
+// (left to mpv), and asks to go on every kWalkAsk elements.
+constexpr int kWalkBudget = 1 << 18;
+constexpr int kWalkAsk = 4096;
+
+struct Walk {
+    const std::function<bool()> &goOn;
+    int elements = 0;
+    bool stop = false;   // over budget, or told to stop
+};
+
 // The time of the latest whole block in the cluster at `at` (in ticks):
 // the blocks that end within the file (`size`), up to the first that
 // doesn't. Nothing if there is no cluster there (a search can find its ID
-// inside a frame), or no whole block in it.
-std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size)
+// inside a frame), or no whole block in it, or the walk has to stop.
+std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size, Walk &walk)
 {
     const auto cluster = ebmlAt(bytes, at);
     if (!cluster || cluster->id != kCluster)
@@ -598,6 +641,11 @@ std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size)
     std::optional<qint64> last;
     int elements = 0;
     while (p < clusterEnd && ++elements < 1 << 20) {
+        if (++walk.elements > kWalkBudget
+            || (walk.elements % kWalkAsk == 0 && walk.goOn && !walk.goOn())) {
+            walk.stop = true;
+            return std::nullopt;
+        }
         const auto e = ebmlAt(bytes, p);
         if (!e)
             break;
@@ -639,7 +687,63 @@ std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size)
     return last;
 }
 
-std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn)
+// The latest whole block's time in the clusters from `at` on (a cluster
+// whole when an earlier look at the same file found it), going forward
+// cluster by cluster by their sizes: a header read for each, where a
+// search back from the end reads megabytes (a growing download is looked
+// at again each second). The last two clusters with a whole block count,
+// as there. `at` becomes the earlier of those two, for the next look.
+// Nothing if the way isn't plain (no cluster at `at`, one of unknown size,
+// damage): then the search back is made.
+struct Hop {
+    std::optional<qint64> ticks;
+    bool stopped = false;   // the walk was told to stop, or gave up
+};
+
+std::optional<Hop> hopForward(FileBytes &bytes, qint64 &at, qint64 size, Walk &walk)
+{
+    std::vector<qint64> clusters;
+    qint64 pos = at;
+    for (;;) {
+        if (int(clusters.size()) >= kWalkAsk)
+            return std::nullopt;   // a long way since the last look: searched back instead
+        if (pos >= size)
+            break;
+        const auto e = ebmlAt(bytes, pos);
+        if (!e) {
+            if (pos + 16 <= size)
+                return std::nullopt;   // damage, not the cut
+            break;                     // the next header is cut
+        }
+        if (e->id != kCluster)
+            break;   // the clusters are over (Cues, Tags after them)
+        if (e->size == kEbmlUnknown)
+            return std::nullopt;
+        clusters.push_back(pos);
+        const std::optional<qint64> end = e->end(size);
+        if (!end)
+            break;   // the cluster the file stops in
+        pos = *end;
+    }
+    if (clusters.empty() || clusters.front() != at)
+        return std::nullopt;
+    Hop hop;
+    int found = 0;
+    for (auto c = clusters.rbegin(); c != clusters.rend() && found < 2; ++c) {
+        if (const auto ticks = lastWholeBlock(bytes, *c, size, walk)) {
+            hop.ticks = std::max(hop.ticks.value_or(*ticks), *ticks);
+            at = *c;
+            ++found;
+        }
+        if (walk.stop) {
+            hop.stopped = true;
+            return hop;
+        }
+    }
+    return hop;
+}
+
+std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn, qint64 *clusterHint)
 {
     const qint64 size = bytes.size();
     const auto head = ebmlAt(bytes, 0);
@@ -692,6 +796,20 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
     }
     if (firstCluster < 0)
         return std::nullopt;
+    const auto seconds = [&](qint64 ticks) { return std::max(0.0, double(ticks) * double(scale) / 1e9); };
+    Walk walk{goOn};
+    if (clusterHint && *clusterHint >= firstCluster) {
+        qint64 at = *clusterHint;
+        if (const std::optional<Hop> hop = hopForward(bytes, at, size, walk)) {
+            if (hop->stopped || bytes.cutNow())
+                return std::nullopt;
+            if (hop->ticks) {
+                *clusterHint = at;
+                return seconds(*hop->ticks);
+            }
+        }
+        walk.elements = 0;   // the search back has its own budget
+    }
 
     // The last two clusters with a whole block in them: their IDs,
     // searched for back from the end, a part at a time. The cut is in the
@@ -704,6 +822,7 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
     const qint64 stop = std::max(firstCluster, size - kCutSearchBack);
     std::vector<uchar> part;
     std::optional<qint64> latest;
+    qint64 earliest = -1;   // the earlier of the two
     int clusters = 0;
     for (qint64 end = size; end - stop >= 4 && clusters < 2;) {
         if (goOn && !goOn())
@@ -717,11 +836,12 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
             if (part[size_t(i)] != 0x1F || part[size_t(i) + 1] != 0x43 || part[size_t(i) + 2] != 0xB6
                 || part[size_t(i) + 3] != 0x75)
                 continue;
-            if (const auto ticks = lastWholeBlock(bytes, from + i, size)) {
+            if (const auto ticks = lastWholeBlock(bytes, from + i, size, walk)) {
                 latest = std::max(latest.value_or(*ticks), *ticks);
+                earliest = from + i;
                 ++clusters;
             }
-            if (bytes.cut())
+            if (walk.stop || bytes.cut())
                 return std::nullopt;
         }
         if (from == stop)
@@ -730,7 +850,9 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
     }
     if (!latest || bytes.cutNow())
         return std::nullopt;
-    return std::max(0.0, double(*latest) * double(scale) / 1e9);
+    if (clusterHint)
+        *clusterHint = earliest;
+    return seconds(*latest);
 }
 
 // ---- MP4 / MOV ----
@@ -1066,7 +1188,7 @@ std::optional<double> cutMp4(FileBytes &bytes, const std::function<bool()> &goOn
 
 } // namespace
 
-std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn, qint64 *clusterHint)
 {
     // Only the bytes looked at are read (a header is a few bytes), not a
     // window of 64 KB after each: every MP4 and Matroska file gets this
@@ -1081,8 +1203,39 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
     if (!head)
         return std::nullopt;
     if (be32(head) == kEbmlHeader)
-        return cutMatroska(bytes, goOn);
+        return cutMatroska(bytes, goOn, clusterHint);
     return cutMp4(bytes, goOn);
+}
+
+std::optional<bool> statesMoreThanIsThere(const QString &path)
+{
+    FileBytes bytes(path, 16);
+    if (!bytes.open() || bytes.size() < 16)
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    const uchar *head = bytes.at(0, 4);
+    if (!head)
+        return std::nullopt;
+    if (be32(head) == kEbmlHeader) {
+        const auto ebml = ebmlAt(bytes, 0);
+        if (!ebml || !ebml->end(size))
+            return std::nullopt;
+        auto segment = ebmlAt(bytes, *ebml->end(size));
+        while (segment && segment->id == kVoid && segment->end(size))
+            segment = ebmlAt(bytes, *segment->end(size));
+        if (!segment || segment->id != kSegment || bytes.cut())
+            return std::nullopt;
+        return segment->size != kEbmlUnknown && !segment->end(size);
+    }
+    for (qint64 pos = 0; pos + 8 <= size;) {
+        const auto b = boxAt(bytes, pos, size);
+        if (!b || bytes.cut())
+            return std::nullopt;
+        if (b->end > size)
+            return true;
+        pos = b->end;
+    }
+    return false;
 }
 
 namespace {

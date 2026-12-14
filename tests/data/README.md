@@ -43,6 +43,11 @@ done
 # first): tst_player, a cut-short MP4's length by its longest track, and
 # one with such edits left to mpv
 python3 make_mp4_apart.py clip_30s_sound.mp4 clip_30s_sound_apart.mp4
+
+# The same Matroska file with its index (Cues) before its frames, nothing
+# of its own after them: cut short, mpv says nothing of the cut (tst_player,
+# its early end is still told)
+ffmpeg -i clip_30s_sound.mkv -c copy -cues_to_front 1 clip_30s_sound_cues_first.mkv
 ffmpeg -i clip_30s_sound.mp4 -itsoffset 5 -i clip_30s_sound.mp4 \
        -map 1:v -map 0:a -c copy -movflags +faststart clip_30s_sound_late.mp4
 
@@ -65,6 +70,19 @@ ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=22050" -t 
 
 ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" \
        -c:a libopus -b:a 16k -ac 1 tone.opus
+
+# 4 s AVI as FFmpeg writes it to a file: its header filled in, with an
+# index (tst_player cuts a copy in half: a download that stopped)
+ffmpeg -f lavfi -i "testsrc2=s=160x90:r=10" -f lavfi -i "sine=f=440:r=22050" -t 4 \
+       -c:v mpeg4 -q:v 10 -g 20 -c:a libmp3lame -b:a 32k -ac 1 clip_4s.avi
+
+# Chained Ogg: two Opus streams, one after the other (an internet radio
+# recording, each song a stream of its own)
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5" \
+       -c:a libopus -b:a 16k -ac 1 -metadata title=First -f ogg a.opus
+ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=1.5" \
+       -c:a libopus -b:a 16k -ac 1 -metadata title=Second -f ogg b.opus
+cat a.opus b.opus > chained.opus
 
 # 30 s film whose sound is a rising tone: 300 Hz at 0:00, 40 Hz higher each
 # second, so the pitch heard on an output says where in the film it is
@@ -244,6 +262,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_160x90.mp4 | H.264 160x90 + AAC mono, 2 s, a keyframe every 0.2 s |
 | clip_30s.mp4 | H.264 160x90, no audio, 30 s, a keyframe every 1 s |
 | clip_30s_sound.mkv, clip_30s_sound.mp4 | H.264 160x90 10 fps + AAC mono, 30 s, a keyframe every 2 s (about 135 KB each) |
+| clip_30s_sound_cues_first.mkv | clip_30s_sound.mkv with its index (Cues) first: cut, mpv's reader says nothing of the cut |
 | clip_30s_sound_apart.mp4 | clip_30s_sound.mp4 with its video stored whole before its sound (`make_mp4_apart.py`) |
 | clip_30s_sound_late.mp4 | clip_30s_sound.mp4 with its video 5 s late, after an empty edit: 35 s |
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
@@ -252,6 +271,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
+| clip_4s.avi | AVI with its header filled in and an index: MPEG-4 160x90 + MP3 mono, 4 s (about 74 KB) |
+| chained.opus | chained Ogg: two Opus mono streams of 1.5 s, one after the other (3 s, about 7 KB) |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |
 | h264_640x360.mp4 | H.264 High 640x360, no audio, 1 s (about 17 KB) |

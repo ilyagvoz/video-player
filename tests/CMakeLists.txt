@@ -440,9 +440,10 @@ if(VP_APP_QUIT_TEST)
         # and no four tests at once on CI's few cores.
         add_test(NAME app_quit_with_look_stuck
                  COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
-                         --looks failed,size,gone,route
+                         --looks failed,size,gone,route,grown
                          --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
                          --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
+                         --grown-file "${VP_TEST_DATA_DIR}/clip_30s_sound.mkv"
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
         set(vp_quit_timing_tests app_close_with_drive_silent app_quit_with_drive_silent
                                  app_quit_with_count_stuck app_quit_with_look_stuck)

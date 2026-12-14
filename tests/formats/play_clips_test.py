@@ -994,7 +994,16 @@ def commanded_lengths(clip):
                         pass   # sox's -t names a file type
     walk(clip.get("args", []))
     walk(clip.get("steps", []))
-    return found
+    # A later step that copies the first one's file from a time on ("-ss"
+    # before "-i {tmp}", as the MP4 trimmed by an edit list is made) makes
+    # it that much shorter.
+    trim = 0.0
+    for step in clip.get("steps", []):
+        if isinstance(step, (list, tuple)) and "-ss" in step and "{tmp}" in step:
+            i = step.index("-ss")
+            if i + 1 < len(step) and step.index("{tmp}") > i:
+                trim += float(step[i + 1])
+    return [f - trim for f in found]
 
 
 def check_made_lengths():
