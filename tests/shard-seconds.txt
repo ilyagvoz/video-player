@@ -120,6 +120,7 @@ tst_player rawMotionJpegShowsItsLengthAndSeeks 1.12
 tst_player cutShortFileMpvSaysNothingOfIsToldEarly 1.10
 tst_player lengthScanStopsWithThePlayer 1.10
 tst_player burstOfKeyframeSeeksShowsPictures 1.01
+tst_player aKeyframeDragAfterAReadingWaitStaysWithThePicture 0.97
 tst_player cutShortLengthFoundAfterNextIsNotShown 0.95
 tst_player quickExactSeeksAreNotTakenForLate 0.92
 tst_player saysWhenAFileIsCutShort 0.92
@@ -133,6 +134,7 @@ tst_player exactSeekInTransportStreamLands 0.58
 tst_player sizeReplyAfterNextIsNotTheNextFilesSize 0.57
 tst_player videoSizeSettlesForEachFile 0.57
 tst_player aPipeNamedLikeASongIsNotCounted 0.55
+tst_player aKeyframeDragAfterAFirstPictureWaitStaysWithThePicture 0.53
 tst_player lateSizeReportBeforeTheNextFileIsNotSettled 0.49
 tst_player mpegAudioScanAsksAcrossDamage 0.48
 tst_player aStalledFileDoesNotHoldTheNext 0.47
