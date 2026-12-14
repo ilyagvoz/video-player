@@ -106,12 +106,15 @@ function(vp_add_test name)
     # QTEST_FUNCTION_TIMEOUT (60 s) in all, not per function (see the
     # window tests below). In three, CI's shares took 52-64 s on 14
     # December 2026 and one was stopped at 60 s; four would be 46-50 s
-    # beside a full run here. In five they take 37-40 s there (27-29 s
-    # alone), room for the tests still to come. A new function counts as
-    # the program's average until tests/shard-seconds.txt has its time.
+    # beside a full run here. In five they took 37-40 s there (27-29 s
+    # alone), but with 121 functions (29-32 s alone) one of CI's shares
+    # took 60.7 s on 14 December 2026 (#392), the shares holding the
+    # real-time waits for growing files slowing most beside the other
+    # tests. Six at least now. A new function counts as the program's
+    # average until tests/shard-seconds.txt has its time.
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        set(shards 5)
-        if(VP_TEST_SHARDS GREATER 5)
+        set(shards 6)
+        if(VP_TEST_SHARDS GREATER 6)
             set(shards ${VP_TEST_SHARDS})
         endif()
         foreach(i RANGE 1 ${shards})
