@@ -5118,7 +5118,9 @@ private slots:
         QElapsedTimer clock;
         clock.start();
         qint64 lastMove = -1;   // when the test began the last move the window had
+        qint64 lastMoveHad = -1;   // when the window had it
         int fades = 0;
+        qint64 lastFade = -1;   // when the last fade began
         qint64 shortest = std::numeric_limits<qint64>::max();
         QStringList story;
         double opacity = effect->opacity();
@@ -5129,7 +5131,8 @@ private slots:
             opacity = value;
             if (down && !fading && lastMove >= 0) {
                 ++fades;
-                const qint64 after = clock.elapsed() - lastMove;
+                lastFade = clock.elapsed();
+                const qint64 after = lastFade - lastMove;
                 shortest = std::min(shortest, after);
                 story << QStringLiteral("a fade began %1 ms after a move").arg(after);
             }
@@ -5140,14 +5143,21 @@ private slots:
         // for one and a half waits. Each move counts once the window has a
         // move to where it went: a late one from before can't stand in.
         struct LastMove : QObject {
+            const QElapsedTimer *clock = nullptr;
             QPoint at;
+            qint64 when = -1;   // on `clock`, when it first came there
             bool eventFilter(QObject *, QEvent *e) override
             {
-                if (e->type() == QEvent::MouseMove)
-                    at = static_cast<QMouseEvent *>(e)->globalPosition().toPoint();
+                if (e->type() == QEvent::MouseMove) {
+                    const QPoint to = static_cast<QMouseEvent *>(e)->globalPosition().toPoint();
+                    if (to != at)
+                        when = clock->elapsed();
+                    at = to;
+                }
                 return false;
             }
         } seen;
+        seen.clock = &clock;
         m_window->windowHandle()->installEventFilter(&seen);
         const auto removeFilter = qScopeGuard([&] { m_window->windowHandle()->removeEventFilter(&seen); });
         auto move = [&](QPoint to, bool byHand) {
@@ -5160,6 +5170,7 @@ private slots:
             if (!QTest::qWaitFor([&] { return (seen.at - target).manhattanLength() <= 2; }, 5000))
                 return false;
             lastMove = began;
+            lastMoveHad = seen.when;
             return true;
         };
         // The first by hand: QTest::mouseMove() makes none to where the
@@ -5172,16 +5183,15 @@ private slots:
             ++count;
             QTest::qWait(40);
         }
-        // At rest, the controls fade.
-        const int fadesWhileMoving = fades;
-        QTRY_VERIFY2_WITH_TIMEOUT(fades > fadesWhileMoving,
+        // At rest, the controls fade: a fade that began once the window had
+        // the last move (on a slow machine maybe in the wait above).
+        QTRY_VERIFY2_WITH_TIMEOUT(lastFade >= lastMoveHad,
                                   "The controls never began to fade once the pointer rested", 10000);
         qInfo("%d moves; %s (the wait %lld ms)", count, qPrintable(story.join(QStringLiteral(", "))), wait);
         QVERIFY2(shortest >= tooSoon,
                  qPrintable(QStringLiteral("The controls began to fade %1 ms after the pointer moved, "
-                                           "%2 ms or more expected (the wait %3 ms; %4 moves; %5 fades while "
-                                           "it moved): %6")
-                                .arg(shortest).arg(tooSoon).arg(wait).arg(count).arg(fadesWhileMoving)
+                                           "%2 ms or more expected (the wait %3 ms; %4 moves; %5 fades): %6")
+                                .arg(shortest).arg(tooSoon).arg(wait).arg(count).arg(fades)
                                 .arg(story.join(QStringLiteral(", ")))));
     }
 
