@@ -872,12 +872,21 @@ def scenario_legacy(a, name, old_setup, same_files):
     log(rc == 0, f"{name}: uninstall runs", f"exit {rc}")
 
 
+def project_version():
+    """project(VERSION) in the checkout's top CMakeLists.txt, as check-upgrade.sh reads it."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "CMakeLists.txt")
+    with open(path, encoding="utf-8") as f:
+        m = re.search(r"^ +VERSION ([0-9.]+)$", f.read(), re.M)
+    return m.group(1) if m else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--old", action="append", required=True, help="NAME=older installer (.exe)")
     ap.add_argument("--new", required=True, help="the new installer")
     ap.add_argument("--new-stage", required=True, help="the folder the new installer was made from")
-    ap.add_argument("--new-version", default="0.1.0")
+    ap.add_argument("--new-version", default=project_version(),
+                    help="the version the new installer must show (default: project(VERSION) in CMakeLists.txt)")
     ap.add_argument("--old-stage", help="the folder the first --old installer was made from")
     ap.add_argument("--small-disk", help="a folder in the prefix's drive C: on a file system with room "
                     "for one copy of the app only (the failed-upgrade check)")

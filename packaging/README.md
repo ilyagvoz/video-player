@@ -100,7 +100,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURE
       -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
 cmake --build build
 cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
-packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.1.0-macos.dmg --min-macos 13.0
+packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.2.0-macos.dmg --min-macos 13.0
 ```
 
 `make-dmg.sh` names the app "Video Player.app", drops the Intel code from
@@ -167,16 +167,21 @@ installers built from it on the owner's computers (GitHub Actions builds
 none). Before tagging: `scripts/local/test.sh --full` (or `test.ps1 -Full`)
 and the format test pass on that commit. Then attach the installers (not
 `macos-bundle-report.txt`, which names folders on the computer that built
-it), with their SHA-256 in the notes, for example:
+it), with their SHA-256 in the notes. Each release's notes are written
+ahead in `docs/release-notes/<version>.md`, for example:
 
 ```sh
-gh release create v0.1.0 dist/VideoPlayer-0.1.0-macos.dmg \
-    --title "Video Player 0.1.0" --notes-file notes.md
+cp docs/release-notes/0.2.0.md notes.md
+(cd dist && shasum -a 256 VideoPlayer-0.2.0-macos.dmg) >> notes.md
+gh release create v0.2.0 dist/VideoPlayer-0.2.0-macos.dmg \
+    --title "Video Player 0.2.0" --notes-file notes.md
 ```
 
 A Windows installer made later from the same tag joins it with
-`gh release upload v0.1.0 dist/VideoPlayer-0.1.0-windows-x64-setup.exe`.
-The next release raises the version first.
+`gh release upload v0.2.0 dist/VideoPlayer-0.2.0-windows-x64-setup.exe`.
+The next release raises the version first (`project(VERSION)`; the
+installers, the app's About box, the Mac's Info.plist and the build
+scripts all read it from there), and adds its notes.
 
 ## Licences and third-party notices
 
