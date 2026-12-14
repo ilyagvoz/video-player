@@ -14,6 +14,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
+#include <QFileInfo>
 #include <QStringList>
 
 namespace mediakeys {
@@ -201,6 +202,12 @@ private:
 
 std::unique_ptr<Backend> makeSystemBackend(WId)
 {
+    // Only a session bus that is there already: with none, Qt's first use of
+    // the session bus starts one (dbus-launch, over X11), which takes the
+    // window's thread for a moment and leaves a bus behind for nothing.
+    if (qEnvironmentVariableIsEmpty("DBUS_SESSION_BUS_ADDRESS")
+        && !QFileInfo::exists(qEnvironmentVariable("XDG_RUNTIME_DIR") + QStringLiteral("/bus")))
+        return {};
     auto backend = std::make_unique<MprisBackend>();
     if (!backend->start())
         return {};
