@@ -415,6 +415,13 @@ private:
     void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
     void applyDuration(double seconds);
+    /// A seek past the length the player knows (seekTo()): the length mpv
+    /// has read, once it has read the whole file, where the length is
+    /// mpv's own and the file loaded is the one asked for. mpv tells a
+    /// length that grows as it reads the file (one read straight through,
+    /// as a chained Ogg recording is, LocalStreams.h) a moment late, and
+    /// the player hears it later still.
+    void readLengthNow();
     void countFramesIfNeeded(const QString &format);
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
@@ -623,6 +630,7 @@ private:
     qint64 m_fileBytes = 0;
     bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet
     double m_heldDuration = -1;      // a length of over a day that waits for that answer (< 0: none)
+    double m_lengthReadNow = -1;     // mpv's length as readLengthNow() read it for this file (< 0: none)
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
