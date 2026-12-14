@@ -4218,11 +4218,12 @@ private slots:
             std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
             double furthest = 0;
             double target = 0;
+            double landed = -1;   // where the jump left it (a playing one plays on from there)
             bool whole = false;   // the rest is written
         };
-        Case cases[] = {{"clip_30s_sound.mp4", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0, false},
-                        {"clip_30s_sound.mp4", 30.0, true, {}, {}, {}, {}, {}, {}, 0, 0, false},
-                        {"clip_30s_sound.mkv", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0, false}};
+        Case cases[] = {{"clip_30s_sound.mp4", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0, -1, false},
+                        {"clip_30s_sound.mp4", 30.0, true, {}, {}, {}, {}, {}, {}, 0, 0, -1, false},
+                        {"clip_30s_sound.mkv", 30.0, false, {}, {}, {}, {}, {}, {}, 0, 0, -1, false}};
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto write = [](Case &c, qsizetype from, qsizetype to) {
@@ -4248,7 +4249,12 @@ private slots:
             c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
             c.incomplete = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileIncomplete);
             connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(),
-                    [&c](double at) { c.furthest = std::max(c.furthest, at); });
+                    [&c](double at) {
+                        c.furthest = std::max(c.furthest, at);
+                        // The first place said once the jump is done.
+                        if (c.target > 0 && c.landed < 0 && !c.player->isSeeking())
+                            c.landed = at;
+                    });
             c.player->pause();
             c.player->load(c.path);
         }
@@ -4284,9 +4290,9 @@ private slots:
         // still sought (a slow runner) could reach what is there before
         // the rest is written.
         for (Case &c : cases) {
-            QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
-            QVERIFY2(std::abs(c.player->position() - c.target) < 0.5,
-                     qPrintable(QStringLiteral("%1: %2").arg(c.path).arg(c.player->position())));
+            QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking() && c.landed >= 0, kTimeoutMs);
+            QVERIFY2(std::abs(c.landed - c.target) < 0.5,
+                     qPrintable(QStringLiteral("%1: %2").arg(c.path).arg(c.landed)));
         }
         for (Case &c : cases)
             c.player->play();
