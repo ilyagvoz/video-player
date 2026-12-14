@@ -310,8 +310,15 @@ by its first frame, which states how many frames the whole song has
 player counts the frames there are, and a song more than 0.5 s short of
 what it states ended early (`medialength::countMpegAudio()`), if the
 file is also shorter than the bytes the header states: a whole song with
-damage inside, whose broken frames don't count, isn't cut short. An MP4 or
-MOV whose index comes last, as cameras and phones write them, can't play
+damage inside, whose broken frames don't count, isn't cut short. An AVI
+is told the same way, by the frames its header states and where its RIFF
+header says the file ends (`medialength::countAvi()`). Such a song or AVI
+that is still being copied or downloaded as it opens looks the same, and
+mpv plays it on as it grows: its end is judged against the length the
+header states, so one that grew whole and played to its end says nothing.
+It is looked at again each second (its size only), and counted again once
+it reaches the size its header states, when it gets its whole length. An
+MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is
 missing, for a recording that was never finished

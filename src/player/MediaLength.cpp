@@ -259,6 +259,7 @@ std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::fun
     double seconds = 0;
     qint64 frames = 0;
     double claimed = -1;
+    qint64 wholeBytes = -1;
     int skipped = 0;
     while (pos + 4 <= size) {
         if (goOn && pos >= askAt) {
@@ -284,8 +285,11 @@ std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::fun
                 // whose broken frames aren't counted, isn't cut short.
                 // Two frames' slack for how encoders count; a cut of
                 // 0.5 s is far more, even at 32 kbit/s (2 KB).
-                if (stated > 0 && (statedBytes <= 0 || size - pos < statedBytes - 2 * f.bytes))
+                if (stated > 0 && (statedBytes <= 0 || size - pos < statedBytes - 2 * f.bytes)) {
                     claimed = double(stated + 1) * f.samples / f.sampleRate;
+                    if (statedBytes > 0)
+                        wholeBytes = pos + statedBytes - 2 * f.bytes;
+                }
             }
             seconds += double(f.samples) / f.sampleRate;
             ++frames;
@@ -307,7 +311,7 @@ std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::fun
         return std::nullopt;   // cut shorter meanwhile: no count of anything
     if (frames < 16)
         return std::nullopt;
-    return MpegAudioCount{seconds, claimed};
+    return MpegAudioCount{seconds, claimed, wholeBytes};
 }
 
 namespace {
@@ -490,8 +494,10 @@ std::optional<AviCount> countAvi(const QString &path, const std::function<bool()
     // Cut short: the file ends before its last RIFF part says it does,
     // and the header states more frames than it holds. A header never
     // filled in claims 2^30 frames, or a size of none: that is no cut.
-    if (riffEnd > size && statedFrames > frames && statedFrames < (quint32(1) << 30) && scale > 0 && rate > 0)
+    if (riffEnd > size && statedFrames > frames && statedFrames < (quint32(1) << 30) && scale > 0 && rate > 0) {
         count.claimedSeconds = double(statedFrames) * scale / rate;
+        count.wholeBytes = riffEnd;
+    }
     return count;
 }
 
@@ -704,8 +710,9 @@ std::optional<Hop> hopForward(FileBytes &bytes, qint64 &at, qint64 size, Walk &w
 {
     std::vector<qint64> clusters;
     qint64 pos = at;
+    int others = 0;
     for (;;) {
-        if (int(clusters.size()) >= kWalkAsk)
+        if (int(clusters.size()) + others >= kWalkAsk)
             return std::nullopt;   // a long way since the last look: searched back instead
         if (pos >= size)
             break;
@@ -715,8 +722,21 @@ std::optional<Hop> hopForward(FileBytes &bytes, qint64 &at, qint64 size, Walk &w
                 return std::nullopt;   // damage, not the cut
             break;                     // the next header is cut
         }
-        if (e->id != kCluster)
-            break;   // the clusters are over (Cues, Tags after them)
+        if (e->id != kCluster) {
+            // Between clusters (padding, a SeekHead, Cues or Tags written
+            // as the file grows), or after the last: stepped over by its
+            // size. Where it doesn't end within the file, the file stops in
+            // it. (Ending the walk here kept a download's length where it
+            // stood until the file was whole.)
+            if (e->size == kEbmlUnknown)
+                return std::nullopt;
+            const std::optional<qint64> end = e->end(size);
+            if (!end)
+                break;
+            ++others;
+            pos = *end;
+            continue;
+        }
         if (e->size == kEbmlUnknown)
             return std::nullopt;
         clusters.push_back(pos);

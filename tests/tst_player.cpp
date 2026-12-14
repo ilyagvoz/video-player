@@ -779,6 +779,101 @@ private slots:
         }
     }
 
+    // A song or an AVI still being copied or downloaded as it opens: its
+    // count finds less than its header states, and it looks cut short. Once
+    // the rest is written, before mpv has read to where it stopped, it
+    // plays to its end, which is no early one: nothing is said, and its
+    // length is all of it. One whose writing stops part-way again is still
+    // cut short, and told. A song whose header states no size isn't counted
+    // again: its end alone says it was whole. (Side by side: at the end of
+    // a file that grew, mpv waits a few seconds for more.)
+    void grownWhilePlayingIsNotCutShort()
+    {
+        struct Case {
+            const char *file;
+            bool whole;   // written to its end, or to 70 % only
+            bool statesSize;   // its Info header's byte count left in
+            double stated;
+            QString path;
+            QByteArray all;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
+            double furthest = 0;
+        };
+        Case cases[] = {{"song_6s_320k.mp3", true, true, 6.06, {}, {}, {}, {}, {}, {}},
+                        {"clip_6s.avi", true, true, 6.1, {}, {}, {}, {}, {}, {}},
+                        {"song_6s_320k.mp3", false, true, 6.06, {}, {}, {}, {}, {}, {}},
+                        {"song_6s_320k.mp3", true, false, 6.06, {}, {}, {}, {}, {}, {}}};
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto cutAt = [](const Case &c) { return c.all.size() / 2; };
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            if (!c.statesSize) {
+                // Its first frame's Info header: flags 0x0F (frames, bytes,
+                // seek table, quality); the bytes' flag taken out.
+                const qsizetype info = c.all.indexOf("Info");
+                QVERIFY(info > 0 && info < 100);
+                QCOMPARE(quint8(c.all[info + 7]), quint8(0x0F));
+                c.all[info + 7] = char(0x0D);
+            }
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(c.all.left(cutAt(c))), cutAt(c));
+        }
+        for (Case &c : cases) {
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.incomplete = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileIncomplete);
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(),
+                    [&c](double at) { c.furthest = std::max(c.furthest, at); });
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            // Counted: the length of what is there, about half the header's.
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < c.stated * 0.6,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+        }
+        // Written on, before mpv has read to where it stopped (paused, it
+        // reads about a second ahead).
+        for (Case &c : cases) {
+            const qsizetype to = c.whole ? c.all.size() : c.all.size() * 7 / 10;
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Append));
+            QCOMPARE(out.write(c.all.mid(cutAt(c), to - cutAt(c))), to - cutAt(c));
+        }
+        // Whole, and of a size it states: counted again, its length is all
+        // of it. Else the bar's end grows only as playback passes it.
+        for (Case &c : cases) {
+            if (c.whole && c.statesSize)
+                QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - c.stated) < 0.15,
+                                          qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+        }
+        for (Case &c : cases) {
+            c.player->setMpvProperty(QStringLiteral("speed"), 4.0);
+            c.player->play();
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.ended->isEmpty(), kTimeoutMs);
+            QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            // The whole one played to its end, the other stopped short of it.
+            if (c.whole)
+                QVERIFY2(c.furthest > c.stated - 0.5, qPrintable(QString::number(c.furthest)));
+            else
+                QVERIFY2(c.furthest < c.stated - 0.5, qPrintable(QString::number(c.furthest)));
+            QVERIFY2(c.incomplete->count() == (c.whole ? 0 : 1), qPrintable(c.path));
+        }
+    }
+
     // An MP4 whose index comes last (as cameras and phones write them), cut
     // off before it, or a recording that was never finished: nothing in it
     // can play, and the reason says why in plain words, not "not a video
@@ -3863,6 +3958,55 @@ private slots:
         QCOMPARE(incomplete.count(), 0);
     }
 
+    // A Matroska download looked at again as it grows goes on from the
+    // clusters it counted last (scanCutShort()'s hint). Something else
+    // between two clusters (padding here; a SeekHead, Cues or Tags that a
+    // writer puts there) is stepped over: the length grows as far as a
+    // fresh look finds, not only to the clusters before it until the file
+    // is whole.
+    void cutShortMatroskaGrowsPastWhatIsBetweenClusters()
+    {
+        QFile in(media("clip_30s_sound.mkv"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QByteArray whole = in.readAll();
+        // Its Segment's size: 8 bytes, the first of them 0x01, at byte 44
+        // (after the 40-byte EBML header and the Segment's ID). The
+        // seventh cluster starts at byte 70843.
+        QCOMPARE(quint8(whole[44]), quint8(0x01));
+        QCOMPARE(whole.mid(70843, 4), QByteArray("\x1F\x43\xB6\x75", 4));
+        const QByteArray padding = QByteArray("\xEC\xBE", 2) + QByteArray(62, '\0');   // Void, 62 bytes of body
+        whole.insert(70843, padding);
+        quint64 segment = 0;
+        for (int i = 45; i < 52; ++i)
+            segment = segment << 8 | quint8(whole[i]);
+        segment += padding.size();
+        for (int i = 51; i >= 45; --i, segment >>= 8)
+            whole[i] = char(segment & 0xFF);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("download.mkv"));
+        const auto writeUpTo = [&](qsizetype bytes) {
+            QFile out(path);
+            return out.open(QIODevice::WriteOnly) && out.write(whole.left(bytes)) == bytes;
+        };
+        // Whole, the padding counted in its size: not cut.
+        QVERIFY(writeUpTo(whole.size()));
+        QVERIFY(!medialength::scanCutShort(path));
+        QVERIFY(writeUpTo(whole.size() / 2));   // in the cluster before the padding
+        qint64 hint = -1;
+        const std::optional<double> half = medialength::scanCutShort(path, {}, &hint);
+        QVERIFY(half);
+        QVERIFY2(hint > 0 && hint < 70843, qPrintable(QString::number(hint)));
+        for (const qsizetype bytes : {whole.size() * 4 / 5, whole.size() * 9 / 10}) {
+            QVERIFY(writeUpTo(bytes));
+            const std::optional<double> fresh = medialength::scanCutShort(path);
+            const std::optional<double> again = medialength::scanCutShort(path, {}, &hint);
+            QVERIFY(fresh && again);
+            QVERIFY2(*fresh > *half + 5, qPrintable(QString::number(*fresh)));
+            QVERIFY2(std::abs(*again - *fresh) < 0.01, qPrintable(QStringLiteral("%1 / %2").arg(*again).arg(*fresh)));
+        }
+    }
+
     // A look at a grown file that finds nothing, though the file still
     // states more than it holds (a read that failed, here as the file is
     // made shorter while it is read), is no sign that it is whole: the
@@ -3913,6 +4057,67 @@ private slots:
         QVERIFY(write(half, whole.size()));
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.15,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
+    // The length of what is there, found a moment after a cut-short file
+    // loads, can come after Next: mpv still takes the file down (a drive
+    // slow to let go of it), and the bar names the next file already. It
+    // shows no length then, as for any file just asked for, not the last
+    // file's; and the next file has its own once it starts.
+    void cutShortLengthFoundAfterNextIsNotShown()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        static QString path;
+        path = dir.filePath(QStringLiteral("half.mkv"));
+        {
+            QFile in(media("clip_30s_sound.mkv"));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            const QByteArray whole = in.readAll();
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(whole.left(whole.size() / 2)), whole.size() / 2);
+        }
+        // The look at the file waits, once it opens it, until let go.
+        static std::atomic<int> state{0};
+        state = 0;
+        medialength::setOpenedHookForTests([](const QString &opened) {
+            int expected = 0;
+            if (opened == path && state.compare_exchange_strong(expected, 1)) {
+                while (state.load() == 1)
+                    QThread::msleep(5);
+            }
+        });
+        const auto undoHook = qScopeGuard([] {
+            state = 2;
+            medialength::setOpenedHookForTests(nullptr);
+        });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_COMPARE_WITH_TIMEOUT(state.load(), 1, kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.15,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        // Next, while mpv holds the cut file before taking it down; the
+        // look finds its length then.
+        {
+            holdmpv::BeforeNextFile hold(player, "on_unload");
+            player.load(media("clip_160x90.mp4"));
+            QVERIFY(hold.reached());
+            QCOMPARE(player.duration(), 0.0);
+            state = 2;
+            QTest::qWait(500);
+            QVERIFY2(player.duration() == 0.0, qPrintable(QString::number(player.duration())));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 2.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QTest::qWait(300);
+        QVERIFY2(std::abs(player.duration() - 2.0) < 0.1, qPrintable(QString::number(player.duration())));
+        QVERIFY(!player.watchesCutGrowthForTests());
     }
 
     // Playback that passes the length of what was there (the file has

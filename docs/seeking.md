@@ -176,10 +176,19 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   lands. Only once its top level says so (`statesMoreThanIsThere`): a look
   that finds nothing after a read failed keeps the length and tries again.
   A Matroska file is looked at again from where the last look's clusters
-  were, forward a cluster header at a time: a few hundred bytes read, not
+  were, forward a cluster header at a time (stepping over padding, a
+  SeekHead, Cues or Tags between clusters): a few hundred bytes read, not
   the megabytes of its end that a look from scratch reads (on a network
   drive that doubled the traffic of the download). Playback that passes
-  the length grows it at once.
+  the length grows it at once. A length found only after Next (mpv still
+  taking the file down) isn't shown beside the next file's name.
+- **An MP3 or AVI cut short, or still being written as it opens**: its
+  length is the frames counted (`countMpegAudio`, `countAvi`), and the
+  bar's end grows as playback passes it. Once the file reaches the size
+  its header states (looked at each second, its size only) it is counted
+  again and has its whole length; its end is judged against the length
+  the header states, so a download that finished while it played isn't
+  called cut short.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's
