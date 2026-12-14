@@ -68,9 +68,9 @@ tst_player cutShortFileThatGrowsGetsItsLength 8.83
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 8.04
 tst_player grownWhilePlayingIsNotCutShort 8.02
 tst_player pausedSongJumpsAddUp 7.38
-tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 6.81
 tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 5.72
 tst_player saysWhenASongIsCutShort 5.30
+tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 5.30
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
 tst_player cutShortFileSeeksWithinWhatIsThere 3.89

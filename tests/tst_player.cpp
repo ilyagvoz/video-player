@@ -4007,10 +4007,14 @@ private slots:
     }
 
     // Any other edit list shows frames at times that can't be told from
-    // where they lie in the file: such a file is left to mpv, cut short
-    // or not, rather than given a wrong length. The video's list of
-    // clip_30s_sound_late.mp4 (an empty edit of 5 s, then the track from
-    // its start), changed.
+    // where they lie in the file, or that mpv doesn't show as the list
+    // says: such a file is left to mpv, cut short or not, rather than given
+    // a wrong length. The video's list of clip_30s_sound_late.mp4 (an
+    // empty edit of 5 s, then the track from its start), changed. Two
+    // empty edits, 2 s and 3 s, then the track: mpv (FFmpeg's reader with
+    // advanced_editlist off) counts only the first, and shows the track
+    // from its media time 0, so its pictures from 2.2 s to 32.1 s, not
+    // from 5 s to 34.9 s as the list says.
     void cutShortMp4WithOtherEditsIsLeftToMpv_data()
     {
         QTest::addColumn<QString>("change");
@@ -4019,6 +4023,7 @@ private slots:
         QTest::newRow("the empty edit after the track") << "emptyAfter";
         QTest::newRow("the track at half speed") << "halfSpeed";
         QTest::newRow("only the empty edit") << "onlyEmpty";
+        QTest::newRow("two empty edits, then the track") << "twoEmpty";
     }
 
     void cutShortMp4WithOtherEditsIsLeftToMpv()
@@ -4054,6 +4059,27 @@ private slots:
             setBe32(second + 8, 0x00008000);
         } else if (change == u"onlyEmpty") {
             setBe32(count, 1);
+        } else if (change == u"twoEmpty") {
+            // An edit of 12 bytes put in first: each box it is in, and
+            // each chunk's place in the file (the frames come after the
+            // tables), 12 bytes on.
+            QByteArray empty(12, '\0');
+            bytes.insert(first, empty);
+            setBe32(first, 2000);
+            setBe32(first + 4, 0xFFFFFFFF);
+            setBe32(first + 8, 0x00010000);
+            setBe32(count, 3);
+            setBe32(second, 3000);   // the 5 s empty edit, now second: 3 s
+            const qsizetype moov = bytes.indexOf("moov") - 4;
+            for (const qsizetype box : {moov, bytes.lastIndexOf("trak", elst) - 4,
+                                        bytes.lastIndexOf("edts", elst) - 4, elst - 4})
+                setBe32(box, be32At(box) + 12);
+            const qsizetype moovEnd = moov + be32At(moov);
+            for (qsizetype stco = bytes.indexOf("stco", moov); stco > 0 && stco < moovEnd;
+                 stco = bytes.indexOf("stco", stco + 4)) {
+                for (quint32 i = 0; i < be32At(stco + 8); ++i)
+                    setBe32(stco + 12 + 4 * i, be32At(stco + 12 + 4 * i) + 12);
+            }
         }
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -4064,6 +4090,7 @@ private slots:
             const qsizetype n = qsizetype(bytes.size() * part);
             QCOMPARE(out.write(bytes.left(n)), n);
             out.close();
+            QCOMPARE(medialength::statesMoreThanIsThere(path), std::optional<bool>(true));   // its boxes hold
             const std::optional<double> found = medialength::scanCutShort(path);
             if (change == u"none")
                 QVERIFY2(found && *found > 5, qPrintable(QStringLiteral("%1: %2 s").arg(part).arg(found.value_or(0))));
@@ -4116,7 +4143,7 @@ private slots:
         // states.
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 13.846) < 0.02,
                                   qPrintable(QString::number(player.duration(), 'f', 3)), kTimeoutMs);
-        player.seek(4.0);
+        player.seek(10.0);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         // mpv has read all there is, and holds that end.
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))

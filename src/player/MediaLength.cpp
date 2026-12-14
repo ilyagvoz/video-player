@@ -956,8 +956,8 @@ std::optional<std::vector<uchar>> boxBody(FileBytes &bytes, const Box &b)
 // Where one track's frames that the file holds whole end, in the film's
 // time. `whole`: every frame is there. `unknownEdits`: an edit list this
 // doesn't follow (more than one stretch of the track, an empty edit after
-// one, a changed speed): the track's time can't be told from its frames,
-// so the file is left to mpv.
+// one or a second one, a changed speed): the track's time can't be told
+// from its frames, so the file is left to mpv.
 struct TrackEnd {
     double seconds = 0;
     bool whole = false;
@@ -969,7 +969,7 @@ struct TrackEnd {
 // (decode time, plus the composition offset of B-frames), moved by the
 // track's edit (an edit list of one edit that starts at media time `m`
 // shows the frame at media time `m` first, and lasts as long as the edit
-// says; empty edits before it show that frame as much later in the film).
+// says; an empty edit before it shows that frame as much later in the film).
 // `movieScale`: the movie's time scale (mvhd), in which edits last.
 // Nothing if the tables can't be read or the track is neither pictures nor
 // sound.
@@ -993,14 +993,18 @@ std::optional<TrackEnd> trackEnd(FileBytes &bytes, const Box &trak, qint64 fileS
     const double timescale = be32(ts);
 
     // The edit list: none, or one edit at normal speed from a media time
-    // on, after which the film may first show nothing of this track for a
-    // while (empty edits, media time -1: FFmpeg writes one when it copies
-    // a film with B-frames from Matroska, whose first picture is shown a
-    // little after 0, and a track that starts late has one). The track's
-    // frames are then shown that much later in the film. Any other list
-    // (two stretches of the track, an empty edit after one, a speed other
-    // than 1, a rest at one frame) shows frames at times that can't be told
-    // from where they lie in the file: unknownEdits.
+    // on, which may come after one empty edit (media time -1), a while in
+    // which the film shows nothing of this track: FFmpeg writes one when it
+    // copies a film with B-frames from Matroska, whose first picture is
+    // shown a little after 0, and a track that starts late has one. The
+    // track's frames are then shown that much later in the film. Any other
+    // list (two stretches of the track, an empty edit after one, a speed
+    // other than 1, a rest at one frame, a second empty edit) shows frames
+    // at times that can't be told from where they lie in the file, or that
+    // mpv doesn't follow as the list says: unknownEdits. (mpv opens MP4
+    // with FFmpeg's advanced_editlist off: of empty edits, its reader
+    // counts the first alone, and past a second one shows the track from
+    // its media time 0, not from where the list says.)
     qint64 editStart = 0;                                     // media ticks
     double editSeconds = std::numeric_limits<double>::max();  // how long it lasts
     double emptySeconds = 0;                                  // shown before it, in the film
@@ -1014,7 +1018,6 @@ std::optional<TrackEnd> trackEnd(FileBytes &bytes, const Box &trak, qint64 fileS
             const size_t entry = wideEdit ? 20 : 12;
             if (quint64(edits) * entry > elst->size() - 8)
                 return std::nullopt;
-            quint64 emptyTicks = 0;   // in the movie's time scale
             bool played = false;
             for (quint32 i = 0; i < edits; ++i) {
                 const uchar *e = elst->data() + 8 + entry * i;
@@ -1022,12 +1025,13 @@ std::optional<TrackEnd> trackEnd(FileBytes &bytes, const Box &trak, qint64 fileS
                 const qint64 from = wideEdit ? qint64(be64(e + 8)) : qint64(qint32(be32(e + 4)));
                 const quint32 rate = be32(e + (wideEdit ? 16 : 8));
                 if (from == -1 && !played) {
-                    // Nothing of the track shown for `lasts` (an empty
-                    // edit has no speed of its own: FFmpeg's reader, which
-                    // mpv uses, looks at none).
-                    if (movieScale == 0 || lasts > (quint64(1) << 48))
+                    // Nothing of the track shown for `lasts`, in the
+                    // movie's time scale (an empty edit has no speed of its
+                    // own: FFmpeg's reader, which mpv uses, looks at none).
+                    // Only as the first edit.
+                    if (i > 0 || movieScale == 0 || lasts > (quint64(1) << 48))
                         return TrackEnd{0, false, true};
-                    emptyTicks += lasts;
+                    emptySeconds = double(lasts) / movieScale;
                     continue;
                 }
                 if (played || from < 0 || rate != 0x00010000)
@@ -1040,8 +1044,6 @@ std::optional<TrackEnd> trackEnd(FileBytes &bytes, const Box &trak, qint64 fileS
             // Only empty edits: nothing of the track is ever shown.
             if (!played && edits > 0)
                 return TrackEnd{0, false, true};
-            if (emptyTicks > 0)
-                emptySeconds = double(emptyTicks) / movieScale;
         }
     }
 
