@@ -324,7 +324,12 @@ has mpv read on (it drops what it read ahead and seeks to where it
 plays), once the file is whole, or earlier as playback comes within 8 s
 of what was read, for this and for a Matroska or MP4 file still being
 written (`MpvPlayer::readOnIfMpvHeldAnOldEnd()`, tst_player
-`grownAfterItsOldEndWasReadPlaysToItsEnd`). An
+`grownAfterItsOldEndWasReadPlaysToItsEnd`). A jump past that end, into
+what has come since, would land at it and end the file there (mpv's cache
+takes the jump as one in what it holds, and FFmpeg's reader fails a short
+jump forward once it has met an end): mpv reads on from where it plays
+first, and the jump follows (`MpvPlayer::readOnIfASeekPassesMpvsOldEnd()`,
+tst_player `seekIntoWhatCameSinceMpvReadPlaysOn`). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

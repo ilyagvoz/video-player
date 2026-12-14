@@ -67,6 +67,7 @@ tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.48
 tst_player cutShortFileThatGrowsGetsItsLength 8.70
 tst_player grownWhilePlayingIsNotCutShort 7.70
 tst_player pausedSongJumpsAddUp 7.14
+tst_player seekIntoWhatCameSinceMpvReadPlaysOn 5.50
 tst_player saysWhenASongIsCutShort 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.52
 tst_player cutShortFileSeeksWithinWhatIsThere 3.78
