@@ -1373,8 +1373,14 @@ private slots:
         QTRY_VERIFY2((shown = bar->shownMessage()).startsWith(before) && shown.endsWith(after),
                      qPrintable(QStringLiteral("cut off: \"%1\"").arg(shown)));
         const QString shownName = shown.mid(before.size()).chopped(after.size());
-        QVERIFY2(shownName.contains(QChar(0x2026)) && shownName.startsWith(QLatin1String("Holiday"))
-                     && shownName.endsWith(QLatin1String(".txt")),
+        // Its start and its end, a few letters in all ("Holid…s.txt" in
+        // CI's font): how many depends on the font.
+        const QString wholeName = QFileInfo(longNotes).fileName();
+        const qsizetype cut = shownName.indexOf(QChar(0x2026));
+        const QString head = shownName.left(cut);
+        const QString tail = shownName.mid(cut + 1);
+        QVERIFY2(cut > 0 && !tail.isEmpty() && wholeName.startsWith(head) && wholeName.endsWith(tail)
+                     && head.size() + tail.size() >= ControlBar::kNameLetters,
                  qPrintable(shownName));
         m_window->player()->stop();   // lets go of the files, so the folder can be deleted
     }
