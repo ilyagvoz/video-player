@@ -706,3 +706,6 @@ private:
     bool m_hwdecSuspects = false;      // a lone failure is on record (hwdecmemory)
     QString m_loggedHwdec;             // this file's decoder, as last logged
 };
+
+// Temporary: makes CI compile again what includes this header (pull request 396). Reverted next.
+namespace vp_ci_rebuild_probe {}
