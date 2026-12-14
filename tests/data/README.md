@@ -27,6 +27,17 @@ ffmpeg -f lavfi -i "testsrc2=size=640x360:rate=10:duration=120" \
        -sc_threshold 0 -bf 0 -pix_fmt yuv420p -an -movflags +faststart \
        seek_longgop.mp4
 
+# 30 s with sound, Matroska and MP4 (index first), 160x90, 10 fps, a
+# keyframe every 2 s (tst_player: a download cut short has the length of
+# what is there; the tests cut copies of them)
+for ext in mkv mp4; do
+  ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=30" \
+         -f lavfi -i "sine=frequency=440:sample_rate=22050:duration=30" \
+         -c:v libx264 -preset veryslow -crf 45 -g 20 -pix_fmt yuv420p \
+         -c:a aac -b:a 16k -ac 1 -shortest $([ $ext = mp4 ] && echo -movflags +faststart) \
+         clip_30s_sound.$ext
+done
+
 # 25 s MPEG-TS, 160x90, 10 fps, a keyframe every 10 s (tst_player: exact
 # seeks land although the demuxer finds only the keyframe after the target)
 ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
@@ -224,6 +235,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 |---|---|
 | clip_160x90.mp4 | H.264 160x90 + AAC mono, 2 s, a keyframe every 0.2 s |
 | clip_30s.mp4 | H.264 160x90, no audio, 30 s, a keyframe every 1 s |
+| clip_30s_sound.mkv, clip_30s_sound.mp4 | H.264 160x90 10 fps + AAC mono, 30 s, a keyframe every 2 s (about 135 KB each) |
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |

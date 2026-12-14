@@ -9,6 +9,8 @@
 
 #include <array>
 #include <atomic>
+#include <limits>
+#include <optional>
 #include <vector>
 
 namespace medialength {
@@ -329,6 +331,518 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
     if (microSecPerFrame > 0)
         return double(frames) * microSecPerFrame / 1e6;
     return std::nullopt;
+}
+
+namespace {
+
+// ---- Files cut short (scanCutShort()) --------------------------------------
+
+constexpr quint64 kEbmlUnknown = ~quint64(0);
+
+// Matroska's element IDs (with their length marker, as they are written).
+constexpr quint64 kEbmlHeader = 0x1A45DFA3;
+constexpr quint64 kSegment = 0x18538067;
+constexpr quint64 kInfo = 0x1549A966;
+constexpr quint64 kTimestampScale = 0x2AD7B1;
+constexpr quint64 kCluster = 0x1F43B675;
+constexpr quint64 kClusterTimestamp = 0xE7;
+constexpr quint64 kClusterPosition = 0xA7;
+constexpr quint64 kClusterPrevSize = 0xAB;
+constexpr quint64 kSimpleBlock = 0xA3;
+constexpr quint64 kBlockGroup = 0xA0;
+constexpr quint64 kBlock = 0xA1;
+constexpr quint64 kVoid = 0xEC;
+constexpr quint64 kCrc32 = 0xBF;
+
+// Elements looked at before the first cluster, at most (a damaged file).
+constexpr int kMaxTopElements = 256;
+
+// An EBML element's header: its ID, where its body starts, and its size
+// (kEbmlUnknown where the writer left it open).
+struct Ebml {
+    quint64 id = 0;
+    qint64 body = 0;
+    quint64 size = 0;
+    // Where it ends, if that is known and within `limit`.
+    std::optional<qint64> end(qint64 limit) const
+    {
+        if (size == kEbmlUnknown || size > quint64(std::max<qint64>(0, limit - body)))
+            return std::nullopt;
+        return body + qint64(size);
+    }
+};
+
+// An EBML variable-length number at `pos` (RFC 8794 4): an element's ID
+// with its length marker kept (`keepMarker`), or a size without it,
+// kEbmlUnknown where all its bits are set. `pos` moves past it.
+std::optional<quint64> ebmlVint(FileBytes &bytes, qint64 &pos, bool keepMarker)
+{
+    const uchar *first = bytes.at(pos, 1);
+    if (!first || *first == 0)
+        return std::nullopt;
+    int length = 1;
+    while (!(*first & (0x80 >> (length - 1))))
+        ++length;
+    if (keepMarker && length > 4)
+        return std::nullopt;   // IDs take at most 4 bytes
+    const uchar *all = bytes.at(pos, length);
+    if (!all)
+        return std::nullopt;
+    quint64 value = keepMarker ? all[0] : (all[0] & (0xFF >> length));
+    bool allOnes = value == quint64(0xFF >> length);
+    for (int i = 1; i < length; ++i) {
+        value = (value << 8) | all[i];
+        allOnes = allOnes && all[i] == 0xFF;
+    }
+    pos += length;
+    if (!keepMarker && allOnes)
+        return kEbmlUnknown;
+    return value;
+}
+
+std::optional<Ebml> ebmlAt(FileBytes &bytes, qint64 at)
+{
+    const auto id = ebmlVint(bytes, at, true);
+    if (!id)
+        return std::nullopt;
+    const auto size = ebmlVint(bytes, at, false);
+    if (!size)
+        return std::nullopt;
+    return Ebml{*id, at, *size};
+}
+
+std::optional<quint64> ebmlUnsigned(FileBytes &bytes, const Ebml &e)
+{
+    if (e.size > 8)
+        return std::nullopt;
+    if (e.size == 0)
+        return 0;
+    const uchar *data = bytes.at(e.body, qint64(e.size));
+    if (!data)
+        return std::nullopt;
+    quint64 value = 0;
+    for (quint64 i = 0; i < e.size; ++i)
+        value = (value << 8) | data[i];
+    return value;
+}
+
+// The time (in the file's ticks) of a Block or SimpleBlock whose body
+// starts at `at`: the cluster's time plus the block's own (an int16 after
+// its track number).
+std::optional<qint64> blockTicks(FileBytes &bytes, qint64 at, quint64 clusterTicks)
+{
+    if (!ebmlVint(bytes, at, false))   // track number
+        return std::nullopt;
+    const uchar *t = bytes.at(at, 2);
+    if (!t)
+        return std::nullopt;
+    return qint64(clusterTicks) + qint16(quint16((t[0] << 8) | t[1]));
+}
+
+// The time of the latest whole block in the cluster at `at` (in ticks):
+// the blocks that end within the file (`size`), up to the first that
+// doesn't. Nothing if there is no cluster there (a search can find its ID
+// inside a frame), or no whole block in it.
+std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size)
+{
+    const auto cluster = ebmlAt(bytes, at);
+    if (!cluster || cluster->id != kCluster)
+        return std::nullopt;
+    const qint64 clusterEnd = cluster->end(size).value_or(size);
+    qint64 p = cluster->body;
+    // Its time comes first (the specification asks writers to put it
+    // there; FFmpeg, mkvmerge and libwebm do). Checksums and padding may
+    // come before it.
+    std::optional<quint64> clusterTicks;
+    std::optional<qint64> last;
+    int elements = 0;
+    while (p < clusterEnd && ++elements < 1 << 20) {
+        const auto e = ebmlAt(bytes, p);
+        if (!e)
+            break;
+        const std::optional<qint64> end = e->end(size);
+        if (!end)
+            break;   // cut here: what follows isn't whole
+        if (e->id == kClusterTimestamp) {
+            if (clusterTicks || e->size == 0)
+                return std::nullopt;
+            clusterTicks = ebmlUnsigned(bytes, *e);
+            if (!clusterTicks)
+                return std::nullopt;
+        } else if (e->id == kCrc32 || e->id == kVoid) {
+        } else if (!clusterTicks) {
+            return std::nullopt;   // no cluster time first: no cluster here
+        } else if (e->id == kSimpleBlock) {
+            const auto t = blockTicks(bytes, e->body, *clusterTicks);
+            if (!t)
+                break;
+            last = std::max(last.value_or(*t), *t);
+        } else if (e->id == kBlockGroup) {
+            for (qint64 q = e->body; q < *end;) {
+                const auto child = ebmlAt(bytes, q);
+                const std::optional<qint64> childEnd = child ? child->end(*end) : std::nullopt;
+                if (!childEnd)
+                    break;
+                if (child->id == kBlock) {
+                    if (const auto t = blockTicks(bytes, child->body, *clusterTicks))
+                        last = std::max(last.value_or(*t), *t);
+                }
+                q = *childEnd;
+            }
+        } else if (e->id != kClusterPosition && e->id != kClusterPrevSize) {
+            break;   // not a cluster's: damage, or the next cluster unannounced
+        }
+        p = *end;
+        pauseForTests();
+    }
+    return last;
+}
+
+std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn)
+{
+    const qint64 size = bytes.size();
+    const auto head = ebmlAt(bytes, 0);
+    if (!head || head->id != kEbmlHeader || !head->end(size))
+        return std::nullopt;
+    qint64 segmentAt = *head->end(size);
+    // Padding may come between the two.
+    auto segment = ebmlAt(bytes, segmentAt);
+    while (segment && segment->id == kVoid && segment->end(size)) {
+        segmentAt = *segment->end(size);
+        segment = ebmlAt(bytes, segmentAt);
+    }
+    if (!segment || segment->id != kSegment)
+        return std::nullopt;
+    // Whole: the Segment ends within the file. Of unknown size (written
+    // live, as a stream recorder does), it says nothing of where it ends.
+    if (segment->size == kEbmlUnknown || segment->end(size))
+        return std::nullopt;
+
+    // The ticks' length (Info's TimestampScale), and where the clusters
+    // start: the top-level elements before them, each by its size.
+    quint64 scale = 1000000;   // ns, the default
+    qint64 firstCluster = -1;
+    qint64 pos = segment->body;
+    for (int n = 0; n < kMaxTopElements && pos < size; ++n) {
+        const auto e = ebmlAt(bytes, pos);
+        if (!e)
+            break;
+        if (e->id == kCluster) {
+            firstCluster = pos;
+            break;
+        }
+        const std::optional<qint64> end = e->end(size);
+        if (!end)
+            break;
+        if (e->id == kInfo) {
+            for (qint64 p = e->body; p < *end;) {
+                const auto child = ebmlAt(bytes, p);
+                const std::optional<qint64> childEnd = child ? child->end(*end) : std::nullopt;
+                if (!childEnd)
+                    break;
+                if (child->id == kTimestampScale) {
+                    if (const auto v = ebmlUnsigned(bytes, *child); v && *v > 0)
+                        scale = *v;
+                }
+                p = *childEnd;
+            }
+        }
+        pos = *end;
+    }
+    if (firstCluster < 0)
+        return std::nullopt;
+
+    // The last two clusters with a whole block in them: their IDs,
+    // searched for back from the end, a part at a time. The cut is in the
+    // last cluster, or just after one; an ID found inside a frame's bytes
+    // isn't followed by a cluster's time and blocks (lastWholeBlock()).
+    // Blocks are stored in decoding order and carry the time they are
+    // shown, so a frame shown later than the last cluster's first ones can
+    // be in the cluster before (B-frames): the latest of the two counts.
+    constexpr qint64 kPart = 1024 * 1024;
+    const qint64 stop = std::max(firstCluster, size - kCutSearchBack);
+    std::vector<uchar> part;
+    std::optional<qint64> latest;
+    int clusters = 0;
+    for (qint64 end = size; end - stop >= 4 && clusters < 2;) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        const qint64 from = std::max(stop, end - kPart);
+        const uchar *data = bytes.at(from, end - from);
+        if (!data)
+            return std::nullopt;
+        part.assign(data, data + (end - from));
+        for (qint64 i = qint64(part.size()) - 4; i >= 0 && clusters < 2; --i) {
+            if (part[size_t(i)] != 0x1F || part[size_t(i) + 1] != 0x43 || part[size_t(i) + 2] != 0xB6
+                || part[size_t(i) + 3] != 0x75)
+                continue;
+            if (const auto ticks = lastWholeBlock(bytes, from + i, size)) {
+                latest = std::max(latest.value_or(*ticks), *ticks);
+                ++clusters;
+            }
+            if (bytes.cut())
+                return std::nullopt;
+        }
+        if (from == stop)
+            break;
+        end = from + 3;   // an ID across the edge is found in the next part
+    }
+    if (!latest || bytes.cutNow())
+        return std::nullopt;
+    return std::max(0.0, double(*latest) * double(scale) / 1e9);
+}
+
+// ---- MP4 / MOV ----
+
+// An ISO BMFF box's header at `at`: its type, where its body starts, and
+// where it ends as its size says (which may be past the file's end).
+struct Box {
+    quint32 type = 0;
+    qint64 body = 0;
+    qint64 end = 0;
+};
+
+constexpr quint32 fourcc(const char (&s)[5])
+{
+    return quint32(uchar(s[0])) << 24 | quint32(uchar(s[1])) << 16 | quint32(uchar(s[2])) << 8 | uchar(s[3]);
+}
+
+quint32 be32(const uchar *p)
+{
+    return quint32(p[0]) << 24 | quint32(p[1]) << 16 | quint32(p[2]) << 8 | p[3];
+}
+
+quint64 be64(const uchar *p)
+{
+    return quint64(be32(p)) << 32 | be32(p + 4);
+}
+
+std::optional<Box> boxAt(FileBytes &bytes, qint64 at, qint64 fileSize)
+{
+    const uchar *h = bytes.at(at, 8);
+    if (!h)
+        return std::nullopt;
+    Box b;
+    quint64 size = be32(h);
+    b.type = be32(h + 4);
+    b.body = at + 8;
+    if (size == 1) {
+        const uchar *large = bytes.at(at + 8, 8);
+        if (!large)
+            return std::nullopt;
+        size = be64(large);
+        b.body = at + 16;
+    } else if (size == 0) {
+        size = quint64(fileSize - at);   // to the end of the file
+    }
+    if (size < quint64(b.body - at) || size > quint64(std::numeric_limits<qint64>::max() - at))
+        return std::nullopt;
+    b.end = at + qint64(size);
+    return b;
+}
+
+// The child of type `type` in [from, to), first one.
+std::optional<Box> childBox(FileBytes &bytes, qint64 from, qint64 to, quint32 type, qint64 fileSize)
+{
+    for (int n = 0; from + 8 <= to && n < 4096; ++n) {
+        const auto b = boxAt(bytes, from, fileSize);
+        if (!b || b->end > to)
+            return std::nullopt;
+        if (b->type == type)
+            return b;
+        from = b->end;
+    }
+    return std::nullopt;
+}
+
+// A full box's table body (past version and flags), copied: at most this
+// much (a sample-size table holds 4 bytes a frame: 64 MB is 16 million).
+constexpr qint64 kMaxTable = 64LL * 1024 * 1024;
+
+std::optional<std::vector<uchar>> boxBody(FileBytes &bytes, const Box &b)
+{
+    const qint64 n = b.end - b.body;
+    if (n < 0 || n > kMaxTable)
+        return std::nullopt;
+    const uchar *data = bytes.at(b.body, n);
+    if (!data)
+        return std::nullopt;
+    return std::vector<uchar>(data, data + n);
+}
+
+// How long the frames of one track that the file holds whole last: every
+// frame (sample) up to the first that ends past `fileSize`, in decode order,
+// as the sample tables say. Nothing if the tables can't be read; -1 if the
+// track has every frame.
+std::optional<double> wholeSecondsOfTrack(FileBytes &bytes, const Box &trak, qint64 fileSize,
+                                          const std::function<bool()> &goOn)
+{
+    const auto mdia = childBox(bytes, trak.body, trak.end, fourcc("mdia"), fileSize);
+    if (!mdia)
+        return std::nullopt;
+    const auto hdlr = childBox(bytes, mdia->body, mdia->end, fourcc("hdlr"), fileSize);
+    const uchar *handler = hdlr ? bytes.at(hdlr->body + 8, 4) : nullptr;
+    if (!handler || (be32(handler) != fourcc("vide") && be32(handler) != fourcc("soun")))
+        return std::nullopt;   // only pictures and sound are played to their end
+    const auto mdhd = childBox(bytes, mdia->body, mdia->end, fourcc("mdhd"), fileSize);
+    const uchar *v = mdhd ? bytes.at(mdhd->body, 1) : nullptr;
+    if (!v)
+        return std::nullopt;
+    const uchar *ts = bytes.at(mdhd->body + (*v == 1 ? 20 : 12), 4);
+    if (!ts || be32(ts) == 0)
+        return std::nullopt;
+    const double timescale = be32(ts);
+    const auto minf = childBox(bytes, mdia->body, mdia->end, fourcc("minf"), fileSize);
+    const auto stbl = minf ? childBox(bytes, minf->body, minf->end, fourcc("stbl"), fileSize) : std::nullopt;
+    if (!stbl)
+        return std::nullopt;
+    auto table = [&](const char (&type)[5]) -> std::optional<std::vector<uchar>> {
+        const auto b = childBox(bytes, stbl->body, stbl->end, fourcc(type), fileSize);
+        return b ? boxBody(bytes, *b) : std::nullopt;
+    };
+    const auto stts = table("stts");
+    const auto stsc = table("stsc");
+    auto stsz = table("stsz");
+    const bool compact = !stsz;
+    if (compact)
+        stsz = table("stz2");
+    auto stco = table("stco");
+    const bool wide = !stco;
+    if (wide)
+        stco = table("co64");
+    if (!stts || !stsc || !stsz || !stco || stts->size() < 8 || stsc->size() < 8 || stsz->size() < 12
+        || stco->size() < 8)
+        return std::nullopt;
+
+    // Each table: 4 bytes of version and flags, a count, the entries.
+    const quint32 timeEntries = be32(stts->data() + 4);
+    const quint32 chunkRuns = be32(stsc->data() + 4);
+    const quint32 chunks = be32(stco->data() + 4);
+    if (quint64(timeEntries) * 8 > stts->size() - 8 || quint64(chunkRuns) * 12 > stsc->size() - 8
+        || quint64(chunks) * (wide ? 8 : 4) > stco->size() - 8 || chunkRuns == 0)
+        return std::nullopt;
+    quint32 uniformSize = 0;
+    quint32 samples = 0;
+    int fieldBits = 32;
+    if (compact) {
+        fieldBits = stsz->data()[7];
+        samples = be32(stsz->data() + 8);
+        if ((fieldBits != 4 && fieldBits != 8 && fieldBits != 16)
+            || (quint64(samples) * fieldBits + 7) / 8 > stsz->size() - 12)
+            return std::nullopt;
+    } else {
+        uniformSize = be32(stsz->data() + 4);
+        samples = be32(stsz->data() + 8);
+        if (uniformSize == 0 && quint64(samples) * 4 > stsz->size() - 12)
+            return std::nullopt;
+    }
+    auto sampleSize = [&](quint32 i) -> quint64 {
+        if (!compact)
+            return uniformSize ? uniformSize : be32(stsz->data() + 12 + 4 * size_t(i));
+        const uchar *f = stsz->data() + 12;
+        if (fieldBits == 16)
+            return quint64(f[2 * i]) << 8 | f[2 * i + 1];
+        if (fieldBits == 8)
+            return f[i];
+        return (i & 1) ? (f[i / 2] & 0x0F) : (f[i / 2] >> 4);
+    };
+
+    quint32 sample = 0;
+    quint32 timeEntry = 0, leftInEntry = timeEntries ? be32(stts->data() + 8) : 0;
+    double ticks = 0;
+    quint32 run = 0;
+    for (quint32 chunk = 1; chunk <= chunks && sample < samples; ++chunk) {
+        while (run + 1 < chunkRuns && be32(stsc->data() + 8 + 12 * size_t(run + 1)) <= chunk)
+            ++run;
+        const quint32 perChunk = be32(stsc->data() + 8 + 12 * size_t(run) + 4);
+        quint64 offset = wide ? be64(stco->data() + 8 + 8 * size_t(chunk - 1))
+                              : be32(stco->data() + 8 + 4 * size_t(chunk - 1));
+        for (quint32 i = 0; i < perChunk && sample < samples; ++i, ++sample) {
+            offset += sampleSize(sample);
+            if (offset > quint64(fileSize))
+                return ticks / timescale;   // this frame isn't whole: the track is played up to it
+            // Its time: the decode times' table, a run of equal steps at a time.
+            while (leftInEntry == 0 && ++timeEntry < timeEntries)
+                leftInEntry = be32(stts->data() + 8 + 8 * size_t(timeEntry));
+            if (leftInEntry > 0) {
+                ticks += be32(stts->data() + 8 + 8 * size_t(timeEntry) + 4);
+                --leftInEntry;
+            }
+            if ((sample & 0xFFFF) == 0xFFFF) {
+                if (goOn && !goOn())
+                    return std::nullopt;
+                pauseForTests();
+            }
+        }
+    }
+    return -1.0;   // every frame is there
+}
+
+std::optional<double> cutMp4(FileBytes &bytes, const std::function<bool()> &goOn)
+{
+    const qint64 size = bytes.size();
+    // The top-level boxes: cut short if one of them ends past the file's end
+    // (most often the media data, `mdat`).
+    std::optional<Box> moov;
+    bool cut = false;
+    qint64 pos = 0;
+    for (int n = 0; pos + 8 <= size && n < 1024; ++n) {
+        const auto b = boxAt(bytes, pos, size);
+        if (!b)
+            return std::nullopt;
+        if (n == 0) {
+            static constexpr std::array<quint32, 7> kFirst{fourcc("ftyp"), fourcc("moov"), fourcc("mdat"),
+                                                          fourcc("free"), fourcc("skip"), fourcc("wide"),
+                                                          fourcc("pnot")};
+            if (std::find(kFirst.begin(), kFirst.end(), b->type) == kFirst.end())
+                return std::nullopt;   // not MP4 or MOV
+        }
+        if (b->type == fourcc("moov"))
+            moov = b;
+        if (b->end > size) {
+            cut = true;
+            break;
+        }
+        pos = b->end;
+    }
+    // The tables come before the cut, or nothing plays at all (mpv can't
+    // open such a file).
+    if (!cut || !moov || moov->end > size)
+        return std::nullopt;
+    // Fragments (`mvex`): the frames are described beside them, not here.
+    if (childBox(bytes, moov->body, moov->end, fourcc("mvex"), size))
+        return std::nullopt;
+    std::optional<double> seconds;
+    for (qint64 p = moov->body; p + 8 <= moov->end;) {
+        const auto b = boxAt(bytes, p, size);
+        if (!b || b->end > moov->end)
+            break;
+        if (b->type == fourcc("trak")) {
+            if (const auto s = wholeSecondsOfTrack(bytes, *b, size, goOn); s && *s >= 0)
+                seconds = std::max(seconds.value_or(*s), *s);
+            if (goOn && !goOn())
+                return std::nullopt;
+        }
+        p = b->end;
+    }
+    if (bytes.cutNow())
+        return std::nullopt;
+    return seconds;
+}
+
+} // namespace
+
+std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn)
+{
+    FileBytes bytes(path);
+    if (!bytes.open() || bytes.size() < 16)
+        return std::nullopt;
+    const uchar *head = bytes.at(0, 4);
+    if (!head)
+        return std::nullopt;
+    if (be32(head) == kEbmlHeader)
+        return cutMatroska(bytes, goOn);
+    return cutMp4(bytes, goOn);
 }
 
 namespace {

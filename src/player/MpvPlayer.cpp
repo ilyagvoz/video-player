@@ -1,6 +1,7 @@
 #include "MpvPlayer.h"
 #include "MpvPlayerTestHooks.h"
 
+#include "player/CloudFiles.h"
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/EndPlace.h"
@@ -1635,6 +1636,16 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // is how far it has read (1.4 s at the start). Unknown until its
     // pictures are counted, or their number estimated, a moment from now.
     const bool motionJpeg = format == QLatin1String("mjpeg");
+    // Matroska / WebM (mpv's own reader: "mkv") and MP4 / MOV: an
+    // interrupted download or copy keeps a header that states the whole
+    // length. Only a look at the file's top level says whether it was cut
+    // (milliseconds), and only then are its frames' places read.
+    const bool mayBeCut = format == QLatin1String("mkv") || format.contains(QLatin1String("mp4"))
+                          || format.contains(QLatin1String("mov"));
+    if (mayBeCut && !mpegAudio && !avi && !ra144 && !motionJpeg) {
+        countCutShortLength();
+        return;
+    }
     if (!mpegAudio && !avi && !ra144 && !motionJpeg)
         return;
     if (motionJpeg) {
@@ -1713,6 +1724,43 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     });
 }
 
+void MpvPlayer::countCutShortLength()
+{
+    QPointer<MpvPlayer> self(this);
+    const QString path = m_currentFile;
+    const quint64 generation = m_fileGeneration;
+    QThreadPool::globalInstance()->start([self, path, generation, live = m_liveGeneration] {
+        // A pipe or a device named like a film; or a file only in the
+        // cloud, whose reading would wait for all of it (MainWindow
+        // downloads such a file before it plays).
+        if (!QFileInfo(path).isFile() || cloudfiles::isCloudOnly(path))
+            return;
+        const std::optional<double> seconds
+            = medialength::scanCutShort(path, [&] { return live->load() == generation; });
+        if (!seconds) {
+            sayIfStopped(path, live->load(), generation);
+            return;
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+            if (!self || self->m_fileGeneration != generation)
+                return;
+            // A Matroska file written live has no length but its frames'
+            // (as here): a whole one isn't changed.
+            if (self->m_duration > 0 && std::abs(s - self->m_duration) <= std::max(0.5, self->m_duration * 0.01))
+                return;
+            qInfo("mpv: the file says it lasts %.1f s; it was cut short, and what is there lasts %.1f s",
+                  self->m_duration, s);
+            // Its end still comes early, against what it says: the note
+            // that it is cut short shows as before (fileIncomplete()).
+            self->m_cutShortStated = std::max(0.0, self->m_duration);
+            // The bar spans what can be played, so a click on it lands in
+            // the film, not past its end (which ended it, or played the
+            // next file). Playback that passes it grows it, as for an AVI.
+            self->setDurationOverride(std::max(s, self->m_position));
+        }, Qt::QueuedConnection);
+    });
+}
+
 void MpvPlayer::startLengthEstimate(double claimed)
 {
     qInfo("mpv: the file says it lasts %.0f hours: estimating its length from its bitrate", claimed / 3600);
@@ -1726,6 +1774,8 @@ void MpvPlayer::startLengthEstimate(double claimed)
 
 void MpvPlayer::applyDuration(double seconds)
 {
+    if (m_cutShortStated >= 0)
+        m_cutShortStated = std::max(m_cutShortStated, seconds);   // what it says, if it said it after the look
     if (m_durationOverride >= 0) {
         // The file's own length is wrong (checkLength()). In raw Motion
         // JPEG mpv's is how far it has read: past an estimate, the
@@ -2215,6 +2265,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_hwdecDetector.fileStarted();
         m_loggedHwdec.clear();
         m_fileCutShort = false;
+        m_cutShortStated = -1;
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
         break;
@@ -2284,12 +2335,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         const bool endedBeforeNext = std::exchange(m_endLookEnded, false) && kept && reason == EndReason::Stop;
         const std::optional<double> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
         const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position, mpvEnd.value_or(0.0));
-        const double length = kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
-        const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded && m_fileCutShort
-                              && (length <= 0.0 || endedAt < length - 0.5);
+        // A file found cut short (countCutShortLength()) has the length of
+        // what is there; its end is early against the length it states.
+        const bool foundCut = m_cutShortStated >= 0;
+        const double length = foundCut ? std::max(m_cutShortStated, m_duration)
+                              : kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
+        const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded
+                              && (m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - 0.5);
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_fileCutShort = false;
+        m_cutShortStated = -1;
         if (cutShort)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {
