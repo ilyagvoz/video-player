@@ -731,6 +731,32 @@ protected:
     }
 };
 
+/// How much of the image is covered (its mean alpha, 0 to 1).
+double coverage(const QImage &image)
+{
+    const QImage im = image.convertToFormat(QImage::Format_ARGB32);
+    qint64 sum = 0;
+    qint64 n = 0;
+    for (int y = 0; y < im.height(); y += 2)
+        for (int x = 0; x < im.width(); x += 2, ++n)
+            sum += qAlpha(im.pixel(x, y));
+    return n ? double(sum) / n / 255.0 : 0.0;
+}
+
+/// The mean grey on screen where the widget is (an X11 display's screen).
+double greyOnScreen(QWidget *w)
+{
+    const QRect r(w->mapToGlobal(QPoint(0, 0)), w->size());
+    const QImage shot = w->screen()->grabWindow(0, r.x(), r.y(), r.width(), r.height())
+                            .toImage().convertToFormat(QImage::Format_RGB32);
+    qint64 sum = 0;
+    int n = 0;
+    for (int y = 0; y < shot.height(); y += 2)
+        for (int x = 0; x < shot.width(); x += 2, ++n)
+            sum += qGray(shot.pixel(x, y));
+    return n ? double(sum) / n : 0.0;
+}
+
 class TestWindow : public QObject
 {
     Q_OBJECT
@@ -4563,6 +4589,46 @@ private slots:
         QTRY_VERIFY(video->hasOverlay());
         QVERIFY(video->isDirect());
         QCOMPARE(switches.count(), 0);
+    }
+
+    void controlsComeOverAPausedPicture()
+    {
+        // The controls faded out while playing; a pause brings them back
+        // over the picture. Nothing inside them is drawn anew meanwhile (the
+        // seek bar stands still): only their fade changes.
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: no picture to draw");
+        const QuickerMessages quicker;
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        MpvPlayer *player = m_window->player();
+        ControlBar *bar = m_window->controls();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        QTest::mouseMove(m_window.get(), QPoint(m_window->width() / 2, 60));
+        QTRY_VERIFY_WITH_TIMEOUT(video->isDirect(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!bar->isVisible(), 4000);
+        QTRY_VERIFY(!video->hasOverlay());
+        const bool x11 = QGuiApplication::platformName() == QLatin1String("xcb");
+        QTest::qWait(400);   // a frame without the bar on screen
+        const double without = x11 ? greyOnScreen(bar) : 0;
+
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        QTRY_VERIFY(bar->isVisible());
+        QTRY_VERIFY(video->hasOverlay());
+        // What is laid over the picture holds the bar (its dark shade covers
+        // more than half of it), once it has faded in.
+        QTRY_VERIFY2_WITH_TIMEOUT(coverage(video->overlayImage()) > 0.3,
+                                  qPrintable(QStringLiteral("bar laid over the picture covers %1")
+                                                 .arg(coverage(video->overlayImage()))),
+                                  2000);
+        QVERIFY(video->isDirect());
+        if (x11) {
+            QTest::qWait(400);
+            const double with = greyOnScreen(bar);
+            QVERIFY2(with < without * 0.75,
+                     qPrintable(QStringLiteral("grey under the bar %1 with it, %2 without").arg(with).arg(without)));
+        }
     }
 
     void inputThatReachesThePictureWindowStillActs()

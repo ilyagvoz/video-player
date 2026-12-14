@@ -10,12 +10,14 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDropEvent>
+#include <QGraphicsOpacityEffect>
 #include <QMetaObject>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QOpenGLTextureBlitter>
+#include <QPainter>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QWheelEvent>
@@ -23,6 +25,21 @@
 #include <QtMath>
 
 namespace {
+
+// A widget's effect turned off or on, with no repaint of the widgets around
+// it (QGraphicsEffect::setEnabled() repaints the whole parent): only for a
+// copy, which turns it back before Qt draws again. It drops the picture the
+// effect kept too.
+void setEffectQuietly(QWidget *w, bool on)
+{
+    QWidget *parent = w->parentWidget();
+    const bool held = parent && parent->testAttribute(Qt::WA_UpdatesDisabled);
+    if (parent)
+        parent->setAttribute(Qt::WA_UpdatesDisabled, true);
+    w->graphicsEffect()->setEnabled(on);
+    if (parent)
+        parent->setAttribute(Qt::WA_UpdatesDisabled, held);
+}
 
 void *getProcAddress(void * /*ctx*/, const char *name)
 {
@@ -786,11 +803,35 @@ void MpvVideoWidget::updateOverlay()
     QImage image(qCeil(box.width() * dpr), qCeil(box.height() * dpr), QImage::Format_ARGB32_Premultiplied);
     image.setDevicePixelRatio(dpr);
     image.fill(Qt::transparent);
-    // Each as Qt draws it in the window (its fade too), bottom one first.
-    // Their paint events meanwhile are this copy's, not Qt's.
+    // Each as Qt draws it in the window, bottom one first. Their paint
+    // events meanwhile are this copy's, not Qt's.
     m_copyingOverlay = true;
-    for (QWidget *w : over)
-        w->render(&image, w->pos() - box.topLeft(), QRegion(), QWidget::DrawChildren);
+    for (QWidget *w : over) {
+        auto *fade = qobject_cast<QGraphicsOpacityEffect *>(w->graphicsEffect());
+        if (!fade || !fade->isEnabled()) {
+            w->render(&image, w->pos() - box.topLeft(), QRegion(), QWidget::DrawChildren);
+            continue;
+        }
+        // A fade (the controls' opacity effect): copied without it and laid
+        // on here. Through the effect, a copy showed the picture the effect
+        // kept from the window (drawn elsewhere: nothing in the copy) until
+        // something inside changed; paused, nothing does, and the controls
+        // never came over the picture. A step of the fade is no paint event
+        // either: each is copied as it comes.
+        connect(fade, &QGraphicsOpacityEffect::opacityChanged, this,
+                &MpvVideoWidget::scheduleOverlayUpdate, Qt::UniqueConnection);
+        if (fade->opacity() <= 0.0)
+            continue;
+        QImage layer(qCeil(w->width() * dpr), qCeil(w->height() * dpr), QImage::Format_ARGB32_Premultiplied);
+        layer.setDevicePixelRatio(dpr);
+        layer.fill(Qt::transparent);
+        setEffectQuietly(w, false);
+        w->render(&layer, QPoint(), QRegion(), QWidget::DrawChildren);
+        setEffectQuietly(w, true);
+        QPainter painter(&image);
+        painter.setOpacity(fade->opacity());
+        painter.drawImage(w->pos() - box.topLeft(), layer);
+    }
     m_copyingOverlay = false;
     m_overlay = std::move(image);
     m_overlayRect = box.translated(-mine.topLeft());

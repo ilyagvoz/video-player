@@ -75,6 +75,8 @@ public:
     /// True while the widgets over the picture are laid over each frame in
     /// the native window (isDirect(), and something is over the picture).
     bool hasOverlay() const { return m_direct && !m_overlay.isNull(); }
+    /// The widgets over the picture as they are laid over it (for tests).
+    QImage overlayImage() const { return m_overlay; }
 
     /// Constant, so a new video's resolution never changes the layout.
     QSize sizeHint() const override { return {960, 540}; }
