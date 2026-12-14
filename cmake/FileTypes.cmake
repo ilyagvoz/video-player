@@ -5,7 +5,7 @@
 #   - by cmake/Packaging.cmake, in a Windows or macOS build;
 #   - in script mode, on any machine, so the Linux tests can check what the
 #     installers will register (tests/packaging/check_file_types.py):
-#       cmake -DVP_SOURCE_DIR=<checkout> -DVP_OUT_DIR=<folder> -DVP_VERSION=0.1.0
+#       cmake -DVP_SOURCE_DIR=<checkout> -DVP_OUT_DIR=<folder> -DVP_VERSION=<version>
 #             -P cmake/FileTypes.cmake
 #
 # The app offers itself under "Open with" (Windows) and "Open With" (Finder)
