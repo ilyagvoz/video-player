@@ -439,9 +439,9 @@ OnLoad::OnLoad(mpv_handle *mpv)
 {
     if (!m_client)
         return;
-    // Only the hook and the end wake this thread.
+    // Only the hook, a file that has loaded and the end wake this thread.
     for (int id = 1; id < 64; ++id) {
-        if (id != MPV_EVENT_HOOK && id != MPV_EVENT_SHUTDOWN)
+        if (id != MPV_EVENT_HOOK && id != MPV_EVENT_FILE_LOADED && id != MPV_EVENT_SHUTDOWN)
             mpv_request_event(m_client, mpv_event_id(id), 0);
     }
     m_ok = mpv_hook_add(m_client, kOnLoadHook, "on_load", 0) >= 0;
@@ -541,11 +541,34 @@ void OnLoad::run()
         const std::lock_guard<std::mutex> lock(m_shared->mutex);
         return m_shared->stop;
     };
+    // Once a file has been held whole (Route::holdAll), mpv keeps what it
+    // held when the file ends: mpv 0.38 and newer put each packet it lets go
+    // of in a pool for reuse, with its data, and the pool doesn't shrink
+    // with the next file's smaller cache. After a 4-hour recording that is
+    // about 500 MB, until the player closes on mpv 0.41, or for a minute or
+    // two of the next file on the newer mpv in the Windows and Mac builds,
+    // which frees 64 old packets for each new one. mpv empties the pool when
+    // a demuxer's cache limits shrink while it runs (thread_work() in
+    // demux/demux.c), so the next file that is not held whole has its limit
+    // of what it keeps behind made 1 byte smaller, once it has loaded: its
+    // cache is the same, and the pool is let go at once. (mpv 0.37 has no
+    // pool: there the memory is free already.)
+    bool heldWhole = false;   // a file was held whole since the pool was emptied
+    bool letGoOnLoad = false; // the file being opened empties it
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN)
             break;
+        if (event->event_id == MPV_EVENT_FILE_LOADED && letGoOnLoad && !stopping()) {
+            letGoOnLoad = false;
+            heldWhole = false;
+            int64_t back = 0;
+            if (mpv_get_property(m_client, "demuxer-max-back-bytes", MPV_FORMAT_INT64, &back) >= 0 && back > 0)
+                mpv_set_property_string(m_client, "file-local-options/demuxer-max-back-bytes",
+                                        QByteArray::number(qint64(back - 1)).constData());
+        }
         if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnLoadHook) {
+            bool holdsAll = false;
             const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
             // The name mpv is about to open: what the player handed it. A
             // local file that needs one of the streams is opened through it
@@ -569,6 +592,7 @@ void OnLoad::run()
                                                 kWholeFileReadahead);
                         mpv_set_property_string(m_client, "file-local-options/demuxer-seekable-cache", "yes");
                     }
+                    holdsAll = route.holdAll;
                     if (route.holdAll) {
                         mpv_set_property_string(m_client, "file-local-options/demuxer-max-bytes", kHoldAllBytes);
                         mpv_set_property_string(m_client, "file-local-options/demuxer-max-back-bytes",
@@ -587,6 +611,8 @@ void OnLoad::run()
                     }
                 }
             }
+            letGoOnLoad = heldWhole && !holdsAll;
+            heldWhole = heldWhole || holdsAll;
             mpv_hook_continue(m_client, id);
         }
         if (stopping())

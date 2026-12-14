@@ -191,7 +191,7 @@ tst_seek tapDuringASlowSeekShowsAPicture 3.14
 tst_seek clickSeeksOnce 2.79
 tst_seek timeShowsTheTargetAtOnce 1.47
 tst_seek measure 0.00
-tst_window wholeFilmThatWarnsIsNotCutShortAfterNext 26.18
+tst_window wholeFilmThatWarnsIsNotCutShortAfterNext 30.00
 tst_window previousAsAFileEndsIsMeantInIt 7.79
 tst_window failedLastFileKeepsTheListOnScreen 7.77
 tst_window previousAsAFilmEndsOnASlowDriveRestartsIt 7.18
@@ -252,6 +252,7 @@ tst_window dragInPanelMakesAFileTheNextOne 0.70
 tst_window loadingNeverResizesTheWindow 0.70
 tst_window macWindowKeysActOnTheWindowInFront 0.69
 tst_window systemMediaKeysWithNothingToPlayOpenNoDialog 0.67
+tst_window systemMediaKeysTellThePanelOfAListChange 0.66
 tst_window addToPlaylistWindowAddsAfterWhatIsThere 0.63
 tst_window undoStaysWhileOtherMessagesShow 0.62
 tst_window manyFilesInTheListAlreadyAreNotListedTwice 0.59
