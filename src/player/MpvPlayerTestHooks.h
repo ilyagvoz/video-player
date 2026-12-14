@@ -20,4 +20,8 @@ namespace mpvtesthooks {
 void holdPauseBack(MpvPlayer &player, bool hold);
 bool pauseBackHeld(const MpvPlayer &player);
 
+/// The longest a seek waits for mpv's reading (MpvPlayer::seekTo(),
+/// kReadingWaitMaxMs), for all players; 0: as the app has it.
+void setReadingWaitLimit(int ms);
+
 } // namespace mpvtesthooks

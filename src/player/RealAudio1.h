@@ -57,4 +57,8 @@ QString linearStreamUrl(const QString &path);
 /// the file can't be seeked in, whatever its sound (MpvPlayer::canSeek()).
 bool isStreamUrl(const QString &url);
 
+/// True if mpv opened `url` (its stream-open-filename) through
+/// linearStreamUrl(): mpv can seek only among what it has read of it.
+bool isLinearStreamUrl(const QString &url);
+
 } // namespace realaudio1
