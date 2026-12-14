@@ -704,6 +704,22 @@ protected:
     }
 };
 
+/// Counts the times the widget it watches is drawn.
+class PaintCount : public QObject
+{
+public:
+    explicit PaintCount(QWidget *widget) { widget->installEventFilter(this); }
+    int count = 0;
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::Paint)
+            ++count;
+        return false;
+    }
+};
+
 class TestWindow : public QObject
 {
     Q_OBJECT
@@ -3677,6 +3693,61 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 4 && player->position() < 11,
                                   qPrintable(QStringLiteral("at %1 s, from %2 s").arg(player->position()).arg(before)),
                                   5000);
+    }
+
+    // Playing, the seek bar gets a new level with every frame of the video
+    // (up to 120 a second), and each drawing of it is a pass over the whole
+    // window, and a new copy of the controls laid over a picture that mpv
+    // draws straight to the screen (MpvVideoWidget). Its handle is drawn
+    // only when it moves to another pixel, ten times a second at most, and
+    // soon where it stops.
+    void seekBarDrawsItsHandleOnlyWhenItMoves()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setSeekable(true);
+        bar->setDuration(600);
+        bar->setPosition(60);
+        auto *seek = bar->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek && seek->isVisible());
+        QVERIFY2(seek->width() > 300, qPrintable(QString::number(seek->width())));
+        PaintCount paints(seek);
+        QTest::qWait(300);
+
+        // Ten minutes long, a hundredth of a second at a time for half a
+        // second: the handle moves a pixel at most.
+        paints.count = 0;
+        for (int i = 1; i <= 50; ++i) {
+            bar->setPosition(60 + i * 0.01);
+            QTest::qWait(10);
+        }
+        QTest::qWait(150);
+        QVERIFY2(paints.count <= 1, qPrintable(QStringLiteral("drawn %1 times").arg(paints.count)));
+
+        // Six seconds long, 120 new levels a second: the handle moves at
+        // almost every one, and is drawn ten times a second.
+        bar->setDuration(6);
+        bar->setPosition(0);
+        QTest::qWait(300);
+        paints.count = 0;
+        QElapsedTimer clock;
+        clock.start();
+        double at = 0;
+        while (clock.elapsed() < 1000) {
+            at += 1.0 / 120;
+            bar->setPosition(at);
+            QTest::qWait(8);
+        }
+        QVERIFY2(paints.count >= 5 && paints.count <= 12,
+                 qPrintable(QStringLiteral("drawn %1 times in a second").arg(paints.count)));
+        // Where it stops, it is drawn soon.
+        const int before = paints.count;
+        bar->setPosition(5);
+        QTRY_VERIFY_WITH_TIMEOUT(paints.count > before, 300);
     }
 
     // FFmpeg can't seek in some formats (raw H.264 and HEVC, Flash .swf,

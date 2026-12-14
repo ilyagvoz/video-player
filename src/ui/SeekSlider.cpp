@@ -17,6 +17,9 @@ SeekSlider::SeekSlider(QWidget *parent)
     setRange(0, 0);
     setSingleStep(5000);
     setPageStep(30000);
+    // Playing, the handle moves ten times a second at most, however many
+    // frames the video has (JumpSlider).
+    setMinRepaintInterval(100);
 }
 
 void SeekSlider::setSeekable(bool seekable)
