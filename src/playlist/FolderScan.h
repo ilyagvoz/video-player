@@ -105,7 +105,8 @@ public:
     /// a folder named like such a file ("Trip.bak"), which is read as a
     /// folder is. Looked at on the reading thread, so the window doesn't
     /// look at the disk. Set by the time finished() is sent; empty when the
-    /// reading skips files already added (`skip`).
+    /// reading skips files already added (`skip`), or a bound was reached
+    /// (leftOut(), which the window tells instead).
     QStringList namedNotMedia() const { return m_notMedia; }
 
 signals:
