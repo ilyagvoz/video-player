@@ -5,9 +5,12 @@ The rule for this repository's GitHub Actions:
 - **Linux runners only.** No macOS or Windows runner, ever. The Windows and
   macOS builds, the installers and their smoke tests run on the owner's own
   computers ([packaging/README.md](../packaging/README.md)).
-- **No workflow run takes more than 4 minutes in total**, counting every
-  job. GitHub rounds each job up to a whole minute, so each workflow is one
-  job, and that job's `timeout-minutes: 4` is the hard cap.
+- **No workflow run takes more than 5 minutes in total**, counting every
+  job: "never more than 4-5 minutes total per workflow run across all
+  jobs", in the owner's words. GitHub rounds each job up to a whole minute,
+  so each workflow is one job, and that job's `timeout-minutes` is the hard
+  cap: 5 for `ci.yml` (4 until 14 December 2026, below), 4 for
+  `formats.yml`.
 
 Check a workflow against this rule before pushing a change that would start
 it (a commit message with `[skip ci]` starts nothing).
@@ -17,14 +20,24 @@ own limits are longer than the job (ctest's `TIMEOUT`, up to 300 s, and Qt's
 `QTEST_FUNCTION_TIMEOUT`, up to 240 s, which the long window tests need on
 a desktop), so each workflow keeps a clock from the job's first step:
 
-- `ci.yml` runs ctest with `--stop-time` 3 min 40 s after the job began.
+- `ci.yml` runs ctest with `--stop-time` 4 min 40 s after the job began
+  (3 min 40 s under a 4-minute cap until 14 December 2026).
   ctest then stops every test still running, prints each one's output as
   `***Timeout`, and the step says the tests stopped at the job's time limit.
   A normal run's tests must end well before that stop: the step prints how
   long before ("room"), and warns under 40 s. On 120 runs of 11-13
   December 2026 they ended 2 min 4 s-3 min 32 s after the job began, the
   latest 8 s before the stop; the start order and the shared shader cache
-  below were then put in to give a normal run more room.
+  below were then put in to give a normal run more room. On 14 December
+  2026 about one runner in three ran every test 25-35 % slower (the busy
+  part 130-141 s against 105-112 s, 19 runs), and the start before the
+  tests took 14-73 s (31-35 files compiled again after a change to
+  `MpvPlayer.h`: 35-54 s; once 51 s of cache downloads). A slow runner with
+  a slow start left 3 s (`cf36d50`), or reached the stop with every test
+  passing (`7fef87b`). The tests keep the 4 cores 96-99 % busy until the
+  timing tests at the end, so no start order wins that back: the cap went
+  to 5 minutes and the stop to 4 min 40 s, which gives such a run 60 s more
+  and a normal run the same time as before.
 - `formats.yml` gives `play_lanes.py` `--stop-at` 3 min 40 s after the job
   began. Lanes still playing then are stopped (with their app and display)
   and named, with the clip each was playing. Each clip has
@@ -33,7 +46,7 @@ a desktop), so each workflow keeps a clock from the job's first step:
   11 s after the job began, 89-118 s before the stop; the build before it
   took 15-23 s there, on a warm compiler cache.
 
-The job's `timeout-minutes: 4` stays the hard cap behind both.
+Each job's `timeout-minutes` (5 and 4) stays the hard cap behind them.
 
 **A Fit that never comes** fails its test at once, not at that stop. Qt
 6.4's `QTRY_*` (Ubuntu 24.04) counts its steps, not the time, and a step
@@ -132,7 +145,12 @@ How the time is kept down, all inside the one job:
   other tests) runs as six: Qt 6.4.2's watchdog caps each process at 60 s
   in all, and in three CI's shares took 52-64 s, one of them stopped at
   60 s; in five they took about 30-40 s, until with 121 functions one
-  share took 60.7 s on CI (#392). The timing-sensitive tests
+  share took 60.7 s on CI (#392). Its shares start first, before the
+  window tests (their `COST`), and three long-radio functions, which read
+  a 2.5-hour file with all the CPU they get (2-6 s alone, 12-24 s beside
+  the other tests), count by their time beside the others
+  (`tests/shard-seconds-busy.txt`), so no share holds two: the two shares
+  that did took 47-50 s on CI, started 80 s in, the others 28-31 s. The timing-sensitive tests
   (`tst_playlist`, whose background-scan test expects the window's thread to
   keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
   tests: they run together once every other test has ended (`DEPENDS` in
@@ -271,5 +289,5 @@ Add steps to the existing job rather than a new job, and new tests to the
 existing `ctest` run, which runs them side by side. A new test program that
 opens a window needs `${VP_DISPLAY_LAUNCHER}` in front of its command (see
 `tests/CMakeLists.txt`). Time the new step on a 2-core Linux machine first and keep the run under 3 minutes of steps, which
-leaves room for GitHub's overhead under the 4-minute timeout. Anything that
+leaves room for GitHub's overhead under the job's timeout. Anything that
 needs Windows or macOS goes into the scripts run on the owner's computers.

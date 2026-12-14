@@ -111,7 +111,10 @@ function(vp_add_test name)
     # took 60.7 s on 14 December 2026 (#392), the shares holding the
     # real-time waits for growing files slowing most beside the other
     # tests. Six at least now. A new function counts as the program's
-    # average until tests/shard-seconds.txt has its time.
+    # average until tests/shard-seconds.txt has its time. The shares start
+    # first (their COST, below vp_test_seconds), and three long-radio
+    # functions count by their time beside the other tests
+    # (tests/shard-seconds-busy.txt).
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
         set(shards 6)
         if(VP_TEST_SHARDS GREATER 6)
@@ -608,7 +611,7 @@ if(VP_UI_TESTS)
         # after 21 s in a function that took 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run (on CI, ctest's --stop-time first, inside the job's
-        # 4-minute cap: docs/ci.md).
+        # cap: docs/ci.md).
         # tst_seek too (about 35 s alone): its shares run beside each other,
         # but not beside the busy tests (vp_quiet_tests below).
         # tst_big_folder too (about 57 s alone, 65-75 s beside the others,
@@ -1108,6 +1111,21 @@ foreach(i RANGE 0 ${vp_test_seconds_last} 2)
             set_tests_properties(${test} PROPERTIES COST ${share})
         endif()
     endforeach()
+endforeach()
+# tst_player's shares start first, before the window tests' shares (COST
+# 63-76), though by their seconds they would start after them. Mostly
+# real-time waits, they took 28-31 s alone or beside the others, but
+# started 50-86 s into CI's tests (behind every longer test, 16 slots
+# taken): the two shares with the long-radio functions, which read a long
+# file with all the CPU they get, then ran in the busiest stretch and took
+# 47-50 s (cf36d50, 7fef87b), near Qt's 60 s stop for the whole process.
+# Started first, with those functions in shares of their own
+# (tests/shard-seconds-busy.txt), on 3 cores here (a slow GitHub runner)
+# they took 25-37 s, and the whole run 2-3 s less.
+foreach(test IN LISTS vp_tests_to_order)
+    if(test MATCHES "^tst_player_[0-9]+of[0-9]+$")
+        set_tests_properties(${test} PROPERTIES COST 90)
+    endif()
 endforeach()
 
 # The timing-sensitive tests above (tst_playlist, tst_seek, tst_launch) must

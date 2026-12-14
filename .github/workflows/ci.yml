@@ -2,9 +2,11 @@ name: CI
 
 # Linux only, one job, about 2 minutes. The owner's rule for this repository:
 # no macOS or Windows runners (that work is done on the owner's own
-# computers, see packaging/README.md), and no workflow run may take more than
-# 4 minutes in total across its jobs. One job, because GitHub bills each
-# job rounded up to a whole minute. The job's timeout is the hard cap.
+# computers, see packaging/README.md), and "never more than 4-5 minutes
+# total per workflow run across all jobs" (the owner's words). One job,
+# because GitHub bills each job rounded up to a whole minute; its timeout,
+# 5 minutes, is the hard cap for the whole run (4 minutes until 14 December
+# 2026: see the Test step).
 # docs/ci.md explains what runs and how long each step takes.
 
 on:
@@ -32,7 +34,7 @@ jobs:
   linux:
     name: Linux (build, tests, window test, app quits cleanly)
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 5
     env:
       APT_PACKAGES: >-
         qt6-base-dev libqt6opengl6-dev libgl-dev libmpv-dev ninja-build
@@ -185,16 +187,28 @@ jobs:
       # sound_follows_output plays a film against a PulseAudio server of its
       # own and checks the sound moves to new headphones and back.
       #
-      # A hung test: ctest stops every test still running 3 min 40 s after
+      # A hung test: ctest stops every test still running 4 min 40 s after
       # the job began (--stop-time), and prints each one's output as a
       # Timeout, so the log names the test that hung and the run ends inside
-      # the job's 4-minute cap. Without it the tests' own limits (ctest's
+      # the job's 5-minute cap. Without it the tests' own limits (ctest's
       # TIMEOUT, up to 300 s, and Qt's QTEST_FUNCTION_TIMEOUT, up to 240 s)
       # are longer than the job, and the cap would end it with no word on
       # which test hung. The clock starts after GitHub's "Set up job" (1-4 s,
       # once 25 s), so the stop keeps 20 s of the cap for that and for the
-      # steps after the tests: a planted hang with 10 s more (3 min 50 s)
-      # ended the job at 3 min 55 s.
+      # steps after the tests: a planted hang with 10 s more (then 3 min
+      # 50 s, under a 4-minute cap) ended the job at 3 min 55 s.
+      #
+      # The stop was 3 min 40 s under a 4-minute cap until 14 December 2026.
+      # About one GitHub runner in three runs every test 25-35 % slower
+      # (the busy part 130-141 s against 105-112 s, 19 runs that day), and
+      # the start before the tests ranges from 14 s to 73 s (a change to
+      # MpvPlayer.h compiles 31-35 files again, 35-54 s; once the caches
+      # took 51 s to download, not 3-6 s). A slow runner with a slow start
+      # left 3 s (cf36d50) or stopped the timing tests at the end (7fef87b),
+      # with every test passing. The tests are bound by the CPU there (the
+      # 4 cores 96-99 % busy until the timing tests), so no start order
+      # gains that back. One more minute, within the owner's 4-5 minutes
+      # per run, gives such a run 60 s more; a normal run takes no longer.
       #
       # A normal run's tests must end well before that stop. The step says
       # how long before ("room"), and warns under 40 s. On 120 runs of 11-13
@@ -219,14 +233,21 @@ jobs:
           VP_REQUIRE_PIXELS: '1'
           VP_BIG_FOLDER_REPORT: '1'
           MESA_SHADER_CACHE_DIR: ${{ runner.temp }}/mesa-shader-cache
+          # Mesa's software OpenGL draws in the calling thread, not in a
+          # thread per core of its own for each of the ~16 programs at once:
+          # with every core already taken by the tests, the extra threads
+          # only cost CPU to hand work between them. On 3 cores here (a
+          # slow GitHub runner) whole runs took 361 CPU-s against 374, and
+          # 2-3 s less, every test passing (tst_big_folder set it already).
+          LP_NUM_THREADS: '0'
         run: |
-          stop_at=$((VP_JOB_START + 220))
+          stop_at=$((VP_JOB_START + 280))
           if [ "$(date +%s)" -ge "$stop_at" ]; then
             echo "::error::The build took the whole job's time: no time is left for the tests."
             exit 1
           fi
           stop="$(date -d "@$stop_at" +%H:%M:%S)"
-          echo "Tests stop at $stop, 3 min 40 s after the job began."
+          echo "Tests stop at $stop, 4 min 40 s after the job began."
           rc=0
           ctest --test-dir build --output-on-failure -j 16 --stop-time "$stop" || rc=$?
           # ctest stops the tests up to a second before the stop it was
