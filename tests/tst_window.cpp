@@ -12,6 +12,7 @@
 #include "LoadsSince.h"
 #include "OwnSettings.h"
 #include "Skip.h"
+#include "ShortWindow.h"
 #include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -868,6 +869,9 @@ private slots:
         mediakeys::setBackendFactoryForTests(FakeMediaControls::factory(m_media));
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        // Shorter on Linux CI, at the same width: half the pixels to draw
+        // in software (ShortWindow.h).
+        shortwindow::apply(m_window.get());
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         // Window shortcuts only fire in the active window.

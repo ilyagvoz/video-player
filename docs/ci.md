@@ -192,6 +192,26 @@ How the time is kept down, all inside the one job:
   four, also held to 2 cores.
 - **CI links with mold** (`-fuse-ld=mold`): linking the ~25 test programs
   and the app took GNU ld about 5 s of the build on 4 cores, mold about 1 s.
+- **The window tests that aren't about the window's size draw half the
+  pixels.** On displays of their own (`VP_TEST_OWN_DISPLAY`: CI and
+  `scripts/local/linux.sh`), the windows of `tst_window`, `tst_seek` and
+  `tst_access` start 300 px tall at their usual width (`ShortWindow.h`,
+  `VP_TEST_WINDOW_HEIGHT` in `tests/CMakeLists.txt`). Mesa's software
+  OpenGL draws every video frame and every change to the window pixel by
+  pixel, so its CPU follows the window's area: on 4 cores here (14 December
+  2026), those seven tests took 93 CPU s alone against 141, and whole runs
+  of all tests 442 CPU s against 468 (121.6 s against 127.9 s, three runs
+  each). The width stays, so the controls lay out as on the owner's
+  computers; the short window is centred where the usual one would be, so
+  the pointer the display starts at the screen's centre rests on the
+  picture, not on the controls. A build with coverage ran exactly the same
+  lines of the app and of the three test files at both heights (two runs
+  each). The tests of the window's size and of Fit (`tst_window_size`,
+  `tst_screens`, `tst_shipped`) keep their sizes, and the owner's Mac and PC
+  open every test window at its usual size. A smaller width (640x400) saved
+  as much but lays the controls out narrower, and wasn't taken; neither
+  were cheaper mpv scaling, no dithering, fewer llvmpipe threads or a 16-bit
+  display, which saved under 10 %.
 - **Resource code stays in the compiler cache.** rcc writes each resource
   file's date into the code it makes, and a checkout gives every file a new
   date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so
@@ -233,7 +253,11 @@ How the time is kept down, all inside the one job:
   files compiled longest ago, the ones that never change. Until 13 December
   2026 the cache was over its 200 MB on every run (32-53 clean-ups during
   each build), and even a re-run of the same commit compiled 15-18 files
-  again.
+  again. A change to the key's fixed part (`-g1`, pull request 373) leaves
+  every run without a cache until `main` has saved one under the new key:
+  the first run on `main` after it compiled everything (a 96 s build on 14
+  December 2026), and the runs after it found the cache again (10-25 s).
+  Change that part only with the compiler flags it stands for.
 
 ## Adding to a workflow
 

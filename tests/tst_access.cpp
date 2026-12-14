@@ -15,6 +15,7 @@
 
 #include "KeysActive.h"
 #include "OwnSettings.h"
+#include "ShortWindow.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -194,7 +195,8 @@ private slots:
     {
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-        m_window->resize(900, 560);
+        // Shorter on Linux CI, at the same width (ShortWindow.h).
+        shortwindow::resize(m_window.get(), {900, 560});
         keysactive::prepare(m_window.get());
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
