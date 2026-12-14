@@ -50,6 +50,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>   // mallinfo2()
+#endif
 
 #include <atomic>
 #include <mutex>
@@ -5977,15 +5980,6 @@ private slots:
         QVERIFY(localstreams::routeFor(other).url.isEmpty());
     }
 
-    // A chained Ogg file (an internet radio recording: each song an Opus
-    // or Vorbis stream of its own, one after another) plays every song, and
-    // can be seeked in. FFmpeg plays such a file through, but once it has
-    // seeked in it (mpv seeks to the start as it turns the sound on), it
-    // reads no further than the first stream: the file ended after its
-    // first song. Read straight through, held whole by mpv
-    // (LocalStreams.h, isChainedOgg()), it plays to its end, and a seek
-    // lands among what mpv holds. The sound goes to a file as fast as mpv
-    // decodes it.
     // A long chained Ogg file (a 2.5-hour internet radio recording: five
     // songs of 30 minutes, each an Opus stream of its own) has its whole
     // length within moments, and a seek from late in it back to near its
@@ -5996,7 +5990,8 @@ private slots:
     // and once a seek to 1:23:20 had let it read on, the start was let go,
     // and a seek back to 0:10 did nothing (LocalStreams.h, Route::holdAll).
     // A chained film is read as it is, keeping its seek: FFmpeg plays only
-    // its first part either way.
+    // its first part either way. The memory that held the recording is let
+    // go of once the next file has loaded.
     void longChainedOggSeeksBackToItsStart()
     {
         QTemporaryDir dir;
@@ -6012,6 +6007,15 @@ private slots:
         QVERIFY(localstreams::isChainedOgg(radio));
         QVERIFY(localstreams::routeFor(radio).holdAll);
 
+#ifdef __GLIBC__
+        // What the program's memory holds now, in MB (all the C heap's
+        // arenas): mpv's packets are allocated there.
+        const auto heldMb = [] {
+            const struct mallinfo2 info = mallinfo2();
+            return qint64((info.uordblks + info.hblkhd) >> 20);
+        };
+        const qint64 before = heldMb();
+#endif
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
@@ -6043,8 +6047,34 @@ private slots:
                 std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - target) < 0.15,
                 qPrintable(QStringLiteral("%1: at %2").arg(target).arg(player.position())), kTimeoutMs);
         }
+#ifdef __GLIBC__
+        // The next file, an ordinary one, has the memory that held this one
+        // let go of as soon as it has loaded (localstreams::OnLoad), not
+        // only when the player closes (mpv 0.41) or a minute or more into
+        // it (the newer mpv of the Windows and Mac builds). mpv 0.37 frees
+        // it as the file ends.
+        const qint64 held = heldMb() - before;
+        QVERIFY2(held > 150, qPrintable(QString::number(held)));
+        loaded.clear();
+        player.load(media("tone.mp3"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // (A wait by the clock: with mpv's pool kept, each look at the heap
+        // takes about half a second.)
+        QTest::qWaitFor([&] { return heldMb() - before < held / 4; }, kTimeoutMs);
+        const qint64 left = heldMb() - before;
+        QVERIFY2(left < held / 4, qPrintable(QStringLiteral("%1 MB of %2").arg(left).arg(held)));
+#endif
     }
 
+    // A chained Ogg file (an internet radio recording: each song an Opus
+    // or Vorbis stream of its own, one after another) plays every song, and
+    // can be seeked in. FFmpeg plays such a file through, but once it has
+    // seeked in it (mpv seeks to the start as it turns the sound on), it
+    // reads no further than the first stream: the file ended after its
+    // first song. Read straight through, held whole by mpv
+    // (LocalStreams.h, isChainedOgg()), it plays to its end, and a seek
+    // lands among what mpv holds. The sound goes to a file as fast as mpv
+    // decodes it.
     void chainedOggPlaysEverySong()
     {
         const QString chained = media("chained.opus");
